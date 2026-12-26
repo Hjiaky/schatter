@@ -15363,3 +15363,220 @@ async fn only_a_bot_offers_commands_and_only_plain_ones() {
     let refused = robo.edit_offer(&general, &id(3), FILE_TS + 2, &other).await;
     assert_eq!(refused["code"], "forbidden", "{refused}");
 }
+
+/// A server, and what a test turns the clock forward with.
+async fn server_and_app() -> (
+    TestServer,
+    std::sync::Arc<schatter_server::app::App>,
+    Client,
+    String,
+) {
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let server = Server::bind(Config::parse_from([
+        "schatter".to_owned(),
+        "--listen=127.0.0.1:0".to_owned(),
+        "--guest-mode=off".to_owned(),
+        "--voice-port=0".to_owned(),
+        "--voice-ip=127.0.0.1".to_owned(),
+        format!("--data-dir={}", dir.display()),
+    ]))
+    .await
+    .unwrap();
+    let app = server.app.clone();
+    let addr = server.addr;
+    let claim = server.claim_token.clone().unwrap();
+    serving(server, dir.as_ref());
+    let server = TestServer { addr, claim, dir };
+    let join = Join {
+        name: "Olivia",
+        claim: Some(&server.claim),
+        ..Default::default()
+    };
+    let (owner, ready) = Client::connect(&server, new_key(), join).await;
+    let text = channel_id(&ready, "text");
+    (server, app, owner, text)
+}
+
+#[tokio::test]
+async fn files_go_by_themselves_when_their_time_is_over() {
+    let (server, app, mut owner, text) = server_and_app().await;
+    let code = owner.invite().await;
+    let join = Join {
+        name: "Mo",
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let (mut mo, ready) = Client::connect(&server, new_key(), join).await;
+    assert!(
+        ready["server"]["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("files_ttl"))
+    );
+    let key = ready["file_key"].as_str().unwrap().to_owned();
+    let with_ttl = |hash: &str, size: usize, ttl: Value| {
+        let mut meta = file_meta(hash, size);
+        meta["ttl"] = ttl;
+        meta
+    };
+
+    // How long is a whole number of seconds, a minute to thirty days, and
+    // only of files. A refusal does not use the upload up.
+    let short = blob(700);
+    let h = mo.upload(&server, &text, &short).await;
+    for (n, bad) in [
+        json!(59),
+        json!(0),
+        json!(-3600),
+        json!(30 * 86_400 + 1),
+        json!(i64::MAX),
+        json!(u64::MAX),
+        json!(1e300),
+        json!(3600.5),
+        json!("3600"),
+        json!(true),
+        json!(null),
+        json!([3600]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let said = mo
+            .send_meta(
+                &text,
+                &format!("badttlbadttl{n:04}"),
+                "",
+                &with_ttl(&h, 700, bad),
+            )
+            .await;
+        assert_eq!(said["code"], "bad_request", "{said}");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    let said = mo
+        .send_meta(
+            &text,
+            "ttlofatextttl001",
+            "only words",
+            &json!({"ttl": 3600}),
+        )
+        .await;
+    assert_eq!(said["code"], "bad_request", "{said}");
+
+    // An hour, and beside it the same bytes for good, in another message.
+    let sent = mo
+        .send_meta(
+            &text,
+            "anhouranhour0001",
+            "look",
+            &with_ttl(&h, 700, json!(3600)),
+        )
+        .await;
+    assert_eq!(sent["t"], "message", "{sent}");
+    assert_eq!(sent["m"]["files"][0]["h"], json!(h));
+    let kept = blob(900);
+    let k = owner.upload(&server, &text, &kept).await;
+    let sent = owner
+        .send_meta(&text, "forgoodforgood01", "", &file_meta(&k, 900))
+        .await;
+    assert_eq!(sent["t"], "message", "{sent}");
+    let again = owner.upload(&server, &text, &kept).await;
+    let sent = owner
+        .send_meta(
+            &text,
+            "sameagainsame001",
+            "",
+            &with_ttl(&again, 900, json!(60)),
+        )
+        .await;
+    assert_eq!(sent["t"], "message", "{sent}");
+
+    // What the readers were told of when it goes is what holds.
+    for (n, meta) in [with_ttl(&h, 700, json!(86_400)), file_meta(&h, 700)]
+        .iter()
+        .enumerate()
+    {
+        let (meta, ts) = (meta.to_string(), FILE_TS + 1 + n as i64);
+        let sig = mo.sign(&auth::edit_payload(
+            &mo.server_id,
+            &text,
+            "anhouranhour0001",
+            ts,
+            &meta,
+            "look",
+        ));
+        mo.send(
+            json!({"t": "edit", "channel": text, "id": "anhouranhour0001", "ts": ts,
+                       "content": "look", "meta": meta, "sig": sig}),
+        )
+        .await;
+        assert_eq!(mo.recv_t("error").await["code"], "bad_request");
+    }
+
+    // Before its time nothing goes.
+    let now = schatter_server::db::now_ms();
+    app.drop_expired_files(now + 50_000).unwrap();
+    mo.expect_no("file_changed").await;
+    let (s, head, body) = http(&server, "GET", &get_file(&h, "a.bin", &key), b"").await;
+    assert_eq!((s, body), (200, short), "{head}");
+    // One with a minute left is kept no longer than that by a browser; the
+    // same bytes that also stay for good are.
+    let (_, head, _) = http(&server, "GET", &get_file(&k, "a.bin", &key), b"").await;
+    assert!(
+        head.contains("cache-control: private, max-age=600\r\n"),
+        "{head}"
+    );
+
+    // Its time over: the message stays and has no file, everyone is told
+    // once, and the bytes are gone from the disk, but not those another
+    // message still has.
+    app.drop_expired_files(now + 3_700_000).unwrap();
+    let mut told = vec![];
+    for _ in 0..2 {
+        let f = mo.recv_t("file_changed").await;
+        assert_eq!(f["files"], json!([]), "{f}");
+        told.push(f["msg"].as_str().unwrap().to_owned());
+    }
+    told.sort();
+    assert_eq!(told, ["anhouranhour0001", "sameagainsame001"]);
+    app.drop_expired_files(now + 3_700_000).unwrap();
+    mo.expect_no("file_changed").await;
+    let on_disk = |h: &str| server.dir.join("files").join(&h[..2]).join(h).exists();
+    assert!(!on_disk(&h) && on_disk(&k));
+    let (s, _, _) = http(&server, "GET", &get_file(&h, "a.bin", &key), b"").await;
+    assert_eq!(s, 404);
+    let (s, _, _) = http(&server, "GET", &get_file(&k, "a.bin", &key), b"").await;
+    assert_eq!(s, 200);
+    mo.send(json!({"t": "history", "channel": text})).await;
+    let page = mo.recv_t("history").await;
+    let of = |id: &str| {
+        page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(of("anhouranhour0001")["content"], "look");
+    assert!(of("anhouranhour0001").get("files").is_none());
+    assert_eq!(of("forgoodforgood01")["files"][0]["h"], json!(k));
+}
+
+#[tokio::test]
+async fn a_file_whose_time_is_over_is_not_handed_out_until_it_is_swept() {
+    let (server, app, mut owner, text) = server_and_app().await;
+    let (_two, ready) = again(&server, &owner.key, "Olivia").await;
+    let key = ready["file_key"].as_str().unwrap().to_owned();
+    let h = owner.upload(&server, &text, &blob(700)).await;
+    let mut meta = file_meta(&h, 700);
+    meta["ttl"] = json!(60);
+    let sent = owner.send_meta(&text, "aminuteaminute01", "", &meta).await;
+    assert_eq!(sent["t"], "message", "{sent}");
+    let (s, head, _) = http(&server, "GET", &get_file(&h, "a.bin", &key), b"").await;
+    assert_eq!(s, 200);
+    assert!(!head.contains("max-age=600"), "{head}");
+    // The minute is over, and no sweep has come by yet.
+    app.db.end_files_of("aminuteaminute01").unwrap();
+    let (s, _, _) = http(&server, "GET", &get_file(&h, "a.bin", &key), b"").await;
+    assert_eq!(s, 404);
+}

@@ -264,6 +264,10 @@ pub const ACTIVE_AT_STEP_MS: i64 = 60_000;
 const ADDRESS_BLOCK: Duration = Duration::from_secs(24 * 3600);
 const JOIN_WINDOW: Duration = Duration::from_secs(3600);
 const JOINS_PER_ADDRESS: usize = 3;
+/// How often files are looked for whose time is over (`meta.ttl`), and how
+/// many go at once.
+pub const EXPIRED_EVERY: Duration = Duration::from_secs(10);
+const EXPIRED_AT_ONCE: usize = 200;
 
 struct VoicePresence {
     /// In the channel since (unix ms).
@@ -907,6 +911,36 @@ impl App {
         let mut viewers = self.viewers(channel).unwrap_or_else(|| self.online_users());
         viewers.retain(|user| !late.contains(user));
         self.broadcast_to(&Some(viewers), msg);
+    }
+
+    /// Tells whoever may read the message `msg` what files it has now.
+    pub fn file_changed(&self, channel: &str, msg: &str) -> anyhow::Result<()> {
+        let files = self.db.live_files(&[msg])?.remove(msg).unwrap_or_default();
+        let seq = self.db.message_ref(msg)?.map_or(0, |m| m.seq);
+        self.broadcast_about(
+            channel,
+            seq,
+            &ServerMsg::FileChanged {
+                channel: channel.to_owned(),
+                msg: msg.to_owned(),
+                files,
+            },
+        );
+        Ok(())
+    }
+
+    /// Deletes the files whose time is over at `now` (`meta.ttl`), and
+    /// tells whoever sees their messages. At most `EXPIRED_AT_ONCE` at a
+    /// time: many may end in the same minute, and each message is a frame
+    /// to a whole channel. The rest goes with the next sweep, and is not
+    /// handed out meanwhile (`Db::attachments_of_blob`).
+    pub fn drop_expired_files(&self, now: i64) -> anyhow::Result<()> {
+        let (messages, gone) = self.db.drop_expired_files(now, EXPIRED_AT_ONCE)?;
+        self.files.remove(&self.db, &gone);
+        for (channel, msg) in &messages {
+            self.file_changed(channel, msg)?;
+        }
+        Ok(())
     }
 
     /// Who would be sent what belongs to `channel` now; for what has to be

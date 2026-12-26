@@ -35,6 +35,7 @@ import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.files.Player
 import de.schatter.android.ui.files.ShownFile
+import de.schatter.android.ui.files.filesEnd
 import de.schatter.android.ui.files.filesOf
 import de.schatter.android.ui.files.formatBytes
 import de.schatter.android.ui.files.openFile
@@ -95,7 +96,15 @@ fun Attachments(server: Server, message: Message) {
         }
         for (f in others) key(f.hash) { Covered(message, f, Modifier.widthIn(max = 360.dp).fillMaxWidth().height(60.dp)) { FileTile(server, message, f, menu) } }
         // One that is on its way has no files at the server yet, so none of them is gone.
-        if (message.seq > 0) repeat(gone.size) { Say(t("chat.file.removed"), style = Small, color = look.text3) }
+        val ends = remember(message.meta, message.at, message.seq) { filesEnd(message) }
+        // Gone after their time, or taken away before.
+        val how = if (ends != null && ends <= System.currentTimeMillis()) "chat.file.expired" else "chat.file.removed"
+        if (message.seq > 0) repeat(gone.size) { Say(t(how), style = Small, color = look.text3) }
+        // They go together: said once, under them.
+        if (ends != null && there.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(S1), verticalAlignment = Alignment.CenterVertically) {
+            Icon("timer", size = 14.dp, color = look.text3)
+            Say(t("chat.file.until", "date" to Times.full(ends)), style = Small, color = look.text3)
+        }
     }
 }
 

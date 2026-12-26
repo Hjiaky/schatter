@@ -358,6 +358,9 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
   about as loud as a voice. The volume slider changes it for the others too.
 - [ ] **Own sound.** "+" under Mine → a file. It plays the same way, is still there after a
   reload, and is not there in another browser.
+- [ ] **The key to talk while writing.** With push to talk on a key that writes (the backtick it
+  is at first), hold it in the message box: it writes, and nobody hears you. Click beside the box
+  and hold it: they do. With F8 as the key they hear you in both. The same in the native client.
 - [ ] **While muted.** Muted, or push to talk with the key up: the sound is heard, the microphone
   is not.
 - [ ] **Role.** Edit → a server sound → "Moderators and up": it disappears for a plain member
@@ -372,6 +375,8 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
 
 - [ ] **Timeout.** A times B out for one minute with a reason. B sees the notice with the reason,
   has no input box, is removed from voice. After a minute B can write again without reloading.
+- [ ] **Files for an hour.** Attach a file, choose "1 hour" above the box and send. Everyone sees
+  until when it is there; an hour later it reads "File expired" and its link gives nothing.
 - [ ] **Kick.** A kicks B. B's page says so and does not reconnect. B comes back with a new invite.
 - [ ] **Ban with deletion.** A bans B and ticks "delete messages". B's messages vanish for
   everyone. B cannot rejoin, also not with a new invite. A lifts the ban under Moderation → Bans;

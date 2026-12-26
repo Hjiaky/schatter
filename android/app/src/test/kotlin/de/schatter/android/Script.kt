@@ -101,7 +101,7 @@ object Water {
         """{"id":"$id","name":"$name","role":"$role","online":$online$more}"""
 
     /** All a server has today (server/src/proto.rs, `FEATURES`). */
-    const val FEATURES = """["msg2","act","mod","edit","reply","react","read","mention","acl","dm","presence","avatar","sound","files","codecs","archive","eph","poke","table","table_switch","voice_text","card","cases","cases_switch","regular","screen_title","guests","files_all","bot"]"""
+    const val FEATURES = """["msg2","act","mod","edit","reply","react","read","mention","acl","dm","presence","avatar","sound","files","codecs","archive","eph","poke","table","table_switch","voice_text","card","cases","cases_switch","regular","screen_title","guests","files_all","bot","files_ttl"]"""
 
     fun online() = """{"area":"server","t":"online","server":"$URL","id":"${"f".repeat(64)}","who":"$gus","prefs":{},"blocked":[],"dm_open":true,"soundboard":{"slots":{"member":0,"mod":4,"admin":8},"sounds":[]},"storage":{"used":52428800,"quota":1073741824},"cases":null,"cases_group":null}"""
 

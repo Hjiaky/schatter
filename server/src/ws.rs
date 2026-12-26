@@ -919,18 +919,7 @@ impl Conn {
 
     /// Tells the channel what attachments the file's message has now.
     fn file_changed(&self, entry: &FileEntry) -> Reply {
-        let files = self.app.db.live_files(&[&entry.msg])?.remove(&entry.msg);
-        let seq = self.app.db.message_ref(&entry.msg)?.map_or(0, |m| m.seq);
-        self.app.broadcast_about(
-            &entry.channel,
-            seq,
-            &ServerMsg::FileChanged {
-                channel: entry.channel.clone(),
-                msg: entry.msg.clone(),
-                files: files.unwrap_or_default(),
-            },
-        );
-        Ok(())
+        Ok(self.app.file_changed(&entry.channel, &entry.msg)?)
     }
 
     /// A channel admins manage. Conversations are not among them.
@@ -3181,6 +3170,12 @@ impl Conn {
                 "An edit can remove files from a message, not add or change them.",
             ));
         }
+        // What the readers are told of when a file goes is what holds.
+        if !listed.is_empty() && info.ttl != before.ttl {
+            return Err(Reject::bad(
+                "An edit cannot change how long the files of a message are kept.",
+            ));
+        }
         if info.re != message.reply_to {
             return Err(Reject::bad(
                 "An edit cannot change what a message replies to.",
@@ -3490,6 +3485,7 @@ impl Conn {
                     uploader: &self.user,
                     ts: now,
                     msg: id,
+                    ttl: info.ttl,
                 });
             }
         }
@@ -4326,6 +4322,8 @@ struct MetaInfo {
     files: Vec<MetaFile>,
     /// Folder the files start in.
     dir: String,
+    /// Seconds after which the files go by themselves.
+    ttl: Option<i64>,
     /// Commands a bot offers as buttons under the message.
     cmds: Vec<String>,
 }
@@ -4339,6 +4337,7 @@ impl Default for MetaInfo {
             here: false,
             files: Vec::new(),
             dir: "/".to_owned(),
+            ttl: None,
             cmds: Vec::new(),
         }
     }
@@ -4518,6 +4517,18 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         Some(Value::String(dir)) if valid_folder(dir) => dir,
         Some(_) => return Err(Reject::bad("Invalid folder.")),
     };
+    let ttl = match map.get("ttl") {
+        None => None,
+        // Only of files: a message itself stays.
+        Some(v) => match v.as_i64() {
+            Some(secs) if !files.is_empty() && FILES_TTL.contains(&secs) => Some(secs),
+            _ => {
+                return Err(Reject::bad(
+                    "Files can be kept for one minute to thirty days, or for good.",
+                ));
+            }
+        },
+    };
     let cmds = match map.get("cmds") {
         None => Vec::new(),
         Some(Value::Array(list)) if (1..=MAX_COMMANDS).contains(&list.len()) => {
@@ -4545,6 +4556,7 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         here: flag("here")?,
         files,
         dir: dir.to_owned(),
+        ttl,
         cmds,
     })
 }

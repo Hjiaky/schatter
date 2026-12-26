@@ -4,7 +4,7 @@ export default {
   'core.conn.httpsOnly': 'This page is served over HTTPS and cannot connect to a server without HTTPS.',
   'core.conn.httpsOnlyApp': 'The app connects without HTTPS only to this computer or a network of your own. This server needs an address that starts with https://.',
   'core.conn.badAddress': 'The server address is not valid.',
-  'core.conn.unreachable': '{name} cannot be reached. Check the address, or try again later.',
+  'core.conn.unreachable': '{name} cannot be reached. It is tried again every few minutes. If it stays like this, check the address.',
   'core.conn.lostMessage': 'Connection lost before the server confirmed this message.',
   'core.conn.inviteInvalid': 'That invite is not valid (anymore).',
   'core.conn.inviteOnly': 'This server is invite-only.',

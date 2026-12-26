@@ -453,7 +453,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | Tab kept inside an open dialog | Modal.svelte:25-40 | Rune's focus order; dialogs are overlays (not verified to trap) | present | tried in tests/look.rs (a hundred Tab and Shift+Tab presses stay inside) |  |
 | Landmarks: the servers (`<nav>`, named), the middle (`<main>`), the members (`<aside>`) | App.svelte:89, 105; ServerRail.svelte:8 | ui/rail.rs (`rail`: `role navigation`, `sidebar.rail.servers`), ui.rs (`main_view`: `role main`), ui/members.rs (`members`: `role complementary`) | present | a screen reader lists them; F6 and Shift+F6 go from one to the next, as browsers do (Rune's `cycle_landmark`); `e2e.rs` goes to a pane with Shift+F6 |  |
 | A menu closed with Escape or by an entry gives the keys back to what opened it | PersonCard.svelte (`restore`) | ui.rs (`poll`: `menu_opener`; a press outside it, `menu_pressed_away`, leaves them where it put them) | present | they went to the line to write in where Rune had handed them on to the members as the menu went; `e2e.rs` opens a channel's menu with the Menu key, closes it with Escape and opens it again with Shift+F10. On the CI's virtual display (after `tests/shell.rs` on the same display) xdotool's Shift+F10 comes with Alt held too (`TRACE key Function(10) shift=true alt=true`), which is not the menu's key, as in a browser; there the step checks with the Menu key, and prints the display's modifiers |  |
-| Push-to-talk key (key down / up in the window, released on blur) | voice:367-369, 1697 | ui.rs:2805, 2868-2882, 2784 | present | | |
+| Push-to-talk key (key down / up in the window, released on blur); a key that writes does not talk in a text field | voice:367-369, 1697; keys.ts (`isWriting`) | ui.rs:2805, 2868-2882, 2784 (`key_left`) | present | | |
 | Global mute / deafen keys outside the window | app:311-315, 345, 355-361 (Electron `setKeys`, `onKey`) | desktop.rs:497 (`keys`), ui.rs:1398 (`take_keys`), ui.rs:1388-1389 (only in a call) | present | - |  |
 | Keys refused by the system are shown | app:249, 313 | desktop.rs:497 returns the refused keys; ui.rs:1402 keeps them only in the open settings dialog (`d.refused`) | present | a refused key is named and not kept; the one before stays |  |
 | Lightbox keys (arrows, + - 0, Escape) | components/Lightbox.svelte:225-253 | ui/viewer.rs:323 (`viewer_key`: arrows, + - 0), Escape in `cancel` (ui.rs:4566) | present | - |  |
@@ -500,7 +500,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | **Connection** | | | | | |
 | Reconnect by itself: 1 s doubling to 30 s, ±25 % | retry.ts:19-26, srv:995-1003 | net.rs:1483-1491 | present | | |
 | One attempt ends after 15 s | retry.ts:11, srv:882-887 | core `Options` time-outs (`Error::Timeout`), net.rs:1583 | present | | |
-| Give up after 8 failures in a row: status `error`, `core.conn.unreachable`, "Try again" | retry.ts:5, srv:995-1001 | retry.rs:7 (`LIMIT` 8), net.rs:1713 (`retry_later`), 1735 (`gave_up`); ConnStatus::Unreachable ui/dialogs.rs:3676 with "Try again" | present | - |  |
+| After 8 failures in a row: status `error`, `core.conn.unreachable`, "Try again"; from then on tried every 5 min ±25 % (`slowRetry`), and once when the window is looked at (`lookAgain`) | retry.ts:5, srv:995-1001 | retry.rs:7 (`LIMIT` 8), net.rs:1713 (`retry_later`), 1735 (`gave_up`); ConnStatus::Unreachable ui/dialogs.rs:3676 with "Try again"; retry.rs (`slow`), net.rs (`look_again`) | present | - |  |
 | Failures count starts over only after 30 s of being ready | srv:1745-1751 (`READY_STABLE_MS`) | net.rs:1798-1805 (`STAYED_UP`) | present | | |
 | Words while retrying: `{name} cannot be reached. Trying again (attempt {tries} of {limit}).` + "Try now" | ConnState.svelte:55-57 | ui/dialogs.rs:3650-3672 (`sidebar.conn.offline` with name, tries and limit, + "Try now") | present | built with this inventory: `native.conn.offline` |  |
 | After a lost connection: same offline screen with "Try now" | ConnState.svelte:55 | ui/dialogs.rs:3647-3672 (`ConnStatus::Offline` has "Try now" and the count); `Reconnecting` shows "Connecting to {name}" | present | - |  |
@@ -720,6 +720,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | `chat.filesMost` at the files-per-message limit | Chat.svelte:531-534 | chat.rs:1215-1228, 895-902 | present | | - |
 | Empty file refused with `chat.file.empty` | Chat.svelte:535-538 | native/src/ui/chat.rs:2068-2072, 3334 (`chat.file.empty` as a notice, no chip) | present | - | - |
 | Too large refused with `chat.file.tooLarge` ({name}, {size}) | Chat.svelte:539-542 | native/src/ui/chat.rs:2073-2080, 2264 (`chat.file.tooLarge` with name and size) | present | - | - |
+| How long the files of a message are kept (feature `files_ttl`): For good, 1 hour, 1 day, 1 week, asked anew for each message; `meta.ttl`; "Available until …" under them, "File expired" after | Chat.svelte (`files-keep`), Attachments.svelte (`files-until`) | native/src/ui/chat.rs (`KEEPS`, `chat-keep`), native/src/ui/rich.rs (`files`) | present | - | - |
 | Same bytes attached twice: dropped with `chat.file.duplicate` | Chat.svelte:553-557 | native/src/ui/chat.rs:2015-2030 (`chat_duplicate`), native/src/ui.rs:1792-1797 (`chat.file.duplicate`), native/src/ui/chat.rs:3343 (ephemeral) | present | - | - |
 | Upload chip: name, progress, size when done, error | Chat.svelte:993-1004 | chat.rs:1790-1799, 1831-1851 | present | Percent and "✓" for bar and size | - |
 | Chip: spoiler checkbox (`chat.spoiler`) | Chat.svelte:1005 | chat.rs:1852-1857 | present | | - |
@@ -880,6 +881,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Server name as a button, chevron on hover, opens menu under it | components/Sidebar.svelte:206-216 | ui/sidebar.rs:66-123 | present | native: the chevron is always there, in text_3, lit while pointed at or open, so that the name is seen to open a menu |  |
 | Menu closes on Escape / press elsewhere | Sidebar.svelte:218 (`dismissable`) | ui.rs:4572; ui/dialogs.rs:1177-1286 | present | native: the entry that has the keys has a ring in the accent inside its edge besides the ground the pointer also lights, so the entry Return presses is never in doubt |  |
 | Menu: Invite people (`canInvite`) | Sidebar.svelte:219-228 | ui/sidebar.rs:1017-1023; ui.rs:377-386 | present | native: the entries stand in groups with a line between each two: invite, files · new channels · server settings, groups, moderation, notifications · copy address · leave, remove from list (red, set apart); the web has one list in another order |  |
+| Invite dialog: one's own open invites, each with Revoke | MyInvites.svelte | ui/dialogs.rs (`my_invites`) | present |  |  |
 | Menu: Files (some channel with `manage_messages`, feature `files`) | Sidebar.svelte:229-238 | ui/sidebar.rs:1024-1033 | present |  |  |
 | Menu: Groups and access (admin, feature `acl`) | Sidebar.svelte:239-248 | ui/sidebar.rs:1034-1044 | present |  |  |
 | Menu: Notifications (feature `read`) | Sidebar.svelte:249-258 | ui/sidebar.rs:1045-1064 | present |  |  |
@@ -1200,7 +1202,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Guests fold: collapsed by default, chevron, state kept (`localStorage schatter.guestsOpen`), `aria-expanded` | Mem:35-51, 99-105 | native/src/ui/members.rs:175, 188-209 (`prefs.guests_open`, saved) | present | No `aria-expanded` (accessibility states are not in native) | - |
 | Row: avatar 28 px, dimmed when offline | Mem:75 | native/src/ui/members.rs:255-265; native/src/ui/parts.rs:546-551 | present | - | - |
 | Row: name, truncated; dimmer when offline; lit on hover/open | Mem:76, 172-180 | native/src/ui/members.rs:232-274 | present | - | - |
-| Row: name tag (start of key, mono) when someone else bears the same name; tooltip `people.sameName` | Mem:77-79; srv:822-838; protocol.ts:656 `sharedNames` | native/src/ui/members.rs:162, 275-280; native/src/ui/chat.rs:582-604 (`shared_of`), 3787-3794 (`name_tag`, `.help(people.sameName)`) | present | - | - |
+| Row: name tag (start of key, mono) under the name when someone else bears the same name; tooltip `people.sameName` | Mem:77-79; srv:822-838; protocol.ts:656 `sharedNames` | native/src/ui/members.rs:162, 275-280; native/src/ui/chat.rs:582-604 (`shared_of`), 3787-3794 (`name_tag`, `.help(people.sameName)`) | present | - | - |
 | Row: group colour swatches, tooltip = group name | Mem:80-82 | native/src/ui/members.rs (`parts::swatch(..).help(group)`) | present | built with this inventory | |
 | Row: "timed out" instead of role while a timeout runs | Mem:53, 83-84 (`people.timedOut`) | native/src/ui/members.rs:214, 225-231 | present | - | - |
 | Row: role word only for roles above `regular` (moderator, admin, owner) | Mem:85-86 | native/src/ui/members.rs:227 (`m.role > Role::Regular`) | present | - | - |
@@ -1268,6 +1270,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Fact: "Data rate" ↑/↓ per second | PC:592-595 | native/src/ui/members.rs:862-868 | present | - | - |
 | Fact: "Total" ↑/↓ bytes | PC:596-599 | native/src/ui/members.rs:869-875 | present | - | - |
 | "Block" / "Unblock" (server has `dm`, not self) → `block {user,on}` | PC:606-611; srv:3428 | native/src/ui/members.rs:882-905 | present | - | - |
+| "Mute direct messages" / "Unmute direct messages" (a conversation with them exists, server has `read`) → `notify_set` `none` / `null` for it | PersonCard.svelte (`member-dm-mute`) | native/src/ui/members.rs (`card-dm-mute`) | present | - | - |
 | "Make admin" (I am owner, not self, they are not admin) → action `role` | PC:612-615; srv:3259 | native/src/ui/members.rs:906-937 | present | - | - |
 | "Remove admin" → role `regular` where the server has that role, else `member` | PC:616-619 | native/src/ui/members.rs:110-111 (`demoted`), 921-925 | present | - | - |
 | "Make member" / "Remove member" (regular ↔ guest): server has `regular`, I am mod or above, they are below me and at most regular | PC:621-631 (`people.makeRegular`, `people.removeRegular`) | native/src/ui/members.rs:118-127 (`regular_step`), 938-963 | present | - | - |

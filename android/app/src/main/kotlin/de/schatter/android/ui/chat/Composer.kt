@@ -104,8 +104,10 @@ import de.schatter.android.ui.Place
 import de.schatter.android.ui.Words
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Avatar
+import de.schatter.android.ui.parts.Chips
 import de.schatter.android.ui.parts.Icon
 import de.schatter.android.ui.parts.IconButton
+import de.schatter.android.ui.parts.Label
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.shell.dmHindrance
@@ -133,6 +135,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
+
+/** How long the files of a message can be asked to be kept, in seconds. */
+private val KEEPS = listOf(0 to "chat.file.keep.always", 3600 to "chat.eph.ttl.hour", 86_400 to "chat.eph.ttl.day", 604_800 to "chat.file.keep.week")
 
 /**
  * Where one writes (the foot of client/src/components/Chat.svelte), and why one cannot. At rest it
@@ -319,6 +324,10 @@ private fun Writing(server: Server, composing: Composing, dm: Boolean) {
         ) {
             Doing(server, composing)
             if (!editing) StagedRow(app.staged.of(server.address, channel))
+            if (!editing && files?.any == true && server.has("files_ttl")) Column(Modifier.padding(horizontal = S3).padding(top = S2), Arrangement.spacedBy(S1)) {
+                Label(t("chat.file.keep"))
+                Chips(KEEPS.map { (seconds, key) -> seconds to t(key) }, composing.keepFiles, { composing.keepFiles = it })
+            }
             if (open && formats) Preview(server, composing)
             Row(verticalAlignment = Alignment.Bottom) {
                 if (!open && mayAttach) attach()

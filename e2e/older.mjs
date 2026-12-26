@@ -351,6 +351,7 @@ try {
       sound: [/^sound-slots-/],
       files: [/^attach$/, /^open-files$/, /^files-all$/],
       files_all: [/^files-all$/],
+      files_ttl: [/^files-keep$/],
       eph: [/^eph-toggle$/],
       table_switch: [/^tables-switch$/],
       voice_text: [/^open-chat-/],

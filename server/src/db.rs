@@ -324,6 +324,11 @@ DROP INDEX messages_at;
     r#"
 ALTER TABLE users ADD COLUMN bot INTEGER NOT NULL DEFAULT 0;
 "#,
+    // 19: when a file goes by itself (unix ms), if its author said so.
+    r#"
+ALTER TABLE files ADD COLUMN expires INTEGER;
+CREATE INDEX files_expires ON files(expires) WHERE expires IS NOT NULL;
+"#,
 ];
 
 /// Access lists as they stood when they were read ([`Db::lists`]), by
@@ -458,11 +463,14 @@ fn row_to_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
 
 /// The attachments that still exist, per message, oldest first.
 fn live_files(conn: &Connection, msg_ids: &[&str]) -> Result<HashMap<String, Vec<FileRef>>> {
-    let mut stmt =
-        conn.prepare_cached("SELECT id, hash, name FROM files WHERE msg_id = ?1 ORDER BY rowid")?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, hash, name FROM files
+         WHERE msg_id = ?1 AND (expires IS NULL OR expires > ?2) ORDER BY rowid",
+    )?;
+    let now = now_ms();
     let mut out = HashMap::new();
     for msg in msg_ids {
-        let rows = stmt.query_map([msg], |r| {
+        let rows = stmt.query_map(params![msg, now], |r| {
             Ok(FileRef {
                 id: r.get(0)?,
                 h: r.get(1)?,
@@ -553,6 +561,8 @@ pub struct FileRow<'a> {
     pub uploader: &'a str,
     pub ts: i64,
     pub msg: &'a str,
+    /// Seconds after which it goes by itself.
+    pub ttl: Option<i64>,
 }
 
 pub enum InsertMessage {
@@ -743,29 +753,36 @@ impl Db {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
             "SELECT DISTINCT f.channel_id FROM files f JOIN channels c ON c.id = f.channel_id
-             WHERE f.hash = ?1 OR f.thumb = ?1",
+             WHERE (f.hash = ?1 OR f.thumb = ?1) AND (f.expires IS NULL OR f.expires > ?2)",
         )?;
         Ok(stmt
-            .query_map([hash], |r| r.get(0))?
+            .query_map(params![hash, now_ms()], |r| r.get(0))?
             .collect::<Result<_, _>>()?)
     }
 
     /// The attachments that name `hash` in a channel that exists, newest
     /// first: their channel, the `seq` of their message, and their name
     /// where `hash` is the file itself (`None` where it is the file's
-    /// thumbnail).
-    pub fn attachments_of_blob(&self, hash: &str) -> Result<Vec<(String, i64, Option<String>)>> {
+    /// thumbnail), and when it goes by itself, if it does. None whose time
+    /// is over.
+    #[allow(clippy::type_complexity)]
+    pub fn attachments_of_blob(
+        &self,
+        hash: &str,
+    ) -> Result<Vec<(String, i64, Option<String>, Option<i64>)>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
             "SELECT f.channel_id,
                     COALESCE((SELECT m.seq FROM messages m WHERE m.id = f.msg_id), 0),
-                    CASE WHEN f.hash = ?1 THEN f.name END
+                    CASE WHEN f.hash = ?1 THEN f.name END, f.expires
              FROM files f JOIN channels c ON c.id = f.channel_id
-             WHERE f.hash = ?1 OR f.thumb = ?1
+             WHERE (f.hash = ?1 OR f.thumb = ?1) AND (f.expires IS NULL OR f.expires > ?2)
              ORDER BY f.ts DESC, f.id",
         )?;
         Ok(stmt
-            .query_map([hash], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map(params![hash, now_ms()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
             .collect::<Result<_, _>>()?)
     }
 
@@ -1820,7 +1837,7 @@ impl Db {
             )?
             .execute(params![user, new.channel, seq, new.author])?;
         }
-        if !add_files(&tx, new.files, new.author)? {
+        if !add_files(&tx, new.files, new.author, at)? {
             return Ok(InsertMessage::UploadUsed);
         }
         tx.commit()?;
@@ -1992,6 +2009,50 @@ impl Db {
         let gone = unused_blobs(&tx)?;
         tx.commit()?;
         Ok(gone)
+    }
+
+    /// Ends the time of the files of a message; for tests, which do not
+    /// wait for it.
+    #[doc(hidden)]
+    pub fn end_files_of(&self, msg: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE files SET expires = ?2 WHERE msg_id = ?1",
+            params![msg, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Removes the files whose time is over at `now`, the first `most` of
+    /// them. Returns the messages they were in, each with its channel, and
+    /// the hashes of the blobs to unlink.
+    #[allow(clippy::type_complexity)]
+    pub fn drop_expired_files(
+        &self,
+        now: i64,
+        most: usize,
+    ) -> Result<(Vec<(String, String)>, Vec<String>)> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let mut of = Vec::new();
+        {
+            let mut stmt = tx.prepare_cached(
+                "DELETE FROM files WHERE id IN
+                   (SELECT id FROM files WHERE expires <= ?1 ORDER BY expires LIMIT ?2)
+                 RETURNING channel_id, msg_id",
+            )?;
+            for row in stmt.query_map(params![now, most as i64], |r| Ok((r.get(0)?, r.get(1)?)))? {
+                of.push(row?);
+            }
+        }
+        // Mostly there is none, and then no blob lost its last use.
+        if of.is_empty() {
+            return Ok((of, Vec::new()));
+        }
+        of.sort();
+        of.dedup();
+        let gone = unused_blobs(&tx)?;
+        tx.commit()?;
+        Ok((of, gone))
     }
 
     /// Adds or removes a reaction. `Ok(None)`: the message already has as
@@ -2210,8 +2271,9 @@ fn is_thumbnail_of(conn: &Connection, user: &str, hash: &str) -> Result<bool> {
 
 /// Stores the attachments of a message and drops the uploads they came from.
 /// `false`: an upload was used by another message first; nothing is stored
-/// for good until the caller commits, so it must not.
-pub fn add_files(tx: &Connection, rows: &[FileRow], user: &str) -> Result<bool> {
+/// for good until the caller commits, so it must not. `at` is when the
+/// message came, from which the time of a file that goes again is counted.
+pub fn add_files(tx: &Connection, rows: &[FileRow], user: &str, at: i64) -> Result<bool> {
     for f in rows {
         // The row that proves the member holds the upload backs one
         // attachment; losing a race for it undoes the whole message.
@@ -2227,9 +2289,22 @@ pub fn add_files(tx: &Connection, rows: &[FileRow], user: &str) -> Result<bool> 
             }
         }
         tx.execute(
-            "INSERT INTO files (id, channel_id, folder, name, hash, thumb, size, uploader, ts, msg_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![f.id, f.channel, f.folder, f.name, f.hash, f.thumb, f.size, f.uploader, f.ts, f.msg],
+            "INSERT INTO files
+                 (id, channel_id, folder, name, hash, thumb, size, uploader, ts, msg_id, expires)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                f.id,
+                f.channel,
+                f.folder,
+                f.name,
+                f.hash,
+                f.thumb,
+                f.size,
+                f.uploader,
+                f.ts,
+                f.msg,
+                f.ttl.map(|s| at.saturating_add(s.saturating_mul(1000)))
+            ],
         )?;
     }
     Ok(true)

@@ -207,6 +207,7 @@ export class App {
       this.focused = true;
       this.stopAttention();
       this.markActiveRead();
+      for (const s of this.servers) s.lookAgain();
     });
     window.addEventListener('blur', () => {
       this.focused = false;
@@ -215,6 +216,7 @@ export class App {
     document.addEventListener('visibilitychange', () => {
       this.focused = document.visibilityState === 'visible' && document.hasFocus();
       if (this.focused) this.stopAttention();
+      if (document.visibilityState === 'visible') for (const s of this.servers) s.lookAgain();
     });
 
     // Back on the network: the servers that were given up on get another try.

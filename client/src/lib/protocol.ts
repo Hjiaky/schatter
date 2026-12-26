@@ -371,6 +371,8 @@ export interface MetaFields {
   files?: MetaFile[];
   /** Folder the files start in; `/` when missing. */
   dir?: string;
+  /** Seconds after which the server deletes the files (feature `files_ttl`); the message stays. */
+  ttl?: number;
   /** Commands a bot offers as buttons under the message (`commands.ts` reads them). */
   cmds?: string[];
   /** An invitation to a game at a table (`game/invitation.ts` reads it). */

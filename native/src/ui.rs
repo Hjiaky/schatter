@@ -4002,6 +4002,7 @@ impl Client {
     fn talk(&mut self, held: bool) {
         if self.prefs.push_to_talk && self.talk_held != held {
             self.talk_held = held;
+            self.trace(|| format!("talk {held}"));
             self.send(Cmd::PushToTalk { on: true, held });
         }
     }
@@ -4890,6 +4891,7 @@ impl Client {
                 self.trace(|| "attention off".into());
             }
             self.mark_read();
+            self.send(Cmd::LookAgain);
         } else {
             // A key held for talking is not seen going up from elsewhere.
             self.talk(false);
@@ -4968,6 +4970,17 @@ impl Client {
 
     /// A key went down in the window. Says whether it was the window's.
     pub fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        self.key_heard(e, tx, false)
+    }
+
+    /// The same key once more, where nothing in the window took it: no
+    /// text field wrote it, no button was pressed by it.
+    pub fn key_left(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        self.key_heard(e, tx, true)
+    }
+
+    /// `left`: nothing in the window took the key, or nothing has the keys.
+    fn key_heard(&mut self, e: &KeyEvent, tx: &mut Tx, left: bool) -> bool {
         self.note_active();
         // The keys that open a menu, as they came (`e2e.rs` checks them).
         if matches!(e.key, Pressed::Function(10) | Pressed::ContextMenu) {
@@ -4995,7 +5008,14 @@ impl Client {
             }
             return false;
         }
-        if self.prefs.push_to_talk && !tx.key_repeat() && self.is_talk_key(e, tx) {
+        // A key a text field may take is the key to talk only once it did
+        // not (`isWriting` on the web): a backtick in a message would open
+        // the microphone. One that writes nothing talks at once.
+        if self.prefs.push_to_talk
+            && !tx.key_repeat()
+            && (left || matches!(e.key, Pressed::Function(_)))
+            && self.is_talk_key(e, tx)
+        {
             self.talk(true);
         }
         let m = e.mods;

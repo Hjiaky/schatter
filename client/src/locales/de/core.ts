@@ -5,7 +5,7 @@ const de: Record<keyof typeof en, string> = {
   'core.conn.httpsOnly': 'Diese Seite wird über HTTPS ausgeliefert und kann sich ohne HTTPS nicht mit einem Server verbinden.',
   'core.conn.httpsOnlyApp': 'Die App verbindet sich ohne HTTPS nur mit diesem Computer oder einem eigenen Netz. Dieser Server braucht eine Adresse, die mit https:// beginnt.',
   'core.conn.badAddress': 'Die Serveradresse ist ungültig.',
-  'core.conn.unreachable': '{name} ist nicht erreichbar. Prüfe die Adresse oder versuche es später erneut.',
+  'core.conn.unreachable': '{name} ist nicht erreichbar. Alle paar Minuten wird es erneut versucht. Wenn es so bleibt, prüfe die Adresse.',
   'core.conn.lostMessage': 'Die Verbindung ist abgebrochen, bevor der Server diese Nachricht bestätigt hat.',
   'core.conn.inviteInvalid': 'Diese Einladung ist nicht (mehr) gültig.',
   'core.conn.inviteOnly': 'Dieser Server ist nur mit Einladung zugänglich.',

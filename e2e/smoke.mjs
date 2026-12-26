@@ -129,8 +129,27 @@ try {
   if ((await olivia.getByTestId('invite-link').inputValue()) !== inviteLink || invitesAsked() !== 1) {
     throw new Error(`${invitesAsked()} links were asked for where one was made`);
   }
-  await olivia.keyboard.press('Escape');
   step('opening the invite dialog again offers the same link');
+
+  // The links one made stand under it, each to be ended by whoever made it.
+  await olivia.getByTestId('my-invite').waitFor();
+  await olivia.getByTestId('invite-expires').selectOption('3600');
+  await olivia.getByTestId('invite-create').click();
+  await waitFor('both links to be listed', async () => (await olivia.getByTestId('my-invite').count()) === 2);
+  const short = await olivia.getByTestId('invite-link').inputValue();
+  const shortCode = short.split('#invite=')[1];
+  await shot(olivia, 'my-invites');
+  await olivia.getByTestId('my-invite').filter({ hasText: shortCode }).getByTestId('my-invite-revoke').click();
+  await waitFor('the ended link to leave the list', async () => (await olivia.getByTestId('my-invite').count()) === 1);
+  // It lets nobody in, so it is not shown any more, nor handed out again.
+  await olivia.getByTestId('invite-create').waitFor();
+  if ((await olivia.getByTestId('invite-link').inputValue()) !== '') throw new Error('a link that was ended is still shown');
+  await olivia.getByTestId('invite-expires').selectOption('604800');
+  await olivia.getByTestId('invite-copy').waitFor();
+  await olivia.getByTestId('invite-expires').selectOption('3600');
+  await olivia.getByTestId('invite-create').waitFor();
+  await olivia.keyboard.press('Escape');
+  step('the links one made are listed where they are made, and one that is ended is offered no more');
 
   const stranger = await browser.newContext({ colorScheme, deviceScaleFactor: shots ? 2 : 1, reducedMotion: shots ? 'reduce' : 'no-preference' });
   await wearTheme(stranger);
@@ -553,6 +572,39 @@ try {
   if (lists() !== listsBefore) throw new Error('the closed file browser still asks for files');
   step('the file browser follows deletions while open and asks for nothing once closed');
 
+  // Files that go by themselves: chosen with the message, said under it, and asked anew each time.
+  await gus.getByTestId('attach-file').setInputFiles({ name: 'hour.txt', mimeType: 'text/plain', buffer: Buffer.from('for an hour\n') });
+  await gus.locator('[data-testid="chip"][data-state="done"]').waitFor();
+  await gus.getByTestId('files-keep').selectOption('3600');
+  await shot(gus, 'files-keep');
+  await say(gus, 'Only for an hour.');
+  const hourRow = messageRow(olivia, 'Only for an hour.');
+  await hourRow.getByTestId('file-tile').waitFor();
+  await hourRow.getByTestId('files-until').waitFor();
+  if (await messageRow(olivia, 'One more file.').getByTestId('files-until').count()) throw new Error('a file kept for good says when it goes');
+  await shot(olivia, 'files-until');
+  await gus.getByTestId('attach-file').setInputFiles({ name: 'minute.txt', mimeType: 'text/plain', buffer: Buffer.from('for a minute\n') });
+  await gus.locator('[data-testid="chip"][data-state="done"]').waitFor();
+  if ((await gus.getByTestId('files-keep').inputValue()) !== '0') throw new Error('the next files would go by themselves too');
+  // The shortest there is, which the menu does not offer; whether the server deleted it is looked at near the end.
+  const minute = await gus.evaluate(() => {
+    const conn = window.__schatter.servers[0];
+    const file = window.__schatter.staged.of(conn.base, conn.activeChannel)[0].done;
+    conn.sendMessage(conn.activeChannel, 'Only for a minute.', { files: [file], ttl: 60 });
+    return { url: conn.fileUrl(file.h, file.n), at: Date.now() };
+  });
+  await gus.getByTestId('chip-remove').click();
+  await messageRow(olivia, 'Only for a minute.').getByTestId('file-tile').waitFor();
+  // Its time over, it reads as that and not as taken away.
+  await olivia.evaluate(() => {
+    const conn = window.__schatter.servers[0];
+    const m = conn.logs[conn.activeChannel].items.find((x) => x.content === 'Only for an hour.');
+    m.at -= 3600_000;
+    m.files = [];
+  });
+  await hourRow.getByTestId('file-gone').filter({ hasText: 'File expired' }).waitFor();
+  step('files can be sent for an hour only, say until when, and read as expired after it');
+
   // Gus looks elsewhere; Olivia mentions him.
   await gus.getByTestId('server-menu').click();
   await gus.getByTestId('menu-notifications').click();
@@ -855,6 +907,34 @@ try {
   await messageRow(gus, 'Heard.').waitFor();
   await olivia.getByTestId('dm-badge').waitFor({ state: 'detached' });
   await shot(gus, 'direct-message');
+  // One conversation is made quiet, and heard again, from the menu of whom it is with: what comes
+  // in is counted, and does not go on the list behind the bell.
+  const quietly = async (page, id, label) => {
+    await page.getByTestId(`dm-${id}`).click({ button: 'right' });
+    await page.getByTestId('member-dm-mute').filter({ hasText: label }).waitFor();
+  };
+  const level = () => olivia.evaluate((id) => {
+    const conn = window.__schatter.active ?? window.__schatter.servers[0];
+    return conn.notifyLevel(conn.dmWith(id).id);
+  }, gusId);
+  const listed = () => olivia.evaluate(() => window.__schatter.inbox.entries.filter((e) => e.kind === 'dm').length);
+  await quietly(olivia, gusId, /^Mute/);
+  await olivia.getByTestId('member-dm-mute').click();
+  await waitFor('the conversation to be quiet', async () => (await level()) === 'none');
+  await toServer(olivia);
+  await olivia.getByTestId('channel-general').click();
+  const listedBefore = await listed();
+  await say(gus, 'Said quietly.');
+  await olivia.getByTestId('rail-dms').locator('.count').filter({ hasText: '1' }).waitFor();
+  if ((await listed()) !== listedBefore) throw new Error('a muted conversation went on the list behind the bell');
+  await toDms(olivia);
+  await quietly(olivia, gusId, /^Unmute/);
+  await olivia.getByTestId('member-dm-mute').click();
+  await waitFor('the conversation to be heard again', async () => (await level()) === 'all');
+  await olivia.getByTestId(`dm-${gusId}`).click();
+  await messageRow(olivia, 'Said quietly.').waitFor();
+  await olivia.getByTestId('dm-badge').waitFor({ state: 'detached' });
+  step('one conversation is muted and heard again from the menu of whom it is with');
   // Mei asks the server something now. Its answer comes after everything it sent her before,
   // so by then whatever she was sent because of the conversation has arrived.
   const conversation = await gus.evaluate(() => window.__schatter.active.activeChannel);
@@ -2962,6 +3042,12 @@ try {
   }
   if (levels.size < 2) throw new Error(`after the changes the microphone's level stands still: ${[...levels]}`);
   step('two quick changes of a microphone setting leave the microphone as the settings say');
+
+  // The file sent for a minute: swept within ten seconds after it.
+  await gus.waitForTimeout(Math.max(0, minute.at + 72_000 - Date.now()));
+  const left = await gus.evaluate((url) => fetch(url, { cache: 'no-store' }).then((r) => r.status), minute.url);
+  if (left !== 404) throw new Error(`a file whose time is over is still handed out: ${left}`);
+  step('a file sent for a minute is gone from the server after it');
 
   // Leaving voice while a sound is still being fetched: nothing stays marked as playing, here
   // or in the next call.

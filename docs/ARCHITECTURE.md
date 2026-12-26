@@ -181,6 +181,11 @@ signed as `schatter-msg-v2\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{meta}\n{
 and stored and passed on byte for byte, so no rules for canonical JSON are
 needed.
 
+Its files can go by themselves: `ttl` in `meta` says after how many seconds
+(feature `files_ttl`, a minute to thirty days). The server deletes them then,
+the message stays and says that they expired
+([design/files.md](design/files.md), 6.2). Whoever opened one may have kept it.
+
 Every signed string is lines, and only the field that comes last, the text,
 may hold a line break. That holds on both sides. Whoever signs refuses a line
 break in any field before the text, and the server takes none there (a
@@ -1475,13 +1480,17 @@ draw the pictures out of cases as Chromium does
   has no words for is in `native/locales`. The same server state gives the
   same screen.
 - **Connecting is the web client's** (`net.rs`, `retry.rs`): a server that
-  cannot be reached is tried after 1, 2, 4 … 30 seconds and given up on
-  after eight tries in a row, on the same timer as every connection and no
-  thread of its own; one that kicked or banned someone is not tried again
-  by itself. One given up on for not being reached is tried again, with
-  the count started over, when the network comes back (`online.rs`: a
-  route out that was gone is there again, looked at every two seconds,
-  as the web client acts on the browser's `online`). What a failure says to the person is the web client's words
+  cannot be reached is tried after 1, 2, 4 … 30 seconds. After eight tries
+  in a row the person is told, a call in it ends, and from then on it is
+  tried every five minutes or so (a quarter more or less at random, so
+  that an update of a server does not bring everyone back in the same
+  moment) for as long as it is on the list, on the same timer as every
+  connection and no thread of its own; one that kicked or banned someone is
+  not tried again by itself. One that stays away is also tried when the
+  window is looked at, once and not within 30 seconds of the last attempt,
+  and, with the count started over, when the network comes back
+  (`online.rs`: a route out that was gone is there again, looked at every
+  two seconds, as the web client acts on the browser's `online`). What a failure says to the person is the web client's words
   for it. Where reading stopped, for a server without `read`, is kept in
   `read.json` (at most 64 servers of 2048 channels each, 4 MB). Names are
   checked before they are sent by the web client's rule and the server's
@@ -2673,8 +2682,8 @@ them.
 
 Who creates invites is a setting of the server: moderators and above, or
 every member (guests excepted while guest mode is on). Members who may invite see and revoke the invites they made
-themselves; someone else's is to them like one that is not there. (The web
-client has no page for that yet: it lists invites to moderators only.) An
+themselves, under the dialog that makes them in both clients and on the page for it on Android; someone
+else's is to them like one that is not there. An
 invite that brought someone in is not deleted when it is revoked, but ends
 there and then and is no longer listed, so that `member_info` can still say
 who let them in. What a member may do in one channel is not a role but a list

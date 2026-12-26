@@ -2011,7 +2011,7 @@ async fn the_program_from_the_outside() {
     drop(app);
 
     // A server that cannot be reached is tried eight times, each wait
-    // longer (cut here), and then given up on until the person asks.
+    // longer (cut here), and then every few minutes only.
     let nobody = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -2040,11 +2040,16 @@ async fn the_program_from_the_outside() {
     .await;
     screenshot("9-unreachable");
     lost.forget();
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Cut like the others, some three seconds; a quick attempt would have
+    // come within a third of one.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(
         lost.saw(|l| l.starts_with("TRACE status")).is_none(),
-        "tried again after giving up"
+        "tried again at once after giving up"
     );
+    for said in ["TRACE status connecting", "TRACE status unreachable"] {
+        app_expect_alone(&mut lost, "an attempt now and then", |l| l == said).await;
+    }
     drop(lost);
 
     // An invite the server does not take is called invalid; none given is

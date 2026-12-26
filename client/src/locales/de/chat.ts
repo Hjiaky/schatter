@@ -77,6 +77,11 @@ const de: Record<keyof typeof en, string> = {
   'chat.delete.other':
     'Sie wird für alle entfernt und kann nicht wiederhergestellt werden. Im Protokoll steht dann, dass du eine Nachricht von {name} gelöscht hast.',
   'chat.file.removed': 'Datei entfernt',
+  'chat.file.keep': 'Dateien aufheben',
+  'chat.file.keep.always': 'Dauerhaft',
+  'chat.file.keep.week': '1 Woche',
+  'chat.file.until': 'Verfügbar bis {date}',
+  'chat.file.expired': 'Datei abgelaufen',
   'chat.file.open': '{name} öffnen',
   'chat.file.download': '{name} herunterladen',
   'chat.file.openOriginal': 'Im Browser öffnen',

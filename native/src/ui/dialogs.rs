@@ -193,6 +193,44 @@ pub struct InviteDialog {
     /// The link, as a field that can be read, chosen and copied but not
     /// changed (the web's `<input readonly>`).
     pub field: TextEdit,
+    /// The links we made ourselves that still let someone in, to be ended
+    /// here without a moderator.
+    pub mine: Vec<InviteInfo>,
+}
+
+/// Of the invites a server lists, those `me` made that still let someone
+/// in. A server may list anything: a thousand at most.
+fn open_invites(all: &[InviteInfo], me: Option<&str>, now: i64) -> Vec<InviteInfo> {
+    all.iter()
+        .filter(|i| {
+            Some(i.created_by.as_str()) == me
+                && i.max_uses.is_none_or(|max| i.uses < max)
+                && i.expires_at.is_none_or(|at| at > now)
+        })
+        .take(1000)
+        .cloned()
+        .collect()
+}
+
+/// How often an invite was used, of how many times it may be.
+fn invite_uses(i: &InviteInfo) -> String {
+    match i.max_uses {
+        Some(max) => tn(
+            "dialogs.modInvites.usedOf",
+            i64::from(i.uses),
+            &[("max", &max.to_string())],
+        ),
+        None => tn("dialogs.modInvites.used", i64::from(i.uses), &[]),
+    }
+}
+
+/// When an invite ends, or that it did.
+fn invite_end(i: &InviteInfo, now: i64) -> String {
+    match i.expires_at {
+        Some(at) if at < now => t("dialogs.modInvites.expired"),
+        Some(at) => tp("dialogs.modInvites.expires", &[("date", &time::full(at))]),
+        None => t("dialogs.modInvites.never"),
+    }
 }
 
 impl InviteDialog {
@@ -962,11 +1000,36 @@ impl Client {
             error: None,
             open: None,
             field: TextEdit::new(""),
+            mine: Vec::new(),
         };
         d.set_code(code);
         // Nothing is made by opening it: a link is one more way in, and
         // one more line in the audit log.
         self.open(Dialog::Invite(d), tx);
+        if self.server(&server).is_some_and(|s| s.has("mod")) {
+            self.send(Cmd::Request {
+                server,
+                request: Request::InviteList,
+            });
+        }
+    }
+
+    /// Ends an invite. A link that lets nobody in is not shown or handed
+    /// out again (`made_invite`).
+    fn revoke_invite(&mut self, server: &str, code: &str) {
+        if let Some(s) = self.server_mut(server) {
+            s.invites.retain(|_, (made, _)| made != code);
+        }
+        if let Some(Dialog::Invite(d)) = &mut self.dialog
+            && d.server == server
+            && d.code.as_deref() == Some(code)
+        {
+            d.set_code(None);
+            d.asked = false;
+            d.copied = false;
+        }
+        let code = code.to_owned();
+        self.act(server, Action::InviteRevoke { code }, Acting::Other);
     }
 
     /// The link a new one would be for these options, made here earlier
@@ -1469,10 +1532,24 @@ impl Client {
     /// Frames that answer what a dialog asked for.
     pub(super) fn dialog_frame(&mut self, key: &str, frame: &schatter_core::wire::Frame) {
         use schatter_core::wire::Frame;
+        let me = self
+            .server(key)
+            .and_then(|s| s.state.as_ref())
+            .map(|st| st.me.id.clone());
         let Some(dialog) = &mut self.dialog else {
             return;
         };
         match (dialog, frame) {
+            (Dialog::Invite(d), Frame::Invites { invites }) if d.server == key => {
+                d.mine = open_invites(invites, me.as_deref(), time::now_ms());
+            }
+            // One was made or ended.
+            (Dialog::Invite(d), Frame::Acted { .. }) if d.server == key => {
+                let _ = self.net.send(Cmd::Request {
+                    server: key.to_owned(),
+                    request: Request::InviteList,
+                });
+            }
             (Dialog::Moderation(d), Frame::Bans { bans }) if d.server == key => {
                 d.bans = Some(bans.iter().take(1000).cloned().collect());
             }
@@ -2704,7 +2781,68 @@ impl Client {
                     .as_ref()
                     .map(|e| parts::error_text(cut(e, 200), th).key("dlg-invite-error")),
             )
+            .children(self.my_invites(d, online))
             .children(list)
+    }
+
+    /// The links we made ourselves (`MyInvites.svelte`), each with what
+    /// ends it; nothing where there is none.
+    fn my_invites(&self, d: &InviteDialog, online: bool) -> Option<El> {
+        if d.mine.is_empty() {
+            return None;
+        }
+        let th = &self.th;
+        let now = time::now_ms();
+        let mut rows = col()
+            .key("dlg-my-invites")
+            .gap(S2)
+            .max_h(240.0)
+            .scroll(ScrollSpec::default());
+        for (n, i) in d.mine.iter().enumerate() {
+            let button = parts::small_btn(
+                format!("dlg-my-revoke-{n}"),
+                t("dialogs.modInvites.revoke"),
+                Kind::Danger,
+                th,
+            )
+            .label(tp(
+                "dialogs.invite.revokeOne",
+                &[("code", &cut(&i.code, 40))],
+            ));
+            let (k, code) = (d.server.clone(), i.code.clone());
+            rows = rows.child(
+                row()
+                    .key(format!("dlg-my-invite-{n}"))
+                    .center_y()
+                    .gap(S3)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(
+                                text(cut(&i.code, 40))
+                                    .font(TEXT_S.mono())
+                                    .color(th.text)
+                                    .truncate(),
+                            )
+                            .child(parts::hint(
+                                format!("{} · {}", invite_uses(i), invite_end(i, now)),
+                                th,
+                            )),
+                    )
+                    .child(if online {
+                        button.on_press(move |s: &mut Client| s.revoke_invite(&k, &code))
+                    } else {
+                        button.disabled(true).opacity(0.5).cursor(Cursor::Default)
+                    }),
+            );
+        }
+        Some(
+            col()
+                .gap(S2)
+                .child(parts::hint(t("dialogs.invite.yours"), th))
+                .child(rows),
+        )
     }
 
     fn create_channel_view(&self, d: &CreateChannel, cx: &mut Cx<Client>) -> El {
@@ -3239,19 +3377,7 @@ impl Client {
                 }
                 let now = time::now_ms();
                 for (n, i) in invites.iter().enumerate() {
-                    let uses = match i.max_uses {
-                        Some(max) => tn(
-                            "dialogs.modInvites.usedOf",
-                            i64::from(i.uses),
-                            &[("max", &max.to_string())],
-                        ),
-                        None => tn("dialogs.modInvites.used", i64::from(i.uses), &[]),
-                    };
-                    let expiry = match i.expires_at {
-                        Some(at) if at < now => t("dialogs.modInvites.expired"),
-                        Some(at) => tp("dialogs.modInvites.expires", &[("date", &time::full(at))]),
-                        None => t("dialogs.modInvites.never"),
-                    };
+                    let (uses, expiry) = (invite_uses(i), invite_end(i, now));
                     let (k, code) = (key.clone(), i.code.clone());
                     list = list.child(
                         row()
@@ -3287,13 +3413,7 @@ impl Client {
                                     Kind::Danger,
                                     th,
                                 )
-                                .on_press(move |s: &mut Client| {
-                                    s.act(
-                                        &k,
-                                        Action::InviteRevoke { code: code.clone() },
-                                        Acting::Other,
-                                    );
-                                }),
+                                .on_press(move |s: &mut Client| s.revoke_invite(&k, &code)),
                             ),
                     );
                 }

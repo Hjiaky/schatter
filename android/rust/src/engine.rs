@@ -190,7 +190,7 @@ pub enum Status {
     Ready,
     /// Lost, and tried again by itself.
     Offline,
-    /// Given up on until the person asks.
+    /// Not back after the quick attempts: tried every few minutes.
     Unreachable,
     NeedsInvite,
     Failed,
@@ -890,7 +890,8 @@ impl Worker {
     }
 
     /// A connection ended or did not come up: tried again after the web
-    /// client's waits, then given up on until the person asks.
+    /// client's waits. When it is not back by then the person is told, and
+    /// it is tried every few minutes.
     async fn lost(&mut self, server: &str, detail: Option<String>) {
         self.flush_soon();
         self.voice_down(server).await;
@@ -909,6 +910,7 @@ impl Worker {
                 self.status(server, Status::Offline, None, detail).await;
             }
             None => {
+                conn.retry_at = Some(Instant::now() + retry::slow(unit()));
                 self.voice_server_gone(server).await;
                 self.status(
                     server,
@@ -1190,4 +1192,45 @@ fn unit() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
     f64::from(nanos % 1_000_003) / 1_000_003.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server that stays away is told as that after eight attempts, and
+    /// then tried every few minutes: a phone that stays connected would
+    /// otherwise hear nothing after an update of the server until someone
+    /// opened the app. `wake` (the app in front, the network back) tries
+    /// it at once.
+    #[tokio::test]
+    async fn a_server_given_up_on_is_still_tried_now_and_then() {
+        const SERVER: &str = "http://127.0.0.1:9";
+        let cache = tempfile::tempdir().unwrap();
+        let config = serde_json::from_value(serde_json::json!({ "cache": cache.path() })).unwrap();
+        let (out, mut told) = Out::new();
+        let mut w = Worker::new(config, out, voice::Sound::new());
+        let kept = serde_json::from_value(serde_json::json!({ "address": SERVER })).unwrap();
+        w.conns.insert(SERVER.into(), Conn::new(kept));
+        for _ in 0..retry::LIMIT {
+            w.lost(SERVER, None).await;
+        }
+        let mut last = String::new();
+        while let Ok((text, _)) = told.try_recv() {
+            last = text;
+        }
+        assert!(last.contains("\"unreachable\""), "{last}");
+        for _ in 0..3 {
+            let wait = w.conns[SERVER].retry_at.unwrap() - Instant::now();
+            assert!(
+                wait > Duration::from_secs(220) && wait <= Duration::from_secs(375),
+                "{wait:?}"
+            );
+            w.lost(SERVER, None).await;
+        }
+        // Woken, it is tried at once, with the quick attempts before it.
+        w.server_command(ServerCmd::Wake).await;
+        assert_eq!(w.conns[SERVER].failures, 0);
+        assert!(w.conns[SERVER].retry_at.is_none());
+    }
 }

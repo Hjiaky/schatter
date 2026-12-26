@@ -1528,6 +1528,8 @@ async fn the_chat_in_detail() {
     session.say(&general, "", Some(&meta)).await.unwrap();
 
     let app_dir = scratch.join("app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::write(app_dir.join("settings.json"), r#"{"push_to_talk":true}"#).unwrap();
     let mut app = App::start(
         &["--address", &url, "--invite", &invite, "--name", "Mo"],
         &app_dir,
@@ -1538,6 +1540,24 @@ async fn the_chat_in_detail() {
     app.expect("the twins", |l| l == "TRACE namesakes 2").await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     screenshot("chat-1-twins");
+
+    // The key to talk is a backtick, as it is at first: in the line to
+    // write in it writes and opens no microphone; where nothing is written
+    // it talks for as long as it is held.
+    xdotool(&["key", "grave"]);
+    app.said_nothing("a backtick in a message opened the microphone", |l| {
+        l.starts_with("TRACE talk")
+    })
+    .await;
+    xdotool(&["key", "BackSpace"]);
+    xdotool(&["key", "Tab"]);
+    xdotool(&["keydown", "grave"]);
+    app.expect("the key to talk", |l| l == "TRACE talk true")
+        .await;
+    xdotool(&["keyup", "grave"]);
+    app.expect("the key let go", |l| l == "TRACE talk false")
+        .await;
+    xdotool(&["key", "shift+Tab"]);
 
     // A sound is played from its tile; it ends by itself.
     click(PLAY.0, PLAY.1);

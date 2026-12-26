@@ -139,6 +139,11 @@ const isSide = (x: unknown): x is number => Number.isInteger(x) && (x as number)
  * The files a message's signed `meta` lists, in a shape that is safe to show. Any member can sign
  * anything, so whatever does not fit is dropped: a size goes into CSS, a hash into a keyed list.
  */
+/** How long the files of a message are kept where its author wants them gone again, in seconds; what a server takes. */
+export function parseTtl(raw: unknown): number | undefined {
+  return Number.isSafeInteger(raw) && (raw as number) >= 60 && (raw as number) <= 30 * 86_400 ? (raw as number) : undefined;
+}
+
 export function parseMetaFiles(raw: unknown): MetaFile[] {
   if (!Array.isArray(raw)) return [];
   const out: MetaFile[] = [];

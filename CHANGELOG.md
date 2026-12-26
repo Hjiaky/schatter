@@ -5,6 +5,36 @@ the server and gets the same changes as soon as the server is updated.
 
 ## Unreleased
 
+**Files**
+- Files can be sent for a time only: an hour, a day or a week, chosen above
+  the message box once a file is attached. After that the server deletes
+  them, and the message says that they expired. Whoever opened a file
+  before may have kept it. In the browser, the app, the Rust client and on
+  Android; the server has to be updated first.
+
+**Connection**
+- A server that was away for longer than a minute and a half, for an
+  update say, comes back by itself: it is tried every few minutes, and at
+  once when you look at the window. Before, the app stayed offline until
+  you pressed "Try again". In the browser, the app, the Rust client and on
+  Android.
+
+**Invites**
+- The dialog that makes an invite lists the open ones you made, each with
+  a button to revoke it. A link you revoked is not offered again.
+
+**Direct messages**
+- One conversation can be muted, from the menu of the person it is with.
+  Its messages are still counted.
+
+**Push to talk**
+- A key that writes no longer opens the microphone while you write in a
+  text field. A key like F8 still talks there too.
+
+**Members**
+- Where two people have the same name, the start of their key stands under
+  the name and no longer takes its place.
+
 **Bots**
 - An admin can mark a member as a bot, in the menu of a person. A bot is
   always shown as a robot, with square eyes and an antenna, and has no

@@ -20,6 +20,8 @@ const de: Record<keyof typeof en, string> = {
   'dialogs.invite.usesAny': 'Beliebig oft',
   'dialogs.invite.usesOnce': 'Einmal',
   'dialogs.invite.usesTen': 'Zehnmal',
+  'dialogs.invite.yours': 'Deine offenen Einladungen',
+  'dialogs.invite.revokeOne': '{code} widerrufen',
 
   'dialogs.newChannel.title': 'Neuer Kanal',
   'dialogs.newChannel.typeLabel': 'Kanaltyp',

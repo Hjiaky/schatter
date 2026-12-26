@@ -58,7 +58,7 @@ const de: Record<keyof typeof en, string> = {
   'settings.voice.open': 'Immer',
   'settings.voice.ptt': 'Push-to-Talk',
   'settings.voice.pttHint':
-    'Andere hören dich nur, solange du diese Taste gedrückt hältst. Das funktioniert, solange dieses Fenster im Vordergrund ist.',
+    'Andere hören dich nur, solange du diese Taste gedrückt hältst. Das funktioniert, solange dieses Fenster im Vordergrund ist. In einem Textfeld schreibt eine Taste, die schreibt, nur; eine wie F8 geht auch dort.',
   'settings.voice.openHint': 'Das Mikrofon bleibt offen: Andere hören alles, auch wenn du still bist.',
   'settings.voice.gate': 'Mikrofon öffnen ab',
   'settings.voice.gateTip':

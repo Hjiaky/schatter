@@ -19,6 +19,8 @@ export default {
   'dialogs.invite.usesAny': 'Any number of times',
   'dialogs.invite.usesOnce': 'Once',
   'dialogs.invite.usesTen': 'Ten times',
+  'dialogs.invite.yours': 'Your open invites',
+  'dialogs.invite.revokeOne': 'Revoke {code}',
 
   'dialogs.newChannel.title': 'New channel',
   'dialogs.newChannel.typeLabel': 'Channel type',

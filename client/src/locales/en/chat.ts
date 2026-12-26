@@ -74,6 +74,11 @@ export default {
   'chat.delete.other':
     'It is removed for everyone and cannot be brought back. The audit log records that you deleted a message by {name}.',
   'chat.file.removed': 'File removed',
+  'chat.file.keep': 'Keep files',
+  'chat.file.keep.always': 'For good',
+  'chat.file.keep.week': '1 week',
+  'chat.file.until': 'Available until {date}',
+  'chat.file.expired': 'File expired',
   'chat.file.open': 'Open {name}',
   'chat.file.download': 'Download {name}',
   'chat.file.openOriginal': 'Open in browser',

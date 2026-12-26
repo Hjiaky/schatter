@@ -4,6 +4,7 @@ import { MAX_VOLUME, type ScreenHint, type ScreenProfile, type Settings } from '
 import { formatNumber, t, type Key } from './i18n.svelte';
 import { FLOOR_FPS, FLOOR_SCALE, nextFloor, noFloor } from './floor';
 import { cameBack, playOn, type Device } from './devices';
+import { isWriting } from './keys';
 // The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
 import rnnoiseUrl from '@jitsi/rnnoise-wasm/dist/rnnoise.wasm?url';
 
@@ -1828,7 +1829,8 @@ export class Voice {
 
   private onKey(e: KeyboardEvent, down: boolean): void {
     if (this.settings.data.mode !== 'ptt' || e.code !== this.settings.data.pttKey) return;
-    if (down && e.repeat) return;
+    // Let go of anywhere it ends; pressed to write it does not begin.
+    if (down && (e.repeat || isWriting(e, e.target))) return;
     if (this.pttDown === down) return;
     this.pttDown = down;
     this.applyGate();

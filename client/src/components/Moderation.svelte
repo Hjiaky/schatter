@@ -1,16 +1,16 @@
 <script lang="ts">
   import type { Action, Role } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
-  import { t, tn, type Key } from '../lib/i18n.svelte';
+  import { t, type Key } from '../lib/i18n.svelte';
   import { formatFull } from '../lib/util';
   import { PERMS } from './ChannelSettings.svelte';
   import Modal from './Modal.svelte';
+  import { inviteEnd, inviteUses, type Invite } from './MyInvites.svelte';
 
   let { conn, onclose }: { conn: ServerConn; onclose: () => void } = $props();
 
   type Tab = 'bans' | 'invites' | 'audit';
   type Ban = ServerConn['bans'][number];
-  type Invite = ServerConn['invites'][number];
   const TABS: { id: Tab; label: Key }[] = [
     { id: 'bans', label: 'dialogs.moderation.tabBans' },
     { id: 'invites', label: 'dialogs.moderation.tabInvites' },
@@ -35,17 +35,8 @@
   }
 
   /** One line about an invite: who made it, how often it was used, when it ends. */
-  function inviteLine(i: Invite): string {
-    const uses = i.max_uses
-      ? tn('dialogs.modInvites.usedOf', i.uses, { max: i.max_uses })
-      : tn('dialogs.modInvites.used', i.uses);
-    const expiry = i.expires_at
-      ? i.expires_at < Date.now()
-        ? t('dialogs.modInvites.expired')
-        : t('dialogs.modInvites.expires', { date: formatFull(i.expires_at) })
-      : t('dialogs.modInvites.never');
-    return t('dialogs.modInvites.line', { name: conn.memberName(i.created_by), uses, expiry });
-  }
+  const inviteLine = (i: Invite): string =>
+    t('dialogs.modInvites.line', { name: conn.memberName(i.created_by), uses: inviteUses(i), expiry: inviteEnd(i) });
 
   /** What the log can hold: everything an `act` frame can state, and a moderator's deletion of a message. */
   type Logged = Action['k'] | 'message_delete';

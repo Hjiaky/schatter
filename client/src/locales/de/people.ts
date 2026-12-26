@@ -34,6 +34,8 @@ const de: Record<keyof typeof en, string> = {
   'people.receiving': 'Empfangen',
   'people.message': 'Nachricht',
   'people.copyIdentity': 'Identitätsschlüssel kopieren',
+  'people.dmMute': 'Direktnachrichten stummschalten',
+  'people.dmUnmute': 'Direktnachrichten nicht mehr stummschalten',
   'people.block': 'Blockieren',
   'people.unblock': 'Nicht mehr blockieren',
   'people.makeAdmin': 'Zum Admin machen',

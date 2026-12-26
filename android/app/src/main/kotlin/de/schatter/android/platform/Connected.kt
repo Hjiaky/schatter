@@ -30,7 +30,6 @@ import de.schatter.android.R
 import de.schatter.android.SchatterApp
 import de.schatter.android.core.Server
 import de.schatter.android.core.putAway
-import de.schatter.android.core.Status
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.t
 import de.schatter.android.ui.tn
@@ -113,11 +112,8 @@ class Connected(private val app: AppState) {
         }
     }
 
-    /** Whatever waits for its next try goes now, and what was given up on too: the network or the person is back. */
-    fun wake() {
-        app.core.wake()
-        for (s in app.core.servers.value) if (s.status == Status.UNREACHABLE) app.core.retry(s.address)
-    }
+    /** Whatever waits for its next try goes now, what was given up on for the moment too: the network or the person is back. */
+    fun wake() = app.core.wake()
 
     /** Starts or ends the service, as it is wanted. */
     fun keep() {

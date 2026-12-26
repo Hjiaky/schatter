@@ -78,6 +78,9 @@ pub struct FileView {
     /// The name the server holds it under, where that is not the one its
     /// author signed (`filedAs`).
     pub filed: Option<String>,
+    /// When the server deletes it by itself (unix ms), if its author said
+    /// how long it is kept.
+    pub ends: Option<i64>,
     /// A sound that is being played: how it stands.
     pub played: Option<Played>,
 }
@@ -172,6 +175,14 @@ pub struct EphFileRow {
     pub picture: Option<(Pixels, u32, u32)>,
 }
 
+/// How long the files of a message can be asked to be kept.
+pub const KEEPS: [(u32, &str); 4] = [
+    (0, "chat.file.keep.always"),
+    (3600, "chat.eph.ttl.hour"),
+    (86_400, "chat.eph.ttl.day"),
+    (604_800, "chat.file.keep.week"),
+];
+
 /// How long an ephemeral message can be asked to be shown.
 pub const EPH_TTLS: [(u32, &str); 4] = [
     (60, "chat.eph.ttl.minute"),
@@ -261,6 +272,10 @@ pub struct More {
     pub played: HashMap<String, Played>,
     /// The list of how long an ephemeral message is shown for is open.
     pub ttl_open: bool,
+    /// How long the files of the next message are kept, in seconds; 0 for
+    /// good. And whether the list of choices is open.
+    pub keep: u32,
+    pub keep_open: bool,
     /// Files being saved: the name they were asked to be saved under and
     /// the file of the list they are (`message:hash`).
     pub saving: Vec<(String, String)>,
@@ -1652,6 +1667,9 @@ impl Client {
                 return false;
             }
             meta.insert("files".into(), json!(done));
+            if self.more.keep > 0 && s.has("files_ttl") {
+                meta.insert("ttl".into(), json!(self.more.keep));
+            }
         }
         let meta = (!meta.is_empty()).then(|| Value::Object(meta).to_string());
         if let Some(m) = &meta
@@ -1674,6 +1692,10 @@ impl Client {
         self.mention = None;
         self.more.picked_all = false;
         self.more.picked_here = false;
+        // Asked for with each message: forgotten, it would take the next
+        // one's files away as well.
+        self.more.keep = 0;
+        self.more.keep_open = false;
         self.rebuild();
         true
     }
@@ -3090,6 +3112,52 @@ impl Client {
             .iter()
             .filter(|a| a.server == key && a.channel == channel && a.dir.is_none())
             .collect();
+        if !here.is_empty() && self.server(key).is_some_and(|s| s.has("files_ttl")) {
+            let keep = self.more.keep;
+            let shown = KEEPS
+                .iter()
+                .find(|(s, _)| *s == keep)
+                .map_or_else(String::new, |(_, k)| t(k));
+            footer = footer.child(
+                row()
+                    .center_y()
+                    .gap(S2)
+                    .px(S4)
+                    .pb(S2)
+                    .child(parts::small(t("chat.file.keep"), th.text_2).nowrap())
+                    .child(
+                        parts::select("chat-keep", shown, th)
+                            .label(t("chat.file.keep"))
+                            .w(150.0)
+                            .min_h(28.0)
+                            .on_press(|s: &mut Client| s.more.keep_open = !s.more.keep_open),
+                    ),
+            );
+            if self.more.keep_open {
+                let options = KEEPS
+                    .iter()
+                    .map(|(seconds, key)| {
+                        let seconds = *seconds;
+                        parts::select_option(
+                            format!("chat-keep-{seconds}"),
+                            t(key),
+                            seconds == keep,
+                            th,
+                        )
+                        .on_press(move |s: &mut Client| {
+                            s.more.keep = seconds;
+                            s.more.keep_open = false;
+                            s.composer.focused = true;
+                            s.trace(|| format!("keep files {seconds}"));
+                        })
+                    })
+                    .collect();
+                footer = footer.child(
+                    parts::select_list("chat-keep", options, th)
+                        .modal(true, |s: &mut Client| s.more.keep_open = false),
+                );
+            }
+        }
         if !here.is_empty() {
             let mut chips = col().gap(S1).px(S4).pb(S2);
             for a in here {
@@ -3987,6 +4055,13 @@ fn meta_files(meta: &Value, m: &Message) -> Vec<FileView> {
     let Some(files) = meta.get("files").and_then(Value::as_array) else {
         return Vec::new();
     };
+    // Counted by the server from when the message reached it (`parseTtl`);
+    // ours has not yet.
+    let ends = meta
+        .get("ttl")
+        .and_then(Value::as_i64)
+        .filter(|s| (60..=30 * 86_400).contains(s) && m.seq != i64::MAX)
+        .map(|s| m.at.saturating_add(s * 1000));
     files
         .iter()
         .take(20)
@@ -4022,6 +4097,7 @@ fn meta_files(meta: &Value, m: &Message) -> Vec<FileView> {
                 picture: None,
                 failed: false,
                 filed,
+                ends,
                 played: None,
             }
         })
@@ -5209,6 +5285,41 @@ mod tests {
         assert_eq!(filed("../harbour.png"), None);
         assert_eq!(filed("harbour\u{202E}gpj.exe"), None);
         assert_eq!(filed(""), None);
+    }
+
+    #[test]
+    fn files_say_when_they_go_by_themselves() {
+        let message = |seq: i64, at: i64| -> Message {
+            serde_json::from_value(serde_json::json!({
+                "seq": seq, "id": "m", "channel": "c", "author": "a", "content": "",
+                "ts": 0, "at": at, "sig": "",
+            }))
+            .unwrap()
+        };
+        let ends = |ttl: Value, m: &Message| {
+            let meta = serde_json::json!({ "ttl": ttl, "files": [
+                { "h": "a".repeat(64), "n": "map.png", "s": 1, "m": "image/png" },
+            ] });
+            meta_files(&meta, m)[0].ends
+        };
+        let sent = message(1, 5000);
+        assert_eq!(ends(json!(3600), &sent), Some(3_605_000));
+        // What no server takes says nothing, and a time without an end
+        // breaks nothing.
+        for bad in [
+            json!(59),
+            json!(-1),
+            json!(2_592_001),
+            json!(1.5),
+            json!("60"),
+            json!(null),
+            json!(u64::MAX),
+        ] {
+            assert_eq!(ends(bad.clone(), &sent), None, "{bad}");
+        }
+        assert_eq!(ends(json!(3600), &message(1, i64::MAX)), Some(i64::MAX));
+        // Not sent yet, its time has not begun.
+        assert_eq!(ends(json!(3600), &message(i64::MAX, 5000)), None);
     }
 
     #[test]

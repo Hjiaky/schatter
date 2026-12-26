@@ -78,6 +78,7 @@ pub const FEATURES: &[&str] = &[
     "guests",
     "files_all",
     "bot",
+    "files_ttl",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -290,6 +291,9 @@ pub struct Limits {
 /// Small enough to pass a proxy that limits bodies to 1 MB.
 pub const UPLOAD_CHUNK: usize = 512 * 1024;
 pub const FILES_PER_MSG: usize = 10;
+/// How long the files of a message may be kept where its author wants them
+/// gone again (`meta.ttl`, in seconds): a minute to thirty days.
+pub const FILES_TTL: std::ops::RangeInclusive<i64> = 60..=30 * 86_400;
 
 pub fn limits(cfg: &Config) -> Limits {
     Limits {

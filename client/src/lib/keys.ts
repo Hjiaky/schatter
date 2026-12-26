@@ -87,6 +87,23 @@ function matches(binding: string, e: Press): boolean {
   );
 }
 
+/** Keys that change what stands in a text field, or where in it one writes, besides those that type a character. */
+const EDITS = new Set(['Dead', 'Process', 'Enter', 'Backspace', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
+/** Fields of a form that are not written in. */
+const NOT_WRITTEN = new Set(['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit']);
+
+/**
+ * Whether a key is for the text field it was pressed in. The key to talk is then no key to talk:
+ * a backtick in a message would open the microphone. One that writes nothing (F8, Ctrl on its
+ * own) talks there as everywhere.
+ */
+export function isWriting(e: Pick<Press, 'key'>, target: EventTarget | null): boolean {
+  const at = target as Partial<HTMLInputElement> | null;
+  const field =
+    at?.tagName === 'TEXTAREA' || (at?.tagName === 'INPUT' && !NOT_WRITTEN.has(at.type ?? '')) || at?.isContentEditable === true;
+  return field && ([...e.key].length === 1 || EDITS.has(e.key));
+}
+
 /** The action of a key in the desktop app (`desktop`) or in a browser, if it has one. */
 export function keyAction(e: Press, desktop: boolean): KeyAction | null {
   for (const k of KEYS) {

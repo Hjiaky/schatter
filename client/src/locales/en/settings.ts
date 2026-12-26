@@ -55,7 +55,8 @@ export default {
   'settings.voice.vad': 'When I speak',
   'settings.voice.open': 'Always',
   'settings.voice.ptt': 'Push to talk',
-  'settings.voice.pttHint': 'Others hear you only while you hold this key. It works while this window has the focus.',
+  'settings.voice.pttHint': 
+    'Others hear you only while you hold this key. It works while this window has the focus. In a text field, a key that writes only writes; one like F8 works there too.',
   'settings.voice.openHint': 'The microphone stays open: others hear everything, also while you are quiet.',
   'settings.voice.gate': 'Open the microphone above',
   'settings.voice.gateTip':

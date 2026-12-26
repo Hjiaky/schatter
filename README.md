@@ -56,7 +56,7 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   signature, so a server cannot forge them. Edit and delete, reply, react
   with emoji, mention people. Bold, italic, code, quotes and spoilers.
 - **Files.** Attach files and pictures to a message, up to the size and the
-  quota the operator sets. Photos lose their location data before they are
+  quota the operator sets, for good or for an hour, a day or a week. Photos lose their location data before they are
   sent, unless you switch that off. Moderators sort a channel's files into
   folders, rename and delete them.
 - **Direct messages** between two members of a server. No other member sees

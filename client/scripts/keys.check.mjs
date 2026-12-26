@@ -1,6 +1,6 @@
 // Self-check for src/lib/keys.ts: `node scripts/keys.check.mjs`.
 import assert from 'node:assert/strict';
-import { KEYS, REPEATS, keyAction } from '../src/lib/keys.ts';
+import { KEYS, REPEATS, isWriting, keyAction } from '../src/lib/keys.ts';
 
 /** A key press as a browser reports it: `mods` like "ctrl+shift", `key` what it types. */
 const press = (mods, key, code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key) => ({
@@ -106,4 +106,14 @@ assert.equal(desktop('ctrl', 'Control', 'ControlLeft'), null);
 assert.equal(desktop('ctrl', '', ''), null);
 assert.equal(desktop('ctrl', 'Unidentified', ''), null);
 
+// The key to talk writes while one writes, and is not the key to talk there.
+const field = (tagName, more = {}) => ({ tagName, ...more });
+for (const at of [field('TEXTAREA'), field('INPUT', { type: 'text' }), field('INPUT', { type: 'search' }), field('DIV', { isContentEditable: true })]) {
+  for (const key of ['`', '~', 'a', ' ', 'ß', '😀', 'Dead', 'Enter', 'Backspace', 'ArrowLeft'])
+    assert.equal(isWriting({ key }, at), true, `${key} in ${at.tagName}`);
+  // One that writes nothing talks there too.
+  for (const key of ['F8', 'Control', 'Shift', 'Alt', 'CapsLock', 'Pause', 'Insert']) assert.equal(isWriting({ key }, at), false, `${key} in ${at.tagName}`);
+}
+for (const at of [null, field('BODY'), field('BUTTON'), field('INPUT', { type: 'range' }), field('INPUT', { type: 'checkbox' })])
+  assert.equal(isWriting({ key: '`' }, at), false, 'nothing is written there');
 console.log(`keys ok: ${KEYS.length} actions`);

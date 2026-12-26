@@ -311,20 +311,31 @@ impl Client {
                         th,
                     ))
                     .child(
-                        text(name.clone())
-                            .font(TEXT_M)
-                            .color(colour)
-                            .group_color(th.text)
-                            .truncate()
-                            .help_when_truncated(name)
+                        col()
                             .grow(1.0)
-                            .min_w(0.0),
-                    )
-                    // Another person here has this name: the start of the key.
-                    .children(
-                        shared
-                            .contains(&m.id)
-                            .then(|| super::chat::name_tag(super::chat::short_id(&m.id), th)),
+                            .min_w(0.0)
+                            .child(
+                                text(name.clone())
+                                    .font(if shared.contains(&m.id) {
+                                        TEXT_M.lh(18.0)
+                                    } else {
+                                        TEXT_M
+                                    })
+                                    .color(colour)
+                                    .group_color(th.text)
+                                    .truncate()
+                                    .help_when_truncated(name),
+                            )
+                            // Another person here has this name: the start
+                            // of the key, under the name. Beside it, it
+                            // left of the name a letter.
+                            .children(shared.contains(&m.id).then(|| {
+                                text(super::chat::short_id(&m.id))
+                                    .font(TEXT_S.mono().lh(16.0))
+                                    .color(th.text_3)
+                                    .truncate()
+                                    .help(t("people.sameName"))
+                            })),
                     )
                     .children(
                         swatches
@@ -1067,6 +1078,38 @@ impl Client {
                     ));
             }
             out.push(well);
+        }
+        // Their conversation with us, where there is one: quiet, or heard
+        // again. What comes in is still counted.
+        let talk = state.dms.iter().find(|d| d.peer == user);
+        if dm
+            && !mine
+            && s.has("read")
+            && let Some(talk) = talk
+        {
+            let quiet = s.level(&talk.channel) == "none";
+            let (k, scope) = (k.clone(), talk.channel.clone());
+            out.push(
+                item(
+                    "card-dm-mute",
+                    if quiet {
+                        t("people.dmUnmute")
+                    } else {
+                        t("people.dmMute")
+                    },
+                    false,
+                )
+                .on_press(move |this: &mut Client| {
+                    this.send(Cmd::Request {
+                        server: k.clone(),
+                        request: Request::NotifySet {
+                            scope: scope.clone(),
+                            level: (!quiet).then(|| "none".to_owned()),
+                        },
+                    });
+                    this.menu = None;
+                }),
+            );
         }
         if dm && !mine {
             let (k, u2) = (k.clone(), u.clone());

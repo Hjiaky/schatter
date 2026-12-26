@@ -75,6 +75,8 @@ pub enum Cmd {
         trust: bool,
         invite: Option<String>,
     },
+    /// The window came to the front: servers given up on are tried.
+    LookAgain,
     /// Takes a server out of the rail and closes its connection.
     Remove {
         server: Key,
@@ -1003,8 +1005,11 @@ struct Conn {
     connecting: bool,
     retry_at: Option<tokio::time::Instant>,
     /// It was given up on, for not reaching the server (`Unreachable`):
-    /// the network coming back is a reason to try again.
+    /// tried every few minutes only, and at once when the network comes
+    /// back or the window is looked at.
     unreachable: bool,
+    /// When the last attempt began.
+    tried_at: Option<tokio::time::Instant>,
     /// Attempts in a row that did not reach the server (`retry.rs`).
     failures: u32,
     /// What a moderator said when this connection was ended by a kick or a
@@ -1053,6 +1058,7 @@ impl Conn {
             connecting: false,
             retry_at: None,
             unreachable: false,
+            tried_at: None,
             failures: 0,
             removed: None,
             refused_nameless: false,
@@ -2029,6 +2035,23 @@ impl Worker {
         }
     }
 
+    /// Whoever comes back to the window sees soon whether a server that
+    /// was given up on is there again (`lookAgain`): one attempt at once,
+    /// unless the last one was only just made.
+    fn look_again(&mut self) {
+        let recent = Duration::from_millis(crate::retry::MOST_MS);
+        let given_up: Vec<Key> = self
+            .conns
+            .iter()
+            .filter(|(_, c)| c.unreachable && c.tried_at.is_none_or(|at| at.elapsed() >= recent))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for server in given_up {
+            self.trace(|| format!("looked at, trying {server}"));
+            self.connect(&server);
+        }
+    }
+
     /// Connects to a server, in a task of its own: one that is slow to
     /// answer holds up nobody else.
     fn connect(&mut self, server: &str) {
@@ -2043,6 +2066,7 @@ impl Worker {
         }
         conn.close();
         conn.connecting = true;
+        conn.tried_at = Some(tokio::time::Instant::now());
         conn.refused_nameless = false;
         let generation = conn.generation;
         let reached = conn.reached;
@@ -2069,8 +2093,8 @@ impl Worker {
     /// An attempt did not reach the server, or a connection ended: it is
     /// tried again after the web client's wait (1, 2, 4 … 30 seconds, a
     /// little more or less, so that many clients a server lost do not all
-    /// come back in the same second), and given up on after eight in a
-    /// row, with a word to the person, who can try again.
+    /// come back in the same second). After eight in a row the person is
+    /// told, a call in it ends, and it is tried every few minutes.
     fn retry_later(&mut self, server: &str) {
         let Some(conn) = self.conns.get_mut(server) else {
             return;
@@ -2083,7 +2107,8 @@ impl Worker {
                 self.status(server, ConnStatus::Offline { tries });
             }
             None => {
-                conn.retry_at = None;
+                let wait = crate::retry::slow(rand_unit()).mul_f64(retry_scale());
+                conn.retry_at = Some(tokio::time::Instant::now() + wait);
                 conn.unreachable = true;
                 self.status(server, ConnStatus::Unreachable);
                 self.gave_up(server);
@@ -2091,7 +2116,7 @@ impl Worker {
         }
     }
 
-    /// The connection to a server will not come back by itself: a call on
+    /// The connection to a server will not come back soon: a call on
     /// it ends, and says so (`voice.closed.gaveUp`, as the web client does
     /// when a connection gives up while it was in a call).
     fn gave_up(&mut self, server: &str) {
@@ -2540,6 +2565,7 @@ impl Worker {
                     self.tell_selves();
                 }
             }
+            Cmd::LookAgain => self.look_again(),
             Cmd::Retry {
                 server,
                 trust,
@@ -8742,7 +8768,20 @@ mod connection_tests {
         expected.push(ConnStatus::Unreachable);
         assert_eq!(told, expected);
         let conn = &w.conns[SERVER];
-        assert!(conn.retry_at.is_none(), "nothing is waited for any more");
+        // From then on every few minutes, one attempt each time.
+        let wait = conn.retry_at.unwrap() - tokio::time::Instant::now();
+        assert!(
+            wait > Duration::from_secs(220) || retry_scale() < 1.0,
+            "{wait:?}"
+        );
+        w.connect(SERVER);
+        w.conns.get_mut(SERVER).unwrap().connecting = false;
+        w.refused(SERVER.into(), network());
+        assert_eq!(
+            statuses(&mut updates),
+            [ConnStatus::Connecting, ConnStatus::Unreachable]
+        );
+        assert!(w.conns[SERVER].retry_at.is_some(), "and once more after it");
         // Asking again starts the count over.
         w.command(Cmd::Retry {
             server: SERVER.into(),
@@ -8785,6 +8824,35 @@ mod connection_tests {
     }
 
     #[tokio::test]
+    async fn a_server_given_up_on_is_tried_once_when_the_window_is_looked_at() {
+        let (mut w, mut updates, dir) = worker("looked-at");
+        with_server(&mut w);
+        // Waiting for a quick attempt, it has nothing to hurry for.
+        w.refused(SERVER.into(), network());
+        let at = w.conns[SERVER].retry_at;
+        w.look_again();
+        assert_eq!(w.conns[SERVER].retry_at, at);
+        for _ in 1..crate::retry::LIMIT {
+            w.refused(SERVER.into(), network());
+        }
+        let _ = statuses(&mut updates);
+        // The last attempt was only just made: a window clicked back and
+        // forth asks for nothing.
+        w.conns.get_mut(SERVER).unwrap().connecting = false;
+        w.conns.get_mut(SERVER).unwrap().tried_at = Some(tokio::time::Instant::now());
+        w.look_again();
+        assert!(statuses(&mut updates).is_empty());
+        w.conns.get_mut(SERVER).unwrap().tried_at =
+            tokio::time::Instant::now().checked_sub(Duration::from_secs(31));
+        w.look_again();
+        w.look_again();
+        assert_eq!(statuses(&mut updates), [ConnStatus::Connecting]);
+        // One attempt, not eight more.
+        assert_eq!(w.conns[SERVER].failures, crate::retry::LIMIT);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_server_that_refused_is_not_tried_when_the_network_comes_back() {
         let (mut w, mut updates, dir) = worker("online-refused");
         with_server(&mut w);
@@ -8810,6 +8878,7 @@ mod connection_tests {
         w.lost(SERVER.into(), Closed::Remote("closed".into())).await;
         let _ = statuses(&mut updates);
         w.network_back();
+        w.look_again();
         assert!(statuses(&mut updates).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

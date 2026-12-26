@@ -606,6 +606,13 @@
     {#if about}
       {#if conn.has('dm') && !aboutSelf}
         {@const blocked = conn.blocked.includes(id)}
+        {@const dm = conn.has('read') ? conn.dmWith(id) : undefined}
+        {#if dm}
+          {@const quiet = conn.notifyLevel(dm.id) === 'none'}
+          <button class="menu-item" role="menuitem" data-testid="member-dm-mute" onclick={() => act(() => conn.setNotify(dm.id, quiet ? null : 'none'))}>
+            {quiet ? t('people.dmUnmute') : t('people.dmMute')}
+          </button>
+        {/if}
         <button class="menu-item" role="menuitem" data-testid="member-block" onclick={() => act(() => conn.block(id, !blocked))}>
           {blocked ? t('people.unblock') : t('people.block')}
         </button>

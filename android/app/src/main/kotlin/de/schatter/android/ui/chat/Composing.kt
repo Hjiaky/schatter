@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
@@ -100,7 +101,8 @@ private const val MAX_AT = 20
 
 /**
  * The `meta` of a message as compact JSON, in the order the web client writes it (`encodeMeta`), or
- * null if it would say nothing. [files] are as the protocol names them (`{h, n, s, m, …}`).
+ * null if it would say nothing. [files] are as the protocol names them (`{h, n, s, m, …}`), and
+ * go by themselves after [ttl] seconds unless that is 0.
  */
 fun encodeMeta(
     re: String? = null,
@@ -108,6 +110,7 @@ fun encodeMeta(
     all: Boolean = false,
     here: Boolean = false,
     files: List<JsonObject> = emptyList(),
+    ttl: Int = 0,
 ): String? {
     val out = buildJsonObject {
         if (re != null) put("re", re)
@@ -115,6 +118,7 @@ fun encodeMeta(
         if (all) put("all", true)
         if (here) put("here", true)
         if (files.isNotEmpty()) putJsonArray("files") { files.forEach { add(it) } }
+        if (files.isNotEmpty() && ttl > 0) put("ttl", ttl)
     }
     return if (out.isEmpty()) null else out.toString()
 }
@@ -204,6 +208,8 @@ class Composing internal constructor(private val all: Composers, val server: Str
     private var beforeEdit = Draft("")
 
     var files: Waiting? by mutableStateOf(null)
+    /** How long the files of the next message are kept, in seconds; 0 for good. */
+    var keepFiles: Int by mutableIntStateOf(0)
 
     /** The field is to take the keyboard, as soon as it is on the screen. */
     internal var wanted: Boolean by mutableStateOf(false)
@@ -299,13 +305,15 @@ class Composing internal constructor(private val all: Composers, val server: Str
         if (content.isEmpty() && attached.isEmpty()) return false
         val answered = replying
         val at = if (answered != null && ping && answered.author != on.me?.id) named + answered.author else named
-        val meta = if (on.has("mention")) encodeMeta(answered?.id, at, everyone, here, attached) else encodeMeta(answered?.id)
+        val meta = if (on.has("mention")) encodeMeta(answered?.id, at, everyone, here, attached, if (on.has("files_ttl")) keepFiles else 0) else encodeMeta(answered?.id)
         if (limits.filesPerMsg in 1..<attached.size) return fail(tn("core.msg.filesPerMsg", limits.filesPerMsg))
         if (limits.meta > 0 && meta != null && meta.toByteArray().size > limits.meta) return fail(t("core.msg.metaTooBig"))
         // Writing something means being back in the present.
         if (on.logs[channel]?.moreAfter == true) core.chat.newest(server, channel)
         core.chat.say(server, channel, content, meta)
         files?.clear()
+        // Asked for with each message: forgotten, it would take the next one's files away as well.
+        keepFiles = 0
         replying = null
         set("", emptyList())
         keep()

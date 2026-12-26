@@ -465,6 +465,14 @@
   const chips = $derived(app.staged.of(conn.base, channel.id));
   let fileInput = $state<HTMLInputElement>();
 
+  /** How long the files of the next message are kept, in seconds; 0 for good. */
+  let keep = $state(0);
+  const KEEPS = [
+    [0, 'chat.file.keep.always'],
+    [3600, 'chat.eph.ttl.hour'],
+    [86_400, 'chat.eph.ttl.day'],
+    [604_800, 'chat.file.keep.week'],
+  ] as const;
   // Ephemeral: to whoever is here now, kept by nobody. Its files stay here until it is sent.
   let eph = $state(false);
   let ttl = $state(600);
@@ -639,12 +647,14 @@
     if (replyTo && replyPing && replyTo.author !== conn.me?.id) at.push(replyTo.author);
     const files = done.map((c) => ({ ...c.done!, ...(c.spoiler ? { sp: true as const } : {}) }));
     try {
-      conn.sendMessage(channel.id, content, { re: replyTo?.id, at, all, here, files });
+      conn.sendMessage(channel.id, content, { re: replyTo?.id, at, all, here, files, ttl: conn.has('files_ttl') ? keep : 0 });
     } catch (e) {
       conn.notice = e instanceof Error ? e.message : t('chat.message.notSent');
       return;
     }
     app.staged.clear(conn.base, channel.id);
+    // Asked for with each message: forgotten, it would take the next one's files away as well.
+    keep = 0;
     replyTo = null;
     picks = [];
     draft = '';
@@ -1183,6 +1193,18 @@
       {/each}
     </ul>
   {/if}
+  {#if chips.length && conn.has('files_ttl')}
+    <p class="mode" data-testid="keep-line">
+      <label class="notify">
+        {t('chat.file.keep')}
+        <select class="select" bind:value={keep} data-testid="files-keep">
+          {#each KEEPS as [seconds, key] (seconds)}
+            <option value={seconds}>{t(key)}</option>
+          {/each}
+        </select>
+      </label>
+    </p>
+  {/if}
   {#if chips.length}
     <ul class="pending">
       {#each chips as c (c.stop)}
@@ -1444,6 +1466,7 @@
   }
 
   .notify {
+    white-space: nowrap;
     display: flex;
     align-items: center;
     gap: var(--s1);

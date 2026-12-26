@@ -265,7 +265,7 @@ impl Apart {
             | Pressed::Function(_) => {
                 let e = e.clone();
                 self.main.update(move |c, tx| {
-                    c.key(&e, tx);
+                    c.key_left(&e, tx);
                 });
             }
             _ => return false,

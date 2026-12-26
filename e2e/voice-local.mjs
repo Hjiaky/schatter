@@ -184,6 +184,39 @@ try {
   if (players.includes(MADE_UP)) throw new Error(`a player was built for a stream named after no member: ${players}`);
   step('a stream the server names after no member gets no player (R18-4)');
 
+  // The key to talk is one that writes, as it is at first: in a message it writes and does not
+  // open the microphone; one that writes nothing talks from there as well.
+  const held = () => olivia.evaluate(() => window.__schatter.voice.pttDown);
+  const talkWith = (key) =>
+    olivia.evaluate((key) => {
+      const s = window.__schatter.settings.data;
+      s.mode = 'ptt';
+      s.pttKey = key;
+    }, key);
+  await talkWith('Backquote');
+  await olivia.getByTestId('channel-general').click();
+  const line = olivia.getByTestId('composer');
+  await line.click();
+  await olivia.keyboard.down('Backquote');
+  if (await held()) throw new Error('a backtick in a message opened the microphone');
+  await olivia.keyboard.up('Backquote');
+  if ((await line.inputValue()) !== '`') throw new Error('the backtick was not written');
+  await line.fill('');
+  await olivia.evaluate(() => document.activeElement.blur());
+  await olivia.keyboard.down('Backquote');
+  if (!(await held())) throw new Error('the key to talk does not talk outside a text field');
+  // Let go of in a text field it still ends.
+  await line.focus();
+  await olivia.keyboard.up('Backquote');
+  if (await held()) throw new Error('the microphone stayed open after the key was let go');
+  await talkWith('F8');
+  await line.focus();
+  await olivia.keyboard.down('F8');
+  if (!(await held())) throw new Error('a key that writes nothing does not talk in a text field');
+  await olivia.keyboard.up('F8');
+  if (await held()) throw new Error('the microphone stayed open after F8');
+  step('the key to talk writes in a text field, and one that writes nothing talks there too');
+
   console.log(`\nAll ${steps.length} steps passed.`);
 } catch (error) {
   console.error(`\nFAILED after "${steps.at(-1) ?? 'start'}":\n${error.stack ?? error}`);

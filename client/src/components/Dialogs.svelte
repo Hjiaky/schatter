@@ -15,6 +15,7 @@
   import VisibleTo from './VisibleTo.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import Moderation from './Moderation.svelte';
+  import MyInvites from './MyInvites.svelte';
   import NewDm from './NewDm.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
   import { cssColour } from '../lib/colour';
@@ -190,6 +191,14 @@
     if (dialog?.kind === 'invite' && asked && !dialog.conn.lastInvite && !dialog.conn.connected) asked = false;
   });
 
+  /** One of our links was ended: if it is the one shown, there is none for these options now. */
+  function inviteEnded(code: string) {
+    if (code !== (asked && dialog?.kind === 'invite' ? dialog.conn.lastInvite : made)) return;
+    asked = false;
+    made = null;
+    copied = false;
+  }
+
   async function copyInvite(link: string) {
     copied = await copyText(link);
   }
@@ -272,6 +281,7 @@
           </select>
         </label>
       </div>
+      {#if dialog.conn.has('mod')}<MyInvites conn={dialog.conn} onrevoke={inviteEnded} />{/if}
     </div>
   </Modal>
 {:else if dialog?.kind === 'create-channel'}

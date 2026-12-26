@@ -56,13 +56,13 @@ import {
   type VoiceState,
 } from './protocol';
 import { commandsIn } from './commands';
-import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parseMetaFiles, parseTtl, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
 import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { CHANNEL_ID, MSG_ID, USER_ID, readFrame } from './frames';
 import { snippet } from './inbox';
 import { plainText } from './markup';
 import { forgetJson, formatBytes, loadJson, randomHex, refusedHere, saveJson, shortId, ulid } from './util';
-import { CONNECT_TIMEOUT_MS, RETRY_LIMIT, nextRetry } from './retry';
+import { CONNECT_TIMEOUT_MS, RETRY_LIMIT, RETRY_MOST_MS, nextRetry, slowRetry } from './retry';
 import { t, tn } from './i18n.svelte';
 
 export interface UiMessage extends Message {
@@ -114,6 +114,8 @@ export interface ShownFile extends MetaFile {
   filed?: string;
   /** The server no longer has it (deleted or moved away from this message). */
   gone: boolean;
+  /** When the server deletes it by itself (unix ms), if its author said how long it is kept. */
+  ends?: number;
 }
 
 /** A file of an ephemeral message as it is shown. */
@@ -219,6 +221,7 @@ function encodeMeta(fields: MetaFields): string | undefined {
   if (fields.here) out.here = true;
   if (fields.files?.length) out.files = fields.files;
   if (fields.dir && fields.dir !== '/') out.dir = fields.dir;
+  if (fields.ttl && fields.files?.length) out.ttl = fields.ttl;
   if (fields.cmds?.length) out.cmds = fields.cmds;
   if (fields.game) out.game = fields.game;
   return Object.keys(out).length > 0 ? JSON.stringify(out) : undefined;
@@ -235,6 +238,7 @@ function decodeMeta(meta: string | undefined): MetaFields {
       here: m.here === true,
       files: m.files === undefined ? undefined : parseMetaFiles(m.files),
       dir: typeof m.dir === 'string' ? m.dir : undefined,
+      ttl: parseTtl(m.ttl),
       cmds: commandsIn(meta),
     };
   } catch {
@@ -434,7 +438,7 @@ export class ServerConn {
   /**
    * Why the status is `error` or `needs_invite`, for the person. `offline` has no reason: it is
    * being tried again. A server that could not be reached `RETRY_LIMIT` times in a row is an
-   * `error` with the code `unreachable`: it is not tried again until the person asks.
+   * `error` with the code `unreachable`: from then on it is tried every few minutes only.
    */
   error = $state<string | null>(null);
   errorCode = $state<string | null>(null);
@@ -549,6 +553,8 @@ export class ServerConn {
   failures = $state(0);
   readonly retryLimit = RETRY_LIMIT;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** When the last attempt began (`lookAgain`). */
+  private triedAt = 0;
   /** Ends an attempt that has not been let in after `CONNECT_TIMEOUT_MS`. */
   private attemptTimer: ReturnType<typeof setTimeout> | null = null;
   /** Sets `failures` back to 0 once a connection stayed ready for `READY_STABLE_MS`. */
@@ -904,9 +910,19 @@ export class ServerConn {
     return this.has('regular') || Object.values(this.members).some((m) => m.role === 'regular');
   }
 
+  /**
+   * Whoever comes back to the window sees soon whether a server that was given up on is there
+   * again: one attempt at once, unless the last one was only just made.
+   */
+  lookAgain(): void {
+    if (this.status !== 'error' || !this.timer || Date.now() - this.triedAt < RETRY_MOST_MS) return;
+    this.connect();
+  }
+
   connect(): void {
     if (this.disposed) return;
     this.clearTimer();
+    this.triedAt = Date.now();
     this.closeSocket();
     this.status = 'connecting';
     this.phase = 'hello';
@@ -1042,8 +1058,10 @@ export class ServerConn {
     this.failures = Math.min(this.failures + 1, RETRY_LIMIT);
     const delay = nextRetry(this.failures);
     if (delay === null) {
-      // Given up: said so, and left to the person (try again, or remove it from the list).
+      // Not back soon: said so, and a call in it ends. It is still tried now and then, and at
+      // once when the person asks, the window is looked at or the network is back.
       this.fatal('unreachable', t('core.conn.unreachable', { name: this.name }));
+      this.timer = setTimeout(() => this.connect(), slowRetry());
       return;
     }
     this.status = 'offline';
@@ -2779,16 +2797,18 @@ export class ServerConn {
 
   /** The files a message shows: what its signed `meta` lists, joined by hash with what the server still holds. */
   filesOf(m: UiMessage): ShownFile[] {
-    const listed = decodeMeta(m.meta).files ?? [];
+    const { files: listed = [], ttl } = decodeMeta(m.meta);
+    // Counted by the server from when the message reached it; ours has not yet.
+    const ends = ttl && !m.pending ? m.at + ttl * 1000 : undefined;
     // The server's list is not signed either; a broken one must not stop the channel from showing.
     const refs = Array.isArray(m.files) ? m.files : [];
     return listed.map((f) => {
       const ref = refs.find((r) => r?.h === f.h);
       // Shown and saved under the name its author signed. The server's name for it is not signed:
       // it stands beside the other where it differs, as the server's.
-      if (ref) return { ...f, id: ref.id, name: f.n, filed: filedAs(f.n, ref.n), gone: false };
+      if (ref) return { ...f, id: ref.id, name: f.n, filed: filedAs(f.n, ref.n), gone: false, ends };
       // Our own message waits for the server's answer, which carries the refs.
-      return { ...f, name: f.n, gone: !m.pending };
+      return { ...f, name: f.n, gone: !m.pending, ends };
     });
   }
 
@@ -3342,6 +3362,11 @@ export class ServerConn {
     this.act(action);
   }
 
+  /** Our conversation with someone here, if there is one. */
+  dmWith(user: string): Channel | undefined {
+    return this.channels.find((c) => c.kind === 'dm' && c.peer === user);
+  }
+
   deleteChannel(id: string): void {
     this.act({ k: 'channel_delete', id }, { t: 'channel_delete', id });
   }
@@ -3449,6 +3474,8 @@ export class ServerConn {
   }
 
   revokeInvite(code: string): void {
+    // A link that lets nobody in is not handed out again (`madeInvite`).
+    for (const [options, made] of this.invitesMade) if (made.code === code) this.invitesMade.delete(options);
     this.act({ k: 'invite_revoke', code });
     this.send({ t: 'invite_list' });
   }
@@ -3497,7 +3524,7 @@ export class ServerConn {
 
   /** Show the conversation with a member, starting it if there is none. */
   openDm(user: string): void {
-    const existing = this.channels.find((c) => c.kind === 'dm' && c.peer === user);
+    const existing = this.dmWith(user);
     if (existing) {
       this.select(existing.id);
       return;

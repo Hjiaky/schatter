@@ -288,9 +288,10 @@ fn main() {
         spec.families = ("'System Font', Inter", spec.families.1);
     }
     spec.poll = Some(|s: &mut ui::Client, _, tx| s.poll(tx));
-    // Where nothing in the window has the keys; where something has, the
-    // window's root hears them first (`ui::view`).
-    spec.on_key = Some(|s: &mut ui::Client, e, tx| s.key(e, tx));
+    // Where nothing in the window has the keys, or what has them did not
+    // take this one; where something has, the window's root hears them
+    // first (`ui::view`).
+    spec.on_key = Some(|s: &mut ui::Client, e, tx| s.key_left(e, tx));
     // Clear glass shows what is behind the window, where the desktop hands
     // it over. A window has to be made for that, and is only for that
     // theme: every other one gets the window it always had.
