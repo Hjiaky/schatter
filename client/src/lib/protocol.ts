@@ -78,6 +78,8 @@ export interface Limits {
   cases_daily?: number;
   /** Cases the owner gives with one action at most. */
   case_gift?: number;
+  /** Items of one tier that are fused into one of the next (feature `case_craft`): exactly so many. */
+  case_craft?: number;
 }
 
 export interface DesktopPackage {
@@ -570,6 +572,8 @@ export type ClientMsg =
   | { t: 'case_wear'; id?: string }
   /** Throw the item `id` of ours away. */
   | { t: 'case_drop'; id: string }
+  /** Fuse `limits.case_craft` items of ours, all of one tier and none of them worn, into one of the next (feature `case_craft`). The server rolls it. */
+  | { t: 'case_craft'; ids: string[] }
   | { t: 'sound_add'; name: string; color?: string; role: Role; data: string }
   | { t: 'sound_update'; id: string; name: string; color?: string; role: Role }
   | { t: 'sound_delete'; id: string }
@@ -690,7 +694,9 @@ export type ServerMsg =
    */
   | { t: 'cases'; cases?: unknown; add?: unknown; drop?: unknown; gained?: unknown; by?: unknown }
   /** What was in the case this connection asked to open; the `cases` frame after it puts the item with ours. As the server sent it. */
-  | { t: 'case_opened'; item?: unknown };
+  | { t: 'case_opened'; item?: unknown }
+  /** What the items this connection asked to fuse were made into; the `cases` frames after it change what we hold. As the server sent it. */
+  | { t: 'case_crafted'; item?: unknown };
 
 /** Bytes in one message at a table, and people at one (`core/src/wire.rs`). */
 export const MAX_TABLE_DATA = 4096;

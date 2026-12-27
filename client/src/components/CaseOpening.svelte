@@ -7,9 +7,10 @@
   // docs/design/identity.md, section 9.3.
   import { onDestroy, type Snippet } from 'svelte';
   import { app } from '../lib/app.svelte';
-  import { playOn } from '../lib/devices';
-  import { TIERS, TIER_COLOUR, roll, type Item } from '../lib/skin';
+  import { TIER_COLOUR, roll, type Item } from '../lib/skin';
+  import { Speaker } from '../lib/speaker';
   import { HOLD, JOLT, ROLL, ease, plan, sound, type Plan } from '../lib/unbox';
+  import Prize from './Prize.svelte';
   import SkinBand from './SkinBand.svelte';
 
   let {
@@ -38,10 +39,10 @@
   let strip = $state<HTMLElement>();
   let view = $state<HTMLElement>();
   let mark = $state<HTMLElement>();
-  let prize = $state<HTMLElement>();
-  let sparks = $state.raw<{ x: number; sign: string; rise: number; wait: number }[]>([]);
+  /** Whether what was in the case comes with a jump, or is there. */
+  let motion = $state(true);
 
-  let ctx: AudioContext | undefined;
+  const speaker = new Speaker();
   /** Goes up with every opening and when the component goes: an opening that is not the last stops. */
   let turn = 0;
   const wait = (seconds: number) => new Promise((done) => setTimeout(done, seconds * 1000));
@@ -53,15 +54,7 @@
    * a sound only from a press, and by the time the answer comes the press is over.
    */
   export function prime(): void {
-    if (!app.settings.data.sounds || app.settings.data.cueVolume <= 0) return;
-    try {
-      ctx ??= new AudioContext();
-      // On the speakers chosen now, which may not be those of the last opening.
-      void playOn(ctx, app.settings.data.outputDevice);
-      void ctx.resume();
-    } catch {
-      // No sound here; the picture is the whole of it.
-    }
+    speaker.prime();
   }
 
   /** Back to the closed case, with nothing of the last opening left. */
@@ -69,28 +62,19 @@
     turn += 1;
     now = null;
     won = null;
-    sparks = [];
     phase = 'idle';
   }
 
   /** Shows the opening of a case that held `item`. Done when what was in it is shown. */
   export async function run(item: Item): Promise<void> {
     const mine = ++turn;
-    const motion = !calm();
+    motion = !calm();
     const p = plan(item, () => roll(Math.random), Math.random);
     lead = Array.from({ length: LEAD }, () => roll(Math.random));
     now = p;
     won = null;
-    sparks = [];
 
-    const volume = app.settings.data.sounds ? app.settings.data.cueVolume : 0;
-    if (volume > 0 && ctx) {
-      try {
-        sound(ctx, ctx.currentTime + 0.03, p, volume, motion);
-      } catch {
-        // A sound that cannot be made is left out.
-      }
-    }
+    speaker.play((ctx, volume) => sound(ctx, ctx.currentTime + 0.03, p, volume, motion));
     await wait(0.03);
     if (mine !== turn) return;
 
@@ -139,45 +123,12 @@
 
     won = item;
     phase = 'reveal';
-    await frame();
-    if (mine !== turn || !motion) return;
-    const rank = TIERS.indexOf(item.tier);
-    prize?.animate(
-      [
-        { transform: 'scale(0.55)', opacity: 0 },
-        { transform: `scale(${1.06 + rank * 0.02})`, opacity: 1, offset: 0.55 },
-        { transform: 'scale(1)', opacity: 1 },
-      ],
-      { duration: 420 + rank * 60, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)' },
-    );
-    // Sparks, in letters as the fire is: none for the commonest, a shower for the rarest.
-    sparks = Array.from({ length: [0, 6, 12, 22, 36][rank] ?? 0 }, () => ({
-      x: Math.random() * 100,
-      sign: "'.*+"[Math.floor(Math.random() * 4)],
-      rise: 50 + Math.random() * 110,
-      wait: Math.random() * (300 + rank * 250),
-    }));
   }
-
-  // A tier's colour is data, shown as a ring and a glow around the picture: the rarer, the wider.
-  const glow = (item: Item) => `0 0 0 2px ${TIER_COLOUR[item.tier]}, 0 0 ${24 + TIERS.indexOf(item.tier) * 14}px ${TIER_COLOUR[item.tier]}`;
-  const halo = (item: Item) => `0 0 6px ${TIER_COLOUR[item.tier]}`;
-
-  const rise = (el: HTMLElement, s: { rise: number; wait: number }) => {
-    el.animate(
-      [
-        { transform: 'translateY(0)', opacity: 0 },
-        { opacity: 1, offset: 0.2 },
-        { transform: `translateY(-${s.rise}px)`, opacity: 0 },
-      ],
-      { duration: 1400, delay: s.wait, easing: 'ease-out', fill: 'both' },
-    );
-  };
 
   // Put away halfway through: nothing goes on moving or sounding behind what comes next.
   onDestroy(() => {
     turn += 1;
-    void ctx?.close().catch(() => {});
+    speaker.close();
   });
 </script>
 
@@ -196,12 +147,7 @@
     </div>
   {:else if phase === 'reveal' && won}
     <div class="won" data-testid="unbox-won" data-tier={won.tier} data-seed={won.seed} data-heat={won.heat}>
-      <div class="glow" style:box-shadow={glow(won)} bind:this={prize}>
-        <SkinBand seed={won.seed} tier={won.tier} heat={won.heat} />
-        {#each sparks as s, i (i)}
-          <span class="spark" aria-hidden="true" style:left="{s.x}%" style:text-shadow={halo(won)} use:rise={s}>{s.sign}</span>
-        {/each}
-      </div>
+      <Prize item={won} {motion} />
       {#if children}{@render children(won)}{/if}
     </div>
   {:else}
@@ -272,27 +218,5 @@
     min-width: 0;
     padding: var(--s3) var(--s4) 0;
     text-align: center;
-  }
-
-  .glow {
-    position: relative;
-    width: 300px;
-    max-width: 100%;
-    aspect-ratio: 300 / 96;
-    margin-bottom: var(--s2);
-    border-radius: var(--radius-s);
-  }
-
-  .glow :global(.skin) {
-    border-radius: var(--radius-s);
-  }
-
-  /* A letter that rises and goes; its glow is its tier's colour, the letter is the theme's. */
-  .spark {
-    position: absolute;
-    top: 0;
-    font-family: var(--mono);
-    color: var(--text);
-    pointer-events: none;
   }
 </style>

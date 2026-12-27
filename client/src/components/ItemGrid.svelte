@@ -27,12 +27,15 @@
     items,
     chosen = $bindable(null),
     worn,
+    picking,
   }: {
     items: Shelved[];
     /** The id of the item that was picked, to look at and to act on. */
     chosen?: string | null;
     /** The id of the item on the card. */
     worn?: string;
+    /** Several are picked, to be fused (Crucible.svelte): those taken off the shelf, and what a press does; none on the card, and none while `locked`. */
+    picking?: { taken: Set<string>; locked: boolean; toggle: (id: string, band: Element | null) => void };
   } = $props();
 
   /** A tile is at least this wide; the gap between two; what stands under a picture (its tier's colour, two lines). */
@@ -109,12 +112,17 @@
       <button
         class="tile"
         class:worn={item.id === worn}
+        class:taken={picking?.taken.has(item.id)}
+        disabled={picking && (picking.locked || item.id === worn)}
         data-testid="item"
         data-item={item.id}
         data-tier={item.tier}
-        aria-pressed={item.id === chosen}
+        aria-pressed={picking ? picking.taken.has(item.id) : item.id === chosen}
         aria-label={said(item)}
-        onclick={() => (chosen = chosen === item.id ? null : item.id)}
+        onclick={(e) => {
+          if (picking) picking.toggle(item.id, e.currentTarget.querySelector('.band'));
+          else chosen = chosen === item.id ? null : item.id;
+        }}
       >
         <span class="band"><SkinBand seed={item.look.seed} tier={item.look.tier} heat={item.look.heat} still /></span>
         <span class="rank" style:background={TIER_COLOUR[item.tier]}></span>
@@ -157,18 +165,32 @@
     transition: background var(--dur) var(--ease);
   }
 
-  .tile:hover {
+  .tile:hover:not(:disabled) {
     background: var(--fill);
   }
 
-  .tile[aria-pressed='true'] {
+  /* One that lies in the crucible has left its place here, which stays free for it. */
+  .tile.taken .band,
+  .tile.taken .rank {
+    opacity: 0.12;
+  }
+
+  .tile.taken .words {
+    opacity: 0.55;
+  }
+
+  .tile.worn:disabled .band {
+    opacity: 0.45;
+  }
+
+  .tile:not(.taken)[aria-pressed='true'] {
     background: var(--fill-hover);
   }
 
   /* A ring laid over the tile, so that the ring of the keyboard's focus stays what it is
      everywhere. The one on the card is ours: the accent (L2). The one picked is where the eye is. */
   .tile.worn::after,
-  .tile[aria-pressed='true']::after {
+  .tile:not(.taken)[aria-pressed='true']::after {
     content: '';
     position: absolute;
     inset: 0;
@@ -177,7 +199,7 @@
     pointer-events: none;
   }
 
-  .tile[aria-pressed='true']::after {
+  .tile:not(.taken)[aria-pressed='true']::after {
     box-shadow: inset 0 0 0 2px var(--text);
   }
 

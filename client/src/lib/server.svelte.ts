@@ -80,7 +80,7 @@ import {
   type SealedFile,
 } from './dm';
 import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, ephFiles, filedAs, filesLabel, mediaType, parseMetaFiles, parseTtl, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
-import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
+import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem, readTakes } from './cases';
 import { CHANNEL_ID, MSG_ID, USER_ID, readFrame } from './frames';
 import { snippet } from './inbox';
 import type { Layer, Picture } from './layers';
@@ -551,6 +551,9 @@ export class ServerConn {
   caseOpened = $state<CaseItem | null>(null);
   /** Why the server did not open the case we asked it to open: its code. Emptied when one is asked for. */
   caseRefused = $state<string | null>(null);
+  /** What the items asked to be fused last were made into, and why the server refused to, by its code; null until it has said. */
+  fused = $state<CaseItem | null>(null);
+  fuseRefused = $state<string | null>(null);
   /** The cases that came last, and where from, with a number that goes up each time so that the same news twice is seen twice. */
   caseGain = $state<{ n: number; by: 'time' | 'gift'; serial: number } | null>(null);
 
@@ -1772,6 +1775,12 @@ export class ServerConn {
           this.caseRefused = msg.code;
           break;
         }
+        if (msg.ref === 'case_craft') {
+          // Nothing was fused, and this is why.
+          if (this.fusing) this.fuseRefused = msg.code;
+          this.fusing = false;
+          break;
+        }
         if (msg.ref && msg.ref === this.leaveId) this.leaveId = null;
         if (msg.ref && this.tables.has(msg.ref)) {
           this.tables.delete(msg.ref);
@@ -1860,6 +1869,14 @@ export class ServerConn {
         this.caseOpened = item;
         break;
       }
+      case 'case_crafted': {
+        // As with a case: only what we asked for, and only an item that can be.
+        const item = readItem(msg.item);
+        if (!item || !this.fusing) break;
+        this.fusing = false;
+        this.fused = item;
+        break;
+      }
       default:
         break;
     }
@@ -1932,6 +1949,30 @@ export class ServerConn {
   /** No answer came to a case we asked to open: one that comes later is nobody's any more. */
   caseGivenUp(): void {
     this.caseOpening = 0;
+  }
+
+  /** A `case_craft` of ours the server has not answered yet: one at a time. */
+  private fusing = false;
+
+  /** How many items of a tier are fused into one of the next here; 0 on a server that fuses none, or names a number that cannot be. */
+  get fuseTakes(): number {
+    return this.has('case_craft') ? readTakes(this.info?.limits?.case_craft) : 0;
+  }
+
+  /** Fuses `ids` into one item of the next tier, for good. What comes of it arrives as `fused`; the server rolls. */
+  fuse(ids: string[]): boolean {
+    if (!this.casesOn || this.fuseTakes === 0 || new Set(ids).size !== this.fuseTakes || ids.length !== this.fuseTakes) return false;
+    if (!ids.every((id) => id !== this.cases.worn && this.cases.items.some((i) => i.id === id))) return false;
+    if (!this.send({ t: 'case_craft', ids: [...ids] })) return false;
+    this.fused = null;
+    this.fuseRefused = null;
+    this.fusing = true;
+    return true;
+  }
+
+  /** No answer came to what we asked to fuse: one that comes later is nobody's any more. */
+  fuseGivenUp(): void {
+    this.fusing = false;
   }
 
   /** Wears one of our items on our card, or none. */

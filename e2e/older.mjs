@@ -358,6 +358,7 @@ try {
       voice_text: [/^open-chat-/],
       card: [/^card-picture$/],
       cases_switch: [/^open-collection$/, /^cases-settings$/],
+      case_craft: [/^fuse-start$/],
     };
     const FRAMES = {
       act: ['act'],
@@ -376,6 +377,7 @@ try {
       table: ['table_join', 'table_send'],
       card: ['set_card'],
       cases: ['case_open', 'case_wear', 'case_drop'],
+      case_craft: ['case_craft'],
       screen_title: ['screen_title'],
       camera: ['camera_start', 'camera_stop', 'camera_snap', 'watch'],
       // What a page shows of it is in e2e/sealed.mjs, which takes a server from before it to one with it and back.
@@ -423,6 +425,13 @@ try {
         await add();
       }
       await page.keyboard.press('Escape');
+      // The collection, where there is one.
+      if (await page.getByTestId('open-collection').count()) {
+        await page.getByTestId('open-collection').click();
+        await page.getByTestId('collection').waitFor();
+        await add();
+        await page.keyboard.press('Escape');
+      }
       await page.getByTestId('open-settings').click();
       await page.getByTestId('settings-tab-profile').click().catch(() => {});
       await page.waitForTimeout(200);
@@ -447,8 +456,8 @@ try {
           for (const r of patterns) if (picked(seen, [r]).length === 0) throw new Error(`with every feature listed, nothing for ${feature} matches ${r}`);
         }
       } else {
-        // What is left out, and what needs it (reply, mention and files travel in `msg2`).
-        const needs = left === 'msg2' ? ['msg2', 'reply', 'mention', 'files'] : [left];
+        // What is left out, and what needs it (reply, mention and files travel in `msg2`; without the collection nothing in it is offered).
+        const needs = left === 'msg2' ? ['msg2', 'reply', 'mention', 'files'] : left === 'cases_switch' ? ['cases_switch', 'case_craft'] : [left];
         const extra = picked(seen, needs.flatMap((f) => SHOWS[f] ?? []));
         if (extra.length) throw new Error(`without ${left}: offered ${extra.join(', ')}`);
         const own = needs.flatMap((f) => FRAMES[f] ?? []);

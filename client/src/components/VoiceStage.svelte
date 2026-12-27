@@ -7,6 +7,7 @@
   // docs/design/identity.md, section 9.1.
   import { apart } from '../lib/apart.svelte';
   import { app } from '../lib/app.svelte';
+  import { EMBERS, HIGH, LOW } from '../lib/fire';
   import { t } from '../lib/i18n.svelte';
   import type { Channel, VoiceState } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
@@ -19,21 +20,8 @@
   const voice = app.voice;
   const QUIET = { channel: 'sidebar.occupant.listenOnly', moderator: 'sidebar.occupant.mutedByModerator' } as const;
 
-  // The fire, five lines of nine letters. It burns low while people sit there, and high while
-  // one of them speaks; with nobody there it only glows.
-  const LOGS = ' ==###== ';
-  const fire = (...frames: string[][]) => frames.map((f) => [...f, LOGS].join('\n'));
-  const EMBERS = fire(['         ', '         ', '         ', '   .,.   '])[0];
-  const LOW = fire(
-    ['         ', '         ', '    )    ', '   (|/   '],
-    ['         ', '         ', '   (     ', '   \\|)   '],
-    ['         ', '         ', '    ,    ', '   (|)   '],
-  );
-  const HIGH = fire(
-    ['    )    ', '   ( )   ', '  ) ( (  ', ' ( \\|/ ) '],
-    ['   (     ', '   ) )   ', '  ( ) )  ', ' ) \\|/ ( '],
-    ['     )   ', '  ( (    ', ' ( ) ( ) ', '  )\\|/(  '],
-  );
+  // The fire (lib/fire.ts) burns low while people sit there, and high while one of them
+  // speaks; with nobody there it only glows.
 
   const here = $derived(voice.isIn(conn, channel.id) && voice.status !== 'failed');
   const occupants = $derived(conn.occupants(channel.id));

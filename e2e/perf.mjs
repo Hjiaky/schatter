@@ -1,6 +1,6 @@
 // What the client costs while it is looked at: a real server, a few people, and one window that
 // is taken through the same scenes every time (at rest, a card open on each kind of picture, the
-// collection, a case being opened, eight cameras). For each scene it notes what the processes of the browser
+// collection, items being fused, a case being opened, eight cameras). For each scene it notes what the processes of the browser
 // used, how often the page was drawn, and what it holds in memory.
 //
 //   node e2e/perf.mjs                 in headless Chromium (drawn by the processor)
@@ -46,7 +46,7 @@ const CROWD = ['Ada', 'Ben', 'Cleo', 'Dov', 'Edda', 'Finn', 'Greta', 'Hugo', 'In
 // What holds on any machine. A scene named here fails the run where it draws more often than
 // this in a second while nothing is touched. At rest the mark in the message box blinks, which
 // is two pictures a second.
-const RULES = { 'at rest': 3, 'at rest, afterwards': 3, 'card, grey (no item)': 1, 'settings, profile': 1 };
+const RULES = { 'at rest': 3, 'at rest, afterwards': 3, 'card, grey (no item)': 1, 'settings, profile': 1, 'collection, the crucible full': 1 };
 
 // ---------------------------------------------------------------- the processes
 
@@ -422,6 +422,35 @@ try {
   await gus.locator('[data-testid="item"][data-tier="purple"]').first().click();
   await gus.locator('[data-testid="item-picked"] .moving').waitFor();
   await look('collection, purple item picked');
+  // The crucible: full and at rest, where nothing moves; then purple fused into gold, the largest
+  // of these scenes, one time after another for as long as it is looked at. The shelf is known to
+  // this page alone, so the answer is made up here too.
+  await gus.evaluate(() => {
+    const conn = window.__schatter.active;
+    conn.cases = { ...conn.cases, worn: undefined, items: conn.cases.items.map((i) => ({ ...i, tier: 3 })) };
+    conn.fuse = () => {
+      conn.fused = conn.fuseRefused = null;
+      setTimeout(() => (conn.fused = { id: 'made', tier: 4, seed: 3735928559, heat: 700 }), 40);
+      return true;
+    };
+  });
+  await gus.getByTestId('fuse-start').click();
+  await gus.getByTestId('fuse-fill').click();
+  await gus.locator('[data-testid="crucible"][data-filled="10"]').waitFor();
+  await look('collection, the crucible full');
+  await gus.evaluate(() => {
+    const press = (id) => document.querySelector(`[data-testid="${id}"]:not(:disabled)`)?.click();
+    press('fuse-do');
+    window.__again = setInterval(() => {
+      press('fuse-more');
+      setTimeout(() => press('fuse-fill'), 50);
+      setTimeout(() => press('fuse-do'), 1100);
+    }, 5000);
+  });
+  await look('collection, items being fused');
+  await gus.evaluate(() => clearInterval(window.__again));
+  await gus.getByTestId('fuse-won').waitFor();
+  await gus.getByTestId('fuse-done').click();
   await gus.getByTestId('case-open').click();
   await look('collection, a case opening');
   await gus.keyboard.press('Escape');
