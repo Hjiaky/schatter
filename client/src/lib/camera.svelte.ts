@@ -79,8 +79,14 @@ export class Camera {
   private known = new Map<string, MediaStream>();
   /** A capture kept through an automatic rejoin. */
   parked = $state.raw<MediaStream | null>(null);
-  /** The camera that is sent is being exchanged for another, and does not run just now. */
-  private exchanging = false;
+  /** The picture that was looked at, on its way to be sent (`go`). */
+  private going: MediaStream | null = null;
+  /**
+   * What `refresh` let go of to open another camera in its place. Where that is what waits for its
+   * call, it is opened anew once the call is back (`resume`). It never runs again, so that what is
+   * kept here of long ago means nothing.
+   */
+  private exchanged: MediaStream | null = null;
   /** The question or the settings show our camera, or why they cannot. */
   private looking = false;
   /** Another camera or size was chosen while the one to send was still being fetched. */
@@ -147,23 +153,22 @@ export class Camera {
     this.error = null;
     this.looking = true;
     const turn = ++this.turn;
-    this.drop(this.preview);
-    this.preview = null;
+    this.hold({ preview: null });
     let stream: MediaStream | null = null;
     try {
       const got = (stream = await this.acquire(turn));
       if (turn !== this.turn) return;
-      this.preview = got;
+      this.hold({ preview: got });
       // Unplugged while it was looked at: there is nothing to send.
       got.getVideoTracks()[0]?.addEventListener('ended', () => {
         if (this.preview !== got) return;
-        this.preview = null;
+        this.hold({ preview: null });
         this.error = t('voice.camera.lost');
       });
     } catch (err) {
       if (turn === this.turn) this.error = describe(err);
     } finally {
-      if (stream && this.preview !== stream) this.drop(stream);
+      this.unlessHeld(stream);
     }
   }
 
@@ -178,8 +183,7 @@ export class Camera {
       return;
     }
     this.turn++;
-    this.drop(this.preview);
-    this.preview = null;
+    this.hold({ preview: null });
   }
 
   /**
@@ -197,7 +201,7 @@ export class Camera {
     // Not allowed any more since it was asked: nothing to say yes to.
     if (!this.call.mayShare) return this.lookAway();
     let stream = this.preview;
-    this.preview = null;
+    this.hold({ preview: null, going: stream });
     this.asking = false;
     this.looking = false;
     this.chosen = false;
@@ -217,20 +221,17 @@ export class Camera {
     } catch (err) {
       if (turn === this.turn) this.call.notice = describe(err);
     } finally {
-      if (stream && this.capture !== stream) this.drop(stream);
+      if (this.going === stream) this.hold({ going: null });
+      this.unlessHeld(stream);
     }
   }
 
   stop(notify = true): void {
-    if (this.parked) {
-      this.turn++;
-      this.drop(this.parked);
-      this.parked = null;
-    }
-    if (!this.capture) return;
+    if (!this.on) return;
     this.turn++;
-    this.drop(this.capture);
-    this.capture = null;
+    const sent = !!this.capture;
+    this.hold({ capture: null, parked: null });
+    if (!sent) return;
     this.confirmed = false;
     this.accepts = null;
     this.settling = null;
@@ -260,8 +261,8 @@ export class Camera {
     }
     const turn = ++this.turn;
     this.chosen = false;
-    this.exchanging = true;
     // A phone opens one camera at a time: the one that runs goes first.
+    this.exchanged = this.capture;
     this.drop(this.capture);
     let stream: MediaStream | null = null;
     try {
@@ -281,8 +282,7 @@ export class Camera {
       this.stop();
       this.call.notice = describe(err);
     } finally {
-      if (turn === this.turn) this.exchanging = false;
-      if (stream && this.capture !== stream) this.drop(stream);
+      this.unlessHeld(stream);
     }
   }
 
@@ -446,18 +446,16 @@ export class Camera {
     if (keep) {
       const running = this.confirmed ? this.capture : null;
       if (running) {
-        // One that is just being exchanged has stopped already: it is opened anew once the call is
-        // back (`resume`).
-        this.parked = running;
-        this.chosen = this.exchanging;
-        this.capture = null;
+        this.hold({ parked: running, capture: null });
+        this.chosen = false;
         this.sender = null;
         this.confirmed = false;
         this.accepts = null;
-        this.turn++;
         this.uplink.stop();
         this.clearTimers();
       }
+      // Whatever is being opened for the call that is over: what waits is opened anew for the next.
+      this.turn++;
     } else this.stop(false);
     if (this.capture) this.stop(false);
     this.lookAway();
@@ -470,31 +468,30 @@ export class Camera {
   /** Back in the call after it was made anew: the camera that ran goes on. */
   resume(): void {
     const stream = this.parked;
-    if (stream && this.exchanging) return void this.reopen(stream);
-    this.parked = null;
-    if (!stream || !this.take(stream)) return;
+    if (!stream) return;
+    if (stream === this.exchanged) return void this.reopen();
+    if (!this.take(stream)) return;
     if (!this.call.conn?.send(this.starts())) this.stop(false);
     else if (this.chosen) void this.refresh();
   }
 
   /** The camera that was being exchanged as the call broke: on again with the one chosen last. */
-  private async reopen(parked: MediaStream): Promise<void> {
+  private async reopen(): Promise<void> {
     const turn = ++this.turn;
-    this.exchanging = this.chosen = false;
+    this.chosen = false;
     let stream: MediaStream | null = null;
     try {
       stream = await this.acquire(turn);
-      if (turn !== this.turn || this.parked !== parked) return;
-      this.parked = null;
-      if (!this.take(stream)) return;
+      // Turned off, or the call broke once more.
+      if (turn !== this.turn || !this.take(stream)) return;
       if (!this.call.conn?.send(this.starts())) this.stop(false);
       else if (this.chosen) void this.refresh();
     } catch (err) {
       if (turn !== this.turn) return;
-      this.parked = null;
+      this.stop();
       this.call.notice = describe(err);
     } finally {
-      if (stream && this.capture !== stream) this.drop(stream);
+      this.unlessHeld(stream);
     }
   }
 
@@ -508,8 +505,26 @@ export class Camera {
       this.call.notice = t('voice.camera.lost');
       return false;
     }
-    this.capture = this.heard(stream);
+    this.hold({ capture: this.heard(stream), parked: null });
     return true;
+  }
+
+  /**
+   * The only place that says what is kept of the cameras that were opened: what was in one of these
+   * places and is in none afterwards is stopped. So nothing is let out of sight that still runs.
+   */
+  private hold(next: { preview?: MediaStream | null; going?: MediaStream | null; capture?: MediaStream | null; parked?: MediaStream | null }): void {
+    const before = [this.preview, this.going, this.capture, this.parked];
+    if (next.preview !== undefined) this.preview = next.preview;
+    if (next.going !== undefined) this.going = next.going;
+    if (next.capture !== undefined) this.capture = next.capture;
+    if (next.parked !== undefined) this.parked = next.parked;
+    for (const stream of before) this.unlessHeld(stream);
+  }
+
+  /** Stops `stream` unless it is in one of the places of `hold`: also one just opened that nobody took. */
+  private unlessHeld(stream: MediaStream | null): void {
+    if (stream && ![this.preview, this.going, this.capture, this.parked].includes(stream)) this.drop(stream);
   }
 
   /** Unplugged, or taken away by the system: off for everyone, not a picture that stands. */

@@ -22,8 +22,7 @@ import { chromium, connected, enter, microphone, soundDir, startServer, step, st
 
 const shots = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : null;
 const speech = microphone('speech.wav', sentence(-26, 1, 0.2).samples);
-// Nine are more than join an open server from one address in an hour: they come with an invite.
-const server = startServer(['--name', 'Cameras', ...(shots ? [] : ['--open'])]);
+const server = startServer(['--name', 'Cameras']);
 let browser;
 
 // Every camera track the page was handed, to ask later which still run.
@@ -71,7 +70,9 @@ const moves = async (page, id) => {
   return !!before && !!after && after.width > 0 && after.frames > before.frames;
 };
 
-async function checks(base, claim) {
+async function checks(claim) {
+  // Everyone but the first comes by a link: more than join an open server from one address in an hour.
+  let base = '';
   const contexts = [];
   const someone = async (name, url = base) => {
     const context = await browser.newContext();
@@ -80,6 +81,15 @@ async function checks(base, claim) {
     return enter(context, name, url);
   };
   const olivia = await someone('Olivia', claim);
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-invite').click();
+  await olivia.getByTestId('invite-uses').selectOption('0');
+  await olivia.getByTestId('invite-create').click();
+  base = await waitFor('an invite link', async () => {
+    const v = await olivia.getByTestId('invite-link').inputValue();
+    return v.includes('#invite=') ? v : null;
+  });
+  await olivia.keyboard.press('Escape');
   const mo = await someone('Mo');
   const ada = await someone('Ada');
   const [o, m] = [await idOf(olivia), await idOf(mo)];
@@ -392,6 +402,65 @@ async function checks(base, claim) {
   }
   step('a camera exchanged as the call breaks goes on with what was chosen');
 
+  // Another size is chosen and that comes to nothing: the camera is busy, or it is turned off or the
+  // call left meanwhile. On again after that, the call made anew, and off: none is left running. Nor
+  // where the call breaks once more while it is opened anew.
+  const confirmed = (page) => waitFor('the camera to be on', () => page.evaluate(() => window.__schatter.voice.camera.confirmed));
+  for (const how of ['busy', 'turned off', 'left', 'broken twice']) {
+    const dora = await someone(`Dora ${how}`);
+    await join(dora);
+    await turnOn(dora);
+    await confirmed(dora);
+    const none = async (when) => {
+      await dora.waitForTimeout(300);
+      if ((await running(dora)) !== 0) throw new Error(`${how}: ${await running(dora)} cameras run ${when}`);
+    };
+    if (how === 'busy') {
+      await dora.evaluate(async () => {
+        window.__opens = () => Promise.reject(new DOMException('busy', 'NotReadableError'));
+        await window.__schatter.voice.camera.refresh();
+        window.__opens = null;
+      });
+      await none('after it could not be opened');
+    } else {
+      await dora.evaluate(() => {
+        window.__opens = () => new Promise((r) => setTimeout(r, 500));
+        void window.__schatter.voice.camera.refresh();
+      });
+      await dora.waitForTimeout(100);
+      if (how === 'turned off') await camera(dora).click();
+      else if (how === 'left') await dora.evaluate(() => window.__schatter.voice.leave());
+      else {
+        await waiting(dora);
+        await back(dora);
+        await waitFor('it to be opened anew', () => dora.evaluate(() => window.__schatter.voice.answered));
+        await dora.evaluate(() => (window.__schatter.voice.rejoinUsed = false));
+        await waiting(dora);
+        await back(dora);
+        await confirmed(dora);
+        if ((await running(dora)) !== 1) throw new Error(`${await running(dora)} cameras run after the second break`);
+      }
+      if (how !== 'broken twice') await dora.waitForTimeout(700);
+      if (how !== 'broken twice') await none('after it was given up');
+      await dora.evaluate(() => (window.__opens = null));
+      if (how === 'left') await join(dora);
+    }
+    if (how !== 'broken twice') {
+      await turnOn(dora);
+      await confirmed(dora);
+    }
+    await dora.evaluate(() => void window.__schatter.voice.recover(true, 'test'));
+    await connected(dora);
+    await confirmed(dora);
+    if ((await running(dora)) !== 1) throw new Error(`${how}: ${await running(dora)} cameras run once the call was made anew`);
+    await camera(dora).click();
+    await none('after it was turned off');
+    await dora.evaluate(() => window.__schatter.voice.leave());
+    await none('after the call');
+    await dora.close();
+  }
+  step('an exchange that came to nothing leaves no camera behind');
+
   // In the desktop app: the tray says what the others see.
   await olivia.addInitScript(() => {
     const none = () => {};
@@ -620,7 +689,7 @@ async function pictures(claim) {
 try {
   const claim = await waitFor('the claim link', () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0]);
   browser = await chromium.launch({ args: speech });
-  await (shots ? pictures(claim) : checks(claim.split('#')[0], claim));
+  await (shots ? pictures(claim) : checks(claim));
   if (!shots) console.log(`\n${steps.length} steps passed.`);
 } catch (err) {
   console.error(`\nFailed after ${steps.length} steps.`);
