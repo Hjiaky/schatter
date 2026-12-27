@@ -5,7 +5,10 @@
   import { isolated } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { MAX_VOLUME } from '../lib/settings.svelte';
+  import { measured } from '../lib/sizes.svelte';
   import Icon from './Icon.svelte';
+  import SizeChoice from './SizeChoice.svelte';
+  import SizeNote from './SizeNote.svelte';
   import Viewers from './Viewers.svelte';
 
   let {
@@ -115,11 +118,12 @@
   onpointerleave={() => (active = false)}
 >
   <!-- svelte-ignore a11y_media_has_caption -->
-  <video bind:this={video} autoplay playsinline muted={apart} ondblclick={toggleFull}></video>
+  <video bind:this={video} autoplay playsinline muted={apart} ondblclick={toggleFull} use:measured={{ sizes: voice.sizes, kind: 'screen', user }}></video>
   {#if !stream}
     <span class="breath wait" aria-label={t('voice.tile.waiting')}></span>
   {/if}
   <Viewers {user} {conn} />
+  <SizeNote {user} kind="screen" {name} />
   <figcaption>
     <span class="truncate" data-testid="screen-caption-{user}" title={title ? caption : undefined}>{caption}</span>
     <span class="controls">
@@ -151,6 +155,7 @@
           <Icon name={muted || voice.deafened ? 'speaker-off' : 'speaker'} size={16} />
         </button>
       {/if}
+      <SizeChoice {user} kind="screen" {name} />
       {#if onfullall && !full}
         <button
           class="icon-btn"

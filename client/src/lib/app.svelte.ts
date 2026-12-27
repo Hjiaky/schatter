@@ -159,6 +159,10 @@ export class App {
     onScreenCodecs: (conn, accepts) => this.voice.onScreenCodecs(conn, accepts),
     onCameraCodecs: (conn, accepts) => this.voice.onCameraCodecs(conn, accepts),
     onCameraStill: (conn, user, data) => this.voice.onCameraStill(conn, user, data),
+    onLayersWanted: (conn, kind, layers) => this.voice.onLayersWanted(conn, kind, layers),
+    onLayerShown: (conn, kind, user, layer, layers) => {
+      if (conn === this.voice.conn) this.voice.sizes.onShown(kind, user, layer, layers);
+    },
     onWatchRefused: (conn, user, message) => this.voice.onWatchRefused(conn, user, message),
     onVoiceClosed: (conn, reason) => this.voice.onClosed(conn, reason),
     onVoiceRefused: (conn, what, message) => this.voice.onRefused(conn, what, message),

@@ -61,6 +61,7 @@ import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaTyp
 import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { CHANNEL_ID, MSG_ID, USER_ID, readFrame } from './frames';
 import { snippet } from './inbox';
+import type { Layer, Picture } from './layers';
 import { plainText } from './markup';
 import { forgetJson, formatBytes, loadJson, randomHex, refusedHere, saveJson, shortId, ulid } from './util';
 import { CONNECT_TIMEOUT_MS, RETRY_LIMIT, RETRY_MOST_MS, nextRetry, slowRetry } from './retry';
@@ -295,6 +296,8 @@ export interface ConnHooks {
   onScreenCodecs(conn: ServerConn, accepts: string[]): void;
   onCameraCodecs(conn: ServerConn, accepts: string[]): void;
   onCameraStill(conn: ServerConn, user: string, data: string): void;
+  onLayersWanted(conn: ServerConn, kind: Picture, layers: Layer[]): void;
+  onLayerShown(conn: ServerConn, kind: Picture, user: string, layer: Layer, layers: Layer[]): void;
   onVoiceClosed(conn: ServerConn, reason: string): void;
   /** The server would not let us into voice (`join`), share a screen or turn the camera on. */
   onVoiceRefused(conn: ServerConn, what: 'join' | 'share' | 'title' | 'camera', message: string): void;
@@ -1504,6 +1507,12 @@ export class ServerConn {
         break;
       case 'camera_codecs':
         this.hooks.onCameraCodecs(this, msg.accepts);
+        break;
+      case 'layers_wanted':
+        this.hooks.onLayersWanted(this, msg.kind, msg.layers);
+        break;
+      case 'layer_shown':
+        this.hooks.onLayerShown(this, msg.kind, msg.user, msg.layer, msg.layers);
         break;
       case 'camera_snap':
         this.hooks.onCameraStill(this, msg.user, msg.data);

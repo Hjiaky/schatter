@@ -8,6 +8,7 @@
 // Frames whose fields the connection already reads strictly where it uses them (`eph`,
 // `eph_piece`, `poke`, `table`, `table_data`, `cases`, `case_opened`, `reactions`) are only held
 // to their outer form here.
+import { isLayer } from './layers';
 import { MAX_STILL_TEXT } from './still';
 import {
   HISTORY_PAGE,
@@ -91,6 +92,7 @@ const opt = <T>(v: unknown, read: (v: unknown) => T | undefined): { ok: boolean;
   return value === undefined ? { ok: false } : { ok: true, value };
 };
 /** What of a list reads, the first `max` of it; undefined where it is no list. */
+const layerOf = (v: unknown) => (isLayer(v) ? v : undefined);
 const list = <T>(v: unknown, read: (v: unknown) => T | undefined, max = MAX_LIST): T[] | undefined => {
   if (!Array.isArray(v)) return undefined;
   const out: T[] = [];
@@ -684,6 +686,15 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
     case 'camera_codecs': {
       const accepts = list(f.accepts, (c) => line(c, 64), 64);
       return accepts ? { t: f.t, accepts } : null;
+    }
+    case 'layers_wanted': {
+      const layers = list(f.layers, layerOf, 3);
+      return (f.kind === 'screen' || f.kind === 'camera') && layers?.length ? { t: 'layers_wanted', kind: f.kind, layers } : null;
+    }
+    case 'layer_shown': {
+      const [user, layer, layers] = [userId(f.user), layerOf(f.layer), list(f.layers, layerOf, 3)];
+      if (!user || !layer || !layers?.includes(layer) || (f.kind !== 'screen' && f.kind !== 'camera')) return null;
+      return { t: 'layer_shown', user, kind: f.kind, layer, layers };
     }
     // What the picture is, is looked at where it is taken (`still.ts`).
     case 'camera_snap':

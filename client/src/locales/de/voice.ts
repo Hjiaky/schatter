@@ -72,6 +72,7 @@ const de: Record<keyof typeof en, string> = {
   'voice.share.detailCpu': '{width} × {height} bei {fps} fps, {mbit} Mbit/s, {codec}, kodiert vom Prozessor.',
   'voice.share.limitCpu': 'Mehr schafft der Prozessor nicht.',
   'voice.share.limitBandwidth': 'Mehr gibt die Verbindung nicht her.',
+  'voice.share.small': 'Alle, die zusehen, haben es gerade klein. Darum wird nur das kleine Bild gesendet.',
 
   // Kameras. `still`: das kleine Bild, das alle im Gespräch sehen, solange sie nicht zusehen.
   'voice.camera.label': 'Kameras',
@@ -94,6 +95,17 @@ const de: Record<keyof typeof en, string> = {
   'voice.camera.inUse': 'Die Kamera wird von einem anderen Programm benutzt.',
   'voice.camera.failed': 'Die Kamera konnte nicht gestartet werden.',
   'voice.camera.most': 'Du kannst {n} Bildschirme und Kameras gleichzeitig ansehen.',
+
+  // Die Größe, in der ein Bild kommt, das es in mehreren gibt.
+  'voice.size.label': 'Größe des Bildes von {name}',
+  'voice.size.tip': 'Größe des Bildes',
+  'voice.size.auto': 'Automatisch',
+  'voice.size.large': 'Immer groß',
+  'voice.size.small': 'Immer klein, braucht weniger Daten',
+  'voice.size.line': 'Kleineres Bild: Deine Verbindung ist langsam',
+  'voice.size.lineTip': 'Deine Verbindung trägt das große Bild gerade nicht. Es kommt von selbst wieder. Willst du es trotzdem, wähle „Immer groß“.',
+  'voice.size.sender': 'Vorerst ein kleineres Bild',
+  'voice.size.senderTip': 'Das große Bild von {name} kommt gerade nicht an.',
 
   'voice.soundboard.failed': 'Dieser Sound konnte nicht abgespielt werden.',
 };

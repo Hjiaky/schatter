@@ -3,8 +3,10 @@ import type { ServerConn } from './server.svelte';
 import { MAX_VOLUME, type ScreenHint, type ScreenProfile, type Settings } from './settings.svelte';
 import { formatNumber, t, type Key } from './i18n.svelte';
 import { FLOOR_FPS, FLOOR_SCALE, nextFloor, noFloor } from './floor';
+import { encodingOf, type Layer, layersOf, type Picture, sentLayers } from './layers';
+import { Sizes } from './sizes.svelte';
 import { Camera } from './camera.svelte';
-import { accepted, h264Rank, narrowed, pickCodec, preferCodec, preferPayloads, type VideoName, videoOrder } from './codecs';
+import { accepted, h264Rank, narrowed, pickCodec, preferCodec, preferPayloads, setEncodings, type VideoName, videoOrder } from './codecs';
 import { cameBack, playOn, type Device } from './devices';
 import { isWriting } from './keys';
 // The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
@@ -160,6 +162,8 @@ export interface ShareStats {
   codec: string;
   /** Encoded by the graphics card; null where the browser does not say. */
   hardware: boolean | null;
+  /** Only the small size is sent: nobody who watches has use for more. */
+  small: boolean;
   /** What keeps the picture below what was asked for, if anything does. */
   limit: 'cpu' | 'bandwidth' | null;
 }
@@ -176,7 +180,7 @@ export function shareDetail(s: ShareStats): string {
   const params = { width: s.width, height: s.height, fps: NUMBER(s.fps, 0), mbit: NUMBER(s.mbit), codec: s.codec };
   const base =
     s.hardware === null ? t('voice.share.detail', params) : s.hardware ? t('voice.share.detailGpu', params) : t('voice.share.detailCpu', params);
-  const limit = s.limit === 'cpu' ? t('voice.share.limitCpu') : s.limit === 'bandwidth' ? t('voice.share.limitBandwidth') : '';
+  const limit = s.small ? t('voice.share.small') : s.limit === 'cpu' ? t('voice.share.limitCpu') : s.limit === 'bandwidth' ? t('voice.share.limitBandwidth') : '';
   return limit ? `${base} ${limit}` : base;
 }
 
@@ -261,6 +265,8 @@ export class Voice {
 
   /** The cameras of this call: ours and those of the others. */
   readonly camera: Camera = new Camera(this);
+  /** In which size the screens and cameras we watch are sent to us. */
+  readonly sizes: Sizes = new Sizes(this);
 
   readonly settings: Settings;
   private pc: RTCPeerConnection | null = null;
@@ -309,6 +315,9 @@ export class Voice {
   private screenAccepts: Set<string> | null = null;
   /** The share's sender while it is new, and when it stops being that (`SHARE_SETTLE_MS`). */
   private settling: { sender: RTCRtpSender; until: number } | null = null;
+  /** The sizes our share is sent in (feature `simulcast`), none for as it is; and those anyone looks at. */
+  private screenLayers: Layer[] = [];
+  private screenWanted: Layer[] = ['h'];
   /** Whether our share for games is held at a size it fell below (`floor.ts`). */
   private floor = noFloor();
   private encodingQueue: Promise<void> = Promise.resolve();
@@ -383,6 +392,21 @@ export class Voice {
 
   get connected(): boolean {
     return this.joined && this.status === 'connected';
+  }
+
+  /** Whose screens and cameras we watch. */
+  get watched(): { kind: Picture; user: string }[] {
+    const of = (kind: Picture, users: Record<string, boolean>) => Object.keys(users).map((user) => ({ kind, user }));
+    return [...of('screen', this.watching), ...of('camera', this.camera.watching)];
+  }
+
+  watches(kind: Picture, user: string): boolean {
+    return !!(kind === 'screen' ? this.watching : this.camera.watching)[user];
+  }
+
+  /** What the connection of the call measured. */
+  async stats(): Promise<RTCStatsReport | null> {
+    return (await this.pc?.getStats()) ?? null;
   }
 
   /**
@@ -648,8 +672,13 @@ export class Voice {
    * only for a server that lists titles; one that does not is sent what it was always sent.
    */
   private screenStart(conn: ServerConn, capture: MediaStream): ClientMsg {
-    const audio = capture.getAudioTracks().length > 0;
-    return conn.has('screen_title') && this.shareTitle ? { t: 'screen_start', audio, title: this.shareTitle } : { t: 'screen_start', audio };
+    const { width, height } = capture.getVideoTracks()[0]?.getSettings() ?? {};
+    this.screenLayers = conn.has('simulcast') ? layersOf('screen', width && height ? Math.min(width, height) : 1080) : [];
+    this.screenWanted = ['h'];
+    const start: ClientMsg = { t: 'screen_start', audio: capture.getAudioTracks().length > 0 };
+    if (conn.has('screen_title') && this.shareTitle) start.title = this.shareTitle;
+    if (this.screenLayers.length) start.layers = this.screenLayers;
+    return start;
   }
 
   /**
@@ -690,7 +719,8 @@ export class Voice {
       if (!this.watching[user]) return;
       this.unwatchLocal(user);
     }
-    conn.send({ t: 'screen_watch', user, watch: on });
+    const layer = on ? this.sizes.first('screen', user) : undefined;
+    conn.send(layer ? { t: 'watch', user, kind: 'screen', on, layer } : { t: 'screen_watch', user, watch: on });
   }
 
   setScreenVolume(user: string, volume: number): void {
@@ -1097,6 +1127,14 @@ export class Voice {
     if (conn === this.conn && this.pc) this.camera.onCodecs(accepts);
   }
 
+  /** Which sizes of our screen or camera anyone looks at: the others are not made. */
+  onLayersWanted(conn: ServerConn, kind: Picture, layers: Layer[]): void {
+    if (conn !== this.conn || !this.pc) return;
+    if (kind === 'camera') return this.camera.onWanted(layers);
+    this.screenWanted = layers;
+    void this.applyScreenEncoding();
+  }
+
   onCameraStill(conn: ServerConn, user: string, data: string): void {
     if (conn === this.conn) this.camera.onStill(user, data);
   }
@@ -1164,11 +1202,27 @@ export class Voice {
     this.error = message;
   }
 
-  /** The server would not let us watch the camera of `user`: whether that was asked for here. */
+  /**
+   * The server refused a `watch` of ours: whether that was asked for here. Where it lists us as
+   * watching all the same, it was another size that it would not hear of just now.
+   */
   onWatchRefused(conn: ServerConn, user: string, message: string): boolean {
-    if (conn !== this.conn || !this.camera.watching[user]) return false;
-    this.camera.unwatch(user);
-    this.notice = message;
+    if (conn !== this.conn) return false;
+    const st = conn.voice[user];
+    const me = conn.me?.id ?? '';
+    const asked = [
+      { kind: 'camera' as const, on: this.camera.watching[user], known: st?.camera_viewers },
+      { kind: 'screen' as const, on: conn.has('simulcast') && this.watching[user], known: st?.viewers },
+    ].filter((a) => a.on);
+    if (!asked.length) return false;
+    for (const { kind, known } of asked) {
+      if (known?.includes(me)) this.sizes.refused(kind, user);
+      else {
+        if (kind === 'camera') this.camera.unwatch(user);
+        else this.unwatchLocal(user);
+        this.notice = message;
+      }
+    }
     return true;
   }
 
@@ -1221,7 +1275,7 @@ export class Voice {
       this.error = t('voice.closed.gaveUp', { server: conn.name });
       return;
     }
-    this.rewatch = this.watched();
+    this.rewatch = this.toWatchAgain();
     this.release(false);
     this.status = 'reconnecting';
   }
@@ -1341,7 +1395,7 @@ export class Voice {
   }
 
   /** What asks again for all that is watched now. */
-  private watched(): (() => void)[] {
+  private toWatchAgain(): (() => void)[] {
     return [
       ...Object.keys(this.watching).map((user) => () => this.watch(user, true)),
       ...Object.keys(this.camera.watching).map((user) => () => this.camera.watch(user, true)),
@@ -1353,7 +1407,7 @@ export class Voice {
     const conn = this.conn;
     const channel = this.channelId;
     if (!conn || !channel) return;
-    const watched = this.watched();
+    const watched = this.toWatchAgain();
     if (watched.length > 0) this.rewatch = watched;
     if (this.rejoinUsed || !conn.connected) {
       this.release(sendLeave);
@@ -1391,6 +1445,7 @@ export class Voice {
       this.shareTitle = '';
     }
     this.camera.release(keepShare);
+    this.sizes.release();
     this.sharePending = false;
     this.watching = {};
     this.screens = {};
@@ -1532,6 +1587,7 @@ export class Voice {
 
   private unwatchLocal(user: string): void {
     delete this.watching[user];
+    this.sizes.forget('screen', user);
     this.screenEls.delete(user);
     delete this.screenHasAudio[user];
     delete this.screenMuted[user];
@@ -1655,11 +1711,16 @@ export class Voice {
         powerEfficientEncoder?: boolean;
       };
       let out: Out | null = null;
+      // Of a share in several sizes: what all of them take, and of those that are sent the largest.
+      let bytes = 0;
       let estimate: number | null = null;
       const codecs = new Map<string, { mimeType?: string; sdpFmtpLine?: string }>();
       report.forEach((s) => {
-        if (s.type === 'outbound-rtp' && s.kind === 'video') out = s as Out;
-        else if (s.type === 'codec') codecs.set(s.id, s);
+        if (s.type === 'outbound-rtp' && s.kind === 'video') {
+          bytes += Number(s.bytesSent) || 0;
+          const lines = (x: (Out & { active?: boolean }) | null) => (x && x.active !== false ? (x.frameHeight ?? 0) : -1);
+          if (!out || lines(s as Out) > lines(out)) out = s as Out;
+        } else if (s.type === 'codec') codecs.set(s.id, s);
         else if (s.type === 'candidate-pair' && typeof s.availableOutgoingBitrate === 'number') {
           estimate = Math.max(estimate ?? 0, s.availableOutgoingBitrate);
         }
@@ -1667,9 +1728,10 @@ export class Voice {
       const o = out as Out | null;
       if (!o || typeof o.bytesSent !== 'number') return;
       const before = this.statsBefore;
-      this.statsBefore = { bytes: o.bytesSent, at: o.timestamp };
+      this.statsBefore = { bytes, at: o.timestamp };
       // A rate needs two readings; a share that was started again counts from zero.
-      if (!before || o.timestamp <= before.at || o.bytesSent < before.bytes || !o.frameHeight) return;
+      if (!before || o.timestamp <= before.at || bytes < before.bytes || !o.frameHeight) return;
+      const small = this.screenLayers.length > 0 && !sentLayers(this.screenLayers, this.screenWanted).includes('h');
       const codec = codecs.get(o.codecId ?? '');
       const name = codec?.mimeType?.split('/')[1] ?? '';
       const profile = { 3: ' High', 2: ' Main' }[h264Rank(codec?.sdpFmtpLine)] ?? '';
@@ -1677,9 +1739,10 @@ export class Voice {
         width: o.frameWidth ?? 0,
         height: o.frameHeight,
         fps: o.framesPerSecond ?? 0,
-        mbit: ((o.bytesSent - before.bytes) * 8) / (o.timestamp - before.at) / 1000,
+        mbit: ((bytes - before.bytes) * 8) / (o.timestamp - before.at) / 1000,
         codec: name.toUpperCase() === 'H264' ? `H.264${profile}` : name,
         hardware: typeof o.powerEfficientEncoder === 'boolean' ? o.powerEfficientEncoder : null,
+        small,
         limit: o.qualityLimitationReason === 'cpu' || o.qualityLimitationReason === 'bandwidth' ? o.qualityLimitationReason : null,
       };
       // A share for games that got too small is held at a size (`floor.ts`). While it is new it
@@ -1690,7 +1753,8 @@ export class Voice {
         this.floor = noFloor();
         return;
       }
-      if (this.settling?.sender !== sender || Date.now() < this.settling.until) return;
+      // The small one alone is small because nobody needs more.
+      if (small || this.settling?.sender !== sender || Date.now() < this.settling.until) return;
       const floor = nextFloor(
         this.floor,
         { asked: sender.track.getSettings().height ?? 0, sent: o.frameHeight, estimate: estimate as number | null, ceiling: p.maxBitrate },
@@ -1731,19 +1795,23 @@ export class Voice {
     }
     const settled = Date.now() >= this.settling.until;
     try {
-      const params = sender.getParameters();
-      if (!params.encodings?.length) return;
       // A share for games that fell below the floor is held there: smaller and with fewer
       // pictures than asked for, and from then on it gives up pictures, not sharpness.
       const held = p.hint === 'motion' && this.floor.held;
-      params.encodings[0].maxBitrate = p.maxBitrate;
-      params.encodings[0].maxFramerate = held ? Math.min(p.fps, FLOOR_FPS) : p.fps;
-      // Left alone where it was never set: a browser that knows nothing of it is told nothing.
-      if (held || params.encodings[0].scaleResolutionDownBy !== undefined) {
-        params.encodings[0].scaleResolutionDownBy = held ? FLOOR_SCALE : 1;
-      }
-      params.degradationPreference = p.hint === 'detail' || !settled || held ? 'maintain-resolution' : 'maintain-framerate';
-      await sender.setParameters(params);
+      const of = {
+        side: 0,
+        most: p.maxBitrate,
+        fps: held ? Math.min(p.fps, FLOOR_FPS) : p.fps,
+        room: this.settings.screenRoom(this.conn?.info?.limits?.screen_mbit),
+        scale: held ? FLOOR_SCALE : 1,
+      };
+      await setEncodings(
+        sender,
+        (layer) => encodingOf('screen', layer, this.screenLayers, this.screenWanted, of),
+        (params) => {
+          params.degradationPreference = p.hint === 'detail' || !settled || held ? 'maintain-resolution' : 'maintain-framerate';
+        },
+      );
     } catch (err) {
       console.warn('[schatter] could not set screen encoding', err);
     }

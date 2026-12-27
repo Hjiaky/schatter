@@ -922,8 +922,17 @@ impl Asks {
     /// Two viewers asking within this long lost the same picture.
     const SAME_LOSS: Duration = Duration::from_secs(2);
 
+    /// The longest wait between whole pictures asked for because a viewer is
+    /// moved to another layer. Shorter: a window made large and small again
+    /// is no sign of a line that cannot carry what it asks for.
+    const LONGEST_MOVE: Duration = Duration::from_secs(8);
+
     /// Whether a request made at `now` is passed on to the sharer.
     fn allow(&mut self, now: Instant) -> bool {
+        self.allow_within(now, Self::LONGEST_WAIT)
+    }
+
+    fn allow_within(&mut self, now: Instant, longest: Duration) -> bool {
         let wait = match self.last {
             None => Self::FIRST_WAIT,
             Some((at, wait)) => {
@@ -934,7 +943,7 @@ impl Asks {
                 if since >= Self::FORGET {
                     Self::FIRST_WAIT
                 } else {
-                    (wait * 2).min(Self::LONGEST_WAIT)
+                    (wait * 2).min(longest)
                 }
             }
         };
@@ -1832,11 +1841,11 @@ impl TrackOut {
         if !sizes.begins {
             // For the first picture one was asked for already: where that
             // is lost it is as if the viewer asked again.
-            let ration = match self.layer {
-                Some(_) => &mut self.moves,
-                None => &mut self.asks,
+            let asks = match self.layer {
+                Some(_) => self.moves.allow_within(now, Asks::LONGEST_MOVE),
+                None => self.asks.allow(now),
             };
-            return if ration.allow(now) {
+            return if asks {
                 Takes::Waits
             } else {
                 Takes::No

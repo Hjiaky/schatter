@@ -2,9 +2,12 @@
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
   import type { ServerConn } from '../lib/server.svelte';
+  import { measured } from '../lib/sizes.svelte';
   import Avatar from './Avatar.svelte';
   import CameraPicture from './CameraPicture.svelte';
   import Icon from './Icon.svelte';
+  import SizeChoice from './SizeChoice.svelte';
+  import SizeNote from './SizeNote.svelte';
   import Viewers from './Viewers.svelte';
 
   /**
@@ -88,7 +91,7 @@
       {/if}
       {#if live && stream}
         <!-- svelte-ignore a11y_media_has_caption -->
-        <video class:moving muted autoplay playsinline use:play={stream}></video>
+        <video class:moving muted autoplay playsinline use:play={stream} use:measured={{ sizes: voice.sizes, kind: 'camera', user }}></video>
       {/if}
       {#if live && !moving}
         <span class="breath wait" aria-label={t('voice.camera.waiting')}></span>
@@ -119,8 +122,10 @@
         >
           <Icon name="expand" size={16} />
         </button>
+        <SizeChoice {user} kind="camera" {name} />
       {/if}
     </span>
+    {#if live && big}<SizeNote {user} kind="camera" {name} />{/if}
   {/if}
 </figure>
 

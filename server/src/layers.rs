@@ -138,7 +138,7 @@ pub const MISSED_AFTER: Duration = Duration::from_secs(2);
 
 /// How long someone who has not been sent anything yet waits for the layer
 /// they want before another one will do.
-pub const WAIT_FOR_WANTED: Duration = Duration::from_millis(1500);
+pub const WAIT_FOR_WANTED: Duration = Duration::from_secs(3);
 
 /// A viewer is moved to another layer this often at most.
 pub const MOVE_EVERY: Duration = Duration::from_secs(1);
