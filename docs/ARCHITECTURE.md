@@ -577,7 +577,9 @@ client kept to the list. Next to them, `limits` says what the server holds every
 that no client has to have it compiled in: the characters of a message and
 the bytes of its `meta`, of the names of people, channels and the server,
 of a topic and of a reason, the sizes of pictures, uploads and their
-pieces, the files a message carries, the bit rate of a screen share, the
+pieces, the files a message carries, the bit rate of a screen share and of
+a camera, the bytes, the side and the rate of a camera's stills, how many
+screens and cameras one may watch at once, the
 files of an ephemeral message and their pieces, and what holds for cards
 and cases.
 
@@ -908,13 +910,19 @@ files from `app://schatter/` (with the server's CSP) and runs the page with
 `nodeIntegration` off, `contextIsolation` on and the sandbox on. The page's
 only way out is `window.schatterDesktop`: `version`, `setVoiceState`,
 `setUnread`, `setBackground`, `setKeys`, `setWords`, `notify`, `flash`, `onKey`, `onOpen`,
-`gpuEncoding` and `setGpuEncoding`, the share's sound and title below, and for the app updating
+`gpuEncoding`, `setGpuEncoding` and `allowCamera`, the share's sound and title below, and for the app updating
 itself `canUpdate`, `offerSigned`, `update`, `restartToUpdate`, `onUpdateProgress` (`desktop/preload.js`).
 Main takes a message only from the main frame of its window at `app://schatter`, and
 treats every argument as untrusted: states and keys are checked against fixed sets, text is
 cut short, and only `app://schatter` gets the microphone, screen capture,
-notification, full screen and clipboard-write permissions. The microphone
-permission is never a camera: a request that names video is refused. Other links open
+notification, full screen and clipboard-write permissions. The camera is not
+among them: a request that names video is refused, unless the page has just
+said that the camera is about to be turned on (`allowCamera`), which the
+preload passes on only while the page has a press of the person to show for
+it (`navigator.userActivation`). Main then lets one request for video alone
+through, within ten seconds; one that names the microphone as well is refused
+like any other. So nothing in the page opens the camera while nobody touches
+the window. Other links open
 in the system browser. Details: `docs/design/desktop.md`.
 
 The packaged app is built with Electron's fuses set (`build.electronFuses` in
@@ -1003,8 +1011,8 @@ Loss concealment, jitter buffering, echo cancellation and noise suppression
 happen in the clients (Opus in-band FEC and DTX are enabled).
 
 The web client takes from a server only what a call can be: an offer or
-answer is a string of at most 512 KiB (`frames.ts`, as the core), the screen slots of an
-offer are short strings, and a remote voice or screen stream is kept only
+answer is a string of at most 512 KiB (`frames.ts`, as the core), the screen and camera slots of an
+offer are short strings, and a remote voice, screen or camera stream is kept only
 for a member of that server, at most 64 of each. A microphone that goes away
 mid-call is fetched again and the person told, and the chosen one is taken
 up again when it is plugged in again (`devicechange`, only while a
@@ -1036,7 +1044,8 @@ Two things silence someone in a channel, and `voice_state` says which:
 `listen_only`, when the channel does not let them speak, and `gagged`, when a
 moderator muted them. They are told apart because a moderator can lift only
 the second. Either way the server passes on nothing that person sends, a
-screen included: `screen_start` is refused, and a share that is running ends.
+screen and a camera included: `screen_start` and `camera_start` are refused,
+and a share or a camera that is running ends.
 A moderator's mute is kept in the database (`users.voice_muted`), like a
 timeout: it outlasts leaving voice, a restart and leaving the server. A
 member's own mute (`voice_state` with `muted`) is held to as well: their
@@ -1048,8 +1057,8 @@ Moving to another voice channel is a leave for those who see only the old
 one; joining the same channel again as one was, or starting a running share
 again, tells nobody. Leaving the server ends voice at once (`voice_closed` with
 `left`). A `voice_sdp` that answers no offer the server is waiting on, and
-a `screen_watch` of someone in the same channel who shares nothing, change
-nothing and get no reply (rule 5); a client must not wait for one.
+a `screen_watch` or `watch` of someone in the same channel who shows nothing,
+change nothing and get no reply (rule 5); a client must not wait for one.
 
 ### Screen sharing
 
@@ -1186,6 +1195,65 @@ it works through the one UDP port that is already open. The price is server
 bandwidth and that the server could see the stream until end-to-end
 encryption exists. A direct mode for small audiences is **planned**.
 
+### Cameras
+
+A camera (feature `camera`) is a second video track of the same kind, which
+one may have on beside a screen. It has no sound: that is the microphone's
+track. It is forwarded, budgeted and answered with keyframe requests like a
+screen, in a slot of its own (`voice_offer` with `camera: { video }`), and
+its codec is chosen by those who watch it (`camera_codecs`).
+
+- **Nobody gets a moving picture unasked.** Whose camera is on stands in
+  `voice_state` (`camera`). Everyone in the call sees a still of them, and a
+  press on it asks for the picture itself (`watch { user, kind: "camera",
+  on }`); a second press goes back to the still. `watch` with `kind:
+  "screen"` does what `screen_watch` does, which every server knows and the
+  clients go on using.
+- **Stills.** Every half minute the client makes one of what the camera
+  shows and sends it as `camera_snap { data }`: a JPEG of at most 320 points
+  a side and 32 KiB (`limits.still`, `still_side`), base64. The server
+  checks its length, its first bytes and the size its header names
+  (`schatter_proto::still_ok`, which the core uses too), never decodes it,
+  keeps the last one of each camera in memory only, and passes it on to the
+  others in the call. Who joins gets those there are. One that is the last
+  one again is told nobody. There is no frame that says a still is gone:
+  `voice_state` without `camera` says so, and with it the server and every
+  client let go of it. So with `camera_stop`, leaving the call, losing the
+  connection or being silenced, the still ends as well.
+- **Being told first.** That stills go out whether anyone watches or not is
+  said before the camera goes on: its button opens a question with the
+  picture, which nobody else sees yet, the choice of camera, and that
+  sentence. The question can be switched off in the settings, which say it
+  too. There is no key for the camera, since a key turns on what one may not
+  be looking at. A camera is never turned on by a client itself: not after
+  joining, and not at the next start. A call that is made again after a
+  short loss keeps the camera that was on.
+- **Being seen.** While the camera is on its button is filled with red, the
+  voice panel says so, and one's own picture stands on the stage, a mirror
+  for oneself alone, with who is watching and a button to end it. The
+  capture ends with the last use of it, so the lamp of the camera goes out.
+- **Right and silence.** The right is `share`, the one for screens; a guest,
+  someone timed out and someone a moderator muted cannot turn one on, and
+  one that is on ends.
+- **Bounds.** What is passed on of one camera is capped by
+  `--camera-max-mbit` (2.5; `limits.camera_kbit`). A channel shows at most
+  `--max-video-publishers` screens and cameras at a time, together (16; the
+  one beyond is refused with `full`). One person watches at most nine,
+  together (`limits.watched`), so that a connection made afresh always has
+  room for all of them.
+- **What stays from the last time.** The line of the watched camera stays in
+  the viewer's connection while the camera is on, and sends nothing when it
+  is not watched. Looking at the same people again and again adds no line.
+
+On the stage everyone with a camera has a tile: under a watched screen in one
+row that scrolls, and where no screen is watched the live ones take its place
+in a grid (1, 2, 2 × 2, 3 × 2, 3 × 3; on a phone one above the other, from
+five on two beside each other) with the stills below. Who has no camera on
+has no tile; the voice stage and the list of the channel show them.
+
+There is one encoding for all who watch, as with screens; two or three are
+**planned** (simulcast).
+
 ## The Rust core
 
 `core/` is what a client needs below its interface, for a desktop app, a
@@ -1228,7 +1296,8 @@ bot or a command line: no window, no microphone, no codec.
   native client shows the offer of a newer version by the same rule.
 - **Voice.** The WebRTC connection (str0m, the library the server uses),
   as a state machine without a socket, and a task that runs it on one:
-  microphone up, voices and watched screens down, as encoded frames.
+  microphone up, voices, watched screens and watched cameras down, as
+  encoded frames, a screen and a camera up.
   It measures what the way to the server carries (the engine's estimate
   from what the server acknowledges, transport-wide) and says so
   (`VoiceEvent::Estimate`), and once a second how the connection does
@@ -1273,7 +1342,9 @@ It holds the server to what the server holds clients to:
    to (`proto::screen_title_ok`): a title that is too long, more than a
    line, turned around or padded, or that comes with someone who shares
    nothing, is taken out (`VoiceState::mend`), in `ready` and in
-   `voice_state`, and the state is passed on without it. Only a
+   `voice_state`, as is who watches a camera that is not on, and the state
+   is passed on without it. A still has to be a JPEG of the size a camera's
+   may have, by its own header. Only a
    server that describes itself larger than any server does (in
    `challenge`, `ready` or `server`) is not read at all, since a client
    keeps that description. The frames that are only passed on (files,
@@ -1655,8 +1726,8 @@ draw the pictures out of cases as Chromium does
   in the first codec of the server's offer for its slot that this client
   sends (the core reads it from the offer, `ScreenReady::first`), as a
   browser sends the first of the offer when the web client leaves the
-  order to it. Up to six screens are watched at
-  once, and a seventh is refused with a word why; each has a decoder thread of its own, counted for as long as it
+  order to it. Up to nine screens and cameras, together, are watched at
+  once, and a tenth is refused with a word why; each has a decoder thread of its own, counted for as long as it
   runs and gone with its track, so that screens which come and go start
   no more of them (what was still queued for a track that ended is
   dropped, not decoded); the thread holds an H.264 decoder and, from a
@@ -2278,6 +2349,23 @@ draw the pictures out of cases as Chromium does
   strength from 0 to 0.3, worn by the rule of the web client's `theme.js`
   (`theme::own_accent`: a search of at most 240 steps, whatever the
   numbers).
+- **The camera is the person's.** Slots for a camera that nobody asked for
+  are handed back, and no camera is opened for them. It is opened for the
+  question, for a look at it in the settings and for the call, by the person
+  each time, and closed when the last of these ends; the call's end is an
+  end. One camera is read at a time, by the same machinery as a screen
+  (`native/crates/share` with a target `camera:…`): on Linux through V4L2
+  (`crates/video/src/camera_linux.rs`, YUYV and MJPEG, four buffers of the
+  kernel's), on Windows through Media Foundation's source reader
+  (`camera_windows.rs`). What a camera hands over is a machine's word, not a
+  server's, but a USB plug can be anyone's: sizes are held to 4096 points a
+  side, a picture to the bytes its form needs, and a JPEG is decoded by
+  `zune-jpeg`, in safe Rust and held to the size it was agreed on.
+  `SCHATTER_CAMERA=test` puts a drawn picture in the camera's place, for
+  tests.
+- **The stills of others** are read twice: their form by the core, then
+  decoded once here (`still.rs`), at most one of a person a second, 64 kept, and only
+  while their camera is on in this call.
 - **The screen is the person's.** Slots for a screen share that the server
   offers without having been asked are handed back, and nothing is
   captured. One share runs at a time, and one the server ends is started
@@ -2492,13 +2580,14 @@ draw the pictures out of cases as Chromium does
 It holds to the rules of the core, with these ends of its own:
 
 - **Threads:** the window's; `net` (tokio on that one thread); a `decode`
-  thread per watched screen (6 at most, counted until they have ended,
+  thread per watched screen or camera (9 at most, counted until they have ended,
   also after their track did), which cuts a large picture into bands and
   turns them into pixels on itself and up to 3 threads that end with the
   picture; OpenH264 decodes on the `decode` thread alone (its own threads
   are not used);
-  `share` while sharing (in `native/crates/share`, as those of the next
-  lines), which does the same the other way and has
+  `share` while sharing, and another while the camera is on (in
+  `native/crates/share`, as those of the next lines; on Windows one more
+  beside it that reads the camera, and one for a moment to list them), which does the same the other way and has
   OpenH264's own threads under it (4 at most, one per slice), and, where a
   graphics card encodes, `share-card`, on which the card's encoder is made,
   called and let go, with the driver's own threads under it (it ends when
@@ -2574,7 +2663,8 @@ It holds to the rules of the core, with these ends of its own:
   the same and the copies its loop filters make, some 450 MB, estimated
   from 97 MB measured for 1080p); two seconds
   of its sound in the mixer, and one packet decoded beside it.
-- **Pictures and media:** 8 screens on the stage, 400 pictures and 256 MB
+- **Pictures and media:** 11 pictures that move on the stage (nine watched,
+  one's own screen and camera) and 64 stills, 400 pictures and 256 MB
   of them in the window (an ephemeral message's among them), 128
   pictures out of cases and 32 waiting to be made (8 of them moving at
   once, with 21 live values each), 100 people on a voice
@@ -2612,7 +2702,7 @@ the whole is here.
 - **One door.** `android/rust` runs a connection per server and keeps the
   state (`core::State`). Kotlin sends commands and is told updates, both as
   JSON, through a handful of JNI functions; voice samples, the pictures of
-  a watched screen and the files of ephemeral messages have doors of their
+  a watched screen or camera and the files of ephemeral messages have doors of their
   own. The core's frames can be written out for this
   (`core/src/wire.rs`): what was found out about a signature (`verified`)
   goes out with them and is never read from a server.
@@ -2635,7 +2725,8 @@ the whole is here.
   notified all the time can have the app stay connected, which costs
   battery and shows a notification.
 - **Not there:** games (an announcement says that they are played on a
-  computer), sharing the phone's own screen, tapping an invite link to open
+  computer), sharing the phone's own screen or its camera (those of others
+  are watched; why: `android/README.md`), tapping an invite link to open
   the app (a server's address is anyone's, and Android hands an app only
   links to addresses it was built for; links can be shared to the app,
   pasted or scanned).
@@ -2843,7 +2934,8 @@ What the rules above amount to today:
   own buffers. Stricter budgets apply to what is stored or fans out to
   everyone: messages, reactions, renames, voice joins, muting, actions, new
   conversations, pokes (three, then one every twenty seconds), what a screen share is called
-  (five changes, then one every five seconds); and to what is large to put together: pages of history,
+  (five changes, then one every five seconds), the stills of a camera
+  (three, then one every twenty seconds); and to what is large to put together: pages of history,
   messages by id, lists, the audit log, the files of a channel, who
   reacted, who is who (`members_get`), presence, member details, access
   lists, read marks. The budgets are the member's (`budget.rs`): their
@@ -2986,7 +3078,7 @@ What the rules above amount to today:
   whose sample entry claims more than 2^18 frames a packet (what a decoder
   makes room for before it reads), is refused.
 - **Voice.** Upstream media is capped per track (voice 640 kbit/s, screen
-  video `--screen-max-mbit`), because everything a participant sends is
+  video `--screen-max-mbit`, a camera `--camera-max-mbit`), because everything a participant sends is
   multiplied by the number of listeners; every packet counts as its
   payload and 64 bytes, so empty ones are not free. Media is passed on
   only within the sender's channel, whatever tracks a receiver still
@@ -3036,7 +3128,12 @@ What the rules above amount to today:
   told to everyone who sees the channel; a title that is the one already
   shown tells nobody, and neither does a request from someone who shares
   nothing, which is refused. It is the sharer's only, decided from who
-  shares now, never from what the frame says.
+  shares now, never from what the frame says. How many screens and cameras a
+  channel shows and one person watches has an end (see
+  [Cameras](#cameras)). A still is taken only from someone whose camera is
+  on, is held to its form without being decoded, costs from a budget of its
+  own, and is sent to nobody outside the call; at most one of each camera is
+  kept, in memory.
 - **Ephemeral messages.** They cost what a message costs from the budget
   for messages. What they send out is paid for besides, from a budget of
   the bytes that go out, base64 and frame included, counted once for each
@@ -3937,6 +4034,32 @@ numbers:
     author did not sign. A command names no bot: where two in a channel
     know `/help`, both are asked. A bot can still have a picture of its
     choosing behind its card.
+39. Cameras (see [Cameras](#cameras)) leave these open.
+    - A still is a JPEG as its sender made it. This client's holds nothing
+      but the picture (it is made from the picture's points), but the server
+      does not look whether another client's names a place or a device, and
+      passes it on.
+    - Who watches a camera is told to everyone who sees the channel, in
+      `voice_state`, as with screens. The clients show it to the person
+      watched only.
+    - There is one encoding for all. Someone on a weak connection who
+      watches many has no smaller one to ask for; the encoder of a client
+      that sends follows what the way to the server carries, not what the
+      way to each viewer does.
+    - In the desktop app any press in the window lets the page ask for the
+      camera within ten seconds. A page that was taken over could use a
+      press meant for something else; the camera's own lamp is then the only
+      sign.
+    - The native client reads cameras through V4L2. Laptops whose camera is
+      only reachable through libcamera (Intel's IPU6 and the like) show none,
+      and the desktop's camera portal is not asked, so the program does not
+      run in a sandbox that hides `/dev/video*`. Under Linux it was run
+      against a stand-in for the kernel's interface
+      (`crates/video/tests/v4l2_stand_in.c`), not a camera.
+    - Reading a camera on Windows was compiled and never run.
+    - The Android app shows others' cameras and sends none. No version of
+      any client was tried with a camera on a phone, in Firefox or in
+      Safari.
 
 ## Encryption
 
@@ -3976,14 +4099,15 @@ Roughly in order. Each step is usable on its own.
 1. **The vertical slice — built.** Identity, multi-server client, invites,
    text channels with history, drop-in voice, screen sharing, roles,
    built-in HTTPS.
-2. **Everyday completeness — built, except cameras.** There is: editing and
+2. **Everyday completeness — built.** There is: editing and
    deleting messages, replies and reactions; mentions, read state kept on
    the server and notifications while a client is open; files in messages
    and a file browser; direct messages; per-channel permissions and groups;
    moderation (timeout, kick, ban) with a signed audit log. Also built,
    though this step did not name them: pictures of members and of the
-   server, the soundboard, and who is connected and for how long. Not
-   built: camera video, simulcast for screen shares, notifications while no
+   server, the soundboard, and who is connected and for how long. Cameras
+   are there, each a still until one asks to watch it. Not
+   built: simulcast for screen shares and cameras, notifications while no
    client is open. What was built of which phase is in
    [design/everyday-completeness.md](design/everyday-completeness.md).
 3. **Desktop and mobile apps.** A desktop app for Linux and Windows exists

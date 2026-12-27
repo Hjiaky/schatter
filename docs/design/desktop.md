@@ -100,7 +100,8 @@ instead. Whether a taskbar shows the blinking is up to the system.
 ## 7. Permissions and safety
 
 - Microphone and screen: granted to `app://schatter/` only, refused for every other origin. A
-  camera is refused everywhere: the client never asks for one.
+  camera is refused too, except for one request within ten seconds after the person pressed
+  something and the page said that it is the camera's button (`allowCamera`).
 - Navigation away from `app://schatter/` is refused; links open in the system browser
   (`shell.openExternal`, http and https only).
 - The page's Content-Security-Policy is the server's, set as a header by the `app://` handler.

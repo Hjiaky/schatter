@@ -1,6 +1,6 @@
 # Design: everyday completeness (roadmap step 2)
 
-Status: **phases 0 to 6 are built, 7 to 9 are not.** Written as a proposal on 2026-11-16 against
+Status: **phases 0 to 7 are built, 8 and 9 are not.** Written as a proposal on 2026-11-16 against
 commit `abf4c43`. The text below is still that proposal, with a note "as built" in the places
 where the code was known to have gone another way; it was not rewritten after the fact.
 
@@ -13,7 +13,7 @@ where the code was known to have gone another way; it was not rewritten after th
 | 4 | Files and images (§6) | built | `files` | Built to [files.md](files.md), which replaces §6 where the two differ and adds a file browser. |
 | 5 | Channel permissions, groups, rename, topic, order (§7) | built | `acl` | Channels are moved up and down with buttons, not dragged. |
 | 6 | Direct messages (§8) | built | `dm` | The client asks the server for a conversation instead of computing its id (§8.2). |
-| 7 | Camera (§9) | not built | | |
+| 7 | Camera (§9) | built | `camera` | Where it differs from §9: [§9.4](#94-as-built). Android watches and does not send. |
 | 8 | Simulcast (§10) | not built | | |
 | 9 | Web Push (second half of §5.4) | not built | | Not part of step 2 ([decision 1](#decisions)). |
 
@@ -723,6 +723,35 @@ simulcast spike; the worst case (everyone clicks everyone) is the 135 Mbit/s abo
 - Phone: front/back switch.
 - A participant without `share` (§7.2) has no camera button.
 
+### 9.4 As built
+
+ARCHITECTURE.md → "Cameras" says how it works. What came out otherwise than
+planned above:
+
+- **`camera_snap` without `data` does not exist.** `voice_state` without
+  `camera` says that a camera is off, to the same people and at the same
+  time, so a second way to say it would only be one more to get wrong.
+- **`watch` is an addition, `screen_watch` stays.** The clients use `watch`
+  for cameras alone, so that a screen is asked for in the same words from
+  every server.
+- **Tiles are for cameras that are on.** Everyone else already sits around
+  the fire of the voice stage and stands in the channel's list; a third row
+  of faces said nothing new.
+- **A still may stand upright**, 320 a side, since a phone's camera does.
+- **The question comes every time**, not once, unless it is switched off in
+  the settings: what stands behind one changes from call to call.
+- **`limits.watched`** (9) bounds what one person watches, screens and
+  cameras together. The plan bounded only the room, and a connection has a
+  number of lines it can hold.
+- **The cap of the room counts screens and cameras together**, as
+  `--max-video-publishers` says.
+- **No window of its own** and no key: a face is small enough for the stage,
+  and a key turns a camera on unseen.
+- The button of someone who may not share is there and off, and says why, as
+  the one for screens does; a guest has none.
+- The engine's `ScreenIn` became `VideoIn`, one per kind; what a viewer's
+  line needs for §10 (a layer) goes into `TrackOut` as planned there.
+
 ## 10. Simulcast
 
 ### 10.1 What it is for
@@ -963,8 +992,9 @@ Server → client (new):
 | `read` | `channel, seq` (echo to own sessions) | 3 |
 | `file_ticket` | `id, url, expires` | 4 |
 | `acl` | `channel, lists` | 5 |
-| `voice_state` *(extended)* | `+ camera, gagged` | 1, 7 |
-| `camera_snap` | `user, data?` (absent = dropped) | 7 |
+| `voice_state` *(extended)* | `+ camera, camera_viewers, gagged` | 1, 7 |
+| `camera_snap` | `user, data` | 7 |
+| `camera_codecs` | `accepts` | 7 |
 
 `Message` gains `meta?`, `edit?: {ts, sig}`, `reactions?: [{e, n, me}]`.
 New error codes: `kicked`, `banned`, `timed_out`, `quota`, `too_large`, `blocked` (shown to
@@ -1081,5 +1111,6 @@ CREATE TABLE push_subs (user TEXT, endpoint TEXT, p256dh TEXT NOT NULL, auth TEX
 | New DM peers | 5 per 10 min | §8.3 |
 | Topic | 200 chars | §7.5 |
 | Camera upstream / publishers per channel | 2.5 Mbit/s / 16 (flags) | §9.1 |
-| Camera still | 320×180, 32 KiB, one per 20 s per session | §9.1 |
+| Camera still | 320 a side, 32 KiB, three and then one per 20 s, per member | §9.1 |
+| Screens and cameras one person watches | 9 | §9.4 |
 | Web Push | 1 per 30 s per user, coalesced | §5.4 |

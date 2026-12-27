@@ -48,7 +48,10 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   steps: what a server injects or rewrites and nobody signed is not used, not in a
   notification, the inbox, one's own words, a deletion or another channel's history);
   `node e2e/render.mjs` (5 steps: what a hostile server's colours, links and marks can make the
-  page draw); `node e2e/voice-local.mjs` (7 steps: microphones and the share's sound stopped
+  page draw); `node e2e/camera.mjs` (12 steps, with Chromium's drawn camera: nobody sees it before the
+  question is answered, the still, watching and stopping, a camera beside a screen, a smaller
+  size, off by the owner, by leaving, by losing the camera and by a moderator; `--shots DIR`
+  saves pictures of the stage with one to nine people); `node e2e/voice-local.mjs` (9 steps: microphones and the share's sound stopped
   when a call no longer uses them, voice offers of the wrong type, streams named after no
   member); `node e2e/guests.mjs` (15 steps, against a server in guest mode, which the others
   switch off: a guest is shown the lobby and nothing else, by name or in a frame, talks and
@@ -201,6 +204,22 @@ Nothing here can be checked by a program on the real server.
   another monitor: the picture stays whole. Volume, mute, full screen and stop work in it. Closed, or
   its button with the arrow back: the screen is in the app again. The sharer stops: it closes. Both
   clients; in the web client also in Firefox and in the desktop app.
+- [ ] **Camera.** With a real camera, in each client that sends (browser on Linux, Windows and a
+  Mac, Firefox, Safari, the desktop app, the native client on Linux and on Windows): A presses the
+  camera button, sees themselves as in a mirror, and B sees nothing yet. A turns it on: the
+  camera's lamp is on, the button is red, B sees a still within a few seconds and A the right way
+  round (hold up some writing) once B clicks it. B clicks again: the still is back. A turns it off:
+  the lamp goes out at once and the tile is gone for B. A closes the question instead: the lamp
+  goes out as well. The camera unplugged while it is on: A is told, and B's tile goes.
+- [ ] **Camera taken or refused.** Another program has the camera, or the system or the browser
+  refuses it: the question says which, and nothing is sent.
+- [ ] **Camera of a phone.** In a phone's browser, held upright and lying: B sees A upright in both.
+  The button for the other camera switches from the front to the back one, and only the front one
+  is a mirror. The app put in the background: what B sees then, and that it comes back.
+- [ ] **Many cameras.** Five people or more with their cameras on, all watched: faces move, voices
+  do not break up, and the machine stays usable. With a watched screen as well.
+- [ ] **Camera on Android.** In the app, B's still is on the channel's page and the page of the
+  call; tapped, B moves, upright. The app shows it in the small window when it is left.
 - [ ] **Red dot on the tab.** In a call and not muted, or sharing a screen: the tab's icon has a
   red dot. Muted and not sharing, or out of the call: it is gone.
 - [ ] **Screen share with sound.** A shares a browser tab with audio. B hears it.
