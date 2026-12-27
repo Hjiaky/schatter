@@ -527,6 +527,8 @@ async function pictures(base, claim) {
   await looks('screen-slow-line', `screen-tile-${m}`);
   await olivia.evaluate((m) => (window.__schatter.voice.sizes.why[`screen:${m}`] = 'sender'), m);
   await looks('screen-sender', `screen-tile-${m}`);
+  await olivia.evaluate((m) => (window.__schatter.voice.sizes.why[`screen:${m}`] = 'large'), m);
+  await looks('screen-only-large', `screen-tile-${m}`);
   console.log(`pictures in ${shots}`);
 }
 
