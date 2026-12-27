@@ -154,6 +154,10 @@ class Crucible(val takes: Int, val rank: Int) {
     val slots = mutableStateListOf<Piece?>().apply { repeat(takes) { add(null) } }
     val pieces: List<Piece> get() = slots.filterNotNull()
     val full: Boolean get() = slots.none { it == null }
+    /** What the server said comes of it, from the answer on: its picture is made while the pieces still run. */
+    var coming by mutableStateOf<Art?>(null)
+        private set
+
     /** What came of it, from the reveal on. */
     var made by mutableStateOf<Art?>(null)
         private set
@@ -264,6 +268,7 @@ class Crucible(val takes: Int, val rank: Int) {
     suspend fun run(item: Art, calm: Boolean, volume: Float, haptic: HapticFeedback) = coroutineScope {
         still = calm
         skipped = false
+        coming = item
         val tier = item.rank
         var sound = launch { if (volume > 0) Sound.play("""{"fused":"run","of":$takes}""", item, !calm, volume) }
         heat = Heat.MELTING
@@ -377,6 +382,7 @@ fun CrucibleScene(crucible: Crucible, modifier: Modifier = Modifier, said: (Piec
             Made(crucible, made, rim.height.dp, about)
             return@BoxWithConstraints
         }
+        crucible.coming?.let { BandAhead(it, Modifier.padding(horizontal = S4).then(PrizeSize).padding(PRIZE_RIM)) }
         Melting(crucible, rim, Modifier.fillMaxWidth().height(rim.height.dp))
         if (crucible.heat == Heat.CHOOSE) Box(Modifier.size(maxWidth, rim.height.dp)) {
             crucible.slots.forEachIndexed { i, piece ->

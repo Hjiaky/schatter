@@ -115,6 +115,9 @@ object Skins {
 
     val bytes: Int get() = kept.size()
 
+    /** In which sizes and with which foil [art] is there. */
+    internal fun of(art: Art): Set<Wanted> = kept.snapshot().keys.filterTo(mutableSetOf()) { it.art == art }
+
     /** Two at a time: they are drawn while the screen moves, and are not to take it all. */
     private val painter = Dispatchers.Default.limitedParallelism(2)
 

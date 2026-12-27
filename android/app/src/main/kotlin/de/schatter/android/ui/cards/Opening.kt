@@ -336,6 +336,10 @@ private fun Strip(opening: Opening) {
 
 private val COMES = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1f)
 
+/** The place of a [Prize], and the ring round its picture. */
+internal val PrizeSize = Modifier.widthIn(max = 300.dp).fillMaxWidth().aspectRatio(300f / 96)
+internal val PRIZE_RIM = 2.dp
+
 /** What was in the case, with its tier's colour as a ring and a glow around it: the rarer, the wider. */
 @Composable
 internal fun Prize(won: Art, shown: () -> Float, sparks: List<Spark>) {
@@ -345,7 +349,7 @@ internal fun Prize(won: Art, shown: () -> Float, sparks: List<Spark>) {
     val ink = look.text
     val letters = rememberTextMeasurer(4)
     Box(
-        Modifier.widthIn(max = 300.dp).fillMaxWidth().aspectRatio(300f / 96)
+        PrizeSize
             .drawWithCache {
                 val signs = sparks.map { it.sign }.distinct().associateWith {
                     letters.measure(it, Mono.copy(color = ink, shadow = Shadow(colour, blurRadius = 6.dp.toPx())))
@@ -384,7 +388,7 @@ internal fun Prize(won: Art, shown: () -> Float, sparks: List<Spark>) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) drawIntoCanvas { it.drawRoundRect(0f, 0f, size.width, size.height, round, round, glow) }
                 }
             }
-            .border(2.dp, colour, shape).padding(2.dp).clip(shape),
+            .border(PRIZE_RIM, colour, shape).padding(PRIZE_RIM).clip(shape),
     ) { SkinBand(won, Modifier.fillMaxSize()) }
 }
 

@@ -79,6 +79,21 @@ internal fun twinkle(ms: Long, delay: Float): Float {
     return 0.15f + 0.85f * EaseInOut.transform(if (u <= 0.5f) u * 2 else 2 - u * 2)
 }
 
+/** Whether its foil lies still in the picture of [art] itself, since nothing drifts over it. */
+private fun foilLies(art: Art, metal: Boolean, calm: Boolean) = art.tier >= 3 && !metal && (calm || !BLENDS)
+
+/**
+ * The picture of a [SkinBand] that is about to stand here, made while nothing of it is seen, so
+ * that it is there in the frame it is shown in. [modifier] gives it the size that one will have.
+ */
+@Composable
+internal fun BandAhead(art: Art, modifier: Modifier) {
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    val metal = remember(art) { factsOf(art).metal }
+    skin(Skins.wanted(art, size, foil = foilLies(art, metal, LocalCalm.current)))
+    Spacer(modifier.onSizeChanged { size = it })
+}
+
 /**
  * A picture out of a case with what its tier lays over it (client/src/components/SkinBand.svelte):
  * firelight, which is in the picture; foil that drifts, and stars, for the rarest; a gloss that
@@ -107,7 +122,7 @@ fun SkinBand(art: Art, modifier: Modifier = Modifier, still: Boolean = false) {
     val foiled = art.tier >= 3 && !metal
     val moves = foiled && !LocalCalm.current
     val drifts = moves && BLENDS
-    val picture = skin(Skins.wanted(art, size, foil = foiled && !drifts))
+    val picture = skin(Skins.wanted(art, size, foil = foilLies(art, metal, LocalCalm.current)))
     val stars = remember(art) { if (art.tier >= 4 && !metal) starsOf(art) else emptyList() }
     val letters = rememberTextMeasurer(4)
 

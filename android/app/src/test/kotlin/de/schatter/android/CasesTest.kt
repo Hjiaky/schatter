@@ -37,6 +37,8 @@ import de.schatter.android.core.readGain
 import de.schatter.android.platform.Settings
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.Root
+import de.schatter.android.ui.cards.Art
+import de.schatter.android.ui.cards.Skins
 import de.schatter.android.ui.cards.clock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -356,11 +358,14 @@ class CasesTest {
         }
         await { app.core.server(Water.URL)?.cases?.items?.size == 4 }
         Thread.sleep(300)
+        val made = Art(1, "1715609d", 700)
         for ((name, ms) in listOf("melting-1" to 450L, "melting-2" to 350L, "melting-3" to 300L, "hush" to 250L, "struck" to 350L, "rising" to 400L)) {
             compose.mainClock.advanceTimeBy(ms)
             Thread.sleep(60)
             compose.mainClock.advanceTimeBy(16)
             shot("fuse-$name")
+            // Its picture is made while the pieces run, in the very size it is shown in: none is made for the strike.
+            if (name == "hush" || name == "struck") assertEquals(1, Skins.of(made).count { !it.small })
             // Struck, it is seen in the crucible, and nothing round it tells of it yet.
             if (name == "struck") {
                 compose.onNodeWithText("Skip").assertExists()
