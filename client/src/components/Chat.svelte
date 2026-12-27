@@ -915,7 +915,7 @@
       {#if dm}
         <p class="edge" data-testid="dm-notice">
           {#if sealed}
-            <span>{t('chat.dm.sealed', { name: other })}</span>
+            <span>{t('chat.dm.sealed')}</span>
             {#if inBrowser}<span data-testid="dm-browser">{t('chat.dm.sealedBrowser')}</span>{/if}
           {:else}
             <span>{t('chat.dm.notice')} {clearWhy}</span>
@@ -1928,6 +1928,15 @@
 
     footer {
       padding: var(--s2) var(--s3) var(--s3);
+    }
+
+    /* What holds for an ephemeral message has a line of its own, and how long under it. */
+    .eph-mode {
+      flex-wrap: wrap;
+    }
+
+    .eph-mode span {
+      flex-basis: calc(100% - var(--h-icon));
     }
   }
 </style>

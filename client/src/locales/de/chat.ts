@@ -7,14 +7,14 @@ const de: Record<keyof typeof en, string> = {
   'chat.log': 'Nachrichten in {label}',
   'chat.dm.notice': 'Andere Mitglieder sehen diese Unterhaltung nicht. Sie ist nicht verschlüsselt: Wer diesen Server betreibt, könnte sie lesen.',
   'chat.dm.sealed':
-    'Diese Unterhaltung können nur du und {name} lesen: Sie wird auf deinem Gerät verschlüsselt und erst auf dem anderen geöffnet. Wer diesen Server betreibt, sieht, wer wem wann schreibt, aber nicht was.',
+    'Diese Unterhaltung ist verschlüsselt: Was ihr schreibt, wird auf dem einen Gerät verschlossen und erst auf dem anderen geöffnet. Wer diesen Server betreibt, sieht, wer wem wann schreibt, aber nicht was. Was offen verschickt wurde, ist gekennzeichnet.',
   'chat.dm.sealedBrowser':
     'Du bist in einem Browser, und der bekommt auch diese Seite vom Server. Die Schatter-App bringt ihre eigene mit und schützt dich besser vor dem, der den Server betreibt.',
   'chat.sealed.on': 'Verschlüsselt',
   'chat.sealed.off': 'Nicht verschlüsselt',
   'chat.sealed.onWhy': 'Das können nur du und {name} lesen. Auf der Karte steht der Schlüssel zum Vergleichen.',
-  'chat.sealed.offWhy': 'Soweit dieser Server sagt, hat {name} noch kein Schatter, das es kann.',
-  'chat.sealed.offServer': 'Dieser Server kann es noch nicht.',
+  'chat.sealed.offWhy': 'Soweit dieser Server sagt, hat {name} noch kein Schatter, das Verschlüsseltes lesen kann.',
+  'chat.sealed.offServer': 'Dieser Server kennt noch keine verschlüsselten Nachrichten.',
   'chat.sealed.clear': '(nicht verschlüsselt)',
   'chat.sealed.clearWhy': 'Diese Nachricht ging offen über den Server. Er konnte sie lesen.',
   'chat.sealed.shut': 'Diese Nachricht lässt sich hier nicht entschlüsseln.',
