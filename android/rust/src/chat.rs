@@ -17,9 +17,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
-use schatter_core::new_id;
 use schatter_core::state::{Changed, Log, State};
 use schatter_core::wire::{ChannelKind, Frame, Message, Request};
+use schatter_core::new_id;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::Instant;
@@ -1262,7 +1262,7 @@ fn difference(
 /// A number that is another one once a message is to be drawn differently.
 fn print(state: &State, m: &Message) -> u64 {
     let mut h = DefaultHasher::new();
-    (m.seq, m.ts, m.at, m.ping, m.verified).hash(&mut h);
+    (m.seq, m.ts, m.at, m.ping, m.verified, m.seal).hash(&mut h);
     (&m.author, &m.content, &m.meta).hash(&mut h);
     m.edit.as_ref().map(|e| e.ts).hash(&mut h);
     for r in &m.reactions {

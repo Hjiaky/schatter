@@ -69,6 +69,7 @@ import de.schatter.android.ui.parts.Kind
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.said
+import de.schatter.android.ui.shell.clearWhy
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import de.schatter.android.ui.tn
@@ -240,7 +241,8 @@ private fun Messages(server: Server, channel: String, log: Log, modifier: Modifi
                     log.moreBefore -> Box(Modifier.fillMaxWidth().padding(vertical = S5), Alignment.Center) { Breath() }
                     else -> Edge(
                         when {
-                            dm != null -> t("chat.dm.notice")
+                            dm != null && channel in server.sealed -> t("chat.dm.sealed")
+                            dm != null -> t("chat.dm.notice") + " " + clearWhy(server, dm)
                             server.isGuest -> t("chat.guest.start")
                             else -> t(if (room?.kind == ChannelKind.VOICE) "chat.startVoice" else "chat.start", "name" to (room?.name ?: ""))
                         },

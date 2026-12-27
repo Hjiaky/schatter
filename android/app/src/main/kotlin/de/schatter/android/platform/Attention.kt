@@ -4,10 +4,12 @@ import android.icu.text.IDNA
 import de.schatter.android.core.ChannelKind
 import de.schatter.android.core.Message
 import de.schatter.android.core.Node
+import de.schatter.android.core.Seal
 import de.schatter.android.core.Server
 import de.schatter.android.core.WireJson
 import de.schatter.android.core.flag
 import de.schatter.android.core.text
+import de.schatter.android.ui.t
 import de.schatter.android.ui.tn
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -103,6 +105,7 @@ fun plainText(blocks: List<Node>, nameOf: (String) -> String): String {
 
 /** What a message says, or the files it carries. */
 fun Server.wordsOf(m: Message, max: Int): String {
+    if (m.seal == Seal.SHUT) return t("chat.sealed.shut")
     if (m.content.isNotEmpty()) return clean(plainText(m.blocks, ::nameOf), max)
     val files = (meta(m)["files"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.text("n") }
     return when (files.size) {

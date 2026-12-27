@@ -1108,7 +1108,7 @@ pub struct Message {
     pub verified: bool,
     /// How it came: in the clear, or sealed ([`crate::dm`]). `content` and
     /// `meta` are what was inside where it was opened. Filled in here.
-    #[serde(skip)]
+    #[serde(skip_deserializing, skip_serializing_if = "Seal::is_plain")]
     pub seal: Seal,
 }
 
@@ -1180,7 +1180,7 @@ pub struct Ephemeral {
     #[serde(default)]
     pub at: i64,
     /// As of a [`Message`].
-    #[serde(skip)]
+    #[serde(skip_deserializing, skip_serializing_if = "Seal::is_plain")]
     pub seal: Seal,
     /// What opens its files, where they come sealed: for
     /// [`crate::ephemeral::Incoming::of`].

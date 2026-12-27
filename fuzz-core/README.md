@@ -13,6 +13,7 @@ nightly. The report is `docs/review/22-fuzz-core.md`.
 | `http_response` | `http::get` against a TCP server that writes the fuzzer's bytes in pieces |
 | `address_identity` | `Address::parse`, `Identity::import`, `IdentityFile::read`, `Identity::from_secret_hex` |
 | `ephemeral_files` | `ephemeral::files`, `Incoming::take`, `ephemeral::fresh` |
+| `dm_open` | `dm::Conversation::open` and `open_file`, on any bytes and on honestly sealed ones, and `Pins::read` |
 | `verify_sigs` | every function of `verify`, with arbitrary and with honestly signed fields |
 | `voice_sdp` | `Voice` offers, answers, `receive` and `tick` (str0m) |
 

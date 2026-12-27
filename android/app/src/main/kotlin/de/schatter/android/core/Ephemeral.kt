@@ -59,6 +59,7 @@ data class EphItem(
     val sending: Boolean = false,
     /** Ours: why it was not (wholly) sent. A key of the words, or the server's. */
     val failed: String? = null,
+    val seal: Seal = Seal.PLAIN,
 ) {
     /** Never what it says, wherever this ends up being printed. */
     override fun toString() = "EphItem($id)"

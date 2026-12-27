@@ -35,6 +35,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import de.schatter.android.core.EphItem
+import de.schatter.android.core.Seal
 import de.schatter.android.core.Server
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
@@ -110,7 +111,8 @@ private fun EphemeralCard(server: Server, item: EphItem, now: Long) {
             IconButton("x", t("chat.eph.dismiss"), { app.core.ephemeral.dismiss(server.address, item.id) }, size = 18.dp)
         }
         Column(Modifier.padding(end = S4), Arrangement.spacedBy(S2)) {
-            if (item.content.isNotEmpty()) RichText(server, item.blocks)
+            if (item.seal == Seal.SHUT) Shut() else if (item.content.isNotEmpty()) RichText(server, item.blocks)
+            if (item.seal == Seal.PLAIN && item.channel in server.sealed) Say(t("chat.sealed.clearWhy"), style = Small, color = look.text3)
             for (at in item.files.indices) EphemeralFile(server, item, at)
             when {
                 item.failed != null -> Row(horizontalArrangement = Arrangement.spacedBy(S2), verticalAlignment = Alignment.CenterVertically) {

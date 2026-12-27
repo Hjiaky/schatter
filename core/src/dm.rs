@@ -23,6 +23,7 @@ use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use ed25519_dalek::VerifyingKey;
 use hkdf::Hkdf;
 use schatter_proto as proto;
+use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -34,7 +35,8 @@ use crate::verify;
 use crate::wire::{Dm, DmKey, Edit, Ephemeral, Member, Message, Ready};
 
 /// How a message came.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Seal {
     /// In the clear: the server could read it.
     #[default]
@@ -44,6 +46,12 @@ pub enum Seal {
     /// Sealed, and not to be opened here. Its text is empty: what came
     /// instead of one is not for anyone to read.
     Shut,
+}
+
+impl Seal {
+    pub fn is_plain(&self) -> bool {
+        *self == Seal::Plain
+    }
 }
 
 /// An edit that came sealed, opened: for whoever knows that `author` wrote

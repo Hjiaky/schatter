@@ -206,4 +206,13 @@ data class Message(
     val blocks: List<Node> = emptyList(),
     /** Buttons a bot put under it. */
     val commands: List<String> = emptyList(),
+    val seal: Seal = Seal.PLAIN,
 )
+
+/** How a message came (core/src/dm.rs): in the clear, sealed and opened, or sealed and not to be opened here. */
+@Serializable
+enum class Seal {
+    @SerialName("plain") PLAIN,
+    @SerialName("open") OPEN,
+    @SerialName("shut") SHUT,
+}
