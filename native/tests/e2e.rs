@@ -1211,9 +1211,13 @@ async fn the_program_from_the_outside() {
         mime: "application/octet-stream".into(),
         spoiler: false,
     };
-    let eph = bot
+    let eph = schatter_core::new_id().unwrap();
+    let packed = bot
         .session
-        .ephemeral(&general, "the door code is 4711", &[file], 60)
+        .pack(&general, &eph, &[file], vec![data.clone().into()])
+        .unwrap();
+    bot.session
+        .ephemeral_as(&eph, &general, "the door code is 4711", &packed, 60)
         .await
         .unwrap();
     let relay = bot

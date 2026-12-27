@@ -978,7 +978,9 @@ const EPH_TRANSFERS: usize = 32;
 
 /// One of our ephemeral messages, its files going out.
 struct EphOut {
+    /// As they go out, sealed or not, and how large each is by itself.
     files: Vec<Arc<Vec<u8>>>,
+    sizes: Vec<u64>,
     /// Where the next piece starts.
     file: usize,
     at: usize,
@@ -1530,6 +1532,9 @@ struct Worker {
     /// Ephemeral files on their way in (with what they will hold and who
     /// sent them), and out.
     eph_in: HashMap<(Key, String), (Incoming, u64, String)>,
+    /// Whom nothing is written to in the clear any more, for every session
+    /// ([`Store::pins`]).
+    pins: schatter_core::Pins,
     eph_held: u64,
     eph_out: HashMap<(Key, String), EphOut>,
     /// A picture for the card is being made: one at a time.
@@ -1667,6 +1672,7 @@ impl Worker {
             .collect();
         let first = Own::kept(&store, identity, true);
         let prefs = store.prefs();
+        let pins = store.pins();
         schatter_audio::choose(&prefs.input_device, &prefs.output_device);
         Self {
             first,
@@ -1716,6 +1722,7 @@ impl Worker {
             picture_rx,
             sending: BTreeMap::new(),
             eph_in: HashMap::new(),
+            pins,
             eph_held: 0,
             eph_out: HashMap::new(),
             card_making: Arc::new(AtomicBool::new(false)),
@@ -2176,6 +2183,7 @@ impl Worker {
         options.invite = conn.invite.clone();
         options.claim = conn.claim.clone();
         options.expect_server = conn.pin.clone();
+        options.pins = self.pins.clone();
         let tx = self.net_tx.clone();
         let key = server.to_owned();
         tokio::spawn(async move {
@@ -2553,7 +2561,7 @@ impl Worker {
                         let Some(files) = ephemeral::files(e.meta.as_deref()) else {
                             return;
                         };
-                        self.eph_arrived(&server, &e.id, &e.author, &files);
+                        self.eph_arrived(&server, e, &files);
                     }
                     Frame::EphPiece { id, file, at, data } => {
                         self.eph_piece(&server, id, *file, *at, data);
@@ -4036,7 +4044,7 @@ impl Worker {
         picks: Vec<EphPick>,
         ttl: u32,
     ) -> Result<(), String> {
-        let (Some(_), Some(conn)) = (self.handle(server), self.conns.get(server)) else {
+        let (Some(handle), Some(conn)) = (self.handle(server), self.conns.get(server)) else {
             return Err("Not connected.".into());
         };
         let most = conn.limits.eph_files.min(ephemeral::MAX_BYTES);
@@ -4078,8 +4086,25 @@ impl Worker {
                 mime: fetch::mime_of(&data, &pick.name),
                 spoiler: pick.spoiler,
             });
-            datas.push(data);
+            datas.push(Arc::new(data));
         }
+        // Sealed where the conversation is, and then a little larger. Not
+        // on this thread: it is what encrypting 8 MB takes.
+        let packed = {
+            let (channel, id) = (channel.to_owned(), id.to_owned());
+            let (files, datas) = (files.clone(), datas.clone());
+            tokio::task::spawn_blocking(move || handle.pack(&channel, &id, &files, datas))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?
+        };
+        if packed.len() > most && !packed.is_empty() {
+            return Err(crate::ui::i18n::tp(
+                "chat.eph.tooLarge",
+                &[("size", &crate::ui::chat::size(most))],
+            ));
+        }
+        let going = packed.data().to_vec();
         // On a task of its own (see `send_to`); its files are kept from
         // now on, for the server cannot say it passed the message on
         // before it has it. Should sending fail, they are let go of in
@@ -4089,7 +4114,7 @@ impl Worker {
         let (channel, text) = (channel.to_owned(), text.to_owned());
         let sending = self.send_to(server, |handle| async move {
             if let Err(e) = handle
-                .ephemeral_as(&eph_id, &channel, &text, &files, ttl)
+                .ephemeral_as(&eph_id, &channel, &text, &packed, ttl)
                 .await
             {
                 let _ = side.send(Side::EphFailed(key, eph_id, e.to_string())).await;
@@ -4099,16 +4124,16 @@ impl Worker {
             return Err("The server is not taking anything.".into());
         }
         if !datas.is_empty() {
-            let datas: Vec<Arc<Vec<u8>>> = datas.into_iter().map(Arc::new).collect();
             self.tell(Update::EphOwn {
                 server: server.clone(),
                 id: id.to_owned(),
-                files: datas.clone(),
+                files: datas,
             });
             self.eph_out.insert(
                 (server.clone(), id.to_owned()),
                 EphOut {
-                    files: datas,
+                    sizes: files.iter().map(|f| f.size).collect(),
+                    files: going,
                     file: 0,
                     at: 0,
                     last: None,
@@ -4149,7 +4174,9 @@ impl Worker {
         let piece = data[out.at..end].to_vec();
         let (file, at) = (out.file, out.at);
         out.at = end;
-        out.last = Some((file, end as u64));
+        // Of a sealed file a little more goes out than it has.
+        let size = out.sizes.get(file).copied().unwrap_or(0);
+        out.last = Some((file, (end as u64).min(size)));
         // On a task of its own (see `send_to`): a server that acks
         // faster than it reads fills only its own queue, and then the
         // transfer fails. A connection that ends ends it in `lost`.
@@ -4170,7 +4197,13 @@ impl Worker {
     }
 
     /// Someone's ephemeral message arrived: room for its files, if there is.
-    fn eph_arrived(&mut self, server: &Key, id: &str, author: &str, files: &[ephemeral::File]) {
+    fn eph_arrived(
+        &mut self,
+        server: &Key,
+        e: &schatter_core::wire::Ephemeral,
+        files: &[ephemeral::File],
+    ) {
+        let (id, author) = (e.id.as_str(), e.author.as_str());
         if files.is_empty() || author == self.own_on(server).identity.id() {
             return;
         }
@@ -4187,7 +4220,7 @@ impl Worker {
             && !self.eph_in.contains_key(&k);
         if room {
             self.eph_in
-                .insert(k, (Incoming::new(files), total, author.to_owned()));
+                .insert(k, (Incoming::of(e, files), total, author.to_owned()));
             self.eph_held += total;
             return;
         }

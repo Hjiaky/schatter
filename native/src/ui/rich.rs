@@ -588,15 +588,15 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
     let mut out = col().w_full();
     let mut lead = Some(format!("{} ({}): ", m.name, m.time));
     // "(edited)" at the end of the last words, where it goes there.
-    let inline = m
-        .edited
+    let beside = m.beside();
+    let inline = beside
         .is_some()
         .then(|| edited_at(m.head, m.blocked, &m.blocks))
         == Some(Edited::Inline);
     let last = m.blocks.len().saturating_sub(1);
     for (i, block) in m.blocks.iter().enumerate() {
         let id = format!("p-{}-{i}", m.id);
-        let tail = (inline && i == last).then(|| t("chat.edited"));
+        let tail = (inline && i == last).then(|| beside.clone()).flatten();
         match block {
             Block::Paragraph(nodes) => {
                 out = out.child(paragraph(

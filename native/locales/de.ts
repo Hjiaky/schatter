@@ -36,8 +36,6 @@ export default {
     'Server, die denselben Schlüssel sehen, wissen, dass es dieselbe Person ist. Eine neue Identität ist nicht mit deinen anderen verbunden.',
   'native.identity.tooMany': 'Du hast so viele Identitäten, wie dieses Programm aufbewahrt.',
   'native.identity.unnamed': 'Ohne Namen',
-  'native.dm.notice':
-    'Direktnachrichten sind vor anderen Mitgliedern privat. Wer {server} betreibt, könnte sie lesen, bis Ende-zu-Ende-Verschlüsselung kommt.',
   'native.inbox.inDm': 'Direktnachricht · {server}',
   'native.dm.archiveHint': 'Archivieren (eine neue Nachricht holt sie zurück)',
   'native.share.gone':

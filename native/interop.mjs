@@ -1041,6 +1041,55 @@ try {
       return ended;
     });
   }
+
+  // --- 8. a conversation between the two, sealed ------------------------------------
+  const wires = () => [...sent, ...received];
+  const opened = await check('8a. a direct message, browser → program: sealed on the way, opened there', async () => {
+    const from = trace.mark();
+    await olivia.evaluate((id) => window.__schatter.active.openDm(id), moId);
+    await olivia.getByTestId('dm-seal').waitFor();
+    if ((await olivia.getByTestId('dm-seal').getAttribute('data-sealed')) !== 'true') throw new Error('the browser does not take the program for one that can open it');
+    await olivia.getByTestId('composer').fill('The spare key is under the blue pot.');
+    await olivia.getByTestId('composer').press('Enter');
+    const line = await trace.wait('the message of Olivia', /^message \? Olivia signed The spare key is under the blue pot\.$/, { from });
+    if (wires().some((f) => f.includes('blue pot'))) throw new Error('its text is in a frame');
+    return line;
+  });
+  if (opened) {
+    await check('8b. an answer, program → browser: the same, with a signature that verifies', async () => {
+      const from = trace.mark();
+      // The bell, then the newest entry of its list, which opens the conversation.
+      for (const [x, y, what] of [[1164, 104, /^inbox \d+ of \d+$/], [1000, 190, /^inbox opened Dm$/]]) {
+        await sleep(700);
+        xdotool('mousemove', String(x), String(y));
+        await sleep(200);
+        xdotool('click', '1');
+        await trace.wait('the conversation opened', what, { from });
+      }
+      await sleep(700);
+      xdotool('type', '--delay', '20', 'the one by the door?');
+      key('Return');
+      const row = olivia.locator('[data-testid="message"]', { hasText: 'the one by the door?' }).first();
+      await row.waitFor({ timeout: 15000 });
+      await waitFor('the signature to verify in the browser', async () => (await row.getAttribute('data-verified')) === 'true');
+      if ((await row.getByTestId('in-the-clear').count()) > 0) throw new Error('the browser marks it as sent in the clear');
+      if (wires().some((f) => f.includes('by the door'))) throw new Error('its text is in a frame');
+      return 'opened and verified in the browser; in no frame';
+    });
+    await check('8c. an ephemeral message with a file, browser → program', async () => {
+      const from = trace.mark();
+      await olivia.getByTestId('eph-toggle').click();
+      await olivia.getByTestId('attach-file').setInputFiles({ name: 'plan.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(200_000, 'plan') });
+      await olivia.getByTestId('composer').fill('burn after reading');
+      await olivia.getByTestId('composer').press('Enter');
+      await trace.wait('the message', /^eph Olivia burn after reading files=true$/, { from });
+      const line = await trace.wait('its file', /^eph-file plan\.bin 200000$/, { from });
+      if (wires().some((f) => f.includes('burn after') || f.includes('plan.bin'))) throw new Error('its text or its name is in a frame');
+      return line;
+    });
+    nativeShot('8-sealed');
+    await browserShot(olivia, '8-sealed');
+  }
 } catch (error) {
   failedHard = error;
   record('FAILED', 'the test could not go on', error.stack ?? String(error));
