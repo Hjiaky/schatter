@@ -33,6 +33,8 @@
     busy = false;
     if (gone) return;
     if (!now) {
+      // Who was asked for is there: a file still being opened replaces nobody.
+      gone = true;
       await keyring.clean();
       return onopen();
     }
@@ -60,6 +62,7 @@
   }
 
   function take(id: Identity | null) {
+    if (gone) return;
     if (keyring.replaceShut(id && { ...id, name: id.name || cleanName(whose.name) })) onopen();
     else error = t('core.keyring.notKept');
   }
