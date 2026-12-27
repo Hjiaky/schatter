@@ -908,7 +908,7 @@ files from `app://schatter/` (with the server's CSP) and runs the page with
 `nodeIntegration` off, `contextIsolation` on and the sandbox on. The page's
 only way out is `window.schatterDesktop`: `version`, `setVoiceState`,
 `setUnread`, `setBackground`, `setKeys`, `setWords`, `notify`, `flash`, `onKey`, `onOpen`,
-`gpuEncoding` and `setGpuEncoding`, the share's sound and title below, and for the app updating
+`gpuEncoding` and `setGpuEncoding`, the key to talk (`talkWay`, `setTalkKey`, `onTalk`), the share's sound and title below, and for the app updating
 itself `canUpdate`, `offerSigned`, `update`, `restartToUpdate`, `onUpdateProgress` (`desktop/preload.js`).
 Main takes a message only from the main frame of its window at `app://schatter`, and
 treats every argument as untrusted: states and keys are checked against fixed sets, text is
@@ -932,6 +932,43 @@ debugging, so a packaged app started with `--remote-debugging-port` or
 checks all of this on the package; the release workflow does not run it.
 Pictures and media come from any http(s) host, as in the browser: each one
 tells its host the user's address.
+
+**The key to talk while another program is in front** (`desktop/talk.js`;
+the native client does the same, `native/src/elsewhere.rs`). It is off until
+it is switched on, and the key is looked at, not taken: the program in front
+goes on getting it, so nothing is grabbed and nothing hooks the keyboard. On
+X11 and on Windows main asks every 12 ms whether that one key is down
+(`XQueryKeymap`, `GetAsyncKeyState`). X11 answers with all keys at once, and
+the one bit is read; what other keys do is not looked at, nothing is written
+down, and nothing of it leaves the machine but the sound. It runs only with
+push to talk, in a call, while the window is not in front. Which key it is
+follows its place (`KeyboardEvent.code`), on Windows through the layout of
+the program in front, whose numbers move with the letters. Under Wayland no
+program may ask what a key does. There the desktop's GlobalShortcuts portal
+is asked to say when the key goes down and up, for as long as a call lasts;
+the desktop asks the person, chooses the key (the settings show which it
+took) and keeps it from every other program meanwhile. A desktop without the
+portal has no way, and the settings say so in place of a switch that does
+nothing.
+
+The microphone must not stay open because something here fails. Whatever
+ends the listening lets go of the key: the window in front, the call over,
+another key or way of talking, the screen locked, the page reloaded, the
+portal or the bus gone, an answer that does not come. A key found down counts
+only once it was seen up, so one held through any of these has to be pressed
+anew. While the key is held main says so every quarter of a second, and the
+page shuts the microphone once it has not heard that for a second.
+
+What main calls the system with is koffi (MIT), the app's only package that
+ships: a foreign function interface with its binaries ready made, so nothing
+is compiled at a release. Its `koffi.node` lies beside the asar
+(`app.asar.unpacked`), where the integrity check does not reach (Known gaps
+31). D-Bus is spoken by `desktop/dbus.js`, some two hundred lines of our own:
+the packages for it bring a dozen others into the process that may do
+everything. Everyone who is logged in can write to that connection; a message
+is held to 1 MiB, to its own lengths and to 16 levels before it is read, one
+that is wrong ends the connection, and only the owner of the portal's name is
+heard on the key, for this session and this shortcut.
 
 The app spends most of a day in the tray, so what it holds there counts. When
 the window has been out of sight for thirty seconds (hidden or minimised)
@@ -1576,6 +1613,17 @@ draw the pictures out of cases as Chromium does
   one X11 connection kept for it, or `GetAsyncKeyState`; no thread, no
   queue, nothing a server can change). A Wayland desktop cannot be asked,
   and there Caps Lock cannot be chosen.
+  **While another program is in front** (`elsewhere.rs`) it is as in the
+  [desktop app](#desktop-shell), by the same rules: off until switched on,
+  the key looked at every 12 ms and not taken, in a call and with the window
+  not in front, or under Wayland asked of the desktop's portal for the
+  call. The key is kept by what it types, so the layout in use says which
+  one that is, and is read again when it changes: on X11 the keysyms of
+  each key and the group of layouts switched to, on Windows
+  `MapVirtualKeyEx` with the layout of the program in front. What it does
+  goes to `net` and not by way of the window, which may be busy or not
+  drawn; `net` shuts the microphone when a held key was not said to be held
+  for a second.
 - **Sound devices in a call** (`crates/audio`: `recover.rs` the rules,
   `Devices::tend` what does them, five times a second from `net`). The
   card's thread opens the microphone or the output again in place, each
@@ -2522,7 +2570,11 @@ It holds to the rules of the core, with these ends of its own:
   one at a time (and `schatter-audio-tone` in place of the card under
   `SCHATTER_AUDIO=tone`, for tests); `notify`, `notify-clicks` and
   `keys`, and the tray's (ksni; on Windows Rune's, and Windows' own for
-  toasts); `attention`, one at a time and gone
+  toasts); while the key to talk is listened for in other programs
+  `talk-key`, with `talk-lock` beside it on Linux, which hears that the
+  screen was locked, or `talk-beat` where the desktop's portal says what
+  the key does (with one more of zbus' own for each connection), and
+  `talk-way` for a moment to find out how it can be heard; `attention`, one at a time and gone
   once the window is marked; `rune-instance`, Rune's, which hears a
   second start; `schatter-roots`, the core's, once, for the system's
   certificates; `skins` once a picture out of a case is drawn, and
@@ -3482,7 +3534,22 @@ numbers:
     tools carry six advisories of moderate weight, none in what is
     shipped (`minimatch` under `electron-builder`, for which no compatible
     fix exists); `tar` is held to 8.0.5 by an override in
-    `desktop/package.json`, since `electron-builder` asks for 7.
+    `desktop/package.json`, since `electron-builder` asks for 7. The
+    library main calls the system with (`koffi.node`) and its loader lie
+    beside the asar, because a library has to be a file: on Windows the
+    asar is checked and they are not. Who can write there can also replace
+    the program itself.
+
+    The key to talk while another program is in front, in both clients: on
+    Windows a program that runs as an administrator hides its keys from one
+    that does not, so in a game started that way the key is not heard. On
+    X11 the lock of the screen is known where the desktop says it over
+    D-Bus (GNOME, KDE, Cinnamon, MATE, Xfce); under a locker that says
+    nothing (i3lock) the key talks on the locked screen for as long as it
+    is really held. A pad key on Windows is heard with Num Lock on only.
+    Under Wayland a key the desktop chose is taken from every other program
+    during a call, and whether a desktop reports the release is its own
+    matter: tried here against a stand-in, not against KDE or GNOME.
 
     In the native client: once 64 sends wait for a server that stops
     reading, what else goes to it is refused, a game's move among it (the
@@ -3988,16 +4055,14 @@ Roughly in order. Each step is usable on its own.
    [design/everyday-completeness.md](design/everyday-completeness.md).
 3. **Desktop and mobile apps.** A desktop app for Linux and Windows exists
    (`desktop/`, an Electron shell around the same client): a tray icon,
-   keys for mute and deafen that work in other programs, system
-   notifications, no code loaded from servers. Not built: push to talk
-   while another window has the focus, the OS keychain for the identity
+   keys for mute, deafen and push to talk that work in other programs, system
+   notifications, no code loaded from servers. Not built: the OS keychain for the identity
    key, server keys verified directly instead of via certificate
    authorities, a macOS package, an app for iPhones. An app for Android
    exists (`android/`; [The Android app](#the-android-app)). A program that loads no
    code from servers and has no browser inside is begun as `native/` (Rust,
    Rune; 0.1.0 does what the web client does, in its design, on Linux
-   and built for Windows); still to come there: push to talk while another
-   program is in front, the OS keychain, server keys verified directly
+   and built for Windows); still to come there: the OS keychain, server keys verified directly
    (Known gap 17), and macOS.
 4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel with a
    hybrid post-quantum ciphersuite; SFrame for voice so the SFU forwards

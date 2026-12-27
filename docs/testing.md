@@ -48,9 +48,13 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   steps: what a server injects or rewrites and nobody signed is not used, not in a
   notification, the inbox, one's own words, a deletion or another channel's history);
   `node e2e/render.mjs` (5 steps: what a hostile server's colours, links and marks can make the
-  page draw); `node e2e/voice-local.mjs` (7 steps: microphones and the share's sound stopped
+  page draw); `node e2e/voice-local.mjs` (9 steps: microphones and the share's sound stopped
   when a call no longer uses them, voice offers of the wrong type, streams named after no
-  member); `node e2e/guests.mjs` (15 steps, against a server in guest mode, which the others
+  member, the key to talk in a text field, and one the desktop app says is held and then says
+  nothing more of); `node e2e/talk.mjs` (7 steps: the desktop app in a call with a terminal in front; the key to
+  talk held there is heard and typed, and let go of with the key, the window, the switch and the
+  call; then the same as a Wayland desktop's portal says it; it needs an X display with a window
+  manager, `xdotool` and `xterm`); `node e2e/guests.mjs` (15 steps, against a server in guest mode, which the others
   switch off: a guest is shown the lobby and nothing else, by name or in a frame, talks and
   writes there, is offered nothing the server would refuse, and sees everything the moment a
   moderator makes them a member); `node e2e/bots.mjs` (5 steps: only a member the owner marked is
@@ -104,7 +108,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   card's encoder may do wrong is done by a stand-in on both systems
   (`crates/video/src/card_stand_in.rs`).
 
-Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `guests.mjs` and `bots.mjs`; `desktop/check.mjs
+Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `guests.mjs` and `bots.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
 
 ## What the client costs
@@ -555,17 +559,20 @@ theme, `node e2e/smoke.mjs --shots DIR --theme ID` pictures of the app in one.
 ## Desktop app
 
 Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm install`, `npm start`.
-`npm run check` is the automated part. It starts the unpacked app with `--auto` and fails unless
-each of its 27 checks prints `ok`: origin, bridge, the sender of every message to the main
+`npm run check` is the automated part. First `talk.check.mjs`: the key to talk in other programs,
+without a window (which key is meant on a German and an American keyboard, when it counts as held,
+and what a desktop's portal, or whoever else is on its bus, may say). Then it starts the unpacked app with `--auto` and fails unless
+each of its 28 checks prints `ok`: origin, bridge, the sender of every message to the main
 process, permissions, the client rendered, the graphics-card switch being kept, full screen for
 the app's own page only, screen-source order, which programs' sound a share links, navigation, the empty window a watched screen is given,
 the camera refused, a bounded list of shown notifications, CSP, single instance, tray image, the words of the menus, global keys (taken,
-refused, sent, and the rule for them), notifications, the taskbar blinking, the update, and close
+refused, sent, and the rule for them), the way the key to talk is heard, notifications, the taskbar blinking, the update, and close
 hides. It needs a display (CI gives it one with `xvfb-run -a`). Where Electron's sandbox cannot
 start, as on CI's runners and as root, it needs `--no-sandbox`, which `check.mjs` adds when `CI`
 is set: there run `CI=1 npm run check`. `node check.mjs --packaged`, after `npx electron-builder
 --linux dir`, checks the packaged app instead: its fuses, that it does not run as Node, refuses
-remote debugging, and takes no switch that would run someone else's code as the app; it passes
+remote debugging, takes no switch that would run someone else's code as the app, and loads the
+library the key to talk is looked at with from beside its asar; it passes
 `--no-sandbox` itself under `CI` or as root. A packaged app ignores `--auto`. The menu of screen sources is a hand check below.
 
 - [ ] **Graphics card on Linux.** Built 2026-11-18 and never started: the program that wrote it
@@ -597,6 +604,22 @@ remote debugging, and takes no switch that would run someone else's code as the 
   window the focus and press it: the tray turns red. Deafen likewise. A key another program holds
   shows "This key is taken" and the old key keeps working. On a German keyboard pick Ctrl+Alt+Y (the
   key labelled Y): that key, not the one labelled Z, must fire it (unverified).
+- [ ] **The key to talk in a game.** Checked here on X11 with a terminal in front and against a
+  stand-in for Wayland's portal; never on Windows, KDE or GNOME. In both clients: Settings →
+  Voice → Push to talk, F8, "Also while another program is in front". Join voice with a second
+  person, put a game in front (once windowed, once full screen) and hold F8: they hear you while
+  it is held and not after, and the game still gets the key. Alt+Tab back with it held: you are
+  silent until you press it again. Lock the screen with it held: silent. Leave the call and
+  press it: nothing. Then a key that writes, on a German keyboard `^` and `Y`: the settings warn of
+  it, and it is that key and not its neighbour on an American one.
+- [ ] **The same on Windows, a game run as an administrator.** Expect that the key is not heard
+  there (Known gaps 31). Say if it is.
+- [ ] **The same under Wayland (KDE, GNOME 48 or later).** At the first call the desktop asks for
+  the shortcut; the settings then name the key it took. Hold it in a game: you are heard until
+  you let go (this is the open question: whether the desktop reports the release at once). Leave
+  the call: the key types again in other programs. Join again: it does not ask a second time.
+  Refuse it once: the settings say so. On a desktop without the portal (Sway, for one) the switch
+  is grey and says why.
 - [ ] **Close to tray.** Close the window during a call: the first time a notice says the app
   keeps running; voice goes on. A click on the tray icon (or Show) brings the window back.
 - [ ] **Keys reach the desktop (Linux, Wayland).** On start the app writes

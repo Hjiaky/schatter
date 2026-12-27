@@ -30,6 +30,12 @@ the server and gets the same changes as soon as the server is updated.
 **Push to talk**
 - A key that writes no longer opens the microphone while you write in a
   text field. A key like F8 still talks there too.
+- The key can also work while another program is in front, a game for
+  instance. It is off until you switch it on, under Voice at push to talk.
+  Schatter only looks whether this one key is held, only in a call, and the
+  game still gets the key. Under Wayland your desktop has to pass the key
+  on; the settings say so where it cannot. In the desktop app and the Rust
+  client; a browser cannot do it.
 
 **Members**
 - Where two people have the same name, the start of their key stands under
