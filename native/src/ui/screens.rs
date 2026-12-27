@@ -62,18 +62,36 @@ impl Client {
             users.len()
         };
         let mut rows = col().w_full().gap(S2);
-        // `.stage`: the tiles, with the channel's margins; filling the
+        // `.stage`: the tiles, with the channel's margins, each of the shape
+        // of its picture and together no higher than `STAGE`; filling the
         // screen, the whole window on black.
-        rows = if self.stage_full {
+        let full = self.stage_full;
+        rows = if full {
             rows.key("stage-full").h_full().fill(self.th.media)
         } else {
-            let under = if small.is_empty() { 0.0 } else { 90.0 + S2 };
-            rows.h(STAGE + under).px(S5).pb(S2)
+            rows.key("stage-screens").px(S5).pb(S2)
         };
+        let down = users.len().div_ceil(per_row.max(1)).max(1) as f32;
+        let most = (STAGE - S2 * (down - 1.0)) / down;
         for users in users.chunks(per_row.max(1)) {
-            let mut tiles = row().grow(1.0).min_h(0.0).w_full().gap(S2);
+            let mut tiles = row().w_full().gap(S2);
+            tiles = if full {
+                tiles.grow(1.0).min_h(0.0)
+            } else {
+                tiles.items_center().justify_center()
+            };
             for user in users {
-                tiles = tiles.child(self.tile(user, several));
+                let tile = self.tile(user, several);
+                tiles = tiles.child(if full {
+                    tile.grow(1.0).min_w(0.0)
+                } else {
+                    let shape = shape_of(self.stage.newest(user).map(|(_, w, h)| (w, h)));
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .max_w(most * shape)
+                        .child(tile.w_full().aspect_ratio(shape))
+                });
             }
             rows = rows.child(tiles);
         }
@@ -119,10 +137,16 @@ impl Client {
                     ImageFilter::Linear
                 };
                 let u5 = user.to_owned();
-                el().aspect_fit(w.max(1) as f32 / h.max(1) as f32)
-                    .pixels_fit(&pixels, SurfaceFit::Fit)
-                    .image_filter(filter)
-                    .on_layout_tx(move |s: &mut Client, rect: [f32; 4], tx| {
+                let ratio = w.max(1) as f32 / h.max(1) as f32;
+                // In a tile of its own shape it is the tile (see `in_tile`).
+                let fills = !self.stage_full && (ratio / shape_of(Some((w, h))) - 1.0).abs() < 0.02;
+                let place = if fills {
+                    el().w_full().h_full().pixels_fit(&pixels, SurfaceFit::Fill)
+                } else {
+                    el().aspect_fit(ratio).pixels_fit(&pixels, SurfaceFit::Fit)
+                };
+                place.image_filter(filter).on_layout_tx(
+                    move |s: &mut Client, rect: [f32; 4], tx| {
                         let scale = tx.scale();
                         s.stage.drawn_at(&u5, rect[2] * scale, rect[3] * scale);
                         s.trace(|| {
@@ -135,7 +159,8 @@ impl Client {
                                 rect[3]
                             )
                         });
-                    })
+                    },
+                )
             }
             None => small(t("voice.tile.waiting"), th.on_media).opacity(0.7),
         };
@@ -210,9 +235,7 @@ impl Client {
                     .on_press(move |s: &mut Client| s.toggle_watch(Some(u2.clone()))),
             );
         let note = super::sizes::note(self.size_seen(user), user, &name, th).map(under_count);
-        el().grow(1.0)
-            .min_w(0.0)
-            .radius(RADIUS)
+        el().radius(RADIUS)
             .clip_rounded(RADIUS)
             .fill(th.media)
             .center()
@@ -525,6 +548,21 @@ pub(super) fn tile_cursor(full: bool, awake: bool) -> Cursor {
         Cursor::Hidden
     } else {
         Cursor::Default
+    }
+}
+
+/// Width over height of a screen's tile: the picture's, held to what has room
+/// for the buttons over it, and what is as good as 16:9 is that, or a tile
+/// would move by a pixel with each size its picture comes in. Before the
+/// first picture nobody knows, and most screens are 16:9.
+fn shape_of(picture: Option<(u32, u32)>) -> f32 {
+    let wide = 16.0 / 9.0;
+    let Some((w, h)) = picture else { return wide };
+    let shape = (w.max(1) as f32 / h.max(1) as f32).clamp(0.75, 3.0);
+    if (shape / wide - 1.0).abs() < 0.02 {
+        wide
+    } else {
+        shape
     }
 }
 
@@ -1016,6 +1054,22 @@ mod stage_tests {
             screen,
             viewers.iter().map(|v| (*v).to_owned()).collect(),
         )
+    }
+
+    #[test]
+    fn a_tile_has_the_shape_of_its_picture() {
+        let wide = 16.0 / 9.0;
+        // Before the first picture, and in each size it may come in after:
+        // the tile does not move.
+        for same in [None, Some((1920, 1080)), Some((852, 478)), Some((426, 240))] {
+            assert_eq!(shape_of(same), wide, "{same:?}");
+        }
+        assert_eq!(shape_of(Some((1600, 1000))), 1.6);
+        assert_eq!(shape_of(Some((1600, 1000))), shape_of(Some((800, 500))));
+        // A phone held upright, and what no screen is: room for the buttons.
+        for (odd, held) in [((1080, 2400), 0.75), ((0, 0), 1.0), ((4000, 1), 3.0)] {
+            assert_eq!(shape_of(Some(odd)), held, "{odd:?}");
+        }
     }
 
     #[test]
