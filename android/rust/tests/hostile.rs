@@ -418,6 +418,7 @@ async fn kotlin_is_handed_nothing_it_cannot_read() {
             "items",
             "commands",
             "command",
+            "case_craft",
         ] {
             limits.insert(name.into(), json!(long));
         }

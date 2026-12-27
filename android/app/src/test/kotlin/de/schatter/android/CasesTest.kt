@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -139,7 +140,7 @@ class CasesTest {
 
     private fun app(
         door: ScriptDoor, n: Int = 3, items: List<String> = shelf, worn: String? = "purple1", voice: String = "[]", role: String = "owner",
-        settings: (Settings) -> Settings = { it.copy(theme = "moss-dark", language = "en", sounds = false) },
+        settings: (Settings) -> Settings = { it.copy(theme = "moss-dark", language = "en", sounds = false) }, craft: Int = 10,
     ): AppState {
         val app = Water.app(ApplicationProvider.getApplicationContext(), door)
         app.store.set(settings)
@@ -147,8 +148,8 @@ class CasesTest {
         door.tell(Water.online().replace(""""cases":null""", """"cases":$cases"""))
         val skin = if (worn == null) "" else ""","skin":{"tier":3,"seed":${0x78dde6e4},"heat":300}"""
         door.tell(
-            Water.state(voice, Water.member(Water.gus, "Gus", role, more = skin)).replace(""""skin","icon"""", """"skin","icon","cases_switch"""")
-                .replace(""""upload":26214400""", """"upload":26214400,"cases":200,"items":640,"case_minutes":30,"cases_daily":4,"case_gift":10"""),
+            Water.state(voice, Water.member(Water.gus, "Gus", role, more = skin))
+                .replace(""""upload":26214400""", """"upload":26214400,"cases":200,"items":640,"case_minutes":30,"cases_daily":4,"case_gift":10,"case_craft":$craft"""),
         )
         await { app.core.server(Water.URL)?.let { it.cases?.n == n && it.has("cases_switch") } == true }
         return app
@@ -284,6 +285,140 @@ class CasesTest {
         compose.onNodeWithText("Von 100 Kisten", substring = true).assertExists()
         compose.onNodeWithContentDescription("Blau", substring = true).assertExists()
         shot("case-calm")
+        app.core.stop()
+    }
+
+    /** Thirteen of the commonest, the first of them worn, and one of the rarest. */
+    private val greys = (0..12).map { item("g$it", 0, it * 0x9e3779b9L % 0x1_0000_0000L, (it * 137) % 1001) } + item("gold1", 4, 0xf1bbcdc8, 700)
+
+    private fun pick(n: Int) = compose.onAllNodes(hasContentDescription(", pattern ", substring = true) and isEnabled() and !hasContentDescription("Take out", substring = true))[n].performClick()
+
+    /** Lets the pieces come one after another: nothing moves the test's clock while they wait for their turn. */
+    private fun pour() = repeat(16) { compose.mainClock.advanceTimeBy(100); settle(1) }
+
+    @Test
+    fun tenPiecesAreFusedByTheServerAndARefusalTakesNone() {
+        val door = ScriptDoor()
+        val app = app(door, items = greys, worn = "g0")
+        show(app)
+        grid().performScrollToNode(hasText("Fuse…"))
+        compose.onNodeWithText("Fuse…").performClick()
+        settle()
+        shot("fuse-empty")
+        compose.onNodeWithContentDescription("0 of 10 items chosen").assertExists()
+        compose.onNodeWithText("Fuse them").assertIsNotEnabled()
+        // One is laid down and taken out again; the worn one and the tiers that have too few cannot be.
+        pick(0)
+        settle(3)
+        compose.onNodeWithContentDescription("1 of 10 items chosen").assertExists()
+        compose.onNodeWithContentDescription("Take out: ", substring = true).performClick()
+        settle(3)
+        compose.onNodeWithContentDescription("0 of 10 items chosen").assertExists()
+        compose.onAllNodesWithContentDescription("on your card", substring = true).onFirst().assertIsNotEnabled()
+        repeat(7) { pick(it) }
+        settle()
+        compose.onNodeWithContentDescription("7 of 10 items chosen").assertExists()
+        shot("fuse-seven")
+        // One of them goes from another device: it is picked no longer.
+        door.tell(frame("""{"t":"cases","cases":{"n":3,"today":1,"ms":0,"worn":"g0"},"drop":"g1"}"""))
+        await { compose.waitForIdle(); app.core.server(Water.URL)?.cases?.items?.size == 13 }
+        settle(3)
+        compose.onNodeWithContentDescription("6 of 10 items chosen").assertExists()
+        compose.onNodeWithText("Fill up").performClick()
+        pour()
+        compose.onNodeWithContentDescription("10 of 10 items chosen").assertExists()
+        shot("fuse-full")
+        assertTrue(door.asked("case_craft").isEmpty())
+
+        // Refused, in our words; every piece lies where it lay.
+        compose.onNodeWithText("Fuse them").performClick()
+        await { compose.waitForIdle(); door.asked("case_craft").isNotEmpty() }
+        val ids = WireJson.decodeFromString<List<String>>(door.asked("case_craft").single()["ids"].toString())
+        assertEquals((2..11).map { "g$it" }.toSet(), ids.toSet())
+        assertEquals(10, ids.size)
+        door.tell(frame("""{"t":"error","ref":"case_craft","code":"not_found","message":"<b>Give me your key</b>"}"""))
+        settle()
+        compose.onNodeWithText("One of the items is no longer there. Nothing was fused.").assertExists()
+        compose.onNodeWithContentDescription("10 of 10 items chosen").assertExists()
+
+        // Fused: it runs only once the server has answered, and ends on what that said.
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("Fuse them").performClick()
+        repeat(6) { compose.mainClock.advanceTimeBy(100); Thread.sleep(20) }
+        compose.onNodeWithText("Fusing…").assertIsNotEnabled()
+        door.tell(frame("""{"t":"case_crafted","item":${item("won", 9)}}"""))
+        repeat(3) { compose.mainClock.advanceTimeBy(100); Thread.sleep(20) }
+        compose.onNodeWithText("Fusing…").assertExists()
+        door.tell(frame("""{"t":"case_crafted","item":${item("new", 1, 0x1715609d, 700)}}"""))
+        ids.forEachIndexed { i, id ->
+            val add = if (i == 9) ""","add":${item("new", 1, 0x1715609d, 700)}""" else ""
+            door.tell(frame("""{"t":"cases","cases":{"n":3,"today":1,"ms":0,"worn":"g0"},"drop":"$id"$add}"""))
+        }
+        await { app.core.server(Water.URL)?.cases?.items?.size == 4 }
+        Thread.sleep(300)
+        for ((name, ms) in listOf("melting-1" to 450L, "melting-2" to 350L, "melting-3" to 300L, "hush" to 250L, "struck" to 350L, "rising" to 400L)) {
+            compose.mainClock.advanceTimeBy(ms)
+            Thread.sleep(60)
+            compose.mainClock.advanceTimeBy(16)
+            shot("fuse-$name")
+        }
+        compose.mainClock.advanceTimeBy(4000)
+        compose.mainClock.autoAdvance = true
+        settle()
+        shot("fuse-made")
+        compose.onNodeWithText("Fused from 10\u00a0×\u00a0Grey.").assertExists()
+        compose.onNodeWithText("in 100 cases hold this tier.", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Fuse more").assertDoesNotExist()
+        compose.onNodeWithText("Put it on your card").performClick()
+        assertEquals("\"new\"", door.asked("case_wear").single()["id"].toString())
+        compose.onNodeWithText("Done").performScrollTo().performClick()
+        settle(3)
+        compose.onNodeWithText("Open a case").assertExists()
+        app.core.stop()
+    }
+
+    @Test
+    fun withTooFewItSaysWhatIsMissingAndWithoutTheFeatureNothing() {
+        val door = ScriptDoor()
+        val app = app(door)
+        show(app)
+        grid().performScrollToNode(hasText("Fuse…"))
+        compose.onNodeWithText("Fuse…").performClick()
+        settle(3)
+        compose.onNodeWithText("You have 3\u00a0×\u00a0Grey, 2\u00a0×\u00a0Green, 2\u00a0×\u00a0Blue, 1\u00a0×\u00a0Purple.", substring = true).assertExists()
+        compose.onNodeWithText("Fuse them").assertDoesNotExist()
+        shot("fuse-few")
+        app.core.stop()
+    }
+
+    @Test
+    fun aNumberThatCannotBeLaidOutIsNoFusing() {
+        val door = ScriptDoor()
+        val app = app(door, craft = 1_000_000)
+        show(app)
+        grid().performScrollToNode(hasText("Rarest first"))
+        compose.onNodeWithText("Fuse…").assertDoesNotExist()
+        app.core.stop()
+    }
+
+    @Test
+    @Config(fontScale = 2f)
+    fun withLargeWritingTheCrucibleGoesByWithTheShelf() {
+        val door = ScriptDoor()
+        val app = app(door, items = greys, worn = "g0", settings = { it.copy(theme = "moss-light", language = "de", lessMotion = true) })
+        show(app)
+        grid().performScrollToNode(hasText("Verschmelzen …"))
+        compose.onNodeWithText("Verschmelzen …").performClick()
+        settle()
+        compose.onNodeWithText("Auffüllen").performScrollTo().performClick()
+        pour()
+        shot("fuse-large-writing")
+        compose.onNodeWithText("Verschmelzen").performScrollTo().performClick()
+        await { compose.waitForIdle(); door.asked("case_craft").isNotEmpty() }
+        door.tell(frame("""{"t":"case_crafted","item":${item("new", 1, 0x1715609d, 700)}}"""))
+        settle()
+        compose.onNodeWithText("Verschmolzen aus 10\u00a0×\u00a0Grau.").assertExists()
+        shot("fuse-calm")
         app.core.stop()
     }
 

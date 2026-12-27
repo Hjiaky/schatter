@@ -135,7 +135,7 @@ class HostileTest {
                     "content", "meta", "name", "channel_name", "server_name", "reason", "avatar", "upload", "upload_chunk",
                     "files_per_msg", "eph_files", "eph_piece", "card", "items", "commands", "command",
                 ).joinToString { "\"$it\":$long" } + listOf(
-                    "avatar_side", "screen_mbit", "card_width", "card_height", "cases", "case_minutes", "cases_daily", "case_gift",
+                    "avatar_side", "screen_mbit", "card_width", "card_height", "cases", "case_minutes", "cases_daily", "case_gift", "case_craft",
                 ).joinToString("") { ",\"$it\":$int" }
                 val sound = """{"id":"s","name":"s","role":"?","file":"f"}"""
                 peer.say(

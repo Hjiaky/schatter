@@ -81,6 +81,12 @@ private val HIGH = listOf(
     fire("     )   ", "  ( (    ", " ( ) ( ) ", "  )\\|/(  "),
 )
 
+/** The same fire where items are fused, five lines each: embers with [filled] nothing in it, then low, then [high]; a picture of its own for every [frame]. */
+internal fun firePicture(high: Boolean, filled: Int, frame: Int): String {
+    val picture = if (filled == 0) EMBERS[0] else (if (high) HIGH else LOW)[frame % 3]
+    return "         \n".repeat(5 - picture.lines().size) + picture
+}
+
 @Composable
 fun Fire(people: Boolean, speaking: Boolean, modifier: Modifier = Modifier) {
     val flames = if (!people) EMBERS else if (speaking) HIGH else LOW

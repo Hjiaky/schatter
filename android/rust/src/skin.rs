@@ -90,7 +90,8 @@ pub fn draw(
 }
 
 /// What is said of each of `looks` (a list of `{tier, seed, heat}`) beside
-/// it: `{finish, pattern}`, or null for what is none.
+/// it: `{finish, pattern}`, and what it melts to (`molten`, three colours);
+/// or null for what is none.
 pub fn facts(looks: &str) -> Value {
     let looks: Vec<Named> = serde_json::from_str(looks).unwrap_or_default();
     looks
@@ -99,7 +100,7 @@ pub fn facts(looks: &str) -> Value {
         .map(|named| {
             named.look().map_or(Value::Null, |look| {
                 let (finish, pattern) = look.facts();
-                json!({ "finish": finish, "pattern": pattern })
+                json!({ "finish": finish, "pattern": pattern, "molten": schatter_skin::molten(&look) })
             })
         })
         .collect()
@@ -124,10 +125,17 @@ struct Reel {
 }
 
 /// Every tier, the commonest first: its name in the words, how many of a
-/// hundred cases hold it, and its colour (`0xrrggbb`).
+/// hundred cases hold it, and its colour (`0xrrggbb`); and how long items
+/// fused into one of it take to run together, and the silence after that,
+/// in seconds.
 pub fn tiers() -> Value {
     (0..TIERS.len())
-        .map(|i| json!({ "id": TIERS[i], "odds": ODDS[i], "colour": TIER_COLOUR[i] }))
+        .map(|i| {
+            json!({
+                "id": TIERS[i], "odds": ODDS[i], "colour": TIER_COLOUR[i],
+                "melt": unbox::melt(i as u32), "hush": unbox::hush(i as u32),
+            })
+        })
         .collect()
 }
 
@@ -170,17 +178,47 @@ pub fn plan(reel: &str, won: &str) -> Value {
     })
 }
 
+/// What is heard at the crucible, where items are fused.
+#[derive(Deserialize)]
+#[serde(tag = "fused", rename_all = "snake_case")]
+enum Fused {
+    /// The `n`th piece (from 0) of `of` is laid down, or taken `out`.
+    Laid { n: usize, of: usize, out: bool },
+    /// All `of` of them run together.
+    Run { of: usize },
+}
+
 /// How that opening sounds, whole: one channel, 48 kHz. Without `motion`
 /// only what was in the case is heard.
+///
+/// Where `reel` is a [`Fused`], it is the sound of the crucible instead:
+/// the pieces that run together into `won` and what came of it, or one
+/// piece laid down.
 pub fn sound(reel: &str, won: &str, motion: bool, volume: f32) -> Option<Vec<i16>> {
-    let plan = planned(reel, won)?;
     let volume = f64::from(volume);
-    let mut all = if motion {
-        unbox::roll_sound(&plan, volume)
-    } else {
-        Vec::new()
+    let all = match serde_json::from_str(reel) {
+        Ok(Fused::Laid { n, of, out }) => unbox::laid_sound(n, of, out, volume),
+        Ok(Fused::Run { of }) => {
+            let made = serde_json::from_str::<Named>(won).ok()?.look()?;
+            let mut all = if motion {
+                unbox::fuse_sound(&made, of, volume)
+            } else {
+                Vec::new()
+            };
+            all.extend(unbox::reveal_sound(&made, volume));
+            all
+        }
+        Err(_) => {
+            let plan = planned(reel, won)?;
+            let mut all = if motion {
+                unbox::roll_sound(&plan, volume)
+            } else {
+                Vec::new()
+            };
+            all.extend(unbox::reveal_sound(&plan.tiles[unbox::WON], volume));
+            all
+        }
     };
-    all.extend(unbox::reveal_sound(&plan.tiles[unbox::WON], volume));
     Some(
         all.iter()
             .map(|s| (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16)
@@ -285,6 +323,24 @@ mod tests {
             (&stars[0]["x"], &stars[0]["sign"]),
             (&json!(51.0), &json!("+"))
         );
+    }
+
+    #[test]
+    fn the_crucible_sounds_and_ends_on_what_came_of_it() {
+        let made = r#"{"tier":3,"seed":"ff","heat":500}"#;
+        let run = sound(r#"{"fused":"run","of":10}"#, made, true, 1.0).unwrap();
+        let calm = sound(r#"{"fused":"run","of":10}"#, made, false, 1.0).unwrap();
+        let ahead = ((unbox::melt(3) + unbox::hush(3)) * 48_000.0) as usize;
+        assert_eq!(run.len() - calm.len(), ahead);
+        assert!(calm.iter().any(|s| s.unsigned_abs() > 1000));
+        let piece = sound(r#"{"fused":"laid","n":3,"of":10,"out":false}"#, "", true, 1.0);
+        assert!(piece.is_some_and(|p| p.len() < 48_000));
+        // What came of it that is no item, and what is no request.
+        assert!(sound(r#"{"fused":"run","of":10}"#, r#"{"tier":9}"#, true, 1.0).is_none());
+        assert!(sound(r#"{"fused":"melted"}"#, made, true, 1.0).is_none());
+        // Every picture says what it melts to.
+        let said = facts(r#"[{"tier":2,"seed":"9e3779b9","heat":700}]"#);
+        assert_eq!(said[0]["molten"], json!([0xc7310f, 0xf2701c, 0xffb347]));
     }
 
     #[test]

@@ -45,24 +45,32 @@ fun Item.art(): Art = art(tier, seed, heat) ?: Art(0, id, 500)
 /** What stands behind the card of [user]: what they wear, else what their key works out to. */
 fun cardArt(user: String, worn: Skin?): Art = worn?.art() ?: Art(0, user, 500)
 
-/** How rare: its name in the words, how many of a hundred cases hold it, and its colour, which is data and never writing. */
-class Tier(val id: String, val odds: Int, val colour: Color) {
+/**
+ * How rare: its name in the words, how many of a hundred cases hold it, and its colour, which is
+ * data and never writing. Items fused into one of it run together for [melt] seconds and are
+ * still for [hush].
+ */
+class Tier(val id: String, val odds: Int, val colour: Color, val melt: Double, val hush: Double) {
     val name: String get() = t("cases.tier.$id")
 }
 
 @Serializable
-private class TierWire(val id: String, val odds: Int, val colour: Int)
+private class TierWire(val id: String, val odds: Int, val colour: Int, val melt: Double, val hush: Double)
+
+private fun solid(rgb: Int) = Color(0xFF000000.toInt() or rgb)
 
 /** The commonest first; a tier's rank is its place here. */
 val Tiers: List<Tier> by lazy {
-    WireJson.decodeFromString<List<TierWire>>(NativeDoor.ask("tiers") ?: "[]").map { Tier(it.id, it.odds, Color(0xFF000000.toInt() or it.colour)) }
+    WireJson.decodeFromString<List<TierWire>>(NativeDoor.ask("tiers") ?: "[]").map { Tier(it.id, it.odds, solid(it.colour), it.melt, it.hush) }
 }
 
 val Art.rank: Tier get() = Tiers[tier.coerceIn(0, MAX_TIER)]
 
 /** What is said of a picture beside it. */
 @Serializable
-data class Facts(val finish: String, val pattern: Int) {
+data class Facts(val finish: String, val pattern: Int, private val molten: List<Int> = emptyList()) {
+    /** What the picture melts to when it is fused: three of its own colours. */
+    val melted: List<Color> get() = molten.map(::solid)
     /** The finish in the language in use; one it has no word for goes by its id. */
     val finishName: String get() = "cases.finish.$finish".let { Words.find(it) ?: finish }
     /** One colour, and nothing is laid over it but the gloss. */
