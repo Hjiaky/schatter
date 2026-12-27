@@ -50,10 +50,11 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   steps: what a server injects or rewrites and nobody signed is not used, not in a
   notification, the inbox, one's own words, a deletion or another channel's history);
   `node e2e/render.mjs` (5 steps: what a hostile server's colours, links and marks can make the
-  page draw); `node e2e/camera.mjs` (12 steps, with Chromium's drawn camera: nobody sees it before the
+  page draw); `node e2e/camera.mjs` (16 steps, with Chromium's drawn camera: nobody sees it before the
   question is answered, the still, watching and stopping, a camera beside a screen, a smaller
-  size, another codec, how many can be watched, off by leaving and by a moderator, on again with
-  a connection made anew, the look at it in the settings; `--shots DIR` saves pictures of the
+  size, another codec, how many can be watched, off by leaving, by a moderator and
+  with a lost connection, on again with a connection made anew and not in another channel joined
+  meanwhile, cameras that are busy, slow or unplugged in the question, the look at it in the settings; `--shots DIR` saves pictures of the
   stage with one to nine people); `node e2e/simulcast.mjs` (9 steps, with a relay in the test that
   lets only so many bytes a second through to one viewer: which sizes of a camera and a screen are
   made and who is sent which, a tile that grows, a text that is looked at large and never comes
@@ -235,6 +236,12 @@ Nothing here can be checked by a program on the real server.
   round (hold up some writing) once B clicks it. B clicks again: the still is back. A turns it off:
   the lamp goes out at once and the tile is gone for B. A closes the question instead: the lamp
   goes out as well. The camera unplugged while it is on: A is told, and B's tile goes.
+- [ ] **Camera and the end of a call.** With the camera on, and once with the question open: A is
+  thrown out of the call, the channel is deleted, A changes to another channel, A's network is
+  pulled for ten seconds. The lamp is out each time, and stays out once A is back in a call.
+- [ ] **Camera settings while it runs.** With a real camera, in the native client on Linux and on
+  Windows and in a browser: resolution, frame rate and camera changed several times quickly, the
+  camera turned off and on again at once. It comes back each time, and nothing says it is in use.
 - [ ] **Camera taken or refused.** Another program has the camera, or the system or the browser
   refuses it: the question says which, and nothing is sent.
 - [ ] **Camera of a phone.** In a phone's browser, held upright and lying: B sees A upright in both.
@@ -653,7 +660,9 @@ theme, `node e2e/smoke.mjs --shots DIR --theme ID` pictures of the app in one.
 Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm install`, `npm start`.
 `npm run check` is the automated part. First `talk.check.mjs`: the key to talk in other programs,
 without a window (which key is meant on a German and an American keyboard, when it counts as held,
-and what a desktop's portal, or whoever else is on its bus, may say). Then `keyring.check.mjs`: what
+what a desktop's portal, or whoever else is on its bus, may say, and a screen that was locked
+before it listened; tried by hand under Xvfb with xfce4-screensaver, which it hears, and i3lock,
+which says nothing to anyone). Then `keyring.check.mjs`: what
 counts as a keyring, and that one which is locked, silent or lying is told apart. Then it starts the unpacked app with `--auto` and fails unless
 each of its 29 checks prints `ok`: origin, bridge, the key sealed and opened again (or why not), the sender of every message to the main
 process, permissions, the client rendered, the graphics-card switch being kept, full screen for

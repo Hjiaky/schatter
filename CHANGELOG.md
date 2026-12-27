@@ -42,6 +42,10 @@ the server and gets the same changes as soon as the server is updated.
   you pressed "Try again". In the browser, the app, the Rust client and on
   Android.
 
+- Going to another channel while someone there turned a camera or a screen on
+  could end the call that was just being made. In the browser, the app, the
+  Rust client and on Android.
+
 **Invites**
 - The dialog that makes an invite lists the open ones you made, each with
   a button to revoke it. A link you revoked is not offered again.

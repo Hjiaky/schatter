@@ -1426,8 +1426,18 @@ its codec is chosen by those who watch it (`camera_codecs`).
   sentence. The question can be switched off in the settings, which say it
   too. There is no key for the camera, since a key turns on what one may not
   be looking at. A camera is never turned on by a client itself: not after
-  joining, and not at the next start. A call that is made again after a
-  short loss keeps the camera that was on.
+  joining, and not at the next start.
+- **The end of the call is the end of the camera**, whoever ended it and
+  why: left, thrown out, the channel deleted, the right taken away, another
+  channel, another server. In each client one place decides it, which every
+  end goes through (`release` in `voice.svelte.ts`, `camera_settles` in
+  `native/src/net/camera.rs`), and it knows one exception: a connection of
+  the call that broke while the server is there is made again at once, and
+  into that same call the camera goes along. It waits 20 seconds for it at
+  most, runs meanwhile, and says so: the button is red and turns it off. Is
+  the way to the server itself gone, nobody knows for how long. Then the
+  camera goes off, both clients say why, and it stays off once the call is
+  back. A question that is open closes with its call.
 - **Being seen.** While the camera is on its button is filled with red, the
   voice panel says so, and one's own picture stands on the stage, a mirror
   for oneself alone, with who is watching and a button to end it. The
@@ -2691,7 +2701,13 @@ draw the pictures out of cases as Chromium does
   are handed back, and no camera is opened for them. It is opened for the
   question, for a look at it in the settings and for the call, by the person
   each time, and closed when the last of these ends; the call's end is an
-  end. One camera is read at a time, by the same machinery as a screen
+  end, and a window that is hidden looks at nothing. Whether it may run is
+  decided in `camera_settles` alone, which every change of what is wanted and
+  every end of a call goes through; without a slot from the server it runs
+  20 seconds at most. One camera is read at a time, and the next is opened
+  once the one before is really closed, on its own thread (`Turn` in
+  `crates/video/src/camera.rs`): a camera is one's at a time, and this
+  program would tell itself that it is in use. It is read by the same machinery as a screen
   (`native/crates/share` with a target `camera:…`): on Linux through V4L2
   (`crates/video/src/camera_linux.rs`, YUYV and MJPEG, four buffers of the
   kernel's), on Windows through Media Foundation's source reader
@@ -2810,7 +2826,10 @@ draw the pictures out of cases as Chromium does
   meanwhile, and goes on from a whole picture when the next call has its
   slots, so that under Wayland nobody is asked for the screen a second
   time. One share is kept at most, for 45 seconds, and not past leaving,
-  stopping the share or choosing something else to show.
+  stopping the share or choosing something else to show. After them the
+  screen is wanted no more, which is said: a call that comes back in an hour
+  does not find it shared. Meanwhile its button says that it is on, and ends
+  it.
 - **A share that runs is told.** Size, pictures a second, bit rate and
   kind (text or a game) are taken by the share's thread from the next
   picture on; another thing to show or the pointer switched makes a new
@@ -3977,9 +3996,12 @@ numbers:
     Windows a program that runs as an administrator hides its keys from one
     that does not, so in a game started that way the key is not heard. On
     X11 the lock of the screen is known where the desktop says it over
-    D-Bus (GNOME, KDE, Cinnamon, MATE, Xfce); under a locker that says
+    D-Bus (GNOME, KDE, Cinnamon, MATE, Xfce; as a signal, and asked once
+    when listening begins, tried with xfce4-screensaver); under a locker that says
     nothing (i3lock) the key talks on the locked screen for as long as it
-    is really held. A pad key on Windows is heard with Num Lock on only.
+    is really held. A pad key on Windows is heard with Num Lock on only, and
+    the pad's Enter cannot be told from the large one there: the desktop app
+    refuses it, the native client knows one Enter only.
     Under Wayland a key the desktop chose is taken from every other program
     during a call, and whether a desktop reports the release is its own
     matter: tried here against a stand-in, not against KDE or GNOME.
