@@ -309,7 +309,10 @@ mod tests {
     fn facts_are_of_every_look_asked_about_and_of_no_more() {
         let said =
             facts(r#"[{"tier":4,"seed":"deadbeef","heat":731},{"tier":9,"seed":"1","heat":0}]"#);
-        assert_eq!(said, json!([{ "finish": "sunrise", "pattern": 997 }, null]));
+        assert_eq!(
+            said,
+            json!([{ "finish": "sunrise", "pattern": 997, "molten": [0x25457a, 0x32aec1, 0xe9696a] }, null])
+        );
         assert_eq!(facts("nonsense"), json!([]));
         assert_eq!(facts(r#"[{"tier":-1}]"#), json!([]));
         let many = format!(
@@ -375,7 +378,10 @@ mod tests {
         }
         assert_eq!(
             tiers()[4],
-            json!({ "id": "gold", "odds": 1, "colour": 0xf0c24a })
+            json!({
+                "id": "gold", "odds": 1, "colour": 0xf0c24a,
+                "melt": unbox::melt(4), "hush": unbox::hush(4),
+            })
         );
     }
 }
