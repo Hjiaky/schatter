@@ -1402,10 +1402,11 @@ export class ServerConn {
         // A conversation has the id its two people give it and no other: under a channel's id, what
         // someone signed for everyone would show as said to us alone.
         if (!this.info || !this.me || msg.dm?.channel !== dmChannelId(this.info.id, this.me.id, msg.dm.peer)) break;
+        if (!this.meet(msg.dm.channel, msg.dm.peer)) break;
         const ch = dmChannel(msg.dm);
         const at = this.channels.findIndex((c) => c.id === ch.id);
         if (at >= 0) this.channels[at] = { ...ch, last_seq: Math.max(ch.last_seq, this.channels[at].last_seq) };
-        else if (this.roomFor('dm') && this.meet(ch.id, msg.dm.peer)) this.channels.push(ch);
+        else if (this.roomFor('dm')) this.channels.push(ch);
         else break;
         if (this.lastRead[ch.id] === undefined) this.lastRead[ch.id] = msg.dm.read_seq ?? 0;
         if (this.pendingDm === msg.dm.peer) {

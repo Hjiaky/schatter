@@ -884,6 +884,18 @@ try {
     assert.equal(await writeAll(c), 5);
   });
 
+  await check('sealed: what was called a channel from the first is one no more once it is known', async () => {
+    clearSealed();
+    const members = withHer(statement(OLIVIA)).members;
+    const c = await connect({ ready: { ...able(), members, channels: [channel(TALK, 'plans', 0)] } });
+    assert.equal(c.conn.channel(TALK).kind, 'text', 'nobody can know yet');
+    c.ws.deliver({ t: 'dm', dm: { channel: TALK, peer: OLIVIA.pub, last_seq: 1, read_seq: 1 } });
+    await settle();
+    assert.equal(c.conn.channel(TALK).kind, 'dm');
+    assert.ok(c.conn.seals(TALK));
+    assert.equal(await writeAll(c), 5);
+  });
+
   await check('sealed: a full storage does not open it either', async () => {
     clearSealed();
     const { setItem } = localStorage;
