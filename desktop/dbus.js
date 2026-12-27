@@ -160,11 +160,14 @@ const FIELDS = { path: [1, 'o'], interface: [2, 's'], member: [3, 's'], error: [
 const NAMES = Object.fromEntries(Object.entries(FIELDS).map(([name, [n]]) => [n, name]));
 const [CALL, RETURN, ERROR, SIGNAL] = [1, 2, 3, 4];
 
+/** No program is to be started for a call that asks one that may not run. */
+const NO_AUTO_START = 2;
+
 /** A message as it goes over the bus: `fields` by the names above. */
-export function message(type, serial, fields, sig = '', body = []) {
+export function message(type, serial, fields, sig = '', body = [], flags = 0) {
   const packed = sig ? pack(sig, body) : Buffer.alloc(0);
   const list = Object.entries({ ...fields, ...(sig ? { signature: sig } : {}) }).map(([name, v]) => [FIELDS[name][0], [FIELDS[name][1], v]]);
-  const head = pack('yyyyuua(yv)', [0x6c, type, 0, 1, packed.length, serial, list]);
+  const head = pack('yyyyuua(yv)', [0x6c, type, flags, 1, packed.length, serial, list]);
   return Buffer.concat([head, Buffer.alloc((8 - (head.length % 8)) % 8), packed]);
 }
 
@@ -202,9 +205,10 @@ export function busPath(env = process.env) {
 /**
  * Connects to the session bus. `heard` gets each signal in the order they come, `ended` is called
  * once when the connection is over, whoever ended it. `call(to, path, interface, member, signature,
- * body)` resolves to what the answer holds, or rejects with the name of its error.
+ * body)` resolves to what the answer holds, or rejects with the name of its error. Nothing here is
+ * waited for longer than `patience`: a bus that takes the connection and is silent is no bus.
  */
-export async function connect({ heard = () => {}, ended = () => {}, env = process.env } = {}) {
+export async function connect({ heard = () => {}, ended = () => {}, env = process.env, patience = ANSWER_MS } = {}) {
   const where = busPath(env);
   if (!where) throw new Error('no session bus');
   const socket = net.connect(where);
@@ -219,12 +223,12 @@ export async function connect({ heard = () => {}, ended = () => {}, env = proces
     waiting.clear();
     ended(why);
   };
-  const call = (to, at, iface, member, sig = '', body = []) =>
+  const call = (to, at, iface, member, sig = '', body = [], flags = 0) =>
     new Promise((yes, no) => {
       if (over) return no(new Error('the bus is gone'));
       const id = ++serial;
-      waiting.set(id, { yes, no, timer: setTimeout(() => (waiting.delete(id), no(new Error('no answer'))), ANSWER_MS) });
-      socket.write(message(CALL, id, { path: at, interface: iface, member, to }, sig, body));
+      waiting.set(id, { yes, no, timer: setTimeout(() => (waiting.delete(id), no(new Error('no answer'))), patience) });
+      socket.write(message(CALL, id, { path: at, interface: iface, member, to }, sig, body, flags));
     });
 
   let rest = Buffer.alloc(0);
@@ -234,14 +238,18 @@ export async function connect({ heard = () => {}, ended = () => {}, env = proces
       if (m.type === SIGNAL) heard(m);
       else if (m.type === RETURN || m.type === ERROR) {
         const asked = waiting.get(m.reply);
+        if (!asked) continue;
+        // Read first: what cannot be read ends the connection, and with it this call too.
+        const answer = m.type === RETURN ? m.body() : null;
         waiting.delete(m.reply);
-        clearTimeout(asked?.timer);
-        if (m.type === RETURN) asked?.yes(m.body());
-        else asked?.no(new Error(String(m.error ?? 'refused')));
+        clearTimeout(asked.timer);
+        if (answer) asked.yes(answer);
+        else asked.no(new Error(String(m.error ?? 'refused')));
       }
     }
   };
   // Who we are the bus sees from the socket; it is only told to look.
+  const late = setTimeout(() => end('the bus does not answer'), patience);
   await new Promise((yes, no) => {
     let open = false;
     socket.on('connect', () => socket.write(`\0AUTH EXTERNAL ${Buffer.from(String(process.getuid())).toString('hex')}\r\n`));
@@ -264,15 +272,23 @@ export async function connect({ heard = () => {}, ended = () => {}, env = proces
     });
     socket.on('error', (e) => (no(e), end(e.message)));
     socket.on('close', () => (no(new Error('closed')), end('closed')));
-  });
+  }).finally(() => clearTimeout(late));
   const BUS = 'org.freedesktop.DBus';
   const bus = {
     call,
     close: () => end('closed'),
     /** Asks the bus for the signals a rule describes. */
     match: (rule) => call(BUS, '/org/freedesktop/DBus', BUS, 'AddMatch', 's', [rule]),
+    /** Asks a program for something only if it runs already: a bus would start it otherwise. */
+    askRunning: (to, at, iface, member) => call(to, at, iface, member, '', [], NO_AUTO_START),
     ownerOf: async (name) => (await call(BUS, '/org/freedesktop/DBus', BUS, 'GetNameOwner', 's', [name]))[0],
   };
-  await call(BUS, '/org/freedesktop/DBus', BUS, 'Hello');
+  try {
+    await call(BUS, '/org/freedesktop/DBus', BUS, 'Hello');
+  } catch (e) {
+    // Nobody but us holds the connection yet.
+    end('refused');
+    throw e;
+  }
   return bus;
 }

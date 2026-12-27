@@ -199,6 +199,15 @@ try {
   await sleep(100);
   xdotool('keydown', 'v');
   await waitFor('the key', async () => (await talk(gus)).held);
+  // A call that failed stays in the panel until it is put away, and nobody hears anyone in it.
+  await gus.evaluate(() => (window.__schatter.voice.status = 'failed'));
+  await waitFor('nothing looks at the key for a call that failed', async () => (await talk(gus)).state === 'off');
+  xdotool('keyup', 'v');
+  await gus.evaluate(() => (window.__schatter.voice.status = 'connected'));
+  await waitFor('looked at again', async () => (await talk(gus)).state === 'on');
+  await sleep(100);
+  xdotool('keydown', 'v');
+  await waitFor('the key', async () => (await talk(gus)).held);
   await gus.evaluate(() => window.__schatter.voice.leave());
   await waitFor('let go with the call', async () => {
     const t = await talk(gus);
@@ -218,6 +227,9 @@ try {
   await gus.getByTestId('open-settings').click();
   await gus.getByTestId('settings-tab-voice').click();
   if (!(await gus.getByTestId('ptt-elsewhere-key').innerText()).includes('F9')) throw new Error("the desktop's key is not said");
+  // It keeps the key from our own text fields too: nothing is said of writing there.
+  const says = await gus.getByTestId('mode-says').innerText();
+  if (!says.includes('whichever program') || says.includes('text field')) throw new Error(`the settings say of the key: ${says}`);
   await shoot(gus, 'desktop-wayland-en-dark');
   await look(gus, { language: 'de', theme: 'paper' });
   await shoot(gus, 'desktop-wayland-de-light');

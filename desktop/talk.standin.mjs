@@ -20,7 +20,7 @@ const SHORTCUTS = 'org.freedesktop.portal.GlobalShortcuts';
 export async function startBus({ there = true, answer = () => 'F9', early = false, also = () => false } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'schatter-bus-'));
   const file = path.join(dir, 'bus');
-  const bus = { env: { DBUS_SESSION_BUS_ADDRESS: `unix:path=${file}` }, asked: [], apps: [], there, answer, early, clients: new Set() };
+  const bus = { env: { DBUS_SESSION_BUS_ADDRESS: `unix:path=${file}` }, asked: [], apps: [], there, answer, early, clients: new Set(), locked: false, flags: [] };
   let serial = 0;
   let names = 1;
   const server = net.createServer((socket) => {
@@ -45,6 +45,12 @@ export async function startBus({ there = true, answer = () => 'F9', early = fals
       if (m.member === 'Hello') return answerTo(m, 's', [me.name]);
       if (m.to === 'org.freedesktop.DBus' && m.member === 'AddMatch') return answerTo(m);
       if (m.member === 'GetNameOwner' && m.body()[0] === 'org.freedesktop.portal.Desktop' && bus.there) return answerTo(m, 's', [OWNER]);
+      if (m.member === 'GetActive') {
+        bus.flags.push(m.flags);
+        // One of the desktops; the others' names nobody has.
+        if (m.to === 'org.mate.ScreenSaver' && m.path === '/org/mate/ScreenSaver' && m.interface === m.to) return answerTo(m, 'b', [bus.locked]);
+        return refuse(m, 'org.freedesktop.DBus.Error.ServiceUnknown');
+      }
       if (also(m, answerTo, refuse)) return;
       if (m.to !== 'org.freedesktop.portal.Desktop' || !bus.there) return refuse(m, 'org.freedesktop.DBus.Error.ServiceUnknown');
       if (m.member === 'Get' && m.body()[0] === SHORTCUTS) return answerTo(m, 'v', [['u', 1]]);
@@ -81,6 +87,7 @@ export async function startBus({ there = true, answer = () => 'F9', early = fals
       }
       for (let m; (m = parse(rest)); ) {
         // A call's own number is what its answer names.
+        m.flags = rest[2];
         m.serial = rest[0] === 0x6c ? rest.readUInt32LE(8) : rest.readUInt32BE(8);
         rest = rest.subarray(m.length);
         take(m);

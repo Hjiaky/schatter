@@ -51,10 +51,13 @@ const EVDEV = (() => {
 /** The X server's number of a key, or null for one it has no fixed number for. */
 export const xKeycode = (code) => (Object.hasOwn(EVDEV, code) ? EVDEV[code] + 8 : null);
 
-/** Windows' numbers of the keys that have the same one on every layout. */
+/**
+ * Windows' numbers of the keys that have the same one on every layout. The pad's Enter is not among
+ * them: its number is that of the large one, so each line ended in another program would talk.
+ */
 const VIRTUAL = (() => {
   const keys = {
-    Backspace: 0x08, Tab: 0x09, Enter: 0x0d, NumpadEnter: 0x0d, Pause: 0x13, CapsLock: 0x14, Escape: 0x1b, Space: 0x20,
+    Backspace: 0x08, Tab: 0x09, Enter: 0x0d, Pause: 0x13, CapsLock: 0x14, Escape: 0x1b, Space: 0x20,
     PageUp: 0x21, PageDown: 0x22, End: 0x23, Home: 0x24, ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
     PrintScreen: 0x2c, Insert: 0x2d, Delete: 0x2e, MetaLeft: 0x5b, MetaRight: 0x5c, ContextMenu: 0x5d,
     NumpadMultiply: 0x6a, NumpadAdd: 0x6b, NumpadSubtract: 0x6d, NumpadDecimal: 0x6e, NumpadDivide: 0x6f,
@@ -179,6 +182,34 @@ const SHORTCUTS = 'org.freedesktop.portal.GlobalShortcuts';
 /** Every desktop says that the screen was locked under a name of its own, and by this signal. */
 const LOCK_RULE = "type='signal',member='ActiveChanged'";
 const isLock = (m) => m.member === 'ActiveChanged' && String(m.interface).endsWith('.ScreenSaver') && m.signature === 'b';
+/** Who can be asked whether the screen is locked already, each on the path its name spells. */
+const LOCKERS = ['freedesktop', 'gnome', 'cinnamon', 'mate', 'xfce'].map((who) => `org.${who}.ScreenSaver`);
+
+/**
+ * Hears of the lock of the screen on a bus: `heard(m)` is true for a signal that was about it,
+ * `ask(bus)` listens from there on and asks how it stands, for a lock that came before anyone
+ * listened. What is said after the question is newer than the answer to it, and counts.
+ */
+function lockOn(lock) {
+  let told = false;
+  return {
+    heard: (m) => {
+      if (!isLock(m)) return false;
+      told = true;
+      lock(m.body()[0]);
+      return true;
+    },
+    ask: async (bus) => {
+      await bus.match(LOCK_RULE);
+      for (const name of LOCKERS)
+        void bus.askRunning(name, `/${name.replaceAll('.', '/')}`, name, 'GetActive').then(
+          ([on]) => on === true && !told && lock(true),
+          () => {},
+        );
+    },
+  };
+}
+
 /** What the desktop calls the key is shown, cut short. */
 const CALLED_MAX = 60;
 
@@ -205,6 +236,7 @@ async function portalThere(env) {
 function portal({ key, appId, description, env, heard, lock, stands }) {
   let bus = null;
   let over = false;
+  const locks = lockOn(lock);
   const end = (how) => {
     if (over) return;
     over = true;
@@ -223,7 +255,7 @@ function portal({ key, appId, description, env, heard, lock, stands }) {
       env,
       ended: () => end('gone'),
       heard: (m) => {
-        if (isLock(m)) return lock(m.body()[0]);
+        if (locks.heard(m)) return;
         if (m.interface === 'org.freedesktop.DBus') {
           if (m.sender === 'org.freedesktop.DBus' && m.member === 'NameOwnerChanged' && m.body()[0] === PORTAL) end('gone');
           return;
@@ -249,7 +281,7 @@ function portal({ key, appId, description, env, heard, lock, stands }) {
     await bus.call(PORTAL, PORTAL_PATH, 'org.freedesktop.host.portal.Registry', 'Register', 'sa{sv}', [appId, {}]).catch(() => {});
     await bus.match(`type='signal',sender='${PORTAL}'`);
     await bus.match(`type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='${PORTAL}'`);
-    await bus.match(LOCK_RULE);
+    await locks.ask(bus);
     owner = await bus.ownerOf(PORTAL);
     const ask = async (method, sig, body) => {
       const [question] = await bus.call(PORTAL, PORTAL_PATH, SHORTCUTS, method, sig, body);
@@ -347,11 +379,13 @@ export function talkKey({ front, tell, appId = '', env = process.env, platform =
     };
     // The lock of the screen, where the desktop says it. Windows says that nothing is down then,
     // and tells the app besides (`lock`).
-    if (platform === 'linux')
-      connect({ env, heard: (m) => isLock(m) && lock(m.body()[0]) }).then(
-        (b) => (over ? b.close() : ((bus = b), b.match(LOCK_RULE).catch(() => {}))),
+    if (platform === 'linux') {
+      const locks = lockOn((on) => over || lock(on));
+      connect({ env, heard: locks.heard }).then(
+        (b) => (over ? b.close() : ((bus = b), locks.ask(b).catch(() => {}))),
         () => {},
       );
+    }
     void round();
     return () => {
       over = true;
@@ -411,7 +445,8 @@ export function talkKey({ front, tell, appId = '', env = process.env, platform =
     if (needed === runs) return void (needed || say(false, rest, ''));
     stop?.();
     stop = null;
-    // That it was unlocked is not heard on Linux while nothing listens.
+    // That it was unlocked is not heard on Linux while nothing listens; whether it is locked is
+    // asked as soon as something does.
     if (platform === 'linux') locked = false;
     runs = needed;
     say(false, rest, '');

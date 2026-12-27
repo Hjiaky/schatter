@@ -50,7 +50,8 @@ assert.equal(virtualKey('Digit1', on(de)), 0x31);
 const asked = () => assert.fail('asked the layout');
 for (const [code, number] of Object.entries({ F8: 0x77, F24: 0x87, Space: 0x20, CapsLock: 0x14, ControlLeft: 0xa2, AltRight: 0xa5, Numpad7: 0x67, ArrowUp: 0x26 }))
   assert.equal(virtualKey(code, asked), number, code);
-for (const none of ['', 'Fn', 'constructor']) assert.equal(virtualKey(none, asked), 0, none);
+// The pad's Enter has the number of the large one: refused, rather than talking at each line written.
+for (const none of ['', 'Fn', 'constructor', 'NumpadEnter']) assert.equal(virtualKey(none, asked), 0, none);
 
 // The portal is asked for what the key types.
 for (const [code, types, name] of [
@@ -310,6 +311,42 @@ if (process.platform === 'linux') {
     await until('the bus left', () => bus.clients.size === 0);
     bus.stop();
   }
+  // ---- a lock that came before anyone listened: asked for, and nobody is started for it
+  {
+    const bus = await startBus();
+    bus.locked = true;
+    let down = false;
+    const told = [];
+    const now = () => told.at(-1);
+    const looks = async () => ({ has: true, down: () => down, close: () => {} });
+    const key = { code: 'F8', types: null, call: true, words: 'Talk' };
+    const talk = talkKey({ platform: 'linux', env: { ...bus.env, XDG_SESSION_TYPE: 'x11' }, front: () => false, tell: (t) => told.push(t), open: looks });
+    await talk.set(key);
+    await until('the lock asked for', () => bus.flags.length === 5);
+    assert.ok(bus.flags.every((f) => f === 2), 'a locker would have been started');
+    await sleep(100);
+    down = true;
+    await sleep(100);
+    assert.equal(now().held, false, 'it talks on a screen that was locked before');
+    bus.lock(false);
+    down = false;
+    await sleep(100);
+    down = true;
+    await until('held once it is unlocked', () => now().held);
+    await talk.set(null);
+    // The same where the desktop says the key.
+    const portal = talkKey({ platform: 'linux', env: { ...bus.env, XDG_SESSION_TYPE: 'wayland' }, front: () => true, tell: (t) => told.push(t), open: asked });
+    await portal.set(key);
+    await until('the key', () => now().state === 'on');
+    bus.key(true);
+    await sleep(100);
+    assert.equal(now().held, false, 'it talks on a screen that was locked before');
+    bus.lock(false);
+    bus.key(true);
+    await until('held once it is unlocked', () => now().held);
+    await portal.set(null);
+    bus.stop();
+  }
   // No portal, a bus that refuses, no bus: no way, and it says so.
   const none = async (env) => talkKey({ platform: 'linux', env: { ...env, XDG_SESSION_TYPE: 'wayland' }, front: () => false, tell: () => {}, open: asked }).way();
   const bare = await startBus({ there: false });
@@ -326,6 +363,25 @@ if (process.platform === 'linux') {
     await new Promise((r) => liar.listen(where, r));
     await assert.rejects(connect({ env: { DBUS_SESSION_BUS_ADDRESS: `unix:abstract=${where.slice(1)}` } }));
     liar.close();
+  }
+  // One that is silent, before it lets us in or at Hello, and one whose answer cannot be read:
+  // each is an answer all the same, soon, and no connection is left behind.
+  for (const [says, why] of [
+    [() => {}, 'takes the connection and is silent'],
+    [(s, sent) => sent.includes('AUTH') && s.write('OK 1\r\n'), 'does not answer Hello'],
+    [(s, sent) => (sent.includes('AUTH') ? s.write('OK 1\r\n') : s.write(message(3, 1, { reply: 1, error: 'org.example.No' }))), 'refuses Hello'],
+    [(s, sent) => (sent.includes('AUTH') ? s.write('OK 1\r\n') : s.write(Buffer.concat([message(2, 1, { reply: 1 }, 's', ['x']).subarray(0, -6), Buffer.from([0xff, 0xff, 0xff, 0xff, 0, 0])]))), 'answers what is none'],
+  ]) {
+    const open = new Set();
+    const mute = net.createServer((s) => (open.add(s), s.on('close', () => open.delete(s)), s.on('error', () => {}), s.on('data', (d) => says(s, d.toString('latin1')))));
+    const where = `schatter-mute-${process.pid}`;
+    await new Promise((r) => mute.listen(`\0${where}`, r));
+    const began = Date.now();
+    const answer = await Promise.race([connect({ env: { DBUS_SESSION_BUS_ADDRESS: `unix:abstract=${where}` }, patience: 300 }).then(() => 'in', () => 'refused'), sleep(3000)]);
+    assert.equal(answer, 'refused', why);
+    assert.ok(Date.now() - began < 1500, why);
+    await until(`the connection to one that ${why} is closed`, () => open.size === 0);
+    mute.close();
   }
   // A real bus, where there is one to start: it takes us in, and passes on what the desktop says.
   const daemon = spawn('dbus-daemon', ['--session', '--nofork', '--print-address'], { stdio: ['ignore', 'pipe', 'ignore'] });
