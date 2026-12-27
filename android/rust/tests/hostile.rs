@@ -424,6 +424,8 @@ async fn kotlin_is_handed_nothing_it_cannot_read() {
         for name in [
             "avatar_side",
             "screen_mbit",
+            "camera_kbit",
+            "watched",
             "card_width",
             "card_height",
             "cases",
