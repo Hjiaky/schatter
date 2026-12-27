@@ -595,7 +595,10 @@ of this alike.
 A program that is a bot is built on the Rust core: `commands_meta` makes
 the `meta` for `Session::say` (and nothing a server would refuse),
 `State::is_bot` and `State::commands_of` say who is a bot and which
-commands may be offered under a message, by the rules above.
+commands may be offered under a message, by the rules above. Its direct
+messages are sealed and opened by the core like anyone's; a program that is
+started again and again keeps `Pins` in a file, as the clients do
+([The Rust core](#the-rust-core)).
 
 ### Versions
 

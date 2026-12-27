@@ -5265,6 +5265,61 @@ mod sealed {
         assert_eq!(broken, Err((0, ephemeral::Broken::OutOfOrder)));
     }
 
+    /// Someone writes ephemerally before there is a conversation: a program
+    /// then has one that no server told of. What is answered there is no
+    /// more in the clear than anywhere else.
+    #[tokio::test]
+    async fn an_answer_to_someone_new_is_sealed_too() {
+        let two = Two::new();
+        let mut first = two.ready(two.mo_who_can(&two.mo, two.server.id()));
+        first["dms"] = json!([]);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let of = Two {
+            ada: two.ada.clone(),
+            mo: two.mo.clone(),
+            server: two.server.clone(),
+            channel: two.channel.clone(),
+        };
+        let options = server(move |mut ws| async move {
+            login(&mut ws, &of, first).await;
+            // In the clear, as an older client of his would.
+            let payload = schatter_proto::ephemeral_payload(
+                of.server.id(),
+                &of.channel,
+                MSG,
+                now,
+                60,
+                "",
+                "are you there?",
+            );
+            let e = json!({"id": MSG, "channel": of.channel, "author": of.mo.id(), "ts": now,
+                "ttl": 60, "content": "are you there?", "sig": of.mo.sign(&payload), "at": now});
+            say(&mut ws, json!({"t": "eph", "e": e})).await;
+            let sent = hear(&mut ws).await;
+            assert!(!sent.to_string().contains("a secret"), "{sent}");
+            assert_eq!(sent["meta"], r#"{"enc":1}"#);
+            say(&mut ws, json!({"t": "poked", "id": "x"})).await;
+            park(ws).await;
+        })
+        .await;
+        let (mut session, _) = Session::connect(&two.ada, &options).await.unwrap();
+        let Event::Frame(Frame::Eph { e }) = next(&mut session).await else {
+            panic!()
+        };
+        assert_eq!(
+            (e.seal, e.content.as_str()),
+            (Seal::Plain, "are you there?")
+        );
+        session.say(&two.channel, "a secret", None).await.unwrap();
+        assert!(matches!(
+            next(&mut session).await,
+            Event::Frame(Frame::Poked { .. })
+        ));
+    }
+
     /// It is said once that this identity can, to a server that lists the
     /// feature and has no statement of it that holds. A refusal is nobody's
     /// news.

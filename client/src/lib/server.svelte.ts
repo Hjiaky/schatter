@@ -567,6 +567,11 @@ export class ServerConn {
   private pins = new Pins(() => null, () => {});
   /** Goes up when someone was added by what they wrote: what is shown of it follows. */
   private pinned = $state(0);
+  /**
+   * The other person of each conversation there was on this connection, by its id. What the server
+   * calls a channel afterwards does not take that back: what is written there is for them.
+   */
+  private peers = new Map<string, string>();
   /** What seals and opens, by the other person; null for one there is no key with. */
   private talks = new Map<string, Conversation | null>();
   /** Statements looked at, by person: the signature, and whether it holds. */
@@ -1223,8 +1228,7 @@ export class ServerConn {
   private peerIn(channel: string, author: string): string | null {
     const me = this.me?.id;
     if (!me || !this.info) return null;
-    const c = this.channel(channel);
-    const peer = c?.kind === 'dm' ? c.peer : author !== me && dmChannelId(this.info.id, me, author) === channel ? author : undefined;
+    const peer = this.peers.get(channel) ?? (author !== me && dmChannelId(this.info.id, me, author) === channel ? author : undefined);
     return peer !== undefined && (author === me || author === peer) ? peer : null;
   }
 
@@ -1262,10 +1266,10 @@ export class ServerConn {
    * open it, else null. Throws where it is to be sealed and cannot be: it does not go out then.
    */
   private sealed(what: Purpose, channelId: string, id: string, text: string, meta: string | undefined): { content: string; meta: string } | null {
-    const c = this.channel(channelId);
-    if (c?.kind !== 'dm' || !c.peer || !this.me || !this.sealsTo(c.peer)) return null;
+    const peer = this.peers.get(channelId);
+    if (peer === undefined || !this.me || !this.sealsTo(peer)) return null;
     const { outer, inner } = splitMeta(meta);
-    const content = this.talkWith(c.peer)?.seal(what, this.me.id, id, inner, text);
+    const content = this.talkWith(peer)?.seal(what, this.me.id, id, inner, text);
     if (!content) throw new Error(t('chat.message.notSent'));
     return { content, meta: outer };
   }
@@ -1327,6 +1331,7 @@ export class ServerConn {
         if (at >= 0) this.channels[at] = { ...ch, last_seq: Math.max(ch.last_seq, this.channels[at].last_seq) };
         else if (this.roomFor('dm')) this.channels.push(ch);
         else break;
+        this.peers.set(ch.id, msg.dm.peer);
         if (this.lastRead[ch.id] === undefined) this.lastRead[ch.id] = msg.dm.read_seq ?? 0;
         if (this.pendingDm === msg.dm.peer) {
           this.pendingDm = null;
@@ -1989,6 +1994,7 @@ export class ServerConn {
         (text) => saveJson(key, text),
       );
       this.talks.clear();
+      this.peers.clear();
       this.stated.clear();
     }
     this.fileKey = msg.file_key ?? '';
@@ -2005,6 +2011,9 @@ export class ServerConn {
       .slice(0, MAX_DMS)
       .map(dmChannel);
     const listed = new Set(dms.map((d) => d.id));
+    // As many as there may be conversations; a server that names new ones for ever is not followed.
+    if (this.peers.size + dms.length > 2 * MAX_DMS) this.peers.clear();
+    for (const d of dms) this.peers.set(d.id, d.peer!);
     // A conversation just opened has no messages yet and is not listed by
     // the server; it stays if the connection never dropped.
     const fresh = resync ? this.channels.filter((c) => c.kind === 'dm' && !listed.has(c.id)).slice(0, MAX_DMS - dms.length) : [];
@@ -2641,8 +2650,8 @@ export class ServerConn {
     const ts = Date.now();
     const me = this.me.id;
     // In a sealed conversation everything of it is: the text, what its files are called, and they.
-    const peer = this.channel(channelId)?.peer;
-    const talk = peer !== undefined && this.channel(channelId)?.kind === 'dm' && this.sealsTo(peer) ? this.talkWith(peer) : undefined;
+    const peer = this.peers.get(channelId);
+    const talk = peer !== undefined && this.sealsTo(peer) ? this.talkWith(peer) : undefined;
     if (talk === null) throw new Error(t('chat.message.notSent'));
     const goes = talk ? bytes.map((b, i) => talk.sealFile(me, id, i, b)) : bytes;
     if (talk && goes.reduce((a, b) => a + b.length, 0) > most && files.length) throw new Error(t('chat.eph.tooLarge', { size: formatBytes(most) }));
@@ -2830,6 +2839,7 @@ export class ServerConn {
     if (!this.channel(id)) {
       if (!this.roomFor('dm')) return this.dismissEphemeral(e.id);
       this.channels.push(dmChannel({ channel: id, peer: e.author, last_seq: 0, read_seq: 0 }));
+      this.peers.set(id, e.author);
     }
     this.ephArrived(e);
   }

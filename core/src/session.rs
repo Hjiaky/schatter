@@ -1334,6 +1334,9 @@ fn check(
             if !seen.first(e, now) {
                 return Event::Unreadable("an ephemeral message a second time".into());
             }
+            if !vault.heard(&e.channel, &e.author) {
+                return Event::Unreadable("more conversations than anyone has".into());
+            }
             vault.open_ephemeral(e);
         }
         // A conversation is known by the id its two people give it; under

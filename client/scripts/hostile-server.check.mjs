@@ -768,6 +768,11 @@ try {
       c.ws.deliver({ t: 'server', server: guestInfo(false) });
       c.ws.deliver({ t: 'ready', me: member(ME, 'Bob'), server: guestInfo(false), channels: [], members: [member(ME, 'Bob')], voice: [], dms: [] });
       c.ws.deliver({ t: 'dm', dm: { channel: TALK, peer: OLIVIA.pub, last_seq: 1, read_seq: 1 } });
+      // Or the server calls the conversation a channel for all.
+      if (c === gone) {
+        c.ws.deliver({ t: 'channel_deleted', id: TALK });
+        c.ws.deliver({ t: 'channel', channel: channel(TALK, 'olivia', 0) });
+      }
       await settle();
       assert.ok(c.conn.sealsTo(OLIVIA.pub));
       await load(c, TALK, [message(ME, TALK, 'from before')]);

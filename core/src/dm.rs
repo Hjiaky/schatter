@@ -741,6 +741,17 @@ impl Vault {
         self.note(&mut locked(&self.known), &dm.channel, &dm.peer)
     }
 
+    /// Someone was heard in `channel`: if that is what the two of us have,
+    /// it is noted, though no server told of it, or an answer would go out
+    /// as into a channel. False if there is no room to: then what they said
+    /// is not to be passed on.
+    pub fn heard(&self, channel: &str, author: &str) -> bool {
+        let known = &mut locked(&self.known);
+        author == self.me.id()
+            || proto::dm_channel_id(&self.server, self.me.id(), author) != channel
+            || self.note(known, channel, author)
+    }
+
     /// Whether `peer` stated, under their signature, that they can open
     /// what is sealed. One that does not hold is looked at once.
     fn stated(&self, known: &mut Known, peer: &str) -> bool {
