@@ -1134,7 +1134,8 @@ export interface DesktopBridge {
   setBackground?(colour: string): void;
   /**
    * The app's own words in the language in use: the tray's menu (`show`, `mute`, `deafen`, `leave`,
-   * `quit`), its tooltip by voice state (`off`, `live`, `muted`, `deaf`) and what it says the first
+   * `quit`), its tooltip by voice state (`off`, `live`, `muted`, `deaf`; with it, whether our camera
+   * is on or our screen is shared, in at most 40 characters) and what it says the first
    * time the window closes to the tray (`tray`). Absent in an app older than the translations,
    * which speaks English.
    */

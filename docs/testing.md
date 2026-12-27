@@ -51,12 +51,12 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   steps: what a server injects or rewrites and nobody signed is not used, not in a
   notification, the inbox, one's own words, a deletion or another channel's history);
   `node e2e/render.mjs` (5 steps: what a hostile server's colours, links and marks can make the
-  page draw); `node e2e/camera.mjs` (18 steps, with Chromium's drawn camera: nobody sees it before the
+  page draw); `node e2e/camera.mjs` (19 steps, with Chromium's drawn camera: nobody sees it before the
   question is answered, the still, watching and stopping, a camera beside a screen, a smaller
   size, another codec, how many can be watched, off by leaving, by a moderator and
   with a lost connection, on again with a connection made anew and not in another channel joined
   meanwhile, cameras that are busy, slow or unplugged in the question, the look at it in the settings,
-  a window out of sight, a camera exchanged as the call breaks; `--shots DIR` saves pictures of the
+  a window out of sight, a camera exchanged as the call breaks, the words of the tray; `--shots DIR` saves pictures of the
   stage with one to nine people); `node e2e/simulcast.mjs` (12 steps, with a relay in the test that
   lets only so many bytes a second through to one viewer: which sizes of a camera and a screen are
   made and who is sent which, a tile that grows, a text that is looked at large and never comes

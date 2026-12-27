@@ -11,7 +11,8 @@
 // camera goes off with the call, with a moderator's mute, and never comes on by itself, not in
 // another channel joined while the call was being made anew either; if it can be turned off while it
 // waits for that; if the question shows the camera chosen last, whatever became of the one before;
-// and if the bound on how many are watched is told and kept.
+// if one that is only looked at stops with the window out of sight; if one that is exchanged as the
+// call breaks goes on; and if the bound on how many are watched is told and kept.
 //
 // Needs the same as e2e/smoke.mjs: `pnpm --dir client build` and `cargo build`.
 
@@ -340,6 +341,92 @@ async function checks(base, claim) {
   await ada.keyboard.press('Escape');
   await waitFor('it to be let go of', async () => (await running(ada)) === 0);
   step('the settings show the picture, and let go of it when they close');
+
+  // The window out of sight (in the tray, say): what only its owner looks at stops, with the
+  // question; what is on for others goes on.
+  const sight = (page, there) =>
+    page.evaluate((there) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (there ? 'visible' : 'hidden') });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, there);
+  const cleo = await someone('Cleo');
+  const c = await idOf(cleo);
+  await join(cleo);
+  await camera(cleo).click();
+  await waitFor('the picture to look at', async () => (await running(cleo)) === 1);
+  await sight(cleo, false);
+  await waitFor('the camera to stop', async () => (await running(cleo)) === 0, 3000);
+  await sight(cleo, true);
+  if (await cleo.getByTestId('camera-go').count()) throw new Error('the question is still there, without a picture');
+  await turnOn(cleo);
+  await waitFor('the camera to be told', () => olivia.getByTestId(`camera-tile-${c}`).isVisible());
+  await sight(cleo, false);
+  await cleo.waitForTimeout(500);
+  if ((await running(cleo)) !== 1 || !(await cleo.evaluate(() => window.__schatter.voice.camera.on))) throw new Error('a camera that others see went off with the window');
+  await sight(cleo, true);
+  step('a camera that is only looked at stops with the window out of sight');
+
+  // Another size is chosen, and the call breaks before the camera is open again: it is on after it.
+  for (const chosenIn of ['the call', 'the wait']) {
+    await cleo.evaluate(() => {
+      window.__opens = () => new Promise((r) => (window.__open = r));
+      const s = window.__schatter.settings;
+      s.data.cameraRes = s.data.cameraRes === '360' ? '720' : '360';
+      void window.__schatter.voice.camera.refresh();
+    });
+    await waitFor('the camera to be opened', () => cleo.evaluate(() => !!window.__open));
+    await waiting(cleo);
+    if ((await camera(cleo).getAttribute('aria-pressed')) !== 'true') throw new Error('it is not said to be on while it waits');
+    if (chosenIn === 'the wait') await cleo.evaluate(() => void window.__schatter.voice.camera.refresh());
+    sent = cleo.sent.length;
+    await cleo.evaluate(() => ((window.__opens = null), window.__open(), (window.__open = null)));
+    await back(cleo);
+    await connected(cleo);
+    await waitFor('the camera to go on', () => Promise.resolve(begun(cleo).length > 0));
+    await waitFor('one camera', async () => (await running(cleo)) === 1);
+    await cleo.waitForTimeout(800);
+    if ((await running(cleo)) !== 1 || (await camera(cleo).getAttribute('aria-pressed')) !== 'true') throw new Error(`${chosenIn}: the camera is off after it`);
+    const notice = await cleo.evaluate(() => window.__schatter.voice.notice);
+    if (notice) throw new Error(`${chosenIn}: it is said that ${notice}`);
+    await cleo.evaluate(() => new Promise((r) => setTimeout(r, 500)));
+  }
+  step('a camera exchanged as the call breaks goes on with what was chosen');
+
+  // In the desktop app: the tray says what the others see.
+  await olivia.addInitScript(() => {
+    const none = () => {};
+    window.schatterDesktop = {
+      version: '99.0.0',
+      setVoiceState: (s) => (window.__tray = s),
+      setWords: (w) => (window.__words = w),
+      setUnread: none,
+      onKey: none,
+      onOpen: none,
+      setKeys: async () => [],
+      shareAudio: async () => null,
+    };
+  });
+  await olivia.reload();
+  await join(olivia);
+  const tray = () => olivia.evaluate(() => window.__words[window.__tray]);
+  const trayIs = (words) => waitFor(`the tray to say "${words}"`, async () => (await tray()) === words);
+  await trayIs('in voice');
+  await turnOn(olivia);
+  await trayIs('in voice, camera on');
+  await olivia.getByTestId('screen-share').click();
+  await olivia.getByTestId('screen-share-motion').click();
+  await trayIs('in voice, camera and screen on');
+  await olivia.evaluate(() => window.__schatter.voice.setMuted(true));
+  await trayIs('muted, camera and screen on');
+  await camera(olivia).click();
+  await trayIs('muted, screen shared');
+  for (const locale of ['en', 'de']) {
+    const long = await olivia.evaluate((l) => (window.__schatter.settings.data.language = l), locale).then(tray);
+    if (long.length > 40) throw new Error(`more than the app takes: ${long}`);
+  }
+  await olivia.evaluate(() => window.__schatter.voice.leave());
+  await waitFor('the tray to say no more of it', async () => !(await tray()).includes(','));
+  step('the tray of the desktop app says that the camera is on and the screen is shared');
   for (const context of contexts) await context.close();
   void o;
 }

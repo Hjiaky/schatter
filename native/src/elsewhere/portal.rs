@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
 
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::{Flags, Type};
@@ -25,15 +26,31 @@ const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 /// What the desktop calls the key is shown, cut short.
 const TRIGGER_MAX: usize = 60;
+/// How long the session bus may take to let this program in. One that says
+/// nothing would hold a thread for good each time the window is left.
+const BUS_WITHIN: Duration = Duration::from_secs(10);
 
 type Answer = HashMap<String, OwnedValue>;
 type Bound = Vec<(String, HashMap<String, OwnedValue>)>;
+
+/// The session bus, or an error once it took too long. (zbus waits for the
+/// other side's greeting without end.)
+fn session(bus: zbus::connection::Builder<'_>, within: Duration) -> zbus::Result<Connection> {
+    let clock = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?;
+    let bus = clock.block_on(async { tokio::time::timeout(within, bus.build()).await });
+    match bus {
+        Ok(bus) => Ok(bus?.into()),
+        Err(_) => Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()),
+    }
+}
 
 /// Whether this desktop has the portal, and something behind it: the
 /// portal without a backend for it answers with an error.
 pub fn there() -> bool {
     let version = || -> zbus::Result<u32> {
-        let bus = Connection::session()?;
+        let bus = session(zbus::connection::Builder::session()?, BUS_WITHIN)?;
         let reply = bus.call_method(
             Some(PORTAL),
             PATH,
@@ -88,7 +105,7 @@ enum End {
 }
 
 fn listen(key: &str, shared: &Shared) -> zbus::Result<End> {
-    let bus = Connection::session()?;
+    let bus = session(zbus::connection::Builder::session()?, BUS_WITHIN)?;
     if !shared.keep(&bus) {
         return Ok(End::Gone);
     }
@@ -441,7 +458,7 @@ impl Lock {
 /// key's own state is true there too.
 pub fn watch_the_lock(shared: Shared) {
     let listen = move || -> zbus::Result<()> {
-        let bus = Connection::session()?;
+        let bus = session(zbus::connection::Builder::session()?, BUS_WITHIN)?;
         if !shared.keep(&bus) {
             return Ok(());
         }
@@ -462,6 +479,28 @@ pub fn watch_the_lock(shared: Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bus_that_says_nothing_is_not_waited_for_without_end() {
+        use std::io::Read;
+        let path = std::env::temp_dir().join(format!("schatter-silent-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let silent = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let address = format!("unix:path={}", path.display());
+        let began = std::time::Instant::now();
+        let bus = zbus::connection::Builder::address(address.as_str()).unwrap();
+        assert!(session(bus, Duration::from_millis(300)).is_err());
+        assert!(began.elapsed() < Duration::from_secs(5));
+        // And it is let go of: the bus sees the end of it.
+        let (mut there, _) = silent.accept().unwrap();
+        there
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut said = Vec::new();
+        there.read_to_end(&mut said).expect("the way stays open");
+        assert!(!said.is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn a_key_is_asked_for_by_the_name_desktops_know() {

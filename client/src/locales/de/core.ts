@@ -139,6 +139,9 @@ const de: Record<keyof typeof en, string> = {
   'core.desktop.live': 'im Sprachkanal',
   'core.desktop.muted': 'stumm',
   'core.desktop.deaf': 'Ton aus',
+  'core.desktop.camera': 'Kamera an',
+  'core.desktop.screen': 'Bildschirm geteilt',
+  'core.desktop.both': 'Kamera und Bildschirm an',
   'core.desktop.tray': 'Schatter läuft im Infobereich weiter. Beenden kannst du es über das Menü dort.',
 };
 

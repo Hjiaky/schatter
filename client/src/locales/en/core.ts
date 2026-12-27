@@ -138,5 +138,9 @@ export default {
   'core.desktop.live': 'in voice',
   'core.desktop.muted': 'muted',
   'core.desktop.deaf': 'deafened',
+  // What others see of us, after the state and a comma: "Schatter: in voice, camera on"
+  'core.desktop.camera': 'camera on',
+  'core.desktop.screen': 'screen shared',
+  'core.desktop.both': 'camera and screen on',
   'core.desktop.tray': 'Schatter keeps running in the tray. Quit from the tray menu.',
 } as const;

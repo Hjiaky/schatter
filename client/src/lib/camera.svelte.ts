@@ -79,6 +79,8 @@ export class Camera {
   private known = new Map<string, MediaStream>();
   /** A capture kept through an automatic rejoin. */
   parked = $state.raw<MediaStream | null>(null);
+  /** The camera that is sent is being exchanged for another, and does not run just now. */
+  private exchanging = false;
   /** The question or the settings show our camera, or why they cannot. */
   private looking = false;
   /** Another camera or size was chosen while the one to send was still being fetched. */
@@ -180,6 +182,14 @@ export class Camera {
     this.preview = null;
   }
 
+  /**
+   * The window is out of sight, in the tray say: nobody looks at a picture there that only its owner
+   * sees, and the question under it goes with it. One that is on for others stays on.
+   */
+  outOfSight(): void {
+    if (this.looking) this.lookAway();
+  }
+
   /** Sends our camera: what was looked at, or a picture fetched now. Must run in a press. */
   async go(): Promise<void> {
     const { conn } = this.call;
@@ -250,6 +260,7 @@ export class Camera {
     }
     const turn = ++this.turn;
     this.chosen = false;
+    this.exchanging = true;
     // A phone opens one camera at a time: the one that runs goes first.
     this.drop(this.capture);
     let stream: MediaStream | null = null;
@@ -270,6 +281,7 @@ export class Camera {
       this.stop();
       this.call.notice = describe(err);
     } finally {
+      if (turn === this.turn) this.exchanging = false;
       if (stream && this.capture !== stream) this.drop(stream);
     }
   }
@@ -434,8 +446,10 @@ export class Camera {
     if (keep) {
       const running = this.confirmed ? this.capture : null;
       if (running) {
+        // One that is just being exchanged has stopped already: it is opened anew once the call is
+        // back (`resume`).
         this.parked = running;
-        this.chosen = false;
+        this.chosen = this.exchanging;
         this.capture = null;
         this.sender = null;
         this.confirmed = false;
@@ -456,10 +470,32 @@ export class Camera {
   /** Back in the call after it was made anew: the camera that ran goes on. */
   resume(): void {
     const stream = this.parked;
+    if (stream && this.exchanging) return void this.reopen(stream);
     this.parked = null;
     if (!stream || !this.take(stream)) return;
     if (!this.call.conn?.send(this.starts())) this.stop(false);
     else if (this.chosen) void this.refresh();
+  }
+
+  /** The camera that was being exchanged as the call broke: on again with the one chosen last. */
+  private async reopen(parked: MediaStream): Promise<void> {
+    const turn = ++this.turn;
+    this.exchanging = this.chosen = false;
+    let stream: MediaStream | null = null;
+    try {
+      stream = await this.acquire(turn);
+      if (turn !== this.turn || this.parked !== parked) return;
+      this.parked = null;
+      if (!this.take(stream)) return;
+      if (!this.call.conn?.send(this.starts())) this.stop(false);
+      else if (this.chosen) void this.refresh();
+    } catch (err) {
+      if (turn !== this.turn) return;
+      this.parked = null;
+      this.call.notice = describe(err);
+    } finally {
+      if (stream && this.capture !== stream) this.drop(stream);
+    }
   }
 
   // ------------------------------------------------------------------------------------------

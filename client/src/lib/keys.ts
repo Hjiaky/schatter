@@ -130,3 +130,13 @@ export function keyAction(e: Press, desktop: boolean): KeyAction | null {
   }
   return null;
 }
+
+/**
+ * Whether the key a desktop says it uses is another than the one asked for, as the settings name
+ * that one. What a desktop says is meant for reading ("F8", "Press F8"), and may be in any language:
+ * where it cannot be told, it is another.
+ */
+export function isOtherKey(asked: string, used: string): boolean {
+  const [key, words] = [asked, used].map((x) => x.trim().toLowerCase());
+  return words !== key && !words.endsWith(` ${key}`);
+}

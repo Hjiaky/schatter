@@ -376,6 +376,7 @@ fn view(s: &Apart, cx: &mut Cx<Apart>) -> El {
             &s.user,
             &s.info.name,
             (volume, s.info.muted, s.info.deafened),
+            false,
             th,
             |s: &mut Apart, volume| {
                 // Drawn here at once; the program's window keeps it.

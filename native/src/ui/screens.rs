@@ -124,6 +124,7 @@ impl Client {
         // rests (`ScreenTile.svelte`).
         let awake = self.stage_wake.is_some();
         let shown = if awake { 1.0 } else { 0.0 };
+        let narrow = self.stage_narrow.contains(user);
         let screen = match self.stage.newest(user) {
             // The largest box of the picture's shape that the tile has room
             // for. Its picture is made as large as the window's pixels
@@ -173,6 +174,7 @@ impl Client {
                 user,
                 &name,
                 (volume.unwrap_or(1.0), muted, self.deafened),
+                narrow,
                 th,
                 move |s: &mut Client, volume| s.set_screen_volume(&u, volume),
                 move |s: &mut Client| s.mute_screen(&u2),
@@ -189,7 +191,7 @@ impl Client {
                 .radius(RADIUS_S)
                 .fill(th.media_scrim)
         };
-        let mut buttons = row().pin(None, Some(S3), Some(S3), None).gap(S1);
+        let mut buttons = row();
         // One button for all the screens on the full screen together;
         // where one of them stands alone on it, back to all of them.
         if several && (!full || focused) {
@@ -234,12 +236,72 @@ impl Client {
                     .named(tp("voice.tile.stopWatchingLabel", &[("name", &name)]))
                     .on_press(move |s: &mut Client| s.toggle_watch(Some(u2.clone()))),
             );
-        let note = super::sizes::note(self.size_seen(user), user, &name, th).map(under_count);
+        let note = super::sizes::note(self.size_seen(user), user, &name, th);
+        let buttons = buttons.opacity(shown).on_layout_tx(traced("buttons", user));
+        let count = badge(format!("viewers-{user}"))
+            .center_y()
+            .gap(S1)
+            .help(viewers_tip)
+            .child(icon("eye", 14.0, th.on_media))
+            .child(small(viewers.len().to_string(), th.on_media));
+        let sound = sound.map(|s| s.opacity(shown).on_layout_tx(traced("sound", user)));
+        // Cut where it would run over the picture or the sound, whole on hover.
+        let whole = caption.unwrap_or(name);
+        let named = badge(format!("name-{user}"))
+            .help(whole.clone())
+            .min_w(0.0)
+            .opacity(shown)
+            .child(small(whole, th.on_media).truncate().max_w(360.0));
+        let bars = if narrow {
+            // One above the other and close to the edge: the buttons alone
+            // are as wide as a phone's screen among three others.
+            [
+                col()
+                    .pin(Some(S1), Some(S1), Some(S1), None)
+                    .gap(S1)
+                    .child(buttons.w_full().flex_wrap().justify_end())
+                    .child(row().child(count))
+                    .children(note),
+                col()
+                    .pin(Some(S1), None, Some(S1), Some(S1))
+                    .gap(S1)
+                    .child(row().w_full().child(named))
+                    .children(sound.map(|s| s.w_full())),
+            ]
+        } else {
+            [
+                row()
+                    .pin(Some(S3), Some(S3), Some(S3), None)
+                    .items_start()
+                    .justify_between()
+                    .child(col().items_start().gap(S1).child(count).children(note))
+                    .child(buttons.gap(S1)),
+                row()
+                    .pin(Some(S3), None, Some(S3), Some(S3))
+                    .items_end()
+                    .justify_between()
+                    .gap(S2)
+                    .child(named.shrink())
+                    .children(sound),
+            ]
+        };
+        let u7 = user.to_owned();
         el().radius(RADIUS)
             .clip_rounded(RADIUS)
             .fill(th.media)
             .center()
             .cursor(tile_cursor(full, awake))
+            .on_layout_tx(move |s: &mut Client, [x, y, w, h], tx| {
+                let id = super::cut_id(&u7);
+                s.trace(|| format!("tile-box {id} {x:.0},{y:.0} {w:.0}x{h:.0}"));
+                if (w < NARROW) == s.stage_narrow.contains(&u7) {
+                    tx.live_only();
+                } else if w < NARROW {
+                    s.stage_narrow.insert(u7.clone());
+                } else {
+                    s.stage_narrow.remove(&u7);
+                }
+            })
             .on_pointer_move_local(|s: &mut Client, _p, tx| s.wake_stage(tx))
             .on_hover_change(|s: &mut Client, over, _tx| {
                 if !over {
@@ -253,34 +315,7 @@ impl Client {
                 s.fill_screen(Some(u4.clone()), on, tx)
             })
             .child(screen)
-            .child(
-                el().pin(Some(S3), None, None, Some(S3))
-                    .opacity(shown)
-                    .child(match caption {
-                        // Cut where it would run over the picture, whole on hover.
-                        Some(caption) => badge(format!("name-{user}"))
-                            .help(caption.clone())
-                            .child(small(caption, th.on_media).truncate().max_w(360.0)),
-                        None => badge(format!("name-{user}")).child(small(name, th.on_media)),
-                    }),
-            )
-            .children(sound.map(|s| {
-                el().pin(None, None, Some(S3), Some(S3))
-                    .opacity(shown)
-                    .child(s)
-            }))
-            .child(
-                el().pin(Some(S3), Some(S3), None, None).child(
-                    badge(format!("viewers-{user}"))
-                        .center_y()
-                        .gap(S1)
-                        .help(viewers_tip)
-                        .child(icon("eye", 14.0, th.on_media))
-                        .child(small(viewers.len().to_string(), th.on_media)),
-                ),
-            )
-            .children(note)
-            .child(buttons.opacity(shown))
+            .children(bars)
     }
 
     /// Mutes the sound of `user`'s screen, or lets it be heard again.
@@ -489,6 +524,7 @@ pub(super) fn sound_controls<S: 'static>(
     user: &str,
     name: &str,
     (volume, muted, deafened): (f32, bool, bool),
+    narrow: bool,
     th: &Theme,
     set: impl Fn(&mut S, f32) + Clone + 'static,
     mute: impl Fn(&mut S) + 'static,
@@ -505,19 +541,28 @@ pub(super) fn sound_controls<S: 'static>(
         .px(S1)
         .radius(RADIUS_S)
         .fill(th.media_scrim)
-        .child(small(
-            tp("voice.tile.percent", &[("percent", &percent.to_string())]),
-            th.on_media,
-        ))
+        // (The slider says it too, to the pointer that rests on it.)
+        .children((!narrow).then(|| {
+            small(
+                tp("voice.tile.percent", &[("percent", &percent.to_string())]),
+                th.on_media,
+            )
+        }))
         .child(
-            parts::slider(format!("svol-{user}"), volume / 2.0, th)
-                .w(88.0)
-                .label(tip.clone())
-                .help(tip)
-                .on_drag(move |s: &mut S, drag: &mut rune::Drag, _tx| {
-                    set(s, parts::slider_part(drag.x, drag.w) * 2.0);
-                })
-                .on_step(move |s: &mut S, by, _tx| step(s, volume + by as f32 * 0.05)),
+            if narrow {
+                parts::slider(format!("svol-{user}"), volume / 2.0, th)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+            } else {
+                parts::slider(format!("svol-{user}"), volume / 2.0, th).w(88.0)
+            }
+            .label(tip.clone())
+            .help(tip)
+            .on_drag(move |s: &mut S, drag: &mut rune::Drag, _tx| {
+                set(s, parts::slider_part(drag.x, drag.w) * 2.0);
+            })
+            .on_step(move |s: &mut S, by, _tx| step(s, volume + by as f32 * 0.05)),
         )
         .child(
             parts::icon_btn_c(
@@ -538,6 +583,18 @@ pub(super) fn sound_controls<S: 'static>(
             })
             .on_press(move |s: &mut S| mute(s)),
         )
+}
+
+/// Narrower than this, what lies over a screen does not fit side by side:
+/// how many watch it and its five buttons, its name and its sound.
+const NARROW: f32 = 260.0;
+
+/// Says where a part of `user`'s tile was laid out, for the tests.
+fn traced(part: &'static str, user: &str) -> impl Fn(&mut Client, [f32; 4], &mut Tx) + 'static {
+    let id = super::cut_id(user).to_owned();
+    move |s, [x, y, w, h], _| {
+        s.trace(|| format!("tile-{part} {id} {x:.0},{y:.0} {w:.0}x{h:.0}"));
+    }
 }
 
 /// How long the pointer rests on a screen before its controls go.

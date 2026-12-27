@@ -20,7 +20,7 @@
   import { LOCALES, formatNumber, t, type Key } from '../lib/i18n.svelte';
   import { cleanName, copyText, formatBytes, fingerprint, nameError } from '../lib/util';
   import { cardLook } from '../lib/look';
-  import { KEYS, writes } from '../lib/keys';
+  import { KEYS, isOtherKey, writes } from '../lib/keys';
   import CameraSettings from './CameraSettings.svelte';
   import Avatar from './Avatar.svelte';
   import SkinBand from './SkinBand.svelte';
@@ -114,6 +114,8 @@
   let capturing = $state(false);
   const desktop = window.schatterDesktop;
   /** The key to talk is heard in other programs too: switched on, and this desktop has a way. */
+  /** The desktop took another key than the one asked for (its portal, on Wayland). */
+  const otherKey = $derived(app.talkWay === 'portal' && !!voice.pttElsewhere.key && isOtherKey(keyLabel(s.pttKey), voice.pttElsewhere.key));
   const elsewhere = $derived(s.pttElsewhere && !!app.talkWay && app.talkWay !== 'none');
   let capturingDesktop = $state<DesktopKey | null>(null);
   let taken = $state<DesktopKey | null>(null);
@@ -651,7 +653,7 @@
           {#if s.mode === 'ptt'}
             <div class="line">
               <span class="grow hint" data-testid="mode-says">
-                {t(!elsewhere ? 'settings.voice.pttHint' : app.talkWay !== 'portal' ? 'settings.voice.pttHintAlso' : voice.pttElsewhere.state === 'refused' ? 'settings.voice.pttHint' : 'settings.voice.pttHintPortal')}
+                {t(!elsewhere ? 'settings.voice.pttHint' : app.talkWay !== 'portal' ? 'settings.voice.pttHintAlso' : voice.pttElsewhere.state === 'refused' ? 'settings.voice.pttHint' : otherKey ? 'settings.voice.pttHintPortalOther' : 'settings.voice.pttHintPortal')}
               </span>
               <button class="btn" data-testid="ptt-key" onclick={() => (capturing = true)}>
                 {capturing ? t('settings.pressKey') : keyLabel(s.pttKey)}
@@ -680,7 +682,7 @@
                     : t('settings.voice.elsewhereLook')}
               </p>
               {#if elsewhere}
-                {#if writes(s.pttKey) && voice.pttElsewhere.state !== 'refused'}
+                {#if writes(s.pttKey) && voice.pttElsewhere.state !== 'refused' && !otherKey}
                   <p class="hint" data-testid="ptt-elsewhere-writes">
                     {app.talkWay === 'portal' ? t('settings.voice.elsewhereWritesPortal') : t('settings.voice.elsewhereWrites')}
                   </p>

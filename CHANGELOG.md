@@ -13,7 +13,12 @@ the server and gets the same changes as soon as the server is updated.
   have the camera, its resolution and its frame rate. In the browser, the
   app and the Rust client; on Android you can watch the others. The server
   has to be updated first.
+- With the window in the tray, the tray's icon says that your camera is on or
+  your screen is shared, in the app and the Rust client. A camera that only
+  you look at stops when the window goes out of sight.
 - You can watch up to nine screens and cameras at once.
+- In the Rust client the buttons over narrow screens, such as phones shared
+  beside each other, are no longer cut off or over each other.
 
 **Watching on a slow connection**
 - Screens and cameras are sent in more than one size, and you get the one
@@ -83,7 +88,7 @@ the server and gets the same changes as soon as the server is updated.
   instance. It is off until you switch it on, under Voice at push to talk.
   Schatter only looks whether this one key is held, only in a call, and the
   game still gets the key. Under Wayland your desktop has to pass the key
-  on; the settings say so where it cannot. In the desktop app and the Rust
+  on; the settings say so where it cannot, and which key it took. In the desktop app and the Rust
   client; a browser cannot do it.
 
 **Your identity**

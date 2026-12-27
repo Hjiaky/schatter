@@ -231,6 +231,7 @@ export class App {
       this.focused = document.visibilityState === 'visible' && document.hasFocus();
       if (this.focused) this.stopAttention();
       if (document.visibilityState === 'visible') for (const s of this.servers) s.lookAgain();
+      else this.voice.camera.outOfSight();
     });
 
     // Back on the network: the servers that were given up on get another try.
@@ -405,6 +406,10 @@ export class App {
       // The tray speaks the language the page is in; an app older than that keeps its English.
       $effect(() => {
         const word = (name: DesktopWord) => t(`core.desktop.${name}`);
+        // Behind its tooltip goes what others see of us: with the window in the tray, nothing else says it.
+        const { camera, shareOn } = this.voice;
+        const seen = camera.on && shareOn ? 'both' : camera.on ? 'camera' : shareOn ? 'screen' : null;
+        const state = (name: DesktopWord) => (seen ? `${word(name)}, ${t(`core.desktop.${seen}`)}` : word(name));
         desktop.setWords?.({
           show: word('show'),
           mute: word('mute'),
@@ -412,9 +417,9 @@ export class App {
           leave: word('leave'),
           quit: word('quit'),
           off: word('off'),
-          live: word('live'),
-          muted: word('muted'),
-          deaf: word('deaf'),
+          live: state('live'),
+          muted: state('muted'),
+          deaf: state('deaf'),
           tray: word('tray'),
         });
       });

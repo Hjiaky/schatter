@@ -230,6 +230,8 @@ try {
   // It keeps the key from our own text fields too: nothing is said of writing there.
   const says = await gus.getByTestId('mode-says').innerText();
   if (!says.includes('whichever program') || says.includes('text field')) throw new Error(`the settings say of the key: ${says}`);
+  // And it took another key than the one on the button, which is not said to be the one.
+  if (!says.includes('named below') || (await gus.getByTestId('ptt-elsewhere-writes').count())) throw new Error(`the settings say of another key: ${says}`);
   await shoot(gus, 'desktop-wayland-en-dark');
   await look(gus, { language: 'de', theme: 'paper' });
   await shoot(gus, 'desktop-wayland-de-light');

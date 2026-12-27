@@ -1481,6 +1481,9 @@ pub struct Client {
     /// When the pointer last moved over the watched screens, and when the
     /// next look at whether it has rested is due (`screens.rs`).
     stage_wake: Option<Instant>,
+    /// Watched screens whose tiles are too narrow for everything over them to
+    /// stand side by side (`screens::NARROW`).
+    stage_narrow: std::collections::HashSet<String>,
     stage_wake_due: f64,
     /// Whether one's own share is open large.
     own_large: bool,
@@ -1648,7 +1651,7 @@ impl Client {
 
         // The tray, and what it and keys outside the window ask for: said
         // on a thread of its own, taken in on the window's.
-        let (desk, mut asks) = crate::desktop::Desk::start(tray_words());
+        let (desk, mut asks) = crate::desktop::Desk::start(tray_words(false, false));
         {
             let app = app.clone();
             let listening = std::thread::Builder::new()
@@ -1801,6 +1804,7 @@ impl Client {
             voice_failure: None,
             told_silenced: false,
             stage_wake: None,
+            stage_narrow: Default::default(),
             stage_wake_due: 0.0,
             own_large: false,
             board_hex: TextEdit::new(String::new()),
@@ -4103,11 +4107,13 @@ impl Client {
         }
         self.drop_sizes();
         self.stage_focus = None;
+        self.stage_narrow.clear();
     }
 
     fn unwatch_one(&mut self, user: &str) {
         if let Some(at) = self.watching.iter().position(|w| w == user) {
             let user = self.watching.remove(at);
+            self.stage_narrow.remove(&user);
             self.send(Cmd::Watch { user, on: false });
             self.drop_sizes();
         }
@@ -4423,8 +4429,19 @@ impl Client {
     }
 }
 
-/// The tray's words in the language in use.
-fn tray_words() -> crate::desktop::Words {
+/// The tray's words in the language in use. How one is in voice says also
+/// what the others see: with the window in the tray, nothing else does.
+fn tray_words(camera: bool, screen: bool) -> crate::desktop::Words {
+    let seen = match (camera, screen) {
+        (true, true) => Some("core.desktop.both"),
+        (true, false) => Some("core.desktop.camera"),
+        (false, true) => Some("core.desktop.screen"),
+        (false, false) => None,
+    };
+    let state = |key: &str| match seen {
+        Some(seen) => format!("{}, {}", t(key), t(seen)),
+        None => t(key),
+    };
     crate::desktop::Words {
         show: t("core.desktop.show"),
         mute: t("core.desktop.mute"),
@@ -4432,9 +4449,9 @@ fn tray_words() -> crate::desktop::Words {
         leave: t("core.desktop.leave"),
         quit: t("core.desktop.quit"),
         off: t("core.desktop.off"),
-        live: t("core.desktop.live"),
-        muted: t("core.desktop.muted"),
-        deaf: t("core.desktop.deaf"),
+        live: state("core.desktop.live"),
+        muted: state("core.desktop.muted"),
+        deaf: state("core.desktop.deaf"),
     }
 }
 
@@ -5065,7 +5082,8 @@ impl Client {
         } else {
             crate::desktop::Voice::Live
         };
-        self.desk.show(voice, waiting > 0, &tray_words());
+        let words = tray_words(self.voice.camera, self.voice.sharing);
+        self.desk.show(voice, waiting > 0, &words);
 
         // A newer version offered is traced once.
         if let Some((_, offer)) = self.offer() {
@@ -6109,6 +6127,17 @@ mod tests {
         }
         assert!(has_feature(&server(&["read"]), "read"));
         assert!(!has_feature(&server(&["read"]), "archive"));
+    }
+
+    // The desktop app's tray takes 40 characters of a word.
+    #[test]
+    fn the_tray_says_what_the_others_see() {
+        assert_eq!(tray_words(false, false).live, t("core.desktop.live"));
+        assert_eq!(tray_words(true, false).live, "in voice, camera on");
+        assert_eq!(tray_words(false, true).muted, "muted, screen shared");
+        let both = tray_words(true, true);
+        assert_eq!(both.deaf, "deafened, camera and screen on");
+        assert_eq!(both.off, t("core.desktop.off"));
     }
 
     #[test]

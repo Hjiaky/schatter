@@ -1,6 +1,6 @@
 // Self-check for src/lib/keys.ts: `node scripts/keys.check.mjs`.
 import assert from 'node:assert/strict';
-import { KEYS, REPEATS, isWriting, keyAction, keyTypes, writes } from '../src/lib/keys.ts';
+import { KEYS, REPEATS, isOtherKey, isWriting, keyAction, keyTypes, writes } from '../src/lib/keys.ts';
 
 /** A key press as a browser reports it: `mods` like "ctrl+shift", `key` what it types. */
 const press = (mods, key, code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key) => ({
@@ -130,4 +130,7 @@ board({ getLayoutMap: () => Promise.reject(new Error('no')) });
 assert.equal(await keyTypes('KeyZ'), null);
 board(undefined);
 assert.equal(await keyTypes('KeyZ'), null);
+// The desktop's word for the key it uses: the one asked for, or another. The native client's test has the same.
+for (const used of ['F8', ' f8 ', 'Press F8', 'Drücke F8']) assert.equal(isOtherKey('F8', used), false, used);
+for (const used of ['F9', 'Ctrl+F8', 'Press <Control>F8', 'F9 (the desktop\'s own)', 'XF8', '']) assert.equal(isOtherKey('F8', used), true, used);
 console.log(`keys ok: ${KEYS.length} actions`);

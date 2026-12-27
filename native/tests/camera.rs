@@ -272,6 +272,8 @@ fn page() -> Picture {
 struct Wish {
     camera: bool,
     screen: bool,
+    /// The screen is a phone's, held upright, and has a sound.
+    tall: bool,
     watch: Option<String>,
     /// In which size it is watched, where that is said.
     layer: Option<Layer>,
@@ -330,13 +332,14 @@ async fn join(url: &str, name: &str, hue: usize, app: &str) -> Other {
     let (wish_tx, mut wishes) = watch::channel(Wish::default());
     let (seen_tx, seen_rx) = watch::channel(Seen::default());
     let app = app.to_owned();
-    let (face, small, desk) = tokio::task::spawn_blocking(move || {
+    let (face, small, desk, phone) = tokio::task::spawn_blocking(move || {
         let faces = (0..20).map(|n| person(hue, 640, 360, n * 3));
         let small = (0..20).map(|n| person(hue, 320, 180, n * 3));
         (
             film(10.0, 300_000, faces),
             film(10.0, 100_000, small),
             film(10.0, 1_000_000, (0..3).map(|_| page())),
+            film(10.0, 400_000, (0..3).map(|n| person(hue, 450, 800, n * 3))),
         )
     })
     .await
@@ -358,7 +361,7 @@ async fn join(url: &str, name: &str, hue: usize, app: &str) -> Other {
                         if next.camera { call.start_camera_in(&[Layer::Low, Layer::High]).await } else { call.stop_camera().await }.unwrap();
                     }
                     if next.screen != now.screen {
-                        if next.screen { call.start_screen_in(false, &[Layer::Low, Layer::High]).await } else { call.stop_screen().await }.unwrap();
+                        if next.screen { call.start_screen_in(next.tall, &[Layer::Low, Layer::High]).await } else { call.stop_screen().await }.unwrap();
                     }
                     if (&next.watch, next.layer) != (&now.watch, now.layer) {
                         if let Some(user) = &now.watch && next.watch != now.watch {
@@ -448,7 +451,8 @@ async fn join(url: &str, name: &str, hue: usize, app: &str) -> Other {
                     }
                     if let Some(at) = &mut sharing {
                         let layer = if now.short { Layer::Low } else { Layer::High };
-                        call.send_layer(Video::Screen, layer, VideoCodec::H264, &desk[*at % desk.len()]);
+                        let show = if now.tall { &phone } else { &desk };
+                        call.send_layer(Video::Screen, layer, VideoCodec::H264, &show[*at % show.len()]);
                         *at += 1;
                     }
                 }
@@ -846,6 +850,69 @@ async fn the_stage_with_many() {
         drop(others);
         let _ = std::fs::remove_dir_all(&scratch);
     }
+}
+
+/// Four phones held upright beside each other: their tiles are narrower than
+/// the buttons over them are long. Every button is on its tile all the same,
+/// and none over the sound's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn narrow_screens_keep_their_buttons() {
+    let settings = r#"{"theme":"moss-dark","language":"en"}"#;
+    let (app, url, owner, scratch) = scene("upright", settings).await;
+    xdotool(&["windowsize", "--sync", &window_id(), "1360", "880"]);
+    let mut others = Vec::new();
+    for (n, name) in ["Ada", "Ben", "Carla Bruckner", "Mo"].iter().enumerate() {
+        let other = join(&url, name, n, &owner).await;
+        other.wish(|w| (w.screen, w.tall) = (true, true));
+        app.expect("a screen", |l| l.contains("screen=true")).await;
+        press_watch_key();
+        let tile = format!("TRACE tile {}", &other.id[..8]);
+        app.expect("its tile", |l| l.starts_with(&tile)).await;
+        others.push(other);
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    while app.next().is_some() {}
+    let last = |what: &str, id: &str| -> [f32; 4] {
+        let start = format!("TRACE {what} {id}");
+        let said = app.said.borrow();
+        let line = said.iter().rev().find(|l| l.starts_with(&start));
+        let line = line.unwrap_or_else(|| panic!("no {what} of {id}"));
+        let place = line.split(' ').skip(3).take(2);
+        let place: Vec<f32> = place
+            .flat_map(|two| two.split([',', 'x']))
+            .map(|n| n.parse().unwrap())
+            .collect();
+        place.try_into().unwrap()
+    };
+    let last_one = last("tile", &others[2].id[..8]);
+    for step in [0.0, 6.0] {
+        let x = last_one[0] + last_one[2] / 2.0 + step;
+        let y = last_one[1] + last_one[3] / 3.0;
+        let to = (x.to_string(), y.to_string());
+        xdotool(&["mousemove", "--window", &window_id(), &to.0, &to.1]);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    screenshot("four-upright");
+    for other in &others {
+        let id = &other.id[..8];
+        let tile = last("tile-box", id);
+        assert!(tile[2] < 188.0, "wide enough for all: {tile:?}");
+        let bars = [last("tile-buttons", id), last("tile-sound", id)];
+        for bar in bars {
+            let within = bar[0] >= tile[0]
+                && bar[1] >= tile[1]
+                && bar[0] + bar[2] <= tile[0] + tile[2] + 0.5
+                && bar[1] + bar[3] <= tile[1] + tile[3] + 0.5;
+            assert!(within, "{bar:?} is not on {tile:?}");
+        }
+        let [buttons, sound] = bars;
+        let apart = sound[1] + sound[3] <= buttons[1] || buttons[1] + buttons[3] <= sound[1];
+        assert!(apart, "{buttons:?} over {sound:?}");
+    }
+    drop(app);
+    drop(others);
+    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 /// Pictures only: the choice of a size, and the words over a picture that

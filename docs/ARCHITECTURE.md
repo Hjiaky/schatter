@@ -1497,7 +1497,11 @@ its codec is chosen by those who watch it (`camera_codecs`).
   most, runs meanwhile, and says so: the button is red and turns it off. Is
   the way to the server itself gone, nobody knows for how long. Then the
   camera goes off, both clients say why, and it stays off once the call is
-  back. A question that is open closes with its call.
+  back. A question that is open closes with its call, and with the window
+  going out of sight (hidden to the tray, in a browser also another tab in
+  front): a picture that only its owner looks at stops there, in the
+  settings too. A camera that is on goes on, and so does a screen, and the
+  tray says so behind how one is in voice.
 - **Being seen.** While the camera is on its button is filled with red, the
   voice panel says so, and one's own picture stands on the stage, a mirror
   for oneself alone, with who is watching and a button to end it. The
@@ -4084,7 +4088,12 @@ numbers:
     refuses it, the native client knows one Enter only.
     Under Wayland a key the desktop chose is taken from every other program
     during a call, and whether a desktop reports the release is its own
-    matter: tried here against a stand-in, not against KDE or GNOME.
+    matter: tried here against a stand-in, not against KDE or GNOME. One
+    that says `Activated` and never `Deactivated` leaves the microphone open
+    after the key was let go, until Schatter's window is left or come back
+    to, the screen is locked, the switch is turned off or the call ends:
+    nothing else on such a desktop says whether a key is down. The voice
+    panel shows meanwhile that one is heard.
 
     In the native client: once 64 sends wait for a server that stops
     reading, what else goes to it is refused, a game's move among it (the

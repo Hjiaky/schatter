@@ -263,10 +263,30 @@ fn settings(s: &mut Client) -> Option<&mut SettingsDialog> {
     }
 }
 
+/// Whether the key the desktop says it uses is another than the one asked
+/// for, which the settings name `key`. What a desktop says is meant for
+/// reading ("F8", "Press F8"), and may be in any language: where it cannot
+/// be told, it is another (`isOtherKey` in `keys.ts`).
+fn other_key(stands: Option<&Standing>, key: &str) -> bool {
+    let Some(Standing::Heard(Some(used))) = stands else {
+        return false;
+    };
+    let (used, key) = (used.trim().to_lowercase(), key.trim().to_lowercase());
+    used != key && !used.ends_with(&format!(" {key}"))
+}
+
 /// Where the key to talk is heard. A desktop that hands it on keeps it from
 /// every text field, ours too, so nothing is said of those.
-fn ptt_says(way: Option<Way>, stands: Option<&Standing>, elsewhere: bool) -> &'static str {
+fn ptt_says(
+    way: Option<Way>,
+    stands: Option<&Standing>,
+    elsewhere: bool,
+    key: &str,
+) -> &'static str {
     match way {
+        Some(Way::Portal) if elsewhere && other_key(stands, key) => {
+            "settings.voice.pttHintPortalOther"
+        }
         Some(Way::Portal) if elsewhere && stands != Some(&Standing::Refused) => {
             "settings.voice.pttHintPortal"
         }
@@ -1177,7 +1197,10 @@ impl Client {
         } else {
             self.elsewhere_stands.as_ref()
         };
-        if stands != Some(&Standing::Refused) && crate::elsewhere::writes(&self.prefs.ptt_key) {
+        if stands != Some(&Standing::Refused)
+            && crate::elsewhere::writes(&self.prefs.ptt_key)
+            && !(portal && other_key(stands, &key_label(&self.prefs.ptt_key)))
+        {
             rows.push(hint(if portal {
                 "settings.voice.elsewhereWritesPortal"
             } else {
@@ -1294,10 +1317,11 @@ impl Client {
         if ptt {
             let elsewhere = self.prefs.ptt_elsewhere
                 && matches!(self.elsewhere_way, Some(Way::Look | Way::Portal));
+            let label = key_label(&self.prefs.ptt_key);
             let key_label = if d.capturing {
                 t("settings.pressKey")
             } else {
-                key_label(&self.prefs.ptt_key)
+                label.clone()
             };
             hear = hear.child(
                 row()
@@ -1309,6 +1333,7 @@ impl Client {
                                 self.elsewhere_way,
                                 self.elsewhere_stands.as_ref(),
                                 elsewhere,
+                                &label,
                             )),
                             th,
                         )
@@ -3187,7 +3212,32 @@ mod tests {
             (Some(Way::Look), Some(&heard), true, also),
             (Some(Way::Look), None, false, here),
         ] {
-            assert_eq!(ptt_says(way, stands, on), says, "{way:?} {stands:?} {on}");
+            assert_eq!(
+                ptt_says(way, stands, on, "F8"),
+                says,
+                "{way:?} {stands:?} {on}"
+            );
+        }
+        // The desktop's word for the key it uses: the one asked for, or
+        // another, and then the key here is not said to be it.
+        let other = "settings.voice.pttHintPortalOther";
+        for (used, says) in [
+            ("F8", portal),
+            (" f8 ", portal),
+            ("Press F8", portal),
+            ("Drücke F8", portal),
+            ("F9", other),
+            ("Ctrl+F8", other),
+            ("Press <Control>F8", other),
+            ("F9 (the desktop's own)", other),
+            ("XF8", other),
+        ] {
+            let heard = Standing::Heard(Some(used.into()));
+            assert_eq!(
+                ptt_says(Some(Way::Portal), Some(&heard), true, "F8"),
+                says,
+                "{used}"
+            );
         }
     }
 
