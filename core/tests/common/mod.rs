@@ -80,6 +80,12 @@ impl Client {
     pub fn keep(&mut self, frame: Frame) {
         self.backlog.push(frame);
     }
+
+    /// Those that are kept.
+    #[allow(dead_code)]
+    pub fn kept(&self) -> &[Frame] {
+        &self.backlog
+    }
 }
 
 impl std::ops::Deref for Client {

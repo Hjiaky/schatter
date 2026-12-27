@@ -3491,6 +3491,9 @@ fn honest_of_each() -> Vec<Value> {
         json!({"t": "screen_codecs", "accepts": ["VP8", "H264 42e01f 1"]}),
         json!({"t": "camera_codecs", "accepts": ["VP8", "H264 42e01f 1"]}),
         json!({"t": "camera_snap", "user": u, "data": "/9j/4AAEAAD/wAALCAC0AUABAREA"}),
+        json!({"t": "layers_wanted", "kind": "screen", "layers": ["l", "h"]}),
+        json!({"t": "layer_shown", "user": u, "kind": "camera", "layer": "m",
+               "layers": ["l", "m", "h"]}),
     ]
 }
 
@@ -3774,6 +3777,30 @@ async fn these_frames_with_the_wrong_types_or_without_what_they_need_are_refused
                 ("data", Some(json!(b64(&jpeg(320, 180, 0)[..12])))),
             ],
         ),
+        (
+            "layers_wanted",
+            vec![
+                ("kind", None),
+                ("kind", Some(json!("thoughts"))),
+                ("layers", None),
+                ("layers", Some(json!([]))),
+                ("layers", Some(json!(["xl"]))),
+                ("layers", Some(json!(["l", "l", "l", "l"]))),
+                ("layers", Some(json!("h"))),
+            ],
+        ),
+        (
+            "layer_shown",
+            vec![
+                ("user", None),
+                ("kind", Some(json!(1))),
+                ("layer", None),
+                ("layer", Some(json!("auto"))),
+                ("layers", Some(json!([]))),
+                // One the video does not come in.
+                ("layers", Some(json!(["l", "h"]))),
+            ],
+        ),
     ] {
         let good = honest(kind);
         for (way, value) in ways {
@@ -3897,6 +3924,9 @@ async fn these_frames_larger_than_any_server_sends_are_not_passed_on() {
         with(&honest("camera_codecs"), "accepts", many(1, long(big))),
         with(&honest("camera_snap"), "user", long(big)),
         with(&honest("camera_snap"), "data", long(big)),
+        with(&honest("layers_wanted"), "layers", many(5000, json!("h"))),
+        with(&honest("layer_shown"), "layers", many(5000, json!("m"))),
+        with(&honest("layer_shown"), "user", long(big)),
     ];
     all_refused(bad).await;
 }
@@ -3931,6 +3961,8 @@ async fn these_frames_for_what_is_not_there_change_nothing_held() {
         "screen_codecs",
         "camera_codecs",
         "camera_snap",
+        "layers_wanted",
+        "layer_shown",
     ] {
         // Again and again, for a channel and a message nobody has.
         let frame = Frame::parse(&honest(kind).to_string()).unwrap();
@@ -4326,6 +4358,84 @@ async fn a_server_from_before_signed_actions_is_told_by_the_older_frames() {
             .is_err(),
         "nothing more was sent"
     );
+}
+
+/// The engine makes a stream for every layer an offer asks for, whether or
+/// not anything is ever sent on it: an offer that names thousands ends the
+/// call instead. A size that was not asked for is not sent, and one that is
+/// asked for under a name of its own is nothing this client has.
+#[test]
+fn an_offer_names_only_so_many_layers() {
+    use schatter_core::voice::{Output, VideoCodec, Voice};
+    use schatter_core::wire::{CameraSlots, Layer, Video};
+    use std::time::Instant;
+    use str0m::change::SdpOffer;
+    use str0m::media::{Direction, MediaKind, Simulcast, SimulcastLayer};
+    use str0m::{Candidate, Rtc};
+    str0m::crypto::from_feature_flags().install_process_default();
+    let offered = |names: &[&str]| {
+        let now = Instant::now();
+        let mut voice = Voice::new("127.0.0.1:40000".parse().unwrap(), now).unwrap();
+        let offer = voice.join_offer().unwrap();
+        let mut server = Rtc::builder()
+            .set_ice_lite(true)
+            .set_rtp_mode(true)
+            .clear_codecs()
+            .enable_opus(true, false)
+            .enable_vp8(true)
+            .build(now);
+        let host = Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap();
+        server.add_local_candidate(host);
+        let offer = SdpOffer::from_sdp_string(&offer).unwrap();
+        let answer = server.sdp_api().accept_offer(offer).unwrap();
+        voice.answer(&answer.to_sdp_string()).unwrap();
+        let mut change = server.sdp_api();
+        let layers = (!names.is_empty()).then(|| Simulcast {
+            send: Vec::new(),
+            recv: names.iter().map(|n| SimulcastLayer::new(n)).collect(),
+        });
+        let mid = change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, layers);
+        let (next, _pending) = change.apply().unwrap();
+        let slot = CameraSlots {
+            video: mid.to_string(),
+        };
+        let taken = voice.offer(&next.to_sdp_string(), None, Some(&slot));
+        (voice, taken)
+    };
+    let sends = |voice: &mut Voice, layer| {
+        let frame = [0x10, 2, 0, 1, 2, 3];
+        let sent = voice.send_layer(
+            Instant::now(),
+            Video::Camera,
+            layer,
+            VideoCodec::Vp8,
+            &frame,
+        );
+        sent.is_ok()
+    };
+    let (mut voice, taken) = offered(&["l", "m", "h"]);
+    assert!(taken.unwrap().contains("a=simulcast:send l;m;h"));
+    assert!(sends(&mut voice, Layer::Low) && sends(&mut voice, Layer::High));
+
+    // As a server without layers offers: the picture as it is.
+    let (mut voice, taken) = offered(&[]);
+    assert!(!taken.unwrap().contains("simulcast"));
+    assert!(sends(&mut voice, Layer::High) && !sends(&mut voice, Layer::Low));
+
+    let (mut voice, taken) = offered(&["x", "h"]);
+    assert!(taken.is_ok());
+    assert!(!sends(&mut voice, Layer::Low) && !sends(&mut voice, Layer::Mid));
+    assert!(sends(&mut voice, Layer::High));
+
+    let many: Vec<String> = (0..3000).map(|n| format!("{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    for names in [&many[..], &many[..5]] {
+        let (mut voice, taken) = offered(names);
+        assert!(taken.is_err(), "{} layers", names.len());
+        let ended = std::iter::from_fn(|| Some(voice.poll())).take(50);
+        let ended = ended.filter(|o| matches!(o, Output::Event(VoiceEvent::Closed(_))));
+        assert_eq!(ended.count(), 1);
+    }
 }
 
 /// A server that orders, renames or leaves out the codecs of the line a

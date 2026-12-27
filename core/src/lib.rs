@@ -21,6 +21,7 @@ pub mod ephemeral;
 mod error;
 pub mod http;
 mod identity;
+pub mod layers;
 mod session;
 pub mod state;
 mod tls;

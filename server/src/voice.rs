@@ -1830,7 +1830,13 @@ impl TrackOut {
             return Takes::Goes;
         }
         if !sizes.begins {
-            return if self.moves.allow(now) {
+            // For the first picture one was asked for already: where that
+            // is lost it is as if the viewer asked again.
+            let ration = match self.layer {
+                Some(_) => &mut self.moves,
+                None => &mut self.asks,
+            };
+            return if ration.allow(now) {
                 Takes::Waits
             } else {
                 Takes::No
