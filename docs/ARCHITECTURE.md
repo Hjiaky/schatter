@@ -4702,6 +4702,14 @@ numbers:
       far as this client knows.
     - Who went on on another device and had left the call there before this
       one came back, within the two minutes, is joined again here.
+    - Whoever is put out of a call (`kicked`) while their connection is gone
+      altogether is not told: the server forgets the call, `ready` names
+      none, and the client joins again within the two minutes. A timeout, a
+      ban or a channel taken away hold all the same, as the join is checked.
+    - Where the call is taken up on another device in the very moment this
+      one makes it anew, the word that it moved can arrive after the new
+      join was sent: that join has put the other device out, and this one
+      leaves too. Nobody is heard without meaning to be; one press joins.
     - The two minutes are by the computer's clock. One that is set forward by
       more than that ends a call whose connection breaks in the two minutes
       after it; one that is set back while the connection is away begins them
