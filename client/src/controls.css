@@ -320,7 +320,9 @@
 }
 
 .seg button {
-  height: var(--h-icon);
+  /* Two lines where the words do not fit on one: a narrow window, a long language. */
+  min-height: var(--h-icon);
+  overflow-wrap: anywhere;
   border-radius: var(--radius-xs);
   text-align: center;
   color: var(--text-2);

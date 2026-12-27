@@ -113,7 +113,7 @@ fun BoxScope.EphemeralSheet(server: String, channel: String) {
                 return@SheetBody Say(t(if (on?.ready == true) "chat.readOnly" else "core.conn.notConnected"), color = look.text2)
             }
             val dm = on.dm(channel) != null
-            Say(t(if (dm) "chat.eph.modeDm" else "chat.eph.mode"), style = Small, color = look.text2)
+            Say(t(if (channel in on.sealed) "chat.eph.modeSealed" else if (dm) "chat.eph.modeDm" else "chat.eph.mode"), style = Small, color = look.text2)
             val label = on.channel(channel)?.let { "#${it.name}" } ?: on.dm(channel)?.let { on.nameOf(it.peer) } ?: ""
             val most = on.info?.limits?.contentMax ?: 4000
             NothingLearned {

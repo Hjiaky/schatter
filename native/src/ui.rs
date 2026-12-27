@@ -8,6 +8,7 @@
 //! obeyed, and cut to lengths a window can show.
 
 pub mod apart;
+mod cameras;
 pub mod card;
 pub mod cases;
 pub mod chat;
@@ -17,9 +18,11 @@ pub mod copy;
 pub mod dialogs;
 pub mod emoji;
 pub mod film;
+mod fuse;
 pub mod game;
 pub mod i18n;
 pub mod icons;
+pub mod identity;
 pub mod inbox;
 pub mod markup;
 pub mod material;
@@ -32,9 +35,11 @@ pub mod screens;
 pub mod settings;
 pub mod sheen;
 pub mod sidebar;
+mod sizes;
 pub mod soundboard;
 pub mod theme;
 pub mod time;
+mod unsent;
 pub mod viewer;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -55,12 +60,27 @@ use schatter_core::wire::{
 use tokio::sync::mpsc;
 
 use crate::attention::Trigger;
+use crate::elsewhere::{Standing, Told, Watch, Way};
 use crate::fetch::{self, Progress, Wanted};
-use crate::net::{Cmd, ConnStatus, Key, Update, VoiceStatus};
+use crate::net::{CameraCmd, Cmd, ConnStatus, Key, Update, VoiceStatus};
 use crate::stage::Stage;
 use crate::store::{Prefs, Store};
 use i18n::{t, tn, tp};
 use theme::{Look, Theme};
+
+/// The program's mark, as it stands over what is asked before there is a
+/// window to work in.
+fn mark_view() -> Option<El> {
+    thread_local! {
+        static MARK: Option<Pixels> = crate::icon::mark(96);
+    }
+    let mark = MARK.with(|m| m.clone())?;
+    Some(
+        rune::el()
+            .size(48.0, 48.0)
+            .pixels_fit(&mark, rune::SurfaceFit::Fit),
+    )
+}
 
 /// What the window starts with.
 #[derive(Debug, Clone, Default)]
@@ -133,6 +153,8 @@ pub struct EphItem {
     pub sending: bool,
     /// Ours: why it was not (wholly) sent.
     pub failed: Option<String>,
+    /// How it came, or went.
+    pub seal: schatter_core::Seal,
 }
 
 pub struct EphFile {
@@ -617,6 +639,19 @@ impl Server {
             .find(|d| d.channel == channel)
             .map(|d| d.peer.clone())
     }
+
+    /// Why what is written in a conversation is not sealed, as far as
+    /// anyone can say.
+    pub fn clear_why(&self, channel: &str) -> String {
+        let peer = self.dm_peer(channel).unwrap_or_default();
+        match &self.state {
+            Some(state) if self.has("dm_enc") => {
+                let name = cut(&state.name_of(&peer), 64);
+                tp("chat.sealed.offWhy", &[("name", &name)])
+            }
+            _ => t("chat.sealed.offServer"),
+        }
+    }
 }
 
 /// A connection's state in a word, for the trace the tests read.
@@ -1055,8 +1090,9 @@ impl Pictures {
     }
 }
 
-/// Screens watched at once: as many as there are decoders.
-pub const MAX_WATCHED: usize = 6;
+/// Screens and cameras watched at once: as many as there are decoders, and
+/// as a server passes on to one person.
+pub const MAX_WATCHED: usize = 9;
 
 /// Pictures kept at once. Beyond that the one not drawn longest goes.
 const MAX_PICTURES: usize = 400;
@@ -1105,6 +1141,19 @@ pub enum Dialog {
     NewDm(TextEdit),
     Collection(cases::Collection),
     GiftCases(cases::GiftCases),
+    /// The camera, before anyone else sees it.
+    Camera(cameras::CameraAsk),
+    /// An identity goes out as a file; the password of one that comes in.
+    IdentityExport(identity::Export),
+    IdentityUnlock(identity::Unlock),
+}
+
+/// A dialog that waits under another, with what gets the keys when it
+/// closes, and the one that waits under it.
+pub struct Under {
+    dialog: Box<Dialog>,
+    opener: Option<String>,
+    below: Option<Box<Under>>,
 }
 
 impl Dialog {
@@ -1130,6 +1179,9 @@ impl Dialog {
             Dialog::NewDm(_) => "new-dm",
             Dialog::Collection(_) => "collection",
             Dialog::GiftCases(_) => "gift-cases",
+            Dialog::Camera(_) => "camera",
+            Dialog::IdentityExport(_) => "identity-export",
+            Dialog::IdentityUnlock(_) => "identity-unlock",
         }
     }
 }
@@ -1175,6 +1227,9 @@ pub enum MenuKind {
         server: Key,
         channel: String,
     },
+    /// In which size a watched picture comes, under the button on it; what
+    /// the stage calls the picture.
+    Size(String),
     /// Selected text outside the messages (a topic, a name): Copy, and
     /// Select all of `all`.
     Selection {
@@ -1289,6 +1344,18 @@ pub struct Client {
     muted_before_deafen: bool,
     gate: schatter_gate::Settings,
     talk_held: bool,
+    /// How the key to talk can be heard while another program is in front;
+    /// `None` until that is known, which is asked once it matters.
+    pub elsewhere_way: Option<Way>,
+    elsewhere_asked: bool,
+    /// What listens for it, while something does, and how that stands.
+    /// Each has a number, by which what an ended one said is told apart.
+    elsewhere: Option<Watch>,
+    elsewhere_no: u64,
+    pub elsewhere_stands: Option<Standing>,
+    /// The key last asked about, and whether this keyboard has it: for the
+    /// settings, which are looked at while nothing listens.
+    pub elsewhere_known: (String, bool),
     want_share: bool,
     /// What the share sends right now, while there is one.
     share_stats: Option<crate::net::ShareStats>,
@@ -1310,6 +1377,18 @@ pub struct Client {
     /// The screens being watched, at most [`MAX_WATCHED`], and the picture
     /// of each that is drawn.
     watching: Vec<String>,
+    /// The cameras being watched live, of the same number.
+    cameras: Vec<String>,
+    /// In which size each of them comes, by what the stage calls it.
+    sizes: HashMap<String, crate::net::SizeSeen>,
+    /// The cameras this machine has, as far as it was asked, and why the
+    /// one chosen shows nothing.
+    camera_list: Vec<schatter_share::Found>,
+    camera_trouble: Option<String>,
+    /// The settings show its picture; and whether the net thread was told
+    /// that it is looked at.
+    camera_shown: bool,
+    camera_looks: bool,
     /// Those of them that stand in windows of their own; how many such
     /// windows were opened, for their keys; and the stage's changes they
     /// were last told of.
@@ -1342,13 +1421,17 @@ pub struct Client {
     /// What had the keys when the open menu opened, to have them back
     /// when it closes (a web menu's trigger).
     menu_opener: Option<String>,
+    /// Which channel was in view then: an entry that leads to another one
+    /// (the list behind the bell, someone's "Message") gives the keys to
+    /// the line to write in there, not back.
+    menu_over: Option<(Key, String)>,
     /// What had the keys when the open dialog opened (before a menu, the
     /// menu's opener), to have them back when it closes (`Modal.svelte`'s
     /// `previous?.focus()`).
     dialog_opener: Option<String>,
     /// The dialog the open one was opened over ([`Client::open_over`]),
     /// shown again when it closes, and that one's opener.
-    dialog_under: Option<(Box<Dialog>, Option<String>)>,
+    dialog_under: Option<Under>,
     /// Whose kept card was given the keys, so that it is given them once.
     card_focused: Option<String>,
     /// The button that copied last, which says so (`copied` of the web's
@@ -1404,6 +1487,9 @@ pub struct Client {
     /// When the pointer last moved over the watched screens, and when the
     /// next look at whether it has rested is due (`screens.rs`).
     stage_wake: Option<Instant>,
+    /// Watched screens whose tiles are too narrow for everything over them to
+    /// stand side by side (`screens::NARROW`).
+    stage_narrow: std::collections::HashSet<String>,
     stage_wake_due: f64,
     /// Whether one's own share is open large.
     own_large: bool,
@@ -1430,6 +1516,17 @@ pub struct Client {
     welcome_to: Option<(String, String)>,
     /// What came of an identity's file at the welcome (`true`: why not).
     welcome_said: Option<(bool, String)>,
+    /// The first identity is sealed and does not open: this is shown and
+    /// nothing else.
+    shutter: Option<identity::Shutter>,
+    /// How the identities' keys lie on the disk, for the settings, how many
+    /// beside the first do not open, and how many of those and of the ones
+    /// put aside lie there as they are.
+    keeping: Option<crate::store::Keeping>,
+    unopened: usize,
+    open_beside: usize,
+    /// They are being sealed.
+    sealing: bool,
     /// The invite typed where a server asks for one.
     join: TextEdit,
     /// When the clock of [`Client::second`] last struck, and when the wake
@@ -1560,7 +1657,7 @@ impl Client {
 
         // The tray, and what it and keys outside the window ask for: said
         // on a thread of its own, taken in on the window's.
-        let (desk, mut asks) = crate::desktop::Desk::start(tray_words());
+        let (desk, mut asks) = crate::desktop::Desk::start(tray_words(false, false));
         {
             let app = app.clone();
             let listening = std::thread::Builder::new()
@@ -1658,6 +1755,12 @@ impl Client {
             muted_before_deafen: false,
             gate: start.gate,
             talk_held: false,
+            elsewhere_way: None,
+            elsewhere_asked: false,
+            elsewhere: None,
+            elsewhere_no: 0,
+            elsewhere_stands: None,
+            elsewhere_known: (String::new(), true),
             want_share: false,
             share_stats: None,
             share_window: None,
@@ -1666,6 +1769,12 @@ impl Client {
             levels: HashMap::new(),
             heard: HashSet::new(),
             watching: Vec::new(),
+            cameras: Vec::new(),
+            sizes: HashMap::new(),
+            camera_list: Vec::new(),
+            camera_trouble: None,
+            camera_shown: false,
+            camera_looks: false,
             apart: Vec::new(),
             apart_opened: 0,
             apart_seen: 0,
@@ -1677,6 +1786,7 @@ impl Client {
             menu_pressed_away: false,
             menu_at_seen: None,
             menu_opener: None,
+            menu_over: None,
             dialog_opener: None,
             dialog_under: None,
             card_focused: None,
@@ -1701,6 +1811,7 @@ impl Client {
             voice_failure: None,
             told_silenced: false,
             stage_wake: None,
+            stage_narrow: Default::default(),
             stage_wake_due: 0.0,
             own_large: false,
             board_hex: TextEdit::new(String::new()),
@@ -1741,6 +1852,11 @@ impl Client {
             welcome: TextEdit::new(start.name.clone()),
             welcome_to: None,
             welcome_said: None,
+            shutter: None,
+            keeping: None,
+            unopened: 0,
+            open_beside: 0,
+            sealing: false,
             join: TextEdit::new(""),
             ticked: Instant::now(),
             read_told: None,
@@ -1810,9 +1926,24 @@ impl Client {
         }
     }
 
+    /// Before anything else, where the first identity does not open: the
+    /// window shows that, and starts once there is somebody to be.
+    pub fn shut(&mut self, shut: crate::store::Shut, boot: identity::Boot, start: Start) {
+        self.trace(|| format!("shut {}", shut.why.name()));
+        self.shutter = Some(identity::Shutter::new(shut, boot, start));
+    }
+
+    /// The window runs.
+    pub fn begin(&mut self, start: Start, tx: &mut Tx) {
+        if self.shutter.is_none() {
+            self.started(start, tx);
+        }
+    }
+
     /// Once the window runs: the server asked for at the start, and the
     /// keys to the field that asks for a name where there is none.
     pub fn started(&mut self, start: Start, tx: &mut Tx) {
+        self.look_at_keys();
         if let Some(r) = &self.moved {
             self.trace(|| {
                 format!(
@@ -1820,6 +1951,9 @@ impl Client {
                     r.taken, r.failed, r.sounds_left, r.sounds_failed
                 )
             });
+            if let Some(sealed) = &r.sealed {
+                self.trace(|| format!("moves as a file {}", sealed.id));
+            }
         }
         if let Some(aside) = &start.set_aside {
             self.trace(|| format!("set aside {}", aside.file));
@@ -1841,6 +1975,11 @@ impl Client {
                 }),
                 tx,
             );
+        }
+        // Nobody has to enter a password to be here: whoever had to is told
+        // how to do without, once.
+        if self.dialog.is_none() && self.store.offers_off() {
+            self.ask_seal_off(true, tx);
         }
         if self.my_name.trim().is_empty() {
             self.welcome.focused = true;
@@ -1876,7 +2015,7 @@ impl Client {
             Ask::Toggle => {
                 let shown = self.app.is_visible();
                 if shown {
-                    self.app.hide();
+                    self.hide(tx);
                 } else {
                     self.app.open();
                 }
@@ -2165,24 +2304,12 @@ impl Client {
                     // Who reacted is asked again: what was given and taken
                     // back meanwhile did not arrive.
                     s.reacted = reacted::Reacted::default();
-                    // The same server again after a lost connection: what
-                    // was read stays. Another one: from nothing.
-                    match &mut s.state {
-                        Some(state) if state.server.id == ready.server.id => {
-                            state.apply(&Frame::Ready(ready));
-                        }
-                        _ => s.state = Some(State::new(*ready)),
-                    }
+                    s.take_ready(*ready);
                     if let Some(state) = &mut s.state {
                         reads = settle_reads(&store, state, &before);
                         reads.extend(move_archive(&store, state, &server, &s.eph_unseen));
                     }
-                    // Messages that were waiting for the connection.
-                    for p in &mut s.pending {
-                        if p.failed.is_none() {
-                            p.failed = Some(t("core.conn.lostMessage"));
-                        }
-                    }
+                    reads.extend(s.ask_for_unsent());
                 }
                 for request in reads {
                     self.send(Cmd::Request {
@@ -2200,6 +2327,9 @@ impl Client {
                             state.channels.len()
                         )
                     });
+                    if !s.pending.is_empty() {
+                        self.trace(|| format!("unsent {}", s.pending.len()));
+                    }
                 }
                 if self.active.as_deref() == Some(server.as_str()) {
                     self.after_ready(tx);
@@ -2239,6 +2369,18 @@ impl Client {
             Update::Game(started) => self.game_started(*started, tx),
             Update::GameOver { server, table, why } => self.game_over(&server, &table, &why),
             Update::Share(stats) => self.share_stats = stats,
+            Update::Cameras(found) => {
+                self.trace(|| format!("cameras {}", found.len()));
+                self.camera_list = found;
+            }
+            Update::CameraTrouble(why) => {
+                // Said where the camera is looked at, or as a notice.
+                if self.camera_looks {
+                    self.camera_trouble = Some(why);
+                } else {
+                    self.say_notice(why);
+                }
+            }
             Update::VoiceError { text, failed } => {
                 self.trace(|| format!("voice-error {failed} {text}"));
                 self.voice_failure = Some((cut(&text, 300), failed));
@@ -2254,6 +2396,11 @@ impl Client {
                 if !voice.sharing {
                     self.share_stats = None;
                 }
+                // The question whether the camera goes on is about this call:
+                // it closes with it, and nothing is there to say yes to.
+                if !voice.connected && matches!(self.dialog, Some(Dialog::Camera(_))) {
+                    self.close(tx);
+                }
                 if voice.channel.is_none() {
                     self.want_share = false;
                     self.screen_sound.clear();
@@ -2263,8 +2410,12 @@ impl Client {
                 // A call that was made again knows nothing of what was
                 // watched on the one before: ask again.
                 if voice.connected && !self.voice.connected {
+                    self.sizes.clear();
                     for user in self.watching.clone() {
                         self.send(Cmd::Watch { user, on: true });
+                    }
+                    for user in self.cameras.clone() {
+                        self.send_camera(CameraCmd::Watch { user, on: true });
                     }
                 }
                 if voice.connected && !self.voice.connected {
@@ -2307,6 +2458,10 @@ impl Client {
                 if same {
                     return false;
                 }
+            }
+            Update::Size { key, seen } => {
+                self.trace(|| format!("size {} {seen:?}", cut_id(&key)));
+                self.size_said(key, seen);
             }
             Update::ScreenSound { user, on } => {
                 self.trace(|| format!("screen-sound {} {on}", cut_id(&user)));
@@ -2603,6 +2758,12 @@ impl Client {
         for user in gone {
             self.unwatch_one(&user);
         }
+        let on = self.camera_users();
+        for user in self.cameras.clone() {
+            if !on.contains(&user) {
+                self.unwatch_camera(&user);
+            }
+        }
     }
 
     /// The state of the server the voice call is on.
@@ -2640,8 +2801,16 @@ impl Client {
             }
             _ => None,
         };
+        if matches!(frame, Frame::Ready(_)) {
+            state.hold(s.pending.iter().map(|p| p.channel.clone()));
+        }
         let was_guest = state.is_guest();
         let changed = state.apply(&frame);
+        // Whether it was asked for or is read again: what is there did get
+        // through.
+        if let Frame::History { messages, .. } | Frame::Messages { messages, .. } = &frame {
+            unsent::got_through(&mut s.pending, &me, messages);
+        }
         // What a guest was told is not there may be there for a member.
         if state.is_guest() != was_guest {
             s.previews.clear();
@@ -2843,8 +3012,11 @@ impl Client {
                             ),
                         };
                         let files: Vec<String> = m.files.iter().map(|f| f.n.clone()).collect();
-                        let body =
-                            note_body(markup::plain(&m.content, &|id| state.name_of(id)), &files);
+                        let words = match m.seal {
+                            schatter_core::Seal::Shut => t("chat.sealed.shut"),
+                            _ => markup::plain(&m.content, &|id| state.name_of(id)),
+                        };
+                        let body = note_body(words, &files);
                         notify = Some((
                             tp(
                                 "core.notify.title",
@@ -2956,6 +3128,7 @@ impl Client {
                     to: None,
                     sending: false,
                     failed: None,
+                    seal: e.seal,
                 });
                 let seen = viewing && selected.as_deref() == Some(e.channel.as_str());
                 if e.author != me && !seen {
@@ -3065,14 +3238,19 @@ impl Client {
                 }
                 s.reacted.deleted(id);
             }
-            Frame::Notify { scope, level } => match level {
-                Some(level) => {
-                    s.prefs.insert(scope.clone(), level.clone());
+            Frame::Notify { scope, level } => {
+                match level {
+                    Some(level) => {
+                        s.prefs.insert(scope.clone(), level.clone());
+                    }
+                    None => {
+                        s.prefs.remove(scope);
+                    }
                 }
-                None => {
-                    s.prefs.remove(scope);
+                if trace {
+                    println!("TRACE notify {}", level.as_deref().unwrap_or("default"));
                 }
-            },
+            }
             Frame::DmSettings { blocked, dm_open } => {
                 s.blocked = blocked.clone();
                 s.dm_open = *dm_open;
@@ -3116,7 +3294,13 @@ impl Client {
                     d.set_code(Some(code));
                 }
             }
-            Frame::Edited { id, content, .. } if trace => {
+            Frame::Edited {
+                id,
+                content,
+                opened,
+                ..
+            } if trace => {
+                let content = opened.as_ref().map_or(content, |o| &o.content);
                 println!("TRACE edited {id} {}", content.replace('\n', " "));
             }
             // Signed by who gave it or took it back: the core passes on
@@ -3165,13 +3349,27 @@ impl Client {
                     v.viewers.len(),
                     v.title.as_deref().map(|title| cut(title, 64))
                 );
+                println!(
+                    "TRACE camerastate {} on={} viewers={}",
+                    state.name_of(&v.user),
+                    v.camera,
+                    v.camera_viewers.len()
+                );
             }
             Frame::Error {
                 code,
                 message,
                 reference,
+                ..
             } => {
                 self.trace(|| format!("error {code} {message}"));
+                // A camera that may not be watched: refused by whose it is,
+                // and said below like any other refusal.
+                if self.voice.server.as_deref() == Some(key.as_str())
+                    && let Some(user) = reference.as_deref()
+                {
+                    self.watch_refused(user);
+                }
                 // The refusal of a fetch of who reacted names nothing. One
                 // for a message that was deleted meanwhile is quiet, as on
                 // the web (`reactJob.gone`).
@@ -3897,7 +4095,7 @@ impl Client {
     /// The watched screens over the whole screen, `user`'s alone or all
     /// of them, or back into the window.
     pub(crate) fn fill_screen(&mut self, user: Option<String>, on: bool, tx: &mut Tx) {
-        self.stage_full = on && !self.watched_here().is_empty();
+        self.stage_full = on && !(self.watched_here().is_empty() && self.cameras.is_empty());
         // One screen alone belongs to the full screen: in the window the
         // tiles stand beside each other, as on the web.
         self.stage_focus = if self.stage_full { user } else { None };
@@ -3910,13 +4108,20 @@ impl Client {
         for user in std::mem::take(&mut self.watching) {
             self.send(Cmd::Watch { user, on: false });
         }
+        for user in std::mem::take(&mut self.cameras) {
+            self.send_camera(CameraCmd::Watch { user, on: false });
+        }
+        self.drop_sizes();
         self.stage_focus = None;
+        self.stage_narrow.clear();
     }
 
     fn unwatch_one(&mut self, user: &str) {
         if let Some(at) = self.watching.iter().position(|w| w == user) {
             let user = self.watching.remove(at);
+            self.stage_narrow.remove(&user);
             self.send(Cmd::Watch { user, on: false });
+            self.drop_sizes();
         }
         if self.stage_focus.as_deref() == Some(user) {
             self.stage_focus = None;
@@ -3938,7 +4143,7 @@ impl Client {
             .voices_in(&channel)
             .find(|v| v.screen && v.user != me && !self.watching.contains(&v.user))
             .map(|v| v.user.clone())
-            .filter(|_| self.watching.len() < MAX_WATCHED);
+            .filter(|_| self.watching.len() + self.cameras.len() < MAX_WATCHED);
         let user = match user {
             Some(user) => user,
             None => match next {
@@ -3951,16 +4156,12 @@ impl Client {
         };
         if self.watching.contains(&user) {
             self.unwatch_one(&user);
-        } else if self.watching.len() < MAX_WATCHED {
+        } else if self.room_to_watch() {
             self.send(Cmd::Watch {
                 user: user.clone(),
                 on: true,
             });
             self.watching.push(user);
-        } else {
-            // Each one is decoded on a thread of its own: said, where
-            // there is no more room.
-            self.say_notice(tp("native.watch.most", &[("n", &MAX_WATCHED.to_string())]));
         }
     }
 
@@ -4002,7 +4203,86 @@ impl Client {
     fn talk(&mut self, held: bool) {
         if self.prefs.push_to_talk && self.talk_held != held {
             self.talk_held = held;
+            self.trace(|| format!("talk {held}"));
             self.send(Cmd::PushToTalk { on: true, held });
+        }
+    }
+
+    /// Listens for the key to talk while another program is in front, for
+    /// as long as all of it holds: push to talk, switched on for that, in
+    /// a call, and, where the key is looked at, the window not in front.
+    /// Anything else ends it, which lets go of the key.
+    fn tend_elsewhere(&mut self) {
+        if self.prefs.push_to_talk && !self.elsewhere_asked {
+            // The desktop may take its time to say.
+            self.elsewhere_asked = true;
+            let app = self.app.clone();
+            let _ = std::thread::Builder::new()
+                .name("talk-way".into())
+                .spawn(move || {
+                    let way = crate::elsewhere::way();
+                    app.update(move |s: &mut Client, _| {
+                        s.trace(|| format!("elsewhere way {way:?}"));
+                        s.elsewhere_way = Some(way);
+                    });
+                });
+        }
+        if self.elsewhere_way == Some(Way::Look)
+            && self.prefs.push_to_talk
+            && self.prefs.ptt_elsewhere
+            && self.elsewhere_known.0 != self.prefs.ptt_key
+        {
+            let (key, app) = (self.prefs.ptt_key.clone(), self.app.clone());
+            self.elsewhere_known = (key.clone(), true);
+            let _ = std::thread::Builder::new()
+                .name("talk-way".into())
+                .spawn(move || {
+                    let known = crate::elsewhere::known(&key);
+                    app.update(move |s: &mut Client, _| {
+                        if s.elsewhere_known.0 == key {
+                            s.elsewhere_known.1 = known;
+                        }
+                    });
+                });
+        }
+        let wanted = self.elsewhere_way.filter(|way| {
+            self.prefs.push_to_talk
+                && self.prefs.ptt_elsewhere
+                && self.voice.channel.is_some()
+                && match way {
+                    Way::Look => !self.window_active,
+                    // The desktop keeps the key from this window too, and
+                    // says what it does whichever is in front.
+                    Way::Portal => true,
+                    Way::Nowhere => false,
+                }
+        });
+        let key = &self.prefs.ptt_key;
+        match (wanted, &self.elsewhere) {
+            (None, None) => return,
+            (Some(way), Some(watch)) if watch.is_for(way, key) => return,
+            _ => {}
+        }
+        // The one before is over before the next begins.
+        self.elsewhere = None;
+        self.elsewhere_stands = None;
+        self.elsewhere_no += 1;
+        self.trace(|| format!("elsewhere {wanted:?}"));
+        if let Some(way) = wanted {
+            let (net, app, no) = (self.net.clone(), self.app.clone(), self.elsewhere_no);
+            self.elsewhere = Some(Watch::start(way, key, move |told| match told {
+                // Not by way of the window, which may be busy or not drawn:
+                // the microphone is the network thread's.
+                Told::Held(held) => {
+                    let _ = net.send(Cmd::TalkElsewhere(held));
+                }
+                Told::Stands(standing) => app.update(move |s: &mut Client, _| {
+                    if s.elsewhere_no == no {
+                        s.trace(|| format!("elsewhere {standing:?}"));
+                        s.elsewhere_stands = Some(standing);
+                    }
+                }),
+            }));
         }
     }
 
@@ -4067,17 +4347,28 @@ impl Client {
         let opener = self.dialog_opener.take();
         // The one under comes back where it was left.
         let opened = self.dialog_opened;
+        let below = self.dialog_under.take().map(Box::new);
         self.open(dialog, tx);
         self.dialog_opened = opened;
-        self.dialog_under = under.map(|d| (Box::new(d), opener));
+        self.dialog_under = under.map(|d| Under {
+            dialog: Box::new(d),
+            opener,
+            below,
+        });
     }
 
     /// The dialog under the one closing, back, if there is one: true then.
     fn back_to_under(&mut self) -> bool {
-        let Some((under, opener)) = self.dialog_under.take() else {
+        let Some(Under {
+            dialog,
+            opener,
+            below,
+        }) = self.dialog_under.take()
+        else {
             return false;
         };
-        let mut under = *under;
+        self.dialog_under = below.map(|b| *b);
+        let mut under = *dialog;
         // Its file menu, which opened what closed, is shut.
         if let Dialog::Files(d) = &mut under {
             d.menu = None;
@@ -4144,8 +4435,19 @@ impl Client {
     }
 }
 
-/// The tray's words in the language in use.
-fn tray_words() -> crate::desktop::Words {
+/// The tray's words in the language in use. How one is in voice says also
+/// what the others see: with the window in the tray, nothing else does.
+fn tray_words(camera: bool, screen: bool) -> crate::desktop::Words {
+    let seen = match (camera, screen) {
+        (true, true) => Some("core.desktop.both"),
+        (true, false) => Some("core.desktop.camera"),
+        (false, true) => Some("core.desktop.screen"),
+        (false, false) => None,
+    };
+    let state = |key: &str| match seen {
+        Some(seen) => format!("{}, {}", t(key), t(seen)),
+        None => t(key),
+    };
     crate::desktop::Words {
         show: t("core.desktop.show"),
         mute: t("core.desktop.mute"),
@@ -4153,9 +4455,9 @@ fn tray_words() -> crate::desktop::Words {
         leave: t("core.desktop.leave"),
         quit: t("core.desktop.quit"),
         off: t("core.desktop.off"),
-        live: t("core.desktop.live"),
-        muted: t("core.desktop.muted"),
-        deaf: t("core.desktop.deaf"),
+        live: state("core.desktop.live"),
+        muted: state("core.desktop.muted"),
+        deaf: state("core.desktop.deaf"),
     }
 }
 
@@ -4489,8 +4791,15 @@ fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
             // and gives them to nothing, they go back to it (`poll`).
             s.focused = false;
         });
-    if s.my_name.trim().is_empty() {
-        return root.child(s.welcome_view(cx));
+    let nobody = s.shutter.is_some() || s.my_name.trim().is_empty();
+    if nobody {
+        let password = matches!(s.dialog, Some(Dialog::IdentityUnlock(_)));
+        return root
+            .child(match &s.shutter {
+                Some(shutter) => s.shutter_view(shutter),
+                None => s.welcome_view(cx),
+            })
+            .children(password.then(|| s.dialog_view(cx)).flatten());
     }
     let show_members = s.prefs.members_open
         && !s.dm_view
@@ -4641,6 +4950,12 @@ impl Client {
         }
     }
 
+    /// The channel or conversation in view.
+    fn channel_shown(&self) -> Option<(Key, String)> {
+        let server = self.active_server()?;
+        Some((self.active.clone()?, server.selected.clone()?))
+    }
+
     /// What follows from the state without being drawn: the title, the
     /// tray, who has the keys, the clock. Rune calls it at the start of a
     /// frame and after every handler; it says whether it changed what is
@@ -4689,6 +5004,7 @@ impl Client {
         }
         self.menu_at_seen = menu_at;
         if menu_open && !self.menu_seen {
+            self.menu_over = self.channel_shown();
             self.trace(|| "menu opened".into());
             self.menu_opener = tx.focused().map(str::to_owned);
             tx.focus_when_shown("menu", tx.focus_visible());
@@ -4704,6 +5020,9 @@ impl Client {
             // Rune hands them on to whatever follows it (the members), and
             // Escape or an entry closes it with them there.
             let left = std::mem::take(&mut self.menu_pressed_away);
+            if self.menu_over.take() != self.channel_shown() {
+                self.menu_opener = None;
+            }
             self.trace(|| {
                 format!(
                     "menu closed keys={}",
@@ -4742,6 +5061,7 @@ impl Client {
             self.told_silenced = silenced;
             self.send(Cmd::Silenced(silenced));
         }
+        self.camera_look_follows();
         if self.own_large && !self.voice.sharing {
             self.own_large = false;
             changed = true;
@@ -4757,6 +5077,7 @@ impl Client {
             self.talk(held);
             tx.wake_after(Duration::from_millis(25));
         }
+        self.tend_elsewhere();
         // The title says how many mentions wait, as the web client's tab.
         let waiting = total(self.servers.iter().map(Server::mentions));
         if waiting != self.title_count {
@@ -4777,7 +5098,8 @@ impl Client {
         } else {
             crate::desktop::Voice::Live
         };
-        self.desk.show(voice, waiting > 0, &tray_words());
+        let words = tray_words(self.voice.camera, self.voice.sharing);
+        self.desk.show(voice, waiting > 0, &words);
 
         // A newer version offered is traced once.
         if let Some((_, offer)) = self.offer() {
@@ -4884,12 +5206,19 @@ impl Client {
     /// The window came to the front, or left it.
     pub fn fronted(&mut self, active: bool, _tx: &mut Tx) {
         self.window_active = active;
+        // What was held for another program is not held on for this one, nor
+        // the other way round. At once, not on the next turn.
+        if let Some(watch) = &self.elsewhere {
+            watch.let_go();
+        }
+        self.tend_elsewhere();
         if active {
             if self.asking.replace(false) {
                 crate::attention::flash(&self.app, false);
                 self.trace(|| "attention off".into());
             }
             self.mark_read();
+            self.send(Cmd::LookAgain);
         } else {
             // A key held for talking is not seen going up from elsewhere.
             self.talk(false);
@@ -4925,12 +5254,23 @@ impl Client {
         false
     }
 
+    /// Hides the window. Nobody looks at their camera in one that is not
+    /// there: a picture that only its owner sees ends with it.
+    fn hide(&mut self, tx: &mut Tx) {
+        if matches!(self.dialog, Some(Dialog::Camera(_))) {
+            self.close(tx);
+        }
+        self.camera_shown = false;
+        self.camera_look_follows();
+        self.app.hide();
+    }
+
     /// The window is asked to close: to the tray, where there is one and
     /// the setting says so. It is hidden, as the desktop app hides its
     /// own, and the first time in a run it is said where the program went.
-    pub fn close_asked(&mut self, _tx: &mut Tx) -> CloseResponse {
+    pub fn close_asked(&mut self, tx: &mut Tx) -> CloseResponse {
         if self.keep_in_tray.load(std::sync::atomic::Ordering::Relaxed) {
-            self.app.hide();
+            self.hide(tx);
             if !self.told_tray {
                 self.told_tray = true;
                 // Its number is no message's: a click on it shows the window.
@@ -4968,6 +5308,17 @@ impl Client {
 
     /// A key went down in the window. Says whether it was the window's.
     pub fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        self.key_heard(e, tx, false)
+    }
+
+    /// The same key once more, where nothing in the window took it: no
+    /// text field wrote it, no button was pressed by it.
+    pub fn key_left(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        self.key_heard(e, tx, true)
+    }
+
+    /// `left`: nothing in the window took the key, or nothing has the keys.
+    fn key_heard(&mut self, e: &KeyEvent, tx: &mut Tx, left: bool) -> bool {
         self.note_active();
         // The keys that open a menu, as they came (`e2e.rs` checks them).
         if matches!(e.key, Pressed::Function(10) | Pressed::ContextMenu) {
@@ -4995,7 +5346,14 @@ impl Client {
             }
             return false;
         }
-        if self.prefs.push_to_talk && !tx.key_repeat() && self.is_talk_key(e, tx) {
+        // A key a text field may take is the key to talk only once it did
+        // not (`isWriting` on the web): a backtick in a message would open
+        // the microphone. One that writes nothing talks at once.
+        if self.prefs.push_to_talk
+            && !tx.key_repeat()
+            && (left || matches!(e.key, Pressed::Function(_)))
+            && self.is_talk_key(e, tx)
+        {
             self.talk(true);
         }
         let m = e.mods;
@@ -5006,6 +5364,10 @@ impl Client {
         }
         if self.viewer_key(e) || self.film_key(e, tx) {
             return true;
+        }
+        // Nobody to open anything for yet.
+        if self.shutter.is_some() && !matches!(e.key, Pressed::Escape) {
+            return false;
         }
         match &e.key {
             Pressed::Escape if !m.cmd && !m.alt => return self.cancel(tx),
@@ -5109,18 +5471,9 @@ impl Client {
         };
         // As the web client's `Welcome.svelte`: on the surface, the mark
         // and the name, the question over its field, and the hint last.
-        thread_local! {
-            static MARK: Option<Pixels> = crate::icon::mark(96);
-        }
-        let mark = MARK.with(|m| m.clone());
-        let mut form = col().w(320.0).gap(theme::S4);
-        if let Some(mark) = mark {
-            form = form.child(
-                rune::el()
-                    .size(48.0, 48.0)
-                    .pixels_fit(&mark, rune::SurfaceFit::Fit),
-            );
-        }
+        let form = col().w(320.0).gap(theme::S4).children(mark_view());
+        // The desktop app is here, and its identity only it can open.
+        let sealed = self.moved.as_ref().and_then(|r| r.sealed.as_ref());
         let problem = if self.welcome.text.trim().is_empty() {
             None
         } else {
@@ -5170,6 +5523,20 @@ impl Client {
                 }
             })
             .child(parts::hint(t("sidebar.welcome.hint"), th).mt(theme::S2))
+            .children(sealed.map(|s| {
+                let name = if s.name.is_empty() {
+                    t("native.identity.unnamed")
+                } else {
+                    s.name.clone()
+                };
+                let key = parts::fingerprint(&s.id);
+                parts::small(
+                    tp("native.moved.sealed", &[("name", &name), ("key", &key)]),
+                    th.text_2,
+                )
+                .wrap()
+                .key("welcome-sealed")
+            }))
             // Or who one is already: a file exported here or from the
             // web client, which is the identity from now on.
             .child(
@@ -5734,6 +6101,7 @@ pub(crate) fn share_detail(stats: &crate::net::ShareStats) -> String {
         ],
     );
     match stats.limit {
+        _ if stats.small => format!("{base} {}", t("voice.share.small")),
         Some(ShareLimit::Processor) => format!("{base} {}", t("voice.share.limitCpu")),
         Some(ShareLimit::Connection) => format!("{base} {}", t("voice.share.limitBandwidth")),
         None => base,
@@ -5775,6 +6143,17 @@ mod tests {
         }
         assert!(has_feature(&server(&["read"]), "read"));
         assert!(!has_feature(&server(&["read"]), "archive"));
+    }
+
+    // The desktop app's tray takes 40 characters of a word.
+    #[test]
+    fn the_tray_says_what_the_others_see() {
+        assert_eq!(tray_words(false, false).live, t("core.desktop.live"));
+        assert_eq!(tray_words(true, false).live, "in voice, camera on");
+        assert_eq!(tray_words(false, true).muted, "muted, screen shared");
+        let both = tray_words(true, true);
+        assert_eq!(both.deaf, "deafened, camera and screen on");
+        assert_eq!(both.off, t("core.desktop.off"));
     }
 
     #[test]
@@ -6693,6 +7072,7 @@ mod tests {
             to: None,
             sending: false,
             failed: None,
+            seal: Default::default(),
         });
         // Mallory reusing Alice's id once her transfer ended.
         assert!(s.eph_file("x", "mallory", 0).is_none());

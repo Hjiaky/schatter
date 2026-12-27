@@ -1,12 +1,13 @@
 // What the client costs while it is looked at: a real server, a few people, and one window that
 // is taken through the same scenes every time (at rest, a card open on each kind of picture, the
-// collection, a case being opened). For each scene it notes what the processes of the browser
+// collection, items being fused, a case being opened, eight cameras). For each scene it notes what the processes of the browser
 // used, how often the page was drawn, and what it holds in memory.
 //
 //   node e2e/perf.mjs                 in headless Chromium (drawn by the processor)
 //   node e2e/perf.mjs --desktop       in the desktop app (desktop/, a window on this screen)
 //   node e2e/perf.mjs --shots DIR     also save a picture of every scene to DIR
 //   node e2e/perf.mjs --no-note       do not add the run to docs/perf/runs.jsonl
+//   node e2e/perf.mjs --cameras       only the window at rest and the cameras of a call
 //   node e2e/perf.mjs --rest          only the window at rest; with `--desktop` and SCHATTER_CLIENT=DIR
 //                                     (another build's client/dist) for a build without cards
 //
@@ -23,7 +24,8 @@ import { createRequire } from 'node:module';
 import { cpus, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { FINISHES, TIERS, skinOf } from '../client/src/lib/skin.ts';
-import { chromium, enter, say, startServer, waitFor } from './common.mjs';
+import { sentence } from '../client/scripts/sounds.mjs';
+import { chromium, connected, enter, microphone, say, startServer, waitFor } from './common.mjs';
 
 const root = join(import.meta.dirname, '..');
 const flag = (name) => process.argv.includes(name);
@@ -44,7 +46,7 @@ const CROWD = ['Ada', 'Ben', 'Cleo', 'Dov', 'Edda', 'Finn', 'Greta', 'Hugo', 'In
 // What holds on any machine. A scene named here fails the run where it draws more often than
 // this in a second while nothing is touched. At rest the mark in the message box blinks, which
 // is two pictures a second.
-const RULES = { 'at rest': 3, 'at rest, afterwards': 3, 'card, grey (no item)': 1, 'settings, profile': 1 };
+const RULES = { 'at rest': 3, 'at rest, afterwards': 3, 'card, grey (no item)': 1, 'settings, profile': 1, 'collection, the crucible full': 1 };
 
 // ---------------------------------------------------------------- the processes
 
@@ -189,7 +191,61 @@ function shelf(count) {
   return items;
 }
 
+/** How many people have their camera on in the scenes with cameras; with oneself that is a full stage. */
+const FILMED = 8;
+
+/**
+ * People in a call with their cameras on, in a browser of their own, whose work is not measured:
+ * 720 lines, 10 pictures a second (eight encoders run on this machine besides), a face that sways.
+ */
+async function filmed(invite) {
+  const theirs = await chromium.launch({ args: speaking });
+  const people = [];
+  for (let i = 0; i < FILMED; i++) {
+    const context = await theirs.newContext({ viewport: { width: 1000, height: 700 } });
+    await context.addInitScript((hue) => {
+      const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async (c) => {
+        if (!c.video) return real(c);
+        const canvas = document.createElement('canvas');
+        [canvas.width, canvas.height] = [1280, 720];
+        const g = canvas.getContext('2d');
+        let n = 0;
+        setInterval(() => {
+          const x = 640 + 30 * Math.sin(n++ / 7);
+          g.fillStyle = `hsl(${hue} 25% 55%)`;
+          g.fillRect(0, 0, 1280, 720);
+          g.fillStyle = `hsl(${hue + 150} 35% 30%)`;
+          g.beginPath();
+          g.ellipse(x, 800, 330, 330, 0, 0, 7);
+          g.fill();
+          g.fillStyle = '#c99a78';
+          g.beginPath();
+          g.ellipse(x, 330, 118, 150, 0, 0, 7);
+          g.fill();
+        }, 100);
+        return canvas.captureStream(10);
+      };
+    }, i * 45);
+    const page = await enter(context, `Filmed ${i + 1}`, invite);
+    await page.getByTestId('channel-Lounge').dblclick();
+    await connected(page);
+    await page.evaluate(() => {
+      const s = window.__schatter.settings;
+      Object.assign(s.data, { cameraPreview: false, cameraRes: '720', cameraFps: 15 });
+      s.save();
+    });
+    // Silent: what is measured is pictures, not the rings around who speaks.
+    await page.getByTestId('voice-mute').click();
+    await page.getByTestId('camera-button').click();
+    people.push(await page.evaluate(() => window.__schatter.active.me.id));
+  }
+  return { people, close: () => theirs.close() };
+}
+
 // ---------------------------------------------------------------- the run
+
+const speaking = microphone('speech.wav', sentence(-26, 1, 0.2).samples);
 
 const server = startServer(['--name', 'Perf']);
 let browser;
@@ -198,7 +254,7 @@ const userData = desktop ? mkdtempSync(join(tmpdir(), 'schatter-perf-desktop-'))
 
 try {
   const claimLink = await waitFor('the claim link', () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0]);
-  browser = await chromium.launch();
+  browser = await chromium.launch({ args: speaking });
   const context = () => browser.newContext({ viewport: VIEW, colorScheme: 'dark' });
 
   // The owner, an invite, and a crowd that says a line each and goes.
@@ -231,7 +287,7 @@ try {
     app = await _electron.launch({
       executablePath: createRequire(join(root, 'desktop/'))('electron'),
       cwd: join(root, 'desktop'),
-      args: ['.', `--user-data-dir=${userData}`],
+      args: ['.', `--user-data-dir=${userData}`, ...speaking],
       env: { ...process.env, CI: '1', SCHATTER_PERF: '1' },
     });
     gus = await app.firstWindow();
@@ -287,7 +343,7 @@ try {
 
   await look('at rest');
   // `--rest`: no more than that, for a build of the client that has no cards yet.
-  if (!flag('--rest')) {
+  if (!flag('--rest') && !flag('--cameras')) {
 
   // A card on someone who wears nothing, then on one of every finish there is.
   await openCard(ids[0]);
@@ -366,11 +422,74 @@ try {
   await gus.locator('[data-testid="item"][data-tier="purple"]').first().click();
   await gus.locator('[data-testid="item-picked"] .moving').waitFor();
   await look('collection, purple item picked');
+  // The crucible: full and at rest, where nothing moves; then purple fused into gold, the largest
+  // of these scenes, one time after another for as long as it is looked at. The shelf is known to
+  // this page alone, so the answer is made up here too.
+  await gus.evaluate(() => {
+    const conn = window.__schatter.active;
+    conn.cases = { ...conn.cases, worn: undefined, items: conn.cases.items.map((i) => ({ ...i, tier: 3 })) };
+    conn.fuse = () => {
+      conn.fused = conn.fuseRefused = null;
+      setTimeout(() => (conn.fused = { id: 'made', tier: 4, seed: 3735928559, heat: 700 }), 40);
+      return true;
+    };
+  });
+  await gus.getByTestId('fuse-start').click();
+  await gus.getByTestId('fuse-fill').click();
+  await gus.locator('[data-testid="crucible"][data-filled="10"]').waitFor();
+  await look('collection, the crucible full');
+  await gus.evaluate(() => {
+    const press = (id) => document.querySelector(`[data-testid="${id}"]:not(:disabled)`)?.click();
+    press('fuse-do');
+    window.__again = setInterval(() => {
+      press('fuse-more');
+      // Not at once: the second press of a double one means nothing.
+      setTimeout(() => press('fuse-fill'), 350);
+      setTimeout(() => press('fuse-do'), 1400);
+    }, 5000);
+  });
+  await look('collection, items being fused');
+  await gus.evaluate(() => clearInterval(window.__again));
+  // A press in the first moment is taken for one that was meant for "Skip".
+  await gus.getByTestId('fuse-done').waitFor();
+  await gus.waitForTimeout(500);
+  await gus.getByTestId('fuse-done').click();
   await gus.getByTestId('case-open').click();
   await look('collection, a case opening');
   await gus.keyboard.press('Escape');
   await gus.getByTestId('collection').waitFor({ state: 'detached' });
   await look('at rest, afterwards');
+  }
+
+  // A call with eight cameras: their stills, one live and so large, all of them live in the size
+  // of their tiles, and as they would come if each were sent in one size.
+  if (!flag('--rest')) {
+    const call = await filmed(invite);
+    await gus.getByTestId('channel-Lounge').dblclick();
+    await connected(gus);
+    await gus.getByTestId('voice-mute').click();
+    for (const id of call.people) await gus.getByTestId(`camera-still-${id}`).waitFor({ timeout: 40000 });
+    const heights = () => gus.evaluate(() => [...document.querySelectorAll('[data-testid^="camera-tile-"][data-live="true"] video')].map((v) => v.videoHeight));
+    const all = (n) => waitFor('the cameras', async () => (await heights()).filter((h) => h > 0).length === n, 60000);
+    // How many lines they came with is noted too: a machine that is short of time sends fewer.
+    const lines = async (scene) => {
+      // Until the sizes have settled: one nobody looks at any more is made for ten seconds longer.
+      await gus.waitForTimeout(12000);
+      const result = await look(scene);
+      result.lines = await heights();
+      console.log(`      ${result.lines.join(', ')} lines`);
+    };
+    await look('cameras, 8 stills');
+    await gus.getByTestId(`camera-watch-${call.people[0]}`).click();
+    await all(1);
+    await lines('cameras, 1 live');
+    for (const id of call.people.slice(1)) await gus.getByTestId(`camera-watch-${id}`).click();
+    await all(FILMED);
+    await lines('cameras, 8 live');
+    await gus.evaluate((people) => people.forEach((id) => window.__schatter.voice.sizes.choose('camera', id, 'large')), call.people);
+    await lines('cameras, 8 live, all large');
+    await gus.getByTestId('voice-leave').click();
+    await call.close();
   }
 
   // ------------------------------------------------------------ what is noted, and the rules

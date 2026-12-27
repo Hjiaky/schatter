@@ -27,8 +27,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use schatter_core::voice::{Call, VideoCodec};
-use schatter_core::wire::{Frame, Request};
+use schatter_core::layers::{Choice, Sizes, Why};
+use schatter_core::lifeline::{self, Lifeline, OwnCalls};
+use schatter_core::voice::{Call, Mark, VideoCodec};
+use schatter_core::wire::{Frame, Ready, Request, Video};
 use schatter_core::{Error, Handle};
 use schatter_gate::{MAX_THRESHOLD_DB, MIN_THRESHOLD_DB, Mode, Settings};
 use serde::{Deserialize, Serialize};
@@ -60,7 +62,8 @@ pub enum Cmd {
     Deafen {
         on: bool,
     },
-    /// Watches someone's screen, or stops.
+    /// Watches someone's screen, or stops; or, if the name begins with
+    /// `camera:` ([`camera`]), their camera.
     Watch {
         user: String,
         on: bool,
@@ -97,6 +100,16 @@ pub enum Cmd {
     Keyframe {
         user: String,
     },
+    /// In which size what is watched is to come: `auto`, `large` or `small`.
+    Size {
+        user: String,
+        choice: String,
+    },
+    /// How many of the phone's pixels high it is drawn.
+    Placed {
+        user: String,
+        height: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -119,7 +132,7 @@ pub enum Update {
         channel: String,
         muted: bool,
         deafened: bool,
-        /// Whose screens are watched.
+        /// Whose screens are watched, and whose cameras ([`camera`]).
         watching: Vec<String>,
         /// Why it ended, a key of `client/src/locales`; `voice.closed.gaveUp`
         /// takes the server's name as `server`.
@@ -129,6 +142,19 @@ pub enum Update {
         /// `why`: its own words, cut short.
         #[serde(skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+    },
+    /// A picture of someone whose camera is on, sent to everyone in the call
+    /// every half minute: a JPEG in base64, of a size the core checked.
+    Still { user: String, data: String },
+    /// In which size something watched comes: whether there are several to
+    /// choose from, what was chosen, and, where it is smaller than there is
+    /// room for, whose doing that is: `line` (this phone's) or `sender`.
+    Size {
+        user: String,
+        several: bool,
+        choice: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        why: Option<&'static str>,
     },
     /// Who is speaking, one's own id included; five times a second at most
     /// and only when it changed.
@@ -151,18 +177,31 @@ const WAITING: usize = 64;
 /// How long one of these may take before the next has its turn.
 const SEND_WITHIN: Duration = Duration::from_secs(10);
 /// How long a join waits for the answer to one before it that is not
-/// wanted any more: nothing in an answer says which join it is for.
+/// wanted any more, on a server without the feature `call`: there nothing
+/// in a refusal says which join it is of.
 const ANSWER_WITHIN: Duration = Duration::from_secs(1);
 /// Signalling that may wait for the call, and that may come before the call
 /// is there to take it.
 const SIGNALS: usize = 64;
 const EARLY: usize = 8;
+/// How often it is looked at whether the call is still up (`Lifeline`).
+const LIFE_EVERY: Duration = Duration::from_secs(5);
 /// The longest description of a session passed on, as the core takes it.
 const MAX_SDP: usize = 512 * 1024;
-/// The most screens watched at once.
+/// The most screens and cameras watched at once.
 const MAX_WATCHED: usize = 16;
+/// Stills that wait to be handed over: one for each person at most.
+const STILLS: usize = 64;
 /// How much is shown of what a server says, in characters.
 const MAX_DETAIL: usize = 200;
+
+/// What someone's camera is known by among what is watched, beside their
+/// screen, which goes by their id alone.
+pub(crate) fn camera(user: &str) -> String {
+    format!("{CAMERA}{user}")
+}
+
+const CAMERA: &str = "camera:";
 
 /// The call's side of the worker: what is wanted, and what there is of it.
 pub(crate) struct Voice {
@@ -174,6 +213,11 @@ pub(crate) struct Voice {
     /// The call for that was up before: it is being made again.
     again: bool,
     tries: u32,
+    /// How long ago the call was last known to be up, when to look next,
+    /// and what servers were told of the calls joined here.
+    life: Lifeline,
+    life_at: tokio::time::Instant,
+    calls: OwnCalls,
     call: Option<InCall>,
     /// Counts the calls, to tell their news apart.
     number: u64,
@@ -194,6 +238,10 @@ pub(crate) struct Voice {
     push: bool,
     talk: bool,
     watching: BTreeSet<String>,
+    /// In which size each of them comes.
+    sizes: Sizes,
+    /// The server said something of a size.
+    resized: bool,
     /// Screens to watch again once a call that broke is back.
     rewatch: BTreeSet<String>,
     /// Somebody is told to be speaking.
@@ -203,6 +251,11 @@ pub(crate) struct Voice {
     look: bool,
     /// The server refused the join, in these words.
     refused: Option<String>,
+    /// The server ended the call that is about to be made anew, because
+    /// somebody decided it: why, as it says it.
+    ended: Option<String>,
+    /// The newest stills of the call's server that were not looked at yet.
+    stills: BTreeMap<String, String>,
 
     told_tx: mpsc::Sender<(u64, Told)>,
     told_rx: mpsc::Receiver<(u64, Told)>,
@@ -213,6 +266,7 @@ pub(crate) struct Voice {
 /// A call whose join was sent.
 struct InCall {
     number: u64,
+    mark: Mark,
     server: String,
     /// Dropped, it ends the task.
     orders: mpsc::UnboundedSender<Order>,
@@ -263,8 +317,16 @@ pub(crate) enum Event {
     Joined(Box<Joined>),
     /// It is time to join what is wanted.
     Join,
+    /// It is time to look whether the call is still up.
+    Life,
     Look,
     Refused(String),
+    /// Somebody ended the call that was to be made anew.
+    Ended(String),
+    /// A still of someone.
+    Still(String, String),
+    /// The server said something of a size.
+    Sizes,
 }
 
 /// Sends what is asked of one server.
@@ -315,6 +377,9 @@ impl Voice {
             wanted: None,
             again: false,
             tries: 0,
+            life: Lifeline::new(lifeline::now()),
+            life_at: tokio::time::Instant::now(),
+            calls: OwnCalls::default(),
             call: None,
             number: 0,
             join_at: None,
@@ -327,10 +392,14 @@ impl Voice {
             push: false,
             talk: false,
             watching: BTreeSet::new(),
+            sizes: Sizes::default(),
+            resized: false,
             rewatch: BTreeSet::new(),
             spoke: false,
             look: false,
             refused: None,
+            ended: None,
+            stills: BTreeMap::new(),
             told_tx,
             told_rx,
             joined_tx,
@@ -341,6 +410,13 @@ impl Voice {
     /// Whether a frame was the call's.
     pub(crate) fn signal(&mut self, server: &str, frame: &Frame) -> bool {
         let here = self.wanted.as_ref().is_some_and(|(s, _)| s == server);
+        if here
+            && let Frame::VoiceClosed { reason, call } = frame
+            && self.ended_before(server, reason, call.as_deref())
+        {
+            self.ended = Some(reason.clone());
+            return true;
+        }
         match frame {
             Frame::VoiceAnswer { .. } | Frame::VoiceOffer { .. } | Frame::VoiceClosed { .. } => {
                 let Some(line) = self.lines.get_mut(server) else {
@@ -363,14 +439,24 @@ impl Voice {
                 true
             }
             Frame::Error {
-                message, reference, ..
+                message,
+                reference,
+                call: named,
+                ..
             } if reference.as_deref() == Some("voice_join") => {
                 let Some(line) = self.lines.get_mut(server) else {
                     return true;
                 };
                 line.unanswered = false;
                 let waits = match &self.call {
-                    Some(call) => !call.answered,
+                    Some(call) => !call.answered && call.mark.means(frame),
+                    // One with a name is told apart once the call is here.
+                    None if named.is_some() => {
+                        if line.joining && self.early.len() < EARLY {
+                            self.early.push(frame.clone());
+                        }
+                        false
+                    }
                     None => line.joining,
                 };
                 if here && waits {
@@ -380,6 +466,40 @@ impl Voice {
                 }
                 true
             }
+            Frame::CameraSnap { user, data } => {
+                let room = self.stills.len() < STILLS || self.stills.contains_key(user);
+                if here && room {
+                    self.stills.insert(user.clone(), data.clone());
+                }
+                true
+            }
+            Frame::LayerShown {
+                user,
+                kind,
+                layer,
+                layers,
+            } => {
+                if here {
+                    let key = match kind {
+                        Video::Screen => user.clone(),
+                        Video::Camera => camera(user),
+                    };
+                    self.sizes.shown(&key, *layer, layers);
+                    self.resized = true;
+                }
+                true
+            }
+            // Of what this phone sends, which is its voice; and what it
+            // measures itself.
+            Frame::LayersWanted { .. } | Frame::Line { .. } => true,
+            Frame::Error {
+                code,
+                reference: Some(user),
+                ..
+            } if here && code == "rate_limited" => {
+                self.sizes.refused(user, Instant::now());
+                false
+            }
             Frame::VoiceState { .. } | Frame::Ready(_) => {
                 self.look |= here;
                 false
@@ -388,13 +508,41 @@ impl Voice {
         }
     }
 
+    /// Whether the server says that someone ended (thrown out, joined on
+    /// another device) the call that is being made anew here just now: by the
+    /// name it had, or, without names, while there is no other. A call from
+    /// before the person joined another is none of it.
+    fn ended_before(&self, server: &str, reason: &str, call: Option<&str>) -> bool {
+        if !matches!(ending(reason), Ending::Meant(_)) {
+            return false;
+        }
+        match call {
+            Some(name) => {
+                let now = self.call.as_ref().map(|c| c.mark.id());
+                now != Some(name) && self.calls.of_this_stay(name)
+            }
+            None => {
+                let joining = self.lines.get(server).is_some_and(|line| line.joining);
+                self.call.is_none() && self.again && self.join_at.is_some() && !joining
+            }
+        }
+    }
+
     /// Hands signalling to the running call. What it cannot take ends it:
     /// it has then missed something it needed.
     fn pass_on(&mut self, frame: &Frame) {
         let Some(call) = &mut self.call else { return };
+        // Of a call before this one, on its way when that was left.
+        if !call.mark.means(frame) {
+            return;
+        }
         match frame {
+            Frame::Error { message, .. } => {
+                self.refused = Some(message.chars().take(MAX_DETAIL).collect());
+                return;
+            }
             Frame::VoiceAnswer { .. } => call.answered = true,
-            // Of the call before this one, on its way when that was left.
+            // The same, from a server that does not say which call it means.
             Frame::VoiceOffer { .. } if !call.answered => return,
             _ => {}
         }
@@ -405,11 +553,20 @@ impl Voice {
     }
 
     pub(crate) async fn next(&mut self) -> Event {
+        if let Some(why) = self.ended.take() {
+            return Event::Ended(why);
+        }
         if let Some(why) = self.refused.take() {
             return Event::Refused(why);
         }
         if std::mem::take(&mut self.look) {
             return Event::Look;
+        }
+        if let Some((user, data)) = self.stills.pop_first() {
+            return Event::Still(user, data);
+        }
+        if std::mem::take(&mut self.resized) {
+            return Event::Sizes;
         }
         tokio::select! {
             Some((number, told)) = self.told_rx.recv() => Event::Told(number, told),
@@ -417,6 +574,10 @@ impl Voice {
             () = until(self.join_at) => {
                 self.join_at = None;
                 Event::Join
+            }
+            () = until(Some(self.life_at)), if self.wanted.is_some() => {
+                self.life_at = tokio::time::Instant::now() + LIFE_EVERY;
+                Event::Life
             }
         }
     }
@@ -463,9 +624,13 @@ impl Voice {
         self.join_at = None;
         self.early.clear();
         self.refused = None;
+        self.ended = None;
+        self.stills.clear();
         self.shared.set_line(None);
         self.shared.stage.clear();
         self.watching.clear();
+        self.sizes.clear();
+        self.resized = false;
         self.silenced = false;
         if let Some(call) = self.call.take() {
             self.sound.stop();
@@ -524,7 +689,7 @@ impl Voice {
 /// Whether signalling is of a length the core reads.
 fn short(frame: &Frame) -> bool {
     match frame {
-        Frame::VoiceAnswer { sdp } | Frame::VoiceOffer { sdp, .. } => sdp.len() <= MAX_SDP,
+        Frame::VoiceAnswer { sdp, .. } | Frame::VoiceOffer { sdp, .. } => sdp.len() <= MAX_SDP,
         _ => true,
     }
 }
@@ -548,6 +713,8 @@ impl Worker {
                 self.voice.wanted = wanted;
                 self.voice.again = false;
                 self.voice.tries = 0;
+                self.voice.life = Lifeline::new(lifeline::now());
+                self.voice.calls.by_hand();
                 self.voice.rewatch.clear();
                 self.voice_join().await;
             }
@@ -613,6 +780,19 @@ impl Worker {
                 self.voice.set_open();
             }
             Cmd::Keyframe { user } => self.voice.shared.stage.broken(&user),
+            Cmd::Size { user, choice } => {
+                let choice = match choice.as_str() {
+                    "large" => Choice::Large,
+                    "small" => Choice::Small,
+                    _ => Choice::Auto,
+                };
+                self.voice.sizes.choose(&user, choice);
+                self.voice_sizes().await;
+            }
+            Cmd::Placed { user, height } => {
+                self.voice.sizes.place(&user, height);
+                self.voice_sizes().await;
+            }
         }
     }
 
@@ -624,12 +804,30 @@ impl Worker {
                 }
             }
             Event::Joined(joined) => self.voice_joined(*joined).await,
+            Event::Life => self.voice_life(lifeline::now()).await,
             Event::Join => {
+                self.voice_life(lifeline::now()).await;
                 if self.voice.call.is_none() {
                     self.voice_join().await;
                 }
             }
             Event::Look => self.voice_look().await,
+            Event::Sizes => self.voice_sizes().await,
+            Event::Still(user, data) => {
+                // Of someone else in the call whose camera is on, and a
+                // picture: anything else is not looked at.
+                if self.voice_shares(&camera(&user))
+                    && schatter_core::wire::read_still(&data).is_some()
+                {
+                    let still = Update::Still { user, data };
+                    self.voice.out.tell(engine::Update::Voice(still)).await;
+                }
+            }
+            Event::Ended(why) => {
+                if let Ending::Meant(why) = ending(&why) {
+                    self.voice.end(why, None).await;
+                }
+            }
             // In the server's words, said in place of ours.
             Event::Refused(words) => {
                 let words = Some(words).filter(|w| !w.is_empty());
@@ -638,8 +836,39 @@ impl Worker {
         }
     }
 
+    /// Looks at the clock: a call that has been away for too long is given
+    /// up on.
+    async fn voice_life(&mut self, now: u64) {
+        let voice = &mut self.voice;
+        let Some((server, _)) = &voice.wanted else {
+            return;
+        };
+        let joining = voice.lines.get(server).is_some_and(|line| line.joining);
+        // (With the connection to its server the call goes: `voice_down`.)
+        let up = voice.call.as_ref().is_some_and(|c| c.connected.is_some());
+        voice.life.tick(now, up);
+        if voice.call.is_none() && !joining && voice.life.gone(now) {
+            voice.end(Some("voice.closed.away"), None).await;
+        }
+    }
+
+    /// What `ready` of the server `server` says of a call this person is in
+    /// on another device: this phone does not throw them out of it by
+    /// coming back. Said before [`Worker::voice_up`].
+    pub(crate) async fn voice_elsewhere(&mut self, server: &str, ready: &Ready) {
+        let voice = &mut self.voice;
+        let there = voice
+            .wanted
+            .as_ref()
+            .is_some_and(|(s, _)| s == server && voice.calls.elsewhere(ready));
+        if there && voice.call.is_none() {
+            voice.end(Some("voice.closed.elsewhere"), None).await;
+        }
+    }
+
     /// A server is connected (again): a call that was on it goes on.
     pub(crate) async fn voice_up(&mut self, server: &str) {
+        self.voice_life(lifeline::now()).await;
         let Some((_, channel)) = self.voice.wanted.as_ref().filter(|(s, _)| s == server) else {
             return;
         };
@@ -699,10 +928,16 @@ impl Worker {
             }
             return;
         };
+        let named = self
+            .conns
+            .get(&server)
+            .and_then(|c| c.state.as_ref())
+            .is_some_and(|state| state.server.has("call"));
         let line = self.voice.line(&server);
         // One join at a time: what is wanted now is joined once the one
-        // under way is done (`voice_joined`), and once it was answered.
-        if line.unanswered && !line.joining {
+        // under way is done (`voice_joined`), and, where what is said of it
+        // does not say so, once it was answered.
+        if line.unanswered && !line.joining && !named {
             line.unanswered = false;
             self.voice.join_at = Some(tokio::time::Instant::now() + ANSWER_WITHIN);
         } else if !line.joining {
@@ -740,7 +975,7 @@ impl Worker {
         });
         let wanted = current
             && voice.call.is_none()
-            && voice.wanted.as_ref() == Some(&(server.clone(), channel));
+            && voice.wanted.as_ref() == Some(&(server.clone(), channel.clone()));
         match call {
             Ok(call) if wanted => {
                 let me = self
@@ -749,6 +984,7 @@ impl Worker {
                     .and_then(|c| c.state.as_ref())
                     .map(|s| s.me.id.clone())
                     .unwrap_or_default();
+                self.voice.calls.sent(call.mark().id(), &channel);
                 self.voice.begin(server, me, call);
                 for frame in &early {
                     self.voice.pass_on(frame);
@@ -794,6 +1030,7 @@ impl Worker {
                 if let Some(call) = &mut voice.call {
                     call.connected = Some(Instant::now());
                 }
+                voice.calls.taken();
                 voice.again = true;
                 voice.set_open();
                 for user in std::mem::take(&mut voice.rewatch) {
@@ -814,6 +1051,10 @@ impl Worker {
                     loss_down: of_one(link.lost_in),
                 };
                 voice.out.tell(engine::Update::Voice(update)).await;
+                voice
+                    .sizes
+                    .measured(Instant::now(), link.lost_in, link.rtt_ms);
+                self.voice_sizes().await;
             }
             Told::Closed(why) => self.voice_closed(&why).await,
         }
@@ -863,8 +1104,11 @@ impl Worker {
         self.voice.tell(None, None).await;
     }
 
-    /// Whether `user` shares a screen in the channel of the call.
-    fn voice_shares(&self, user: &str) -> bool {
+    /// Whether `what`, someone's screen or camera, is on in the channel of
+    /// the call.
+    fn voice_shares(&self, what: &str) -> bool {
+        let filmed = what.strip_prefix(CAMERA);
+        let user = filmed.unwrap_or(what);
         let Some((server, channel)) = &self.voice.wanted else {
             return false;
         };
@@ -873,10 +1117,14 @@ impl Worker {
             .and_then(|c| c.state.as_ref())
             .filter(|state| state.me.id != user)
             .and_then(|state| state.voice.get(user))
-            .is_some_and(|v| v.screen && v.channel.as_ref() == Some(channel))
+            .is_some_and(|v| {
+                let on = if filmed.is_some() { v.camera } else { v.screen };
+                on && v.channel.as_ref() == Some(channel)
+            })
     }
 
-    /// Watches a screen, or stops; says whether that changed anything.
+    /// Watches a screen or a camera, or stops; says whether that changed
+    /// anything.
     fn voice_watch(&mut self, user: &str, on: bool) -> bool {
         let shares = self.voice_shares(user);
         let Some(call) = self.voice.call.as_ref().filter(|c| c.connected.is_some()) else {
@@ -887,6 +1135,11 @@ impl Worker {
             return false;
         };
         let handle = self.handle(&call.server);
+        let several = self
+            .conns
+            .get(&call.server)
+            .and_then(|c| c.state.as_ref())
+            .is_some_and(|state| state.server.has("simulcast"));
         let voice = &mut self.voice;
         let changed = if on {
             shares && voice.watching.len() < MAX_WATCHED && voice.watching.insert(user.to_owned())
@@ -901,12 +1154,64 @@ impl Worker {
         } else {
             voice.shared.stage.unwatch(user);
         }
-        let request = Request::ScreenWatch {
-            user: user.to_owned(),
-            watch: on,
+        let (whose, kind) = match user.strip_prefix(CAMERA) {
+            Some(whose) => (whose, Video::Camera),
+            None => (user, Video::Screen),
+        };
+        if !on {
+            voice.sizes.end(user);
+        }
+        let layer = (on && several).then(|| voice.sizes.begin(user, kind, whose, Instant::now()));
+        let request = match kind {
+            Video::Screen if layer.is_none() => Request::ScreenWatch {
+                user: whose.to_owned(),
+                watch: on,
+            },
+            _ => Request::Watch {
+                user: whose.to_owned(),
+                kind,
+                on,
+                layer,
+            },
         };
         voice.ask(handle, request);
         true
+    }
+
+    /// Asks for what is watched in the size there is use for now, and tells
+    /// the app what changed.
+    async fn voice_sizes(&mut self) {
+        let call = self.voice.call.as_ref();
+        let handle = call.and_then(|c| self.handle(&c.server));
+        let now = Instant::now();
+        for key in self.voice.sizes.keys() {
+            if let Some((user, kind, layer)) = self.voice.sizes.asks(&key, now) {
+                let watch = Request::Watch {
+                    user,
+                    kind,
+                    on: true,
+                    layer: Some(layer),
+                };
+                self.voice.ask(handle.clone(), watch);
+            }
+            if let Some(seen) = self.voice.sizes.news(&key, now) {
+                let size = Update::Size {
+                    user: key,
+                    several: seen.several,
+                    choice: match seen.choice {
+                        Choice::Auto => "auto",
+                        Choice::Large => "large",
+                        Choice::Small => "small",
+                    },
+                    why: seen.why.map(|why| match why {
+                        Why::Line => "line",
+                        Why::Sender => "sender",
+                        Why::Large => "large",
+                    }),
+                };
+                self.voice.out.tell(engine::Update::Voice(size)).await;
+            }
+        }
     }
 
     /// What the voice channels say changed: a watched screen that ended, or
@@ -922,6 +1227,7 @@ impl Worker {
             .collect();
         for user in &over {
             self.voice.watching.remove(user);
+            self.voice.sizes.end(user);
             self.voice.shared.stage.unwatch(user);
         }
         let Some((server, channel)) = &self.voice.wanted else {
@@ -948,6 +1254,7 @@ impl Voice {
     /// Runs a call that was joined.
     fn begin(&mut self, server: String, me: String, call: Call) {
         self.number += 1;
+        let mark = call.mark().clone();
         let (orders, orders_rx) = mpsc::unbounded_channel();
         let (signals, signals_rx) = mpsc::channel(SIGNALS);
         let (mic, mic_rx) = mpsc::channel(sound::MIC_WAITS);
@@ -964,6 +1271,7 @@ impl Voice {
         self.shared.set_line(Some(mic));
         self.call = Some(InCall {
             number: self.number,
+            mark,
             server,
             orders,
             signals,
@@ -998,5 +1306,108 @@ fn ending(why: &str) -> Ending {
         "renegotiate" => Ending::Broke("voice.err.afresh"),
         "server_error" => Ending::Broke("voice.err.server"),
         _ => Ending::Broke("voice.err.ended"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A phone that slept in a call, or had no network for long: by the
+    /// clock on the wall, the call is not joined again.
+    #[tokio::test]
+    async fn a_call_away_for_long_is_not_joined_again() {
+        let cache = tempfile::tempdir().unwrap();
+        let config = serde_json::from_value(serde_json::json!({ "cache": cache.path() })).unwrap();
+        let (out, mut told) = Out::new();
+        let mut w = Worker::new(config, out, Sound::new());
+        let now = lifeline::now();
+        w.voice.wanted = Some(("http://127.0.0.1:9".into(), "lounge".into()));
+        w.voice.again = true;
+        w.voice.life = Lifeline::new(now);
+        for (after, over) in [(60_000, false), (119_000, false), (121_000, true)] {
+            w.voice_life(now + after).await;
+            assert_eq!(w.voice.wanted.is_none(), over, "{after}");
+        }
+        let mut last = String::new();
+        while let Ok((text, _)) = told.try_recv() {
+            last = text;
+        }
+        assert!(last.contains("\"voice.closed.away\""), "{last}");
+
+        // It broke as the phone woke, and is about to be made again.
+        w.voice.wanted = Some(("http://127.0.0.1:9".into(), "lounge".into()));
+        w.voice.again = true;
+        w.voice.life = Lifeline::new(now - 86_400_000);
+        w.voice.join_at = Some(tokio::time::Instant::now());
+        w.voice_event(Event::Join).await;
+        assert!(w.voice.wanted.is_none());
+    }
+
+    /// Thrown out, or gone on with on another device, while the call that broke
+    /// is about to be made again: it is not. What is said of a call from before
+    /// the person joined this one, or of a fault, changes nothing. A join by
+    /// hand does not forget what the calls before it were called: the server
+    /// may still hold one.
+    #[tokio::test]
+    async fn a_call_someone_ended_is_not_made_anew() {
+        const SERVER: &str = "http://127.0.0.1:9";
+        let cache = tempfile::tempdir().unwrap();
+        let config = serde_json::from_value(serde_json::json!({ "cache": cache.path() })).unwrap();
+        let (out, mut told) = Out::new();
+        let mut w = Worker::new(config, out, Sound::new());
+        for (reason, call, over) in [
+            ("kicked", Some("this"), true),
+            ("moved", Some("this"), true),
+            ("kicked", None, true),
+            ("kicked", Some("before"), false),
+            ("kicked", Some("nobody's"), false),
+            ("renegotiate", Some("this"), false),
+        ] {
+            w.voice.wanted = Some((SERVER.into(), "lounge".into()));
+            w.voice.again = true;
+            w.voice.join_at = Some(tokio::time::Instant::now() + HELD);
+            w.voice.calls.by_hand();
+            w.voice.calls.sent("before", "lounge");
+            w.voice.calls.by_hand();
+            w.voice.calls.sent("this", "lounge");
+            let closed = Frame::VoiceClosed {
+                reason: reason.into(),
+                call: call.map(str::to_owned),
+            };
+            assert!(w.voice.signal(SERVER, &closed));
+            assert_eq!(w.voice.ended.is_some(), over, "{reason} {call:?}");
+            if over {
+                let ended = w.voice.next().await;
+                w.voice_event(ended).await;
+                assert!(w.voice.wanted.is_none() && w.voice.join_at.is_none());
+                let mut last = String::new();
+                while let Ok((text, _)) = told.try_recv() {
+                    last = text;
+                }
+                assert!(last.contains("\"voice.closed."), "{last}");
+            }
+            w.voice.hang_up();
+        }
+
+        let mut ready: Ready = serde_json::from_value(serde_json::json!({
+            "me": { "id": "ab".repeat(32), "name": "x", "role": "member", "online": true },
+            "server": { "id": "s", "name": "s", "open": true, "version": "0",
+                        "features": ["call"], "member_invites": false },
+        }))
+        .unwrap();
+        ready.call = Some("before".into());
+        w.voice.wanted = None;
+        let (server, channel, muted) = (SERVER.to_owned(), "den".to_owned(), false);
+        w.voice_command(Cmd::Join {
+            server,
+            channel,
+            muted,
+        })
+        .await;
+        w.voice.calls.sent("newest", "den");
+        assert!(!w.voice.calls.elsewhere(&ready), "its own, from before");
+        ready.call = Some("the phone's".into());
+        assert!(w.voice.calls.elsewhere(&ready));
     }
 }

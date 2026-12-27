@@ -80,7 +80,7 @@ rune-fx = { workspace = true }
 # Only for the names of what Rune hands src/effects.rs to draw with: the
 # version Rune itself has, with what Rune asks of it.
 wgpu = { version = "~30.0.1", default-features = false }
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 getrandom = "0.4"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
@@ -95,15 +95,29 @@ tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time"] }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "flac", "vorbis", "ogg", "mkv", "isomp4", "aac", "pcm"] }
 opus = "0.4"
 
+# The key identities are sealed with (src/keyring.rs), wiped when done with.
+zeroize = "1"
+
 # Keys that work while another program has the focus.
 global-hotkey = "0.10"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5.19", default-features = false, features = ["blocking-api", "async-io"] }
+# How a key goes to the Secret Service and back (src/keyring/linux.rs): the
+# versions Cargo.lock already holds for the core's voice and TLS. (`sha2`
+# above is one version behind what `hkdf` takes.)
+aes = "0.9"
+hkdf = "0.13"
+num-bigint = "0.4"
+sha2_11 = { package = "sha2", version = "0.11" }
 # The tray: a StatusNotifierItem on D-Bus.
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
-# The window's icon on X11 (src/icon.rs): GPUI's own connection does not set it.
+# The window's icon on X11 (src/icon.rs), which Rune's own connection does
+# not set, and the state of the key to talk (src/capslock.rs, src/elsewhere/).
 x11rb = "0.13"
+# What a keysym types, and what it is called: which key is the key to talk
+# (src/elsewhere/). Already here by way of Rune's window.
+xkeysym = { version = "0.2.1", default-features = false }
 # Not used by this program: Rune needs at least this version and does not
 # say so, and this line is what moves the lock there.
 wayland-client = "0.31.15"
@@ -117,6 +131,7 @@ windows = { version = "0.62.2", features = [
     "Foundation",
     "UI_Notifications",
     "Win32_Foundation",
+    "Win32_Security_Cryptography",
     "Win32_System_Com",
     "Win32_System_WinRT",
     "Win32_UI_Shell",
@@ -217,7 +232,18 @@ opt-level = 3
 [profile.dev.package.tiny-skia-path]
 opt-level = 3
 
+# The password of an identity's file (core/src/idfile.rs), as in the root
+# workspace: 64 MiB three times over takes many seconds unoptimised.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
 [dev-dependencies]
 schatter-server = { path = "../server" }
 clap = { version = "4", features = ["derive", "env"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Switches between two keyboard layouts (tests/elsewhere.rs).
+x11rb = { version = "0.13", features = ["xkb"] }

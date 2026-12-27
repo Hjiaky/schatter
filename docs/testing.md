@@ -19,8 +19,8 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   frame read, honest and damaged, is applied to a `State` and every bound the state promises is
   checked, and a frame larger than any server sends is refused or not kept. The core's unit
   tests: 28; `proto`'s: 5.
-- `pnpm --dir client test`: the 19 checks in `client/scripts/` that are not part of `check`, in
-  the order `client/package.json` runs them: `markup` (how a message is formatted), `names`
+- `pnpm --dir client test`: the 32 checks in `client/scripts/` that are not part of `check`, in
+  the order `client/package.json` runs them, among them `markup` (how a message is formatted), `names`
   (which names are refused and why, as the server does), `files` (file names and what is taken
   out of a photo), `desktop` (the offer of the desktop app, its version rules, and which servers
   it reaches without HTTPS), `gate` (the voice gate with made-up sound), `game` (the game host:
@@ -30,11 +30,16 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   gives), `zoom` (enlarging a picture), `inbox` (the bell's list), `cases` and `look` (what a
   server says of cards, cases and items, read as from a server that lies), `hostile` (the
   connection against a server that hands on what people signed in another shape or another
-  place), `hostile-server` (the connection against a server that lies, 24 cases), `verify`
+  place), `hostile-server` (the connection against a server that lies, 59 cases, and
+  what becomes of a message that did not get through), `verify`
   (signatures by the rule `proto::verify` uses, with the small-order, torsion and non-canonical
-  vectors), `colour` (colours a server gives go into styles only as `#rrggbb`) and `commands`
+  vectors), `keyring` (how the desktop app keeps the key over many starts, with a keyring that is
+  late, locked, forgets or answers too late, and a storage that remembers all that was written
+  to it; and 300 lives at random from a fixed beginning, more with `LIVES=8000`, each of which may
+  end at any write), `colour` (colours a server gives go into styles only as `#rrggbb`) and `commands`
   (what may stand on a bot's button, by the same list as the server's test, and what is listed
-  while typing). Each is
+  while typing), `layers` and `sizes` (which size of a picture is asked for, and again after the
+  server refused, by the same numbers as the core's test). Each is
   `client/scripts/<name>.check.mjs` and runs alone with `node`.
 - `pnpm --dir client check` (after `pnpm --dir client install`): the types; no style outside the
   design tokens; each of the nine themes readable with any accent; every text translated, none
@@ -48,14 +53,48 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   steps: what a server injects or rewrites and nobody signed is not used, not in a
   notification, the inbox, one's own words, a deletion or another channel's history);
   `node e2e/render.mjs` (5 steps: what a hostile server's colours, links and marks can make the
-  page draw); `node e2e/voice-local.mjs` (7 steps: microphones and the share's sound stopped
+  page draw); `node e2e/camera.mjs` (20 steps, with Chromium's drawn camera: nobody sees it before the
+  question is answered, the still, watching and stopping, a camera beside a screen, a smaller
+  size, another codec, how many can be watched, off by leaving, by a moderator and
+  with a lost connection, on again with a connection made anew and not in another channel joined
+  meanwhile, cameras that are busy, slow or unplugged in the question, the look at it in the settings,
+  a window out of sight, a camera exchanged as the call breaks, or in vain, the words of the tray; `--shots DIR` saves pictures of the
+  stage with one to nine people); `node e2e/simulcast.mjs` (12 steps, with a relay in the test that
+  lets only so many bytes a second through to one viewer: which sizes of a camera and a screen are
+  made and who is sent which, a tile that grows, a text that is looked at large and never comes
+  small, a line that becomes slow and good again, the choice at the tile, packets
+  lost at either end, a slow line at the sender's end, a server that passes on little of a camera,
+  and a browser that answers without sizes; it needs a machine with time to spare; `--measure` prints what each size takes and how long a change does, `--shots
+  DIR` saves pictures); `node e2e/voice-local.mjs` (18 steps: microphones and the share's sound stopped
   when a call no longer uses them, voice offers of the wrong type, streams named after no
-  member); `node e2e/guests.mjs` (15 steps, against a server in guest mode, which the others
+  member, the key to talk in a text field, one the desktop app says is held and then says
+  nothing more of, what is said of another call, and joining again by itself: after a short break,
+  after a long one and a long sleep, with the person in the call on another device, after a change of channel nobody heard of, and
+  after being thrown out); `node e2e/talk.mjs` (7 steps: the desktop app in a call with a terminal in front; the key to
+  talk held there is heard and typed, and let go of with the key, the window, the switch and the
+  call; then the same as a Wayland desktop's portal says it; it needs an X display with a window
+  manager, `xdotool` and `xterm`); `node e2e/identity.mjs` (10 steps: an identity file under a password goes
+  out and comes in at the first start, in the settings and dropped on the window, the page not
+  standing still meanwhile; what asks too much or is of a later version is refused; without room to store another identity
+  nobody is replaced; a keyring that does not answer is waited for once);
+  `node e2e/keyring.mjs` (10 steps: the desktop app with GNOME's real keyring, open, locked,
+  gone, set up anew and forgetting with the login; that the computer was started anew is made
+  believe, by the number stored beside the sealed key; it needs an X display, `dbus-daemon`, `gnome-keyring-daemon`,
+  `gcr-prompter` and `xdotool`); `node e2e/guests.mjs` (15 steps, against a server in guest mode, which the others
   switch off: a guest is shown the lobby and nothing else, by name or in a frame, talks and
   writes there, is offered nothing the server would refuse, and sees everything the moment a
   moderator makes them a member); `node e2e/bots.mjs` (5 steps: only a member the owner marked is
   a robot and offers commands; a press says exactly what is on the button, once and signed; typing
-  `/` lists the commands, and choosing one sends nothing). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
+  `/` lists the commands, and choosing one sends nothing); `node e2e/fuse.mjs` (11 steps: ten items
+  fused into one: too few, picked by pointer and keyboard, one that another window gave away,
+  a refusal that lays everything back, what is shown against what the server sent, skipped, with
+  less motion, by the keyboard and with a full crucible, in low windows, by a double click, over a lost connection,
+  with cases off; `--shots DIR`); `node e2e/sealed.mjs` (11 steps: a direct
+  message on a server from before they were encrypted, on that server made newer, on it gone
+  back, and after a lost connection with the page open, when the server calls the conversation a
+  channel: what is said in the head, what is marked, what becomes of a message that was on its way
+  as the connection went, and that no text, file name or file is in a frame
+  or in the server's data directory; `SEALED_SHOTS=DIR` keeps pictures). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
   `node e2e/showcase.mjs`, which takes the pictures of the README (`docs/readme`) again.
   `node e2e/perf.mjs` notes what the client costs; see "What the client costs".
 - In `desktop/`, `npm run check` (see "Desktop app") and, after
@@ -74,7 +113,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   check --workspace --all-targets --locked` with the Rust `rust-version` names, 1.89),
   `native-lock` (the same tests with `native/Cargo.lock` put in place of the root lock, and a
   check that no crate moved from native's version), `client` (`check` and `test`), `e2e`
-  (`smoke.mjs` and `older.mjs` only) and `docker` (the image builds, runs as 10001:10001, and
+  (`smoke.mjs`, `older.mjs`, `identity.mjs` and `sealed.mjs` only) and `docker` (the image builds, runs as 10001:10001, and
   turns healthy over HTTP and over self-signed HTTPS).
 - `.github/workflows/audit.yml`, every Monday, by hand, and when a lockfile changes: `cargo
   audit` on `Cargo.lock` and `native/Cargo.lock` (a vulnerability fails it; unsound,
@@ -104,7 +143,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   card's encoder may do wrong is done by a stand-in on both systems
   (`crates/video/src/card_stand_in.rs`).
 
-Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `guests.mjs` and `bots.mjs`; `desktop/check.mjs
+Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `keyring.mjs`, `guests.mjs`, `bots.mjs`, `fuse.mjs`, `camera.mjs` and `simulcast.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
 
 ## What the client costs
@@ -113,7 +152,11 @@ Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `guests.mjs` and 
 what the browser's processes used of a processor core, how often the page was drawn in a second
 and what it holds in memory: the window at rest, a person's card open on a picture of every
 finish, a card picture of one's own (still and moving), the collection with 200 items, an item
-picked, and a case being opened. It runs in headless Chromium, which draws with the processor,
+picked, the crucible full and at rest, items being fused one time after another, a case being
+opened, and a call in which eight people have their cameras on: their stills,
+one live, all eight live in the size of their tiles, and all eight in their large size, which is
+what they cost before there were several. (The eight run in a browser of their own that is not
+counted.) `--cameras` takes those alone. It runs in headless Chromium, which draws with the processor,
 or with `--desktop` in the desktop app from `desktop/` (after `npm ci` there), in a window on
 this screen and drawn by the graphics card. `--shots DIR` saves a picture of every scene. It
 needs what the other browser tests need, and Linux: the numbers of a process are read from
@@ -125,7 +168,7 @@ line to `docs/perf/runs.jsonl`, with the commit, and printed beside the last run
 kind on the same processor; a scene that took half as much again is marked `MORE`. Commit the
 line with the change. The numbers are no check, since they differ from machine to machine. What
 fails the run is a rule that holds anywhere: a window nobody touches, a card on a picture that
-does not move and the settings draw nothing again (`RULES` in the script; the mark in the
+does not move, a crucible that is full and the settings draw nothing again (`RULES` in the script; the mark in the
 message box blinks, which is two pictures a second).
 
 `--rest` measures only the window at rest. With `--desktop` and `SCHATTER_CLIENT=DIR` (the
@@ -201,6 +244,42 @@ Nothing here can be checked by a program on the real server.
   another monitor: the picture stays whole. Volume, mute, full screen and stop work in it. Closed, or
   its button with the arrow back: the screen is in the app again. The sharer stops: it closes. Both
   clients; in the web client also in Firefox and in the desktop app.
+- [ ] **Camera.** With a real camera, in each client that sends (browser on Linux, Windows and a
+  Mac, Firefox, Safari, the desktop app, the native client on Linux and on Windows): A presses the
+  camera button, sees themselves as in a mirror, and B sees nothing yet. A turns it on: the
+  camera's lamp is on, the button is red, B sees a still within a few seconds and A the right way
+  round (hold up some writing) once B clicks it. B clicks again: the still is back. A turns it off:
+  the lamp goes out at once and the tile is gone for B. A closes the question instead: the lamp
+  goes out as well. The camera unplugged while it is on: A is told, and B's tile goes.
+- [ ] **Camera and the end of a call.** With the camera on, and once with the question open: A is
+  thrown out of the call, the channel is deleted, A changes to another channel, A's network is
+  pulled for ten seconds. The lamp is out each time, and stays out once A is back in a call.
+- [ ] **Camera settings while it runs.** With a real camera, in the native client on Linux and on
+  Windows and in a browser: resolution, frame rate and camera changed several times quickly, the
+  camera turned off and on again at once. It comes back each time, and nothing says it is in use.
+- [ ] **Camera taken or refused.** Another program has the camera, or the system or the browser
+  refuses it: the question says which, and nothing is sent.
+- [ ] **Camera of a phone.** In a phone's browser, held upright and lying: B sees A upright in both.
+  The button for the other camera switches from the front to the back one, and only the front one
+  is a mirror. The app put in the background: what B sees then, and that it comes back.
+- [ ] **Many cameras.** Five people or more with their cameras on, all watched: faces move, voices
+  do not break up, and the machine stays usable. With a watched screen as well.
+- [ ] **A slow line.** Built 2026-12-27, tried only through a relay on one machine. A shares a
+  screen with text; B watches it on a good connection, C on a slow one (a phone's hotspot with a
+  bad signal, or a line someone else fills). C's picture becomes smaller instead of freezing and
+  says why; B's stays sharp the whole time; C's comes back by itself when the line is good again.
+  C chooses "Always large", then "Automatic". Both clients and the Android app, as sharer and
+  viewer; the sharer also with an encoder of the graphics card.
+- [ ] **Someone else's bad line.** A talks and shows a camera from a phone with a bad signal, B and
+  C watch on good connections, a second camera too. A's picture may stutter; nobody but A is told
+  that their connection is slow, and the second camera stays as large as it was.
+- [ ] **Sizes in other browsers.** A shares a screen and shows a camera from Firefox and from
+  Safari, B watches in a large window and C in a small one: both see it. (Whether these browsers
+  send more than one size is not known; the voice engine's stats in the browser say it.)
+- [ ] **Sharing with several sizes costs little.** A shares a game, B watches it large and C in a
+  small tile: the game runs as before C came.
+- [ ] **Camera on Android.** In the app, B's still is on the channel's page and the page of the
+  call; tapped, B moves, upright. The app shows it in the small window when it is left.
 - [ ] **Red dot on the tab.** In a call and not muted, or sharing a screen: the tab's icon has a
   red dot. Muted and not sharing, or out of the call: it is gone.
 - [ ] **Screen share with sound.** A shares a browser tab with audio. B hears it.
@@ -316,6 +395,38 @@ Other noise, unprocessed, gate open before and after: mouse clicks 63 % and 2 %,
 and 8 %, a vacuum cleaner 98 % and 15 %, a washing machine 98 % and 14 %.
 `node client/scripts/gate.measure.mjs` repeats the unprocessed part on any folder of recordings.
 
+## Identity files and the keyring
+
+What a program checked here: GNOME's keyring on a bus of its own with both desktop programs,
+DPAPI under Wine for the native client, the file in Chromium and with the Android app's screens
+off a phone. What it could not:
+
+- [ ] **A file from each to each.** Export with a password in the browser, the desktop app, the
+  native client and on the phone; open each file in the other three, with an umlaut in the
+  password, typed on the phone's keyboard as well. It takes a second or two at most, on an old
+  phone's browser perhaps more: note how long. Firefox and Safari as well.
+- [ ] **A real GNOME login.** Update the desktop app and the native client over an installation
+  that is in use: nobody is asked anything, Settings → Profile says that the key waits for a restart
+  of the computer, also after logging out and in, and after one that it is sealed; and you are who you were on every server. `Passwords and Keys`
+  lists "Schatter: key to your identities".
+- [ ] **KDE Plasma** with KWallet, 5 and 6: the same with the native client. The desktop app leaves
+  the key as it is and says why; after "Seal it now" and a restart, press it once more, and the
+  next start opens it. Does the native client's start ever bring up a question of KWallet's? Without a wallet set up, neither program may
+  open its wizard by itself; "Seal it now" may. KeePassXC as the Secret Service: locked, both say
+  so and wait.
+- [ ] **Logged in without a password** (automatic login): the keyring is locked at the start. The
+  system is not asked, and the settings say that it is locked. After "Seal it now" it asks once at
+  each start; with "Cancel" the window says what is wrong, and "Try again" asks again. With the
+  password you are offered to switch the sealing off: then no start asks any more.
+- [ ] **Windows 10 and 11**, both programs: the key is sealed, a restart of the computer and a
+  changed password of one's own leave it so. Copy the program's folder to another user: it says
+  that the key does not open, and changes nothing.
+- [ ] **Autostart** before the keyring is up: the window says so, and "Try again" is enough.
+- [ ] **Double click on an identity file** with a password (Linux, Windows): the native client asks
+  for it, also while it runs already.
+- [ ] **Moving** from a desktop app that sealed its key to the native client: the first start names
+  the identity, the exported file is taken, and the servers are there.
+
 ## Pictures and member details
 
 Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
@@ -345,6 +456,16 @@ Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
   in voice counts as active. On someone in voice: ping, loss and data rates are there and change
   every few seconds. No network address anywhere.
 
+- [ ] **Fusing.** Built 2026-12-27, seen in pictures and films of a machine without a graphics card
+  or loudspeakers. Ten items of one tier in the collection → "Fuse…" → pick some by hand, "Fill
+  up", "Fuse them", in the browser, the desktop app, the native client and on a phone. The pieces
+  fly without a hitch, also with a full shelf and on the slowest computer there is. With the
+  sound on: each piece a step higher and never shrill; the air rises and stops with the
+  picture; the silence is one; the notes fall on the flash, not beside it. Purple into gold is
+  plainly the largest of them, and grey into green is a real strike too. It is dark while it burns
+  in a light theme, and nothing flashes more than once. On the phone every piece is felt lightly, the result more, and it
+  does not buzz. TalkBack, NVDA and Orca say how many are chosen and what came of it.
+
 ## Soundboard
 
 Built 2026-11-17, not deployed. A program played a test tone; nobody has heard it.
@@ -358,6 +479,9 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
   about as loud as a voice. The volume slider changes it for the others too.
 - [ ] **Own sound.** "+" under Mine → a file. It plays the same way, is still there after a
   reload, and is not there in another browser.
+- [ ] **The key to talk while writing.** With push to talk on a key that writes (the backtick it
+  is at first), hold it in the message box: it writes, and nobody hears you. Click beside the box
+  and hold it: they do. With F8 as the key they hear you in both. The same in the native client.
 - [ ] **While muted.** Muted, or push to talk with the key up: the sound is heard, the microphone
   is not.
 - [ ] **Role.** Edit → a server sound → "Moderators and up": it disappears for a plain member
@@ -372,6 +496,8 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
 
 - [ ] **Timeout.** A times B out for one minute with a reason. B sees the notice with the reason,
   has no input box, is removed from voice. After a minute B can write again without reloading.
+- [ ] **Files for an hour.** Attach a file, choose "1 hour" above the box and send. Everyone sees
+  until when it is there; an hour later it reads "File expired" and its link gives nothing.
 - [ ] **Kick.** A kicks B. B's page says so and does not reconnect. B comes back with a new invite.
 - [ ] **Ban with deletion.** A bans B and ticks "delete messages". B's messages vanish for
   everyone. B cannot rejoin, also not with a new invite. A lifts the ban under Moderation → Bans;
@@ -442,8 +568,22 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
   cannot open a conversation with B; an existing one keeps working.
 - [ ] **Hidden from the owner.** B and C write to each other. A, the owner, finds the conversation
   nowhere: not in the list, not in the log.
-- [ ] **Notice.** The start of a conversation says that it is private from members and readable by
-  whoever runs the server.
+- [ ] **Encrypted, as said.** B and C write to each other from every pair there is to hand: browser,
+  desktop app, native client, phone. Each head says "Encrypted", each message arrives as written, on
+  the other devices of both as well. In the browser, and only there, the start of the conversation
+  says where the page comes from. On the server, `sqlite3 schatter.db "SELECT content, meta FROM
+  messages ORDER BY seq DESC LIMIT 5"` shows base64 and `"enc":1`.
+- [ ] **One of them older.** C has a Schatter from before this. The head says "Not encrypted" and why;
+  C reads what B writes. C updates: without either doing anything the head says "Encrypted", and what
+  was said before is marked "(not encrypted)". C opens the old version once more: it shows base64
+  for the new messages, and B still writes encrypted.
+- [ ] **The keys.** B and C read the start of each other's key out over the phone, from the card
+  behind the head of the conversation, and compare it with their own under Settings, Profile.
+- [ ] **A phone asleep.** C's phone lies locked with the app in the background. B's message comes as
+  a notification with its text (or without, as the settings say), and never as base64.
+- [ ] **A large file, ephemeral.** B sends C nearly 8 MB over a mobile connection. It arrives whole,
+  and neither window nor phone stands still while it is encrypted.
+- [ ] **Firefox and Safari** were not tried: a conversation, an ephemeral file, a reload.
 - [ ] **Archive on two devices.** B is logged in twice (app and browser, or two browsers) and
   archives the conversation with C in one: it moves under "Archived" in both, C notices nothing.
   C writes: it is back in the list in both. On a phone the archive button is on the row without
@@ -550,17 +690,23 @@ theme, `node e2e/smoke.mjs --shots DIR --theme ID` pictures of the app in one.
 ## Desktop app
 
 Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm install`, `npm start`.
-`npm run check` is the automated part. It starts the unpacked app with `--auto` and fails unless
-each of its 27 checks prints `ok`: origin, bridge, the sender of every message to the main
+`npm run check` is the automated part. First `talk.check.mjs`: the key to talk in other programs,
+without a window (which key is meant on a German and an American keyboard, when it counts as held,
+what a desktop's portal, or whoever else is on its bus, may say, and a screen that was locked
+before it listened; tried by hand under Xvfb with xfce4-screensaver, which it hears, and i3lock,
+which says nothing to anyone). Then `keyring.check.mjs`: what
+counts as a keyring, and that one which is locked, silent or lying is told apart. Then it starts the unpacked app with `--auto` and fails unless
+each of its 29 checks prints `ok`: origin, bridge, the key sealed and opened again (or why not), the sender of every message to the main
 process, permissions, the client rendered, the graphics-card switch being kept, full screen for
 the app's own page only, screen-source order, which programs' sound a share links, navigation, the empty window a watched screen is given,
 the camera refused, a bounded list of shown notifications, CSP, single instance, tray image, the words of the menus, global keys (taken,
-refused, sent, and the rule for them), notifications, the taskbar blinking, the update, and close
+refused, sent, and the rule for them), the way the key to talk is heard, notifications, the taskbar blinking, the update, and close
 hides. It needs a display (CI gives it one with `xvfb-run -a`). Where Electron's sandbox cannot
 start, as on CI's runners and as root, it needs `--no-sandbox`, which `check.mjs` adds when `CI`
 is set: there run `CI=1 npm run check`. `node check.mjs --packaged`, after `npx electron-builder
 --linux dir`, checks the packaged app instead: its fuses, that it does not run as Node, refuses
-remote debugging, and takes no switch that would run someone else's code as the app; it passes
+remote debugging, takes no switch that would run someone else's code as the app, and loads the
+library the key to talk is looked at with from beside its asar; it passes
 `--no-sandbox` itself under `CI` or as root. A packaged app ignores `--auto`. The menu of screen sources is a hand check below.
 
 - [ ] **Graphics card on Linux.** Built 2026-11-18 and never started: the program that wrote it
@@ -592,6 +738,22 @@ remote debugging, and takes no switch that would run someone else's code as the 
   window the focus and press it: the tray turns red. Deafen likewise. A key another program holds
   shows "This key is taken" and the old key keeps working. On a German keyboard pick Ctrl+Alt+Y (the
   key labelled Y): that key, not the one labelled Z, must fire it (unverified).
+- [ ] **The key to talk in a game.** Checked here on X11 with a terminal in front and against a
+  stand-in for Wayland's portal; never on Windows, KDE or GNOME. In both clients: Settings →
+  Voice → Push to talk, F8, "Also while another program is in front". Join voice with a second
+  person, put a game in front (once windowed, once full screen) and hold F8: they hear you while
+  it is held and not after, and the game still gets the key. Alt+Tab back with it held: you are
+  silent until you press it again. Lock the screen with it held: silent. Leave the call and
+  press it: nothing. Then a key that writes, on a German keyboard `^` and `Y`: the settings warn of
+  it, and it is that key and not its neighbour on an American one.
+- [ ] **The same on Windows, a game run as an administrator.** Expect that the key is not heard
+  there (Known gaps 31). Say if it is.
+- [ ] **The same under Wayland (KDE, GNOME 48 or later).** At the first call the desktop asks for
+  the shortcut; the settings then name the key it took. Hold it in a game: you are heard until
+  you let go (this is the open question: whether the desktop reports the release at once). Leave
+  the call: the key types again in other programs. Join again: it does not ask a second time.
+  Refuse it once: the settings say so. On a desktop without the portal (Sway, for one) the switch
+  is grey and says why.
 - [ ] **Close to tray.** Close the window during a call: the first time a notice says the app
   keeps running; voice goes on. A click on the tray icon (or Show) brings the window back.
 - [ ] **Keys reach the desktop (Linux, Wayland).** On start the app writes
@@ -643,7 +805,12 @@ participant: text, voice, mute, the microphone test, watching and sharing a scre
 sound's volume, a server restart, a second start; then `tests/look.rs`: formatting, replies,
 mentions, reactions, editing, settings, a second server, the file browser and the soundboard;
 `tests/bots.rs`: a member marked as a bot from its menu, its commands pressed and typed, and what
-arrives at the bot; and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
+arrives at the bot; `tests/sealed.rs`: a conversation on a server from before direct messages were
+encrypted and on that server made newer, what goes out of the program read at the other end and
+looked for in the server's directory, ephemeral with a file, an answer to somebody new after the
+connection was lost, and the history after a new start, in German, light and narrow; `tests/camera.rs`: a drawn camera looked at, turned on, seen as a still and
+watched, the other's watched and let go of, and off with the call; `tests/keyring.rs`: identities sealed with GNOME's real keyring, and what the
+window does where it is locked, gone or set up anew; and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
 the web client in a browser). Neither has a sound card, a graphics card or a person. Among
 `cargo test --workspace` there, the game host's tests in `crates/game/tests/hostile.rs` stop or
 refuse modules and messages that break the rules, with no panic and no hang (an import called in a loop is stopped as soon as a plain

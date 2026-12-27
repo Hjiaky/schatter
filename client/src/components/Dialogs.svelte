@@ -11,10 +11,13 @@
   import Collection from './Collection.svelte';
   import GiftCases from './GiftCases.svelte';
   import GuestMode from './GuestMode.svelte';
+  import IdentityExport from './IdentityExport.svelte';
+  import IdentityUnlock from './IdentityUnlock.svelte';
   import SubjectPicker from './SubjectPicker.svelte';
   import VisibleTo from './VisibleTo.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import Moderation from './Moderation.svelte';
+  import MyInvites from './MyInvites.svelte';
   import NewDm from './NewDm.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
   import { cssColour } from '../lib/colour';
@@ -22,6 +25,14 @@
 
   const dialog = $derived(app.dialog);
   const close = () => app.closeDialog();
+
+  function confirmed() {
+    if (dialog?.kind !== 'confirm') return;
+    // Taken first: closed, there is no dialog to ask.
+    const { run } = dialog;
+    close();
+    run();
+  }
 
   // Shared form state, reset whenever a different dialog opens.
   let text = $state('');
@@ -190,6 +201,14 @@
     if (dialog?.kind === 'invite' && asked && !dialog.conn.lastInvite && !dialog.conn.connected) asked = false;
   });
 
+  /** One of our links was ended: if it is the one shown, there is none for these options now. */
+  function inviteEnded(code: string) {
+    if (code !== (asked && dialog?.kind === 'invite' ? dialog.conn.lastInvite : made)) return;
+    asked = false;
+    made = null;
+    copied = false;
+  }
+
   async function copyInvite(link: string) {
     copied = await copyText(link);
   }
@@ -272,6 +291,7 @@
           </select>
         </label>
       </div>
+      {#if dialog.conn.has('mod')}<MyInvites conn={dialog.conn} onrevoke={inviteEnded} />{/if}
     </div>
   </Modal>
 {:else if dialog?.kind === 'create-channel'}
@@ -633,12 +653,29 @@
       </div>
     </form>
   </Modal>
+{:else if dialog?.kind === 'identity-export'}
+  {@const back = () => (app.dialog = dialog.back)}
+  <Modal title={t('settings.identity.exportTitle', { name: app.identity.name || t('settings.identity.unnamed') })} onclose={back}>
+    <IdentityExport identity={app.identity} onclose={back} />
+  </Modal>
+{:else if dialog?.kind === 'identity-unlock'}
+  <Modal title={t('settings.identity.unlockTitle')} onclose={close}>
+    <IdentityUnlock
+      locked={dialog.locked}
+      oncancel={close}
+      onopen={(id) => {
+        const { done } = dialog;
+        close();
+        done(id);
+      }}
+    />
+  </Modal>
 {:else if dialog?.kind === 'confirm'}
-  <Modal title={dialog.title} onclose={close}>
+  <Modal title={dialog.title} onclose={dialog.told ? confirmed : close}>
     <div class="form">
       <p class="body">{dialog.body}</p>
       <div class="actions">
-        <button class="btn quiet" onclick={close}>{t('common.cancel')}</button>
+        {#if !dialog.told}<button class="btn quiet" onclick={close}>{t('common.cancel')}</button>{/if}
         {#if dialog.other}<button class="btn" onclick={dialog.other.run}>{dialog.other.label}</button>{/if}
         <button
           class="btn"
@@ -646,11 +683,7 @@
           class:primary={!dialog.danger}
           data-testid="confirm-action"
           use:autofocus
-          onclick={() => {
-            const run = dialog.run;
-            close();
-            run();
-          }}
+          onclick={confirmed}
         >
           {dialog.action}
         </button>

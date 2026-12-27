@@ -4,7 +4,7 @@ export default {
   'core.conn.httpsOnly': 'This page is served over HTTPS and cannot connect to a server without HTTPS.',
   'core.conn.httpsOnlyApp': 'The app connects without HTTPS only to this computer or a network of your own. This server needs an address that starts with https://.',
   'core.conn.badAddress': 'The server address is not valid.',
-  'core.conn.unreachable': '{name} cannot be reached. Check the address, or try again later.',
+  'core.conn.unreachable': '{name} cannot be reached. It is tried again every few minutes. If it stays like this, check the address.',
   'core.conn.lostMessage': 'Connection lost before the server confirmed this message.',
   'core.conn.inviteInvalid': 'That invite is not valid (anymore).',
   'core.conn.inviteOnly': 'This server is invite-only.',
@@ -52,9 +52,44 @@ export default {
   // Identity files
   'core.identity.notFile': 'This is not a Schatter identity file.',
   'core.identity.damaged': 'The identity file is damaged.',
+  'core.identity.newer': 'This identity file is from a newer version of Schatter. Update this one to read it.',
+  'core.identity.elsewhere':
+    'This file only opens on the computer it was made on: the keyring there has its key. Export the identity there, and import that file here.',
+  'core.identity.wrongPassword': 'This password does not open the file.',
+  'core.identity.passwordShort': 'A password needs at least 8 characters.',
+  'core.identity.passwordLong': 'A password can have at most 256 characters.',
+  'core.identity.memory': 'There is not enough memory here to open the file.',
+
+  // The identity is sealed with the system's keyring, and that does not open it
+  'core.keyring.title': 'Your identity is locked',
+  'core.keyring.whose': '“{name}”, key {key}',
+  'core.keyring.locked':
+    'Its key is sealed with this system’s keyring, and the keyring is locked. If the system asks for its password, enter it there.',
+  'core.keyring.late':
+    'Its key is sealed with this system’s keyring, and the keyring has not answered yet. If the system asks for a password, enter it there.',
+  'core.keyring.none':
+    'Its key is sealed with this system’s keyring, and no keyring answers. Perhaps it is not running yet, or you are logged in as someone else than when it was sealed.',
+  'core.keyring.wrong':
+    'Its key is sealed with this system’s keyring, and the keyring does not have what opens it. That happens after the keyring was reset, or when the files came here from another computer.',
+  'core.keyring.kept': 'Nothing was changed: the sealed identity is still here.',
+  'core.keyring.file': 'Use an exported file…',
+  'core.keyring.fresh': 'Start as someone new…',
+  'core.keyring.freshAsk':
+    'To every server the new identity is another person: you are no member there, and some want an invite. The sealed identity is put aside, not deleted.',
+  'core.keyring.notKept': 'That could not be stored here, so nothing was changed.',
+  'core.keyring.offerTitle': 'Start without this password from now on?',
+  'core.keyring.offer': 'This system’s keyring wanted a password before Schatter could open your identity. You can do without it.',
+  'core.keyring.freshGo': 'Start as someone new',
   'core.view.failed': 'This part could not be shown: the server sent something it cannot be drawn from.',
   'core.view.again': 'Try again',
   'core.identity.setAsideTitle': 'Your saved identity could not be read',
+  'core.identity.held':
+    'There is an identity here that could not be read, and no room to put it aside. So it stays as it is, and you are someone new only until you close Schatter: nothing of that is stored. If you exported your identity, make room and import that file in the settings.',
+  'core.identity.unkeptTitle': 'Only until you close Schatter',
+  'core.identity.session':
+    'This browser does not let Schatter store anything. Who you are here is gone once you close or reload this page, unless you export your identity in the settings.',
+  'core.identity.nameUnkept': 'There is no room left to store your new name. After the next start your old one is back.',
+  'core.start.failed': 'Schatter could not start. Your identity is still stored as it was.',
   'core.identity.setAside':
     'This browser held an identity that could not be read. It was kept as it was, under “{key}” in this site’s storage, and a new identity was made in its place. If you exported your identity, import that file in the settings.',
 
@@ -103,5 +138,9 @@ export default {
   'core.desktop.live': 'in voice',
   'core.desktop.muted': 'muted',
   'core.desktop.deaf': 'deafened',
+  // What others see of us, after the state and a comma: "Schatter: in voice, camera on"
+  'core.desktop.camera': 'camera on',
+  'core.desktop.screen': 'screen shared',
+  'core.desktop.both': 'camera and screen on',
   'core.desktop.tray': 'Schatter keeps running in the tray. Quit from the tray menu.',
 } as const;

@@ -418,12 +418,15 @@ async fn kotlin_is_handed_nothing_it_cannot_read() {
             "items",
             "commands",
             "command",
+            "case_craft",
         ] {
             limits.insert(name.into(), json!(long));
         }
         for name in [
             "avatar_side",
             "screen_mbit",
+            "camera_kbit",
+            "watched",
             "card_width",
             "card_height",
             "cases",
@@ -831,4 +834,55 @@ async fn an_address_that_is_none_is_said_and_can_be_removed() {
         app.wait("removal", |u| u["t"] == "removed" && u["server"] == address)
             .await;
     }
+}
+
+/// As many conversations as can be known: a press on "Message" for another
+/// asks for nothing, and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_too_many_is_said() {
+    let id = |n: usize| format!("{n:064x}");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let heard = asked.clone();
+    let trap = trap(move |mut ws| {
+        let heard = heard.clone();
+        async move {
+            let user = challenge(&mut ws).await;
+            let mut first = ready(key().id(), &user);
+            let dms = (0..10_000).map(|n| {
+                let channel = schatter_proto::dm_channel_id(key().id(), &user, &id(n));
+                json!({"channel": channel, "peer": id(n), "last_seq": 1})
+            });
+            first["dms"] = dms.collect();
+            say(&mut ws, first).await;
+            loop {
+                let f = hear(&mut ws).await;
+                if f.is_null() {
+                    return;
+                }
+                if f["t"] == "dm_open" {
+                    heard.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+    })
+    .await;
+    // (Not hasty: ten thousand ids are worked out on both sides of the login,
+    // which takes a machine with other work longer than half a second.)
+    let mut app = App::start("Olivia");
+    add(&app, &trap.url);
+    app.wait("the login", |u| is_status(u, &trap.url, "ready"))
+        .await;
+    for n in [10_000, 5] {
+        app.send(json!({ "area": "server", "t": "ask", "server": trap.url,
+            "request": { "t": "dm_open", "user": id(n) } }));
+    }
+    let said = app.wait("why", |u| u["frame"]["t"] == "error").await;
+    assert_eq!(said["frame"]["message"], "sidebar.dm.full");
+    // About nothing with an id, or the app would not take it for its answer.
+    assert!(said["frame"]["ref"].is_null());
+    let until = Instant::now() + Duration::from_secs(5);
+    while asked.load(Ordering::SeqCst) == 0 && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "the one there is, alone");
 }

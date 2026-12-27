@@ -7,6 +7,7 @@
   import { applyTheme, followTheme } from './lib/themes';
   import Chat from './components/Chat.svelte';
   import ConnState from './components/ConnState.svelte';
+  import CameraDialog from './components/CameraDialog.svelte';
   import Dialogs from './components/Dialogs.svelte';
   import Members from './components/Members.svelte';
   import PersonCard from './components/PersonCard.svelte';
@@ -55,10 +56,10 @@
     if (app.voice.micOpen && app.voice.status === 'connected' && !app.voice.muted) app.noteActive();
   });
 
-  // The tab icon gets a red dot while this tab sends your microphone or your screen.
+  // The tab icon gets a red dot while this tab sends your microphone, your screen or your camera.
   $effect(() => {
     const voice = app.voice;
-    const live = voice.status === 'connected' && ((!voice.muted && !voice.silenced) || voice.sharing);
+    const live = voice.status === 'connected' && ((!voice.muted && !voice.silenced) || voice.sharing || voice.camera.on);
     document.getElementById('favicon')?.setAttribute('href', live ? '/favicon-live.svg' : '/favicon.svg');
   });
 </script>
@@ -198,6 +199,7 @@
 <PersonCard />
 
 <Dialogs />
+{#if app.voice.camera.asking}<CameraDialog />{/if}
 
 <style>
   .update {

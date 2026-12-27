@@ -1,5 +1,5 @@
 // Cases and the picture behind a card, as a server says them (features `card`, `cases`,
-// `cases_switch`). A server's word is not taken as it comes: everything here reads what
+// `cases_switch`, `case_craft`). A server's word is not taken as it comes: everything here reads what
 // arrived strictly and gives back what such a thing can be, or nothing. What a tier is called
 // and looks like is `skin.ts`; here a tier is its rank, a number.
 
@@ -14,6 +14,8 @@ export const MAX_HEAT = 1000;
  * time. This is our own bound and no server's: a server holds a member to 640.
  */
 export const MAX_ITEMS = 1024;
+/** Items fused into one at most, whatever a server says: the seats there are round the crucible. */
+export const MAX_TAKES = 20;
 /** Unopened cases shown at most; a server holds a member to 200. */
 export const MAX_CASES = 100_000;
 const MAX_SEED = 0xffff_ffff;
@@ -103,6 +105,16 @@ export function applyCases(held: CaseState, frame: { cases?: unknown; add?: unkn
     worn,
     items,
   };
+}
+
+/** How many items are fused into one, as a server says it; 0 for what cannot be laid out in the crucible. */
+export function readTakes(v: unknown): number {
+  return whole(v, MAX_TAKES) && v >= 2 ? v : 0;
+}
+
+/** The items of tier `rank` that can be fused: all but the one on the card, oldest first, and none of the rarest tier, above which there is no other. */
+export function fusable(held: CaseState, rank: number): CaseItem[] {
+  return rank < MAX_TIER ? held.items.filter((i) => i.tier === rank && i.id !== held.worn) : [];
 }
 
 /** How many cases are new and where from, as a `cases` frame says it; nothing where it says nothing sound. */

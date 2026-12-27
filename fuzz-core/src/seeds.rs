@@ -5,7 +5,7 @@ pub fn frames() -> Vec<String> {
     let user = "ab".repeat(32);
     let sig = "cd".repeat(64);
     let server = format!(
-        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8,"card":262144,"card_width":1536,"card_height":512,"cases":200,"items":640,"case_minutes":30,"cases_daily":4,"case_gift":10}},"member_invites":false,"icon":"aa","desktop":{{"version":"1.0.0"}},"native":{{"version":"0.2.0","linux":{{"url":"/desktop/schatter-native-0.2.0-x86_64.AppImage","sha256":"ab","size":3}}}}}}"##
+        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8,"card":262144,"card_width":1536,"card_height":512,"cases":200,"items":640,"case_minutes":30,"cases_daily":4,"case_gift":10,"case_craft":10}},"member_invites":false,"icon":"aa","desktop":{{"version":"1.0.0"}},"native":{{"version":"0.2.0","linux":{{"url":"/desktop/schatter-native-0.2.0-x86_64.AppImage","sha256":"ab","size":3}}}}}}"##
     );
     let member = format!(
         r##"{{"id":"{user}","name":"Mo","role":"mod","online":true,"muted_until":5,"groups":["g1"],"avatar":"aa","card":"{user}","skin":{{"tier":4,"seed":4294967295,"heat":1000}}}}"##
@@ -99,6 +99,7 @@ pub fn frames() -> Vec<String> {
         r##"{"t":"cases","cases":{"n":3,"today":1,"ms":60000,"worn":"00000000000000aa"},"gained":1,"by":"time"}"##.into(),
         r##"{"t":"cases","cases":{"n":2,"today":1,"ms":60000,"worn":"00000000000000ab"},"add":{"id":"00000000000000ab","tier":2,"seed":4294967295,"heat":1000},"drop":"00000000000000aa"}"##.into(),
         r##"{"t":"case_opened","item":{"id":"00000000000000aa","tier":4,"seed":123456,"heat":999}}"##.into(),
+        r##"{"t":"case_crafted","item":{"id":"00000000000000ab","tier":1,"seed":4294967295,"heat":0}}"##.into(),
     ]
 }
 

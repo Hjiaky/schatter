@@ -25,8 +25,30 @@ impl Client {
     pub(super) fn stage_view(&self, _cx: &mut Cx<Client>) -> Option<El> {
         // Those in windows of their own are not here.
         let here = self.watched_here();
-        if here.is_empty() {
+        // Everyone whose camera is on stands under the screens, small;
+        // where there is no screen, the live ones take its place.
+        let (mut large, mut small) = self.cameras_placed(!here.is_empty());
+        if here.is_empty() && large.is_empty() && small.is_empty() {
             return None;
+        }
+        if self.stage_full {
+            small.clear();
+            if let Some(one) = &self.stage_focus {
+                large.retain(|user| crate::net::camera_key(user) == *one);
+            }
+        }
+        if here.is_empty() {
+            let mut stage = col().w_full().gap(S2);
+            stage = if self.stage_full {
+                stage.key("stage-full").h_full().fill(self.th.media)
+            } else {
+                stage.key("stage-cameras").px(S5).pb(S2)
+            };
+            return Some(
+                stage
+                    .children((!large.is_empty()).then(|| self.cameras_large(&large)))
+                    .children((!small.is_empty()).then(|| self.cameras_small(&small))),
+            );
         }
         let several = here.len() > 1;
         let users: Vec<String> = match &self.stage_focus {
@@ -40,21 +62,40 @@ impl Client {
             users.len()
         };
         let mut rows = col().w_full().gap(S2);
-        // `.stage`: the tiles, with the channel's margins; filling the
+        // `.stage`: the tiles, with the channel's margins, each of the shape
+        // of its picture and together no higher than `STAGE`; filling the
         // screen, the whole window on black.
-        rows = if self.stage_full {
+        let full = self.stage_full;
+        rows = if full {
             rows.key("stage-full").h_full().fill(self.th.media)
         } else {
-            rows.h(STAGE).px(S5).pb(S2)
+            rows.key("stage-screens").px(S5).pb(S2)
         };
+        let down = users.len().div_ceil(per_row.max(1)).max(1) as f32;
+        let most = (STAGE - S2 * (down - 1.0)) / down;
         for users in users.chunks(per_row.max(1)) {
-            let mut tiles = row().grow(1.0).min_h(0.0).w_full().gap(S2);
+            let mut tiles = row().w_full().gap(S2);
+            tiles = if full {
+                tiles.grow(1.0).min_h(0.0)
+            } else {
+                tiles.items_center().justify_center()
+            };
             for user in users {
-                tiles = tiles.child(self.tile(user, several));
+                let tile = self.tile(user, several);
+                tiles = tiles.child(if full {
+                    tile.grow(1.0).min_w(0.0)
+                } else {
+                    let shape = shape_of(self.stage.newest(user).map(|(_, w, h)| (w, h)));
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .max_w(most * shape)
+                        .child(tile.w_full().aspect_ratio(shape))
+                });
             }
             rows = rows.child(tiles);
         }
-        Some(rows)
+        Some(rows.children((!small.is_empty()).then(|| self.cameras_small(&small))))
     }
 
     /// Whose screen it is, and what the share is called, if its sharer
@@ -83,6 +124,7 @@ impl Client {
         // rests (`ScreenTile.svelte`).
         let awake = self.stage_wake.is_some();
         let shown = if awake { 1.0 } else { 0.0 };
+        let narrow = self.stage_narrow.contains(user);
         let screen = match self.stage.newest(user) {
             // The largest box of the picture's shape that the tile has room
             // for. Its picture is made as large as the window's pixels
@@ -96,10 +138,16 @@ impl Client {
                     ImageFilter::Linear
                 };
                 let u5 = user.to_owned();
-                el().aspect_fit(w.max(1) as f32 / h.max(1) as f32)
-                    .pixels_fit(&pixels, SurfaceFit::Fit)
-                    .image_filter(filter)
-                    .on_layout_tx(move |s: &mut Client, rect: [f32; 4], tx| {
+                let ratio = w.max(1) as f32 / h.max(1) as f32;
+                // In a tile of its own shape it is the tile (see `in_tile`).
+                let fills = !self.stage_full && (ratio / shape_of(Some((w, h))) - 1.0).abs() < 0.02;
+                let place = if fills {
+                    el().w_full().h_full().pixels_fit(&pixels, SurfaceFit::Fill)
+                } else {
+                    el().aspect_fit(ratio).pixels_fit(&pixels, SurfaceFit::Fit)
+                };
+                place.image_filter(filter).on_layout_tx(
+                    move |s: &mut Client, rect: [f32; 4], tx| {
                         let scale = tx.scale();
                         s.stage.drawn_at(&u5, rect[2] * scale, rect[3] * scale);
                         s.trace(|| {
@@ -112,7 +160,8 @@ impl Client {
                                 rect[3]
                             )
                         });
-                    })
+                    },
+                )
             }
             None => small(t("voice.tile.waiting"), th.on_media).opacity(0.7),
         };
@@ -125,6 +174,7 @@ impl Client {
                 user,
                 &name,
                 (volume.unwrap_or(1.0), muted, self.deafened),
+                narrow,
                 th,
                 move |s: &mut Client, volume| s.set_screen_volume(&u, volume),
                 move |s: &mut Client| s.mute_screen(&u2),
@@ -141,7 +191,7 @@ impl Client {
                 .radius(RADIUS_S)
                 .fill(th.media_scrim)
         };
-        let mut buttons = row().pin(None, Some(S3), Some(S3), None).gap(S1);
+        let mut buttons = row();
         // One button for all the screens on the full screen together;
         // where one of them stands alone on it, back to all of them.
         if several && (!full || focused) {
@@ -160,6 +210,7 @@ impl Client {
         }
         let u6 = user.to_owned();
         buttons = buttons
+            .children(self.size_button(user, &name))
             .child(
                 parts::icon_btn_c(format!("apart-{user}"), "popout", th.on_media, th)
                     .fill(th.media_scrim)
@@ -185,13 +236,72 @@ impl Client {
                     .named(tp("voice.tile.stopWatchingLabel", &[("name", &name)]))
                     .on_press(move |s: &mut Client| s.toggle_watch(Some(u2.clone()))),
             );
-        el().grow(1.0)
+        let note = super::sizes::note(self.size_seen(user), user, &name, th);
+        let buttons = buttons.opacity(shown).on_layout_tx(traced("buttons", user));
+        let count = badge(format!("viewers-{user}"))
+            .center_y()
+            .gap(S1)
+            .help(viewers_tip)
+            .child(icon("eye", 14.0, th.on_media))
+            .child(small(viewers.len().to_string(), th.on_media));
+        let sound = sound.map(|s| s.opacity(shown).on_layout_tx(traced("sound", user)));
+        // Cut where it would run over the picture or the sound, whole on hover.
+        let whole = caption.unwrap_or(name);
+        let named = badge(format!("name-{user}"))
+            .help(whole.clone())
             .min_w(0.0)
-            .radius(RADIUS)
+            .opacity(shown)
+            .child(small(whole, th.on_media).truncate().max_w(360.0));
+        let bars = if narrow {
+            // One above the other and close to the edge: the buttons alone
+            // are as wide as a phone's screen among three others.
+            [
+                col()
+                    .pin(Some(S1), Some(S1), Some(S1), None)
+                    .gap(S1)
+                    .child(buttons.w_full().flex_wrap().justify_end())
+                    .child(row().child(count))
+                    .children(note),
+                col()
+                    .pin(Some(S1), None, Some(S1), Some(S1))
+                    .gap(S1)
+                    .child(row().w_full().child(named))
+                    .children(sound.map(|s| s.w_full())),
+            ]
+        } else {
+            [
+                row()
+                    .pin(Some(S3), Some(S3), Some(S3), None)
+                    .items_start()
+                    .justify_between()
+                    .child(col().items_start().gap(S1).child(count).children(note))
+                    .child(buttons.gap(S1)),
+                row()
+                    .pin(Some(S3), None, Some(S3), Some(S3))
+                    .items_end()
+                    .justify_between()
+                    .gap(S2)
+                    .child(named.shrink())
+                    .children(sound),
+            ]
+        };
+        let u7 = user.to_owned();
+        el().radius(RADIUS)
             .clip_rounded(RADIUS)
             .fill(th.media)
             .center()
             .cursor(tile_cursor(full, awake))
+            .on_layout_tx(move |s: &mut Client, [x, y, w, h], tx| {
+                let id = super::cut_id(&u7);
+                s.trace(|| format!("tile-box {id} {x:.0},{y:.0} {w:.0}x{h:.0}"));
+                if (w < NARROW) == s.stage_narrow.contains(&u7) {
+                    tx.live_only();
+                } else if w < NARROW {
+                    s.stage_narrow.insert(u7.clone());
+                } else {
+                    s.stage_narrow.remove(&u7);
+                }
+            })
             .on_pointer_move_local(|s: &mut Client, _p, tx| s.wake_stage(tx))
             .on_hover_change(|s: &mut Client, over, _tx| {
                 if !over {
@@ -205,33 +315,7 @@ impl Client {
                 s.fill_screen(Some(u4.clone()), on, tx)
             })
             .child(screen)
-            .child(
-                el().pin(Some(S3), None, None, Some(S3))
-                    .opacity(shown)
-                    .child(match caption {
-                        // Cut where it would run over the picture, whole on hover.
-                        Some(caption) => badge(format!("name-{user}"))
-                            .help(caption.clone())
-                            .child(small(caption, th.on_media).truncate().max_w(360.0)),
-                        None => badge(format!("name-{user}")).child(small(name, th.on_media)),
-                    }),
-            )
-            .children(sound.map(|s| {
-                el().pin(None, None, Some(S3), Some(S3))
-                    .opacity(shown)
-                    .child(s)
-            }))
-            .child(
-                el().pin(Some(S3), Some(S3), None, None).child(
-                    badge(format!("viewers-{user}"))
-                        .center_y()
-                        .gap(S1)
-                        .help(viewers_tip)
-                        .child(icon("eye", 14.0, th.on_media))
-                        .child(small(viewers.len().to_string(), th.on_media)),
-                ),
-            )
-            .child(buttons.opacity(shown))
+            .children(bars)
     }
 
     /// Mutes the sound of `user`'s screen, or lets it be heard again.
@@ -440,6 +524,7 @@ pub(super) fn sound_controls<S: 'static>(
     user: &str,
     name: &str,
     (volume, muted, deafened): (f32, bool, bool),
+    narrow: bool,
     th: &Theme,
     set: impl Fn(&mut S, f32) + Clone + 'static,
     mute: impl Fn(&mut S) + 'static,
@@ -456,19 +541,28 @@ pub(super) fn sound_controls<S: 'static>(
         .px(S1)
         .radius(RADIUS_S)
         .fill(th.media_scrim)
-        .child(small(
-            tp("voice.tile.percent", &[("percent", &percent.to_string())]),
-            th.on_media,
-        ))
+        // (The slider says it too, to the pointer that rests on it.)
+        .children((!narrow).then(|| {
+            small(
+                tp("voice.tile.percent", &[("percent", &percent.to_string())]),
+                th.on_media,
+            )
+        }))
         .child(
-            parts::slider(format!("svol-{user}"), volume / 2.0, th)
-                .w(88.0)
-                .label(tip.clone())
-                .help(tip)
-                .on_drag(move |s: &mut S, drag: &mut rune::Drag, _tx| {
-                    set(s, parts::slider_part(drag.x, drag.w) * 2.0);
-                })
-                .on_step(move |s: &mut S, by, _tx| step(s, volume + by as f32 * 0.05)),
+            if narrow {
+                parts::slider(format!("svol-{user}"), volume / 2.0, th)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+            } else {
+                parts::slider(format!("svol-{user}"), volume / 2.0, th).w(88.0)
+            }
+            .label(tip.clone())
+            .help(tip)
+            .on_drag(move |s: &mut S, drag: &mut rune::Drag, _tx| {
+                set(s, parts::slider_part(drag.x, drag.w) * 2.0);
+            })
+            .on_step(move |s: &mut S, by, _tx| step(s, volume + by as f32 * 0.05)),
         )
         .child(
             parts::icon_btn_c(
@@ -491,6 +585,18 @@ pub(super) fn sound_controls<S: 'static>(
         )
 }
 
+/// Narrower than this, what lies over a screen does not fit side by side:
+/// how many watch it and its five buttons, its name and its sound.
+const NARROW: f32 = 260.0;
+
+/// Says where a part of `user`'s tile was laid out, for the tests.
+fn traced(part: &'static str, user: &str) -> impl Fn(&mut Client, [f32; 4], &mut Tx) + 'static {
+    let id = super::cut_id(user).to_owned();
+    move |s, [x, y, w, h], _| {
+        s.trace(|| format!("tile-{part} {id} {x:.0},{y:.0} {w:.0}x{h:.0}"));
+    }
+}
+
 /// How long the pointer rests on a screen before its controls go.
 /// The pointer over a screen: on the full screen it is hidden once it has
 /// rested, with the controls (`.tile.full:not(.active)`, `ScreenTile.svelte`).
@@ -500,6 +606,27 @@ pub(super) fn tile_cursor(full: bool, awake: bool) -> Cursor {
     } else {
         Cursor::Default
     }
+}
+
+/// Width over height of a screen's tile: the picture's, held to what has room
+/// for the buttons over it, and what is as good as 16:9 is that, or a tile
+/// would move by a pixel with each size its picture comes in. Before the
+/// first picture nobody knows, and most screens are 16:9.
+fn shape_of(picture: Option<(u32, u32)>) -> f32 {
+    let wide = 16.0 / 9.0;
+    let Some((w, h)) = picture else { return wide };
+    let shape = (w.max(1) as f32 / h.max(1) as f32).clamp(0.75, 3.0);
+    if (shape / wide - 1.0).abs() < 0.02 {
+        wide
+    } else {
+        shape
+    }
+}
+
+/// Under the count of who watches, clear of the buttons on the other side.
+pub(super) fn under_count(note: El) -> El {
+    el().pin(Some(S3), Some(S3 + H_SMALL + S1), None, None)
+        .child(note)
 }
 
 pub(super) const STAGE_REST: Duration = Duration::from_millis(2500);
@@ -679,7 +806,7 @@ impl Client {
         self.voice.server.as_deref() == Some(key) && self.voice.channel.as_deref() == Some(channel)
     }
 
-    fn speaks(&self, user: &str, muted: bool) -> bool {
+    pub(super) fn speaks(&self, user: &str, muted: bool) -> bool {
         !muted && self.levels.get(user).copied().unwrap_or(0.0) > 0.02
     }
 
@@ -691,7 +818,7 @@ impl Client {
             return None;
         }
         let here = self.here(key, channel);
-        if here && !self.watched_here().is_empty() {
+        if here && !(self.watched_here().is_empty() && self.cameras.is_empty()) {
             return None;
         }
         let mut people = state.voices_in(channel).take(MAX_ON_STAGE).peekable();
@@ -713,7 +840,7 @@ impl Client {
         let th = &self.th;
         let state = self.server(key)?.state.as_ref()?;
         let here = self.here(key, &c.id);
-        if here && !self.watched_here().is_empty() {
+        if here && !(self.watched_here().is_empty() && self.cameras.is_empty()) {
             return None;
         }
         let me = state.me.id.clone();
@@ -754,6 +881,8 @@ impl Client {
                 Some(("mic-off", t("sidebar.occupant.muted")))
             } else if v.screen {
                 Some(("screen", t("sidebar.occupant.sharing")))
+            } else if v.camera {
+                Some(("camera", t("sidebar.occupant.camera")))
             } else {
                 None
             };
@@ -982,6 +1111,22 @@ mod stage_tests {
             screen,
             viewers.iter().map(|v| (*v).to_owned()).collect(),
         )
+    }
+
+    #[test]
+    fn a_tile_has_the_shape_of_its_picture() {
+        let wide = 16.0 / 9.0;
+        // Before the first picture, and in each size it may come in after:
+        // the tile does not move.
+        for same in [None, Some((1920, 1080)), Some((852, 478)), Some((426, 240))] {
+            assert_eq!(shape_of(same), wide, "{same:?}");
+        }
+        assert_eq!(shape_of(Some((1600, 1000))), 1.6);
+        assert_eq!(shape_of(Some((1600, 1000))), shape_of(Some((800, 500))));
+        // A phone held upright, and what no screen is: room for the buttons.
+        for (odd, held) in [((1080, 2400), 0.75), ((0, 0), 1.0), ((4000, 1), 3.0)] {
+            assert_eq!(shape_of(Some(odd)), held, "{odd:?}");
+        }
     }
 
     #[test]

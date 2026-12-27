@@ -4,7 +4,8 @@
 // by the page outlives a call (R18-1), a microphone that ends is fetched again and the person
 // told (R18-7), a share given up while its picker was open turns the desktop app's share sound
 // off again (R18-3), and a voice offer that is not a string, or a track the server names after
-// no member, builds nothing (R18-4).
+// no member, builds nothing (R18-4); and if a call is joined again by itself only after a short
+// break, and not where its person is in it on another device.
 //
 //   node e2e/voice-local.mjs
 //
@@ -12,7 +13,7 @@
 
 import { rmSync } from 'node:fs';
 import { sentence } from '../client/scripts/sounds.mjs';
-import { chromium, connected, enter, microphone, soundDir, startServer, step, steps, waitFor } from './common.mjs';
+import { askForHandle, chromium, connected, enter, microphone, soundDir, startServer, step, steps, waitFor } from './common.mjs';
 
 const server = startServer(['--name', 'Voice']);
 const speech = microphone('speech.wav', sentence(-26, 1, 0.2).samples);
@@ -183,6 +184,336 @@ try {
   const players = await olivia.evaluate(() => [...window.__schatter.voice.remotes.keys()]);
   if (players.includes(MADE_UP)) throw new Error(`a player was built for a stream named after no member: ${players}`);
   step('a stream the server names after no member gets no player (R18-4)');
+
+  // Cameras: the server says ours is on, and that slots wait for it; nothing is opened. A still
+  // is shown only of someone in the call whose camera is on, and only if it is a small JPEG.
+  const opened = await olivia.evaluate(() => {
+    window.__opened = 0;
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = (c) => (c.video && window.__opened++, real(c));
+    return { me: window.__schatter.identity.pub, channel: window.__schatter.voice.channelId };
+  });
+  const cameraOn = (user) => ({ t: 'voice_state', state: { user, channel: opened.channel, muted: false, deafened: false, screen: false, camera: true } });
+  const still = await olivia.evaluate(() => {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 180 });
+    canvas.getContext('2d').fillRect(0, 0, 50, 50);
+    const large = Object.assign(document.createElement('canvas'), { width: 900, height: 20 });
+    large.getContext('2d').fillRect(0, 0, 50, 50);
+    const data = (c, type) => c.toDataURL(type).split(',')[1];
+    return { good: data(canvas, 'image/jpeg'), png: data(canvas, 'image/png'), wide: data(large, 'image/jpeg') };
+  });
+  const snap = (user, data) => toPage({ t: 'camera_snap', user, data });
+  toPage(cameraOn(opened.me));
+  snap(opened.me, still.good);
+  snap(renameGus, still.good);
+  await olivia.waitForTimeout(300);
+  if (await olivia.getByTestId(/^camera-tile-/).count()) throw new Error('a tile for a camera that is not on');
+  toPage(cameraOn(renameGus));
+  for (const bad of [still.png, still.wide, 'AAAA', '']) snap(renameGus, bad);
+  await olivia.getByTestId(`camera-tile-${renameGus}`).waitFor();
+  await olivia.waitForTimeout(300);
+  if (await olivia.getByTestId(`camera-still-${renameGus}`).count()) throw new Error('something that is no still was shown as one');
+  snap(renameGus, still.good);
+  await olivia.getByTestId(`camera-still-${renameGus}`).waitFor();
+  // Our own camera is ours to turn on, whatever the server says of it.
+  if (await olivia.evaluate(() => window.__opened || window.__schatter.voice.camera.on)) throw new Error('the server turned our camera on');
+  step('the server opens no camera, and a still is a small JPEG of someone whose camera is on');
+
+  // The key to talk is one that writes, as it is at first: in a message it writes and does not
+  // open the microphone; one that writes nothing talks from there as well.
+  const held = () => olivia.evaluate(() => window.__schatter.voice.pttDown);
+  const talkWith = (key) =>
+    olivia.evaluate((key) => {
+      const s = window.__schatter.settings.data;
+      s.mode = 'ptt';
+      s.pttKey = key;
+    }, key);
+  await talkWith('Backquote');
+  await olivia.getByTestId('channel-general').click();
+  const line = olivia.getByTestId('composer');
+  await line.click();
+  await olivia.keyboard.down('Backquote');
+  if (await held()) throw new Error('a backtick in a message opened the microphone');
+  await olivia.keyboard.up('Backquote');
+  if ((await line.inputValue()) !== '`') throw new Error('the backtick was not written');
+  await line.fill('');
+  await olivia.evaluate(() => document.activeElement.blur());
+  await olivia.keyboard.down('Backquote');
+  if (!(await held())) throw new Error('the key to talk does not talk outside a text field');
+  // Let go of in a text field it still ends.
+  await line.focus();
+  await olivia.keyboard.up('Backquote');
+  if (await held()) throw new Error('the microphone stayed open after the key was let go');
+  await talkWith('F8');
+  await line.focus();
+  await olivia.keyboard.down('F8');
+  if (!(await held())) throw new Error('a key that writes nothing does not talk in a text field');
+  await olivia.keyboard.up('F8');
+  if (await held()) throw new Error('the microphone stayed open after F8');
+  step('the key to talk writes in a text field, and one that writes nothing talks there too');
+
+  // The desktop app says that the key is held in another program, again and again while it is: once
+  // it says nothing more, whatever became of it, the microphone shuts by itself.
+  await joinVoice(olivia);
+  const elsewhere = (held) => olivia.evaluate((held) => window.__schatter.voice.heldElsewhere({ held, state: 'on', key: '' }), held);
+  const sent = () => olivia.evaluate(() => window.__schatter.voice.pc.getSenders().find((s) => s.track?.kind === 'audio').track.enabled);
+  if (await sent()) throw new Error('push to talk sends without the key');
+  for (let i = 0; i < 6; i++) {
+    await elsewhere(true);
+    await olivia.waitForTimeout(250);
+    if (!(await sent())) throw new Error('the key held in another program does not talk');
+  }
+  await elsewhere(false);
+  if (await sent()) throw new Error('let go of in another program, it talks on');
+  await elsewhere(true);
+  await waitFor('the microphone to shut without a word', async () => !(await sent()), 3000);
+  await leaveVoice(olivia);
+  step('a key the desktop app says is held talks, and stops when nothing more is said of it');
+
+  // Ines, whose way to the server can be shut, and whose clock can be set: a call is joined again by
+  // itself after a short break, not after a long one, and not where she is in it on another device.
+  const hers = await browser.newContext();
+  await trackMics(hers);
+  let shut = false;
+  let unnamed = false;
+  let way = null;
+  const joinsOf = [];
+  await hers.routeWebSocket(/\/ws/, (ws) => {
+    if (shut) return void ws.close();
+    way = { ws, real: ws.connectToServer() };
+    ws.onMessage((m) => {
+      if (typeof m === 'string' && m.includes('"voice_join"')) joinsOf.push(JSON.parse(m).call);
+      way.real.send(m);
+    });
+    way.real.onMessage((m) => {
+      const frame = unnamed && typeof m === 'string' && JSON.parse(m);
+      if (!frame) return ws.send(m);
+      // As a server from before calls had names says it.
+      const info = frame.t === 'ready' || frame.t === 'server' || frame.t === 'challenge' ? frame.server : null;
+      if (info) info.features = info.features.filter((f) => f !== 'call');
+      delete frame.call;
+      ws.send(JSON.stringify(frame));
+    });
+  });
+  const ines = await enter(hers, 'Ines', invite);
+  const breaks = async () => {
+    shut = true;
+    await way.real.close();
+    await way.ws.close();
+    await waitFor('the call to wait', async () => (await status(ines)) === 'reconnecting');
+  };
+  const returns = async () => {
+    shut = false;
+    await ines.evaluate(() => window.__schatter.active.reconnect());
+    await waitFor('the server to be back', () => ines.evaluate(() => window.__schatter.active.connected));
+    await ines.waitForTimeout(1000);
+  };
+  const later = (ms) => ines.evaluate((ms) => {
+    window.__now ??= Date.now.bind(Date);
+    Date.now = () => window.__now() + ms;
+  }, ms);
+  const said = () => ines.evaluate(() => window.__schatter.voice.error);
+
+  // What is still said of the call before is not taken for the one there is.
+  await joinVoice(ines);
+  const [mine] = joinsOf.slice(-1);
+  if (!/^[0-9a-f]{32}$/.test(mine)) throw new Error(`the join was called ${mine}`);
+  const another = '0123456789abcdef';
+  for (const call of [another, '', 5, 'x'.repeat(100_000)]) {
+    way.ws.send(JSON.stringify({ t: 'voice_answer', sdp: 'v=0\r\n', call }));
+    way.ws.send(JSON.stringify({ t: 'voice_offer', sdp: 'v=0\r\n', call }));
+    way.ws.send(JSON.stringify({ t: 'error', code: 'full', message: 'Full.', ref: 'voice_join', call }));
+    way.ws.send(JSON.stringify({ t: 'voice_closed', reason: 'moved', call }));
+  }
+  await ines.waitForTimeout(500);
+  if ((await status(ines)) !== 'connected' || joinsOf.length !== 1) throw new Error(`what was said of another call broke this one: ${await status(ines)}`);
+  way.ws.send(JSON.stringify({ t: 'voice_closed', reason: 'moved', call: mine }));
+  await waitFor('the end of the call', async () => (await status(ines)) === 'idle');
+  step('what the server says of another call is not taken for this one');
+
+  await leaveVoice(ines);
+  await joinVoice(ines);
+  await breaks();
+  await later(100_000);
+  await returns();
+  await connected(ines);
+  step('a call is joined again after a short break');
+
+  await later(0);
+  await joinVoice(ines);
+  await breaks();
+  await later(130_000);
+  const before = joinsOf.length;
+  await returns();
+  if ((await status(ines)) !== 'idle' || joinsOf.length !== before) throw new Error('the microphone went on after a long break, unasked');
+  await ines.getByText('gone for more than two minutes').waitFor();
+  step('after a long break the call is over, and says why');
+
+  // Asleep, and awake again on a connection that has not noticed: the media broke meanwhile.
+  await later(0);
+  await joinVoice(ines);
+  await later(86_400_000);
+  const awake = joinsOf.length;
+  await ines.evaluate(() => void window.__schatter.voice.recover(true, 'test'));
+  await ines.getByText('gone for more than two minutes').waitFor();
+  if ((await status(ines)) !== 'idle' || joinsOf.length !== awake || (await liveMics(ines)) !== 0) throw new Error('the call was made anew a day later');
+  step('a machine that wakes a day later does not go on talking');
+
+  // The same person on another device: joined there while this one was away.
+  await later(0);
+  await joinVoice(ines);
+  const onPhone = await browser.newContext({ storageState: await hers.storageState() });
+  await askForHandle(onPhone);
+  const phone = await onPhone.newPage();
+  await phone.goto(ines.url().split('#')[0]);
+  await phone.getByTestId('channel-Lounge').waitFor();
+  await breaks();
+  await joinVoice(phone);
+  const away = joinsOf.length;
+  await returns();
+  if ((await status(ines)) !== 'idle' || joinsOf.length !== away) throw new Error('coming back took the call from the other device');
+  await ines.getByText('on another of your devices').waitFor();
+  if ((await status(phone)) !== 'connected') throw new Error(`the other device is ${await status(phone)}`);
+  // By hand it moves here.
+  await joinVoice(ines);
+  await waitFor('the other device to be told', async () => (await status(phone)) === 'idle');
+  step('a device that comes back does not take the call from the one it went on on');
+
+  // The way is gone and nobody knows yet: she goes to another channel, or leaves and comes back. The
+  // server still holds her call from before; that is no other device.
+  await olivia.evaluate(() => window.__schatter.active.createChannel('Second', 'voice'));
+  const umas = await browser.newContext();
+  const joinsOfUma = [];
+  let umasWay = null;
+  await umas.routeWebSocket(/\/ws/, (ws) => {
+    // `gone`: nothing gets through any more, and neither side knows.
+    const mine = (umasWay = { ws, real: ws.connectToServer(), gone: false });
+    ws.onMessage((m) => {
+      if (typeof m === 'string' && m.includes('"voice_join"')) joinsOfUma.push(JSON.parse(m).call);
+      if (!mine.gone) mine.real.send(m);
+    });
+    ws.onClose(() => mine.gone || mine.real.close());
+    mine.real.onMessage((m) => mine.gone || ws.send(m));
+  });
+  const uma = await enter(umas, 'Uma', invite);
+  await uma.getByTestId('channel-Second').waitFor();
+  // The media would tell the server: they stay up as well.
+  await uma.evaluate(() => {
+    const p = RTCPeerConnection.prototype;
+    p.closes = p.close;
+    p.close = function () {
+      (window.__left ??= []).push(this);
+    };
+  });
+  const unnoticed = async (press) => {
+    if ((await status(uma)) === 'idle') await joinVoice(uma);
+    umasWay.gone = true;
+    await press();
+    await uma.waitForTimeout(800);
+    const old = umasWay;
+    await old.ws.close();
+    await waitFor('the server to be back', () => uma.evaluate(() => window.__schatter.active.connected));
+    await connected(uma);
+    const held = await uma.evaluate(() => window.__schatter.active.heldCall);
+    if (!joinsOfUma.includes(held)) throw new Error(`the server held ${held}: not the place to look`);
+    await old.real.close();
+    await uma.waitForTimeout(500);
+    if ((await status(uma)) !== 'connected') throw new Error(`${await status(uma)}: ${await uma.evaluate(() => window.__schatter.voice.error)}`);
+  };
+  await unnoticed(() => uma.getByTestId('channel-Second').dblclick());
+  if ((await uma.evaluate(() => window.__schatter.voice.channelId)) !== (await uma.evaluate(() => window.__schatter.active.channels.find((c) => c.name === 'Second').id))) throw new Error('she is not where she went');
+  await unnoticed(async () => {
+    await uma.evaluate(() => window.__schatter.voice.leave());
+    await uma.getByTestId('channel-Second').dblclick();
+  });
+  await uma.evaluate(() => {
+    const p = RTCPeerConnection.prototype;
+    p.close = p.closes;
+    for (const pc of window.__left) pc.close();
+  });
+  await leaveVoice(uma);
+  step('what the server still holds of a call she left herself is not another device');
+
+  // Thrown out, or gone on with elsewhere, while the call is being made anew: it stays over, before
+  // the new join was sent and after. Of a call before the last press it changes nothing.
+  const noras = await browser.newContext();
+  await trackMics(noras);
+  const joinsOfNora = [];
+  let toNora = null;
+  await noras.routeWebSocket(/\/ws/, (ws) => {
+    const real = ws.connectToServer();
+    toNora = (frame) => ws.send(JSON.stringify(frame));
+    ws.onMessage((m) => {
+      if (typeof m === 'string' && m.includes('"voice_join"')) joinsOfNora.push(JSON.parse(m).call);
+      real.send(m);
+    });
+    real.onMessage((m) => ws.send(m));
+  });
+  const nora = await enter(noras, 'Nora', invite);
+  for (const [reason, when, over] of [['kicked', 'waiting', true], ['moved', 'sent', true], ['renegotiate', 'waiting', false], ['kicked', 'by hand', false]]) {
+    await joinVoice(nora);
+    const old = joinsOfNora.at(-1);
+    if (when === 'by hand') await nora.getByTestId('channel-Second').dblclick();
+    else {
+      await nora.evaluate(() => {
+        const v = window.__schatter.voice;
+        v.onAnswer = () => {};
+        void v.recover(true, 'test');
+      });
+    }
+    const count = joinsOfNora.length;
+    if (when === 'sent') await waitFor('the join', () => Promise.resolve(joinsOfNora.at(-1) !== old));
+    toNora({ t: 'voice_closed', reason, call: old });
+    if (over) {
+      await waitFor('the call to be over', async () => (await status(nora)) === 'idle');
+      await nora.waitForTimeout(800);
+      if (when === 'waiting' && joinsOfNora.length !== count) throw new Error('joined again after being thrown out');
+      if ((await status(nora)) !== 'idle' || (await liveMics(nora)) !== 0) throw new Error(`${reason}: in the call again`);
+      if (!(await nora.evaluate(() => window.__schatter.voice.error))) throw new Error('nothing is said of it');
+    } else {
+      await nora.waitForTimeout(500);
+      if ((await status(nora)) === 'idle') throw new Error(`${reason}, ${when}: that ended the call`);
+    }
+    await nora.evaluate(() => delete window.__schatter.voice.onAnswer);
+    if (!over) await leaveVoice(nora);
+  }
+  step('a call someone ended is not made anew');
+
+  // A share given up while its call is being made anew: what it sent is not shown any more.
+  await joinVoice(nora);
+  await nora.evaluate(() => window.__schatter.voice.startShare());
+  await waitFor('what the share sends', () => nora.evaluate(() => !!window.__schatter.voice.shareStats));
+  await nora.evaluate(() => {
+    const v = window.__schatter.voice;
+    void v.recover(true, 'test');
+    if (!v.parked) throw new Error('the share does not wait for its call');
+    v.stopShare();
+  });
+  await connected(nora);
+  await nora.waitForTimeout(2300);
+  const measured = await nora.evaluate(() => [window.__schatter.voice.sharing, window.__schatter.voice.shareStats, window.__schatter.voice.statsTimer]);
+  if (measured.some(Boolean)) throw new Error(`still measured: ${JSON.stringify(measured)}`);
+  await leaveVoice(nora);
+  step('a share given up while its call was away is not measured any more');
+
+  // A server from before calls had names: only what is in another channel is surely another device.
+  await phone.getByTestId('channel-Second').waitFor();
+  await phone.evaluate(() => window.__schatter.voice.leave());
+  await leaveVoice(ines);
+  unnamed = true;
+  await ines.reload();
+  await joinVoice(ines);
+  if (joinsOf.at(-1) !== undefined) throw new Error('a call was named to a server that knows no names');
+  await breaks();
+  await returns();
+  await connected(ines);
+  await breaks();
+  await phone.getByTestId('channel-Second').dblclick();
+  await connected(phone);
+  await returns();
+  if ((await status(ines)) !== 'idle' || (await status(phone)) !== 'connected') throw new Error(`here ${await status(ines)}, there ${await status(phone)}`);
+  await ines.getByText('on another of your devices').waitFor();
+  step('nor where the server cannot say whose call it is, as far as the channel tells');
 
   console.log(`\nAll ${steps.length} steps passed.`);
 } catch (error) {

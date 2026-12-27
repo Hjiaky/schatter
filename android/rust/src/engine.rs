@@ -21,7 +21,7 @@ use schatter_core::wire::{
     Storage, VoiceState,
 };
 use schatter_core::{
-    Address, Closed, Error, Event, Handle, Identity, Options, Session, State, Timeouts,
+    Address, Closed, Error, Event, Handle, Identity, Options, Pins, Session, State, Timeouts,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -63,6 +63,10 @@ pub struct Config {
     pub servers: Vec<Kept>,
     /// A folder of the app's own for what can be fetched again.
     pub cache: String,
+    /// One for what cannot: whom nothing is written to in the clear any
+    /// more ([`Pins`]). Without it that is known until the app ends.
+    #[serde(default)]
+    pub keep: Option<String>,
     /// How long a server is waited for; a test waits less.
     #[serde(skip)]
     pub timeouts: Timeouts,
@@ -190,7 +194,7 @@ pub enum Status {
     Ready,
     /// Lost, and tried again by itself.
     Offline,
-    /// Given up on until the person asks.
+    /// Not back after the quick attempts: tried every few minutes.
     Unreachable,
     NeedsInvite,
     Failed,
@@ -265,6 +269,9 @@ pub struct View {
     pub channels: Option<Vec<Channel>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dms: Option<Vec<Dm>>,
+    /// The conversations that are sealed, by channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<Vec<String>>,
     /// How many messages wait in conversations, by channel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dm_mentions: Option<BTreeMap<String, u32>>,
@@ -291,7 +298,7 @@ pub struct Out {
 }
 
 impl Out {
-    fn new() -> (Out, mpsc::Receiver<Told>) {
+    pub(crate) fn new() -> (Out, mpsc::Receiver<Told>) {
         let (queue, updates) = mpsc::channel(UPDATES);
         let room = Arc::new(Semaphore::new(bounds::WAITING));
         (Out { queue, room }, updates)
@@ -385,6 +392,25 @@ impl Engine {
     }
 }
 
+/// Whom nothing is written to in the clear any more, from `sealed-dms` in
+/// the folder that is kept, and written there each time someone comes to it.
+fn kept_pins(keep: Option<&str>) -> Pins {
+    let Some(path) = keep.map(|dir| std::path::Path::new(dir).join("sealed-dms")) else {
+        return Pins::new();
+    };
+    // As bytes: one that is damaged counts as far as it can be read.
+    let kept = std::fs::read(&path).unwrap_or_default();
+    let pins = Pins::read(&String::from_utf8_lossy(&kept));
+    pins.on_change(move |text| {
+        // Beside it and over it, so that a stop halfway leaves the old one.
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    });
+    pins
+}
+
 /// What a connection's task sends the worker.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Net {
@@ -413,6 +439,8 @@ pub(crate) struct Conn {
     removed: Option<String>,
     /// What changed since it was last told.
     pub(crate) dirty: Changed,
+    /// How much of [`Pins`] what it was told goes by.
+    pins: u64,
     /// Until when its changes wait ([`REST`]).
     rests: Option<Instant>,
     /// See [`tell_server`].
@@ -438,6 +466,7 @@ impl Conn {
             failures: 0,
             removed: None,
             dirty: Changed::default(),
+            pins: 0,
             rests: None,
             telling: Arc::new(Semaphore::new(TELLS)),
             chat: chat::Conn::default(),
@@ -469,6 +498,7 @@ impl Drop for Conn {
 pub(crate) struct Worker {
     identities: Vec<Identity>,
     timeouts: Timeouts,
+    pins: Pins,
     pub(crate) conns: BTreeMap<String, Conn>,
     kept: Vec<Kept>,
     pub(crate) out: Out,
@@ -486,11 +516,12 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    fn new(config: Config, out: Out, sound: voice::Sound) -> Self {
+    pub(crate) fn new(config: Config, out: Out, sound: voice::Sound) -> Self {
         let (net_tx, net_rx) = mpsc::channel(64);
         Self {
             identities: identities(config.identities),
             timeouts: config.timeouts,
+            pins: kept_pins(config.keep.as_deref()),
             conns: BTreeMap::new(),
             kept: config.servers,
             sounds: sounds::Sounds::new(out.clone(), sound.clone()),
@@ -662,7 +693,10 @@ impl Worker {
             // What these send goes at once or not at all, as in a chat.
             ServerCmd::Ask { server, request } => {
                 if let Some(handle) = self.handle(&server) {
-                    let _ = at_once(handle.request(request));
+                    // A press on "Message" that asks for nothing says why.
+                    if at_once(handle.request(request)) == Err(Error::ManyTalks) {
+                        self.out.tell(said(&server, "sidebar.dm.full")).await;
+                    }
                 }
             }
             ServerCmd::Act { server, id, action } => {
@@ -754,6 +788,7 @@ impl Worker {
         options.claim = conn.claim.clone();
         options.expect_server = conn.pin.clone();
         options.timeouts = self.timeouts;
+        options.pins = self.pins.clone();
         let generation = conn.generation;
         // Without an identity there is nobody to go: the first one made
         // starts it (`ServerCmd::Identities`).
@@ -807,6 +842,7 @@ impl Worker {
                 }
             }
         }));
+        self.voice_elsewhere(&server, &ready).await;
         self.out.tell(online(&server, &ready)).await;
         let Some(conn) = self.conns.get_mut(&server) else {
             return;
@@ -815,6 +851,7 @@ impl Worker {
         // The logs of a server that was only away are kept.
         match &mut conn.state {
             Some(state) if state.me.id == ready.me.id && state.server.id == ready.server.id => {
+                conn.chat.hold(state);
                 state.apply(&Frame::Ready(Box::new(ready)));
             }
             state => *state = Some(State::new(ready)),
@@ -890,7 +927,8 @@ impl Worker {
     }
 
     /// A connection ended or did not come up: tried again after the web
-    /// client's waits, then given up on until the person asks.
+    /// client's waits. When it is not back by then the person is told, and
+    /// it is tried every few minutes.
     async fn lost(&mut self, server: &str, detail: Option<String>) {
         self.flush_soon();
         self.voice_down(server).await;
@@ -909,6 +947,7 @@ impl Worker {
                 self.status(server, Status::Offline, None, detail).await;
             }
             None => {
+                conn.retry_at = Some(Instant::now() + retry::slow(unit()));
                 self.voice_server_gone(server).await;
                 self.status(
                     server,
@@ -982,12 +1021,22 @@ impl Worker {
             conn.removed = Some(message.clone());
         }
         let Some(state) = &mut conn.state else { return };
+        if matches!(frame, Frame::Ready(_)) {
+            conn.chat.hold(state);
+        }
         let changed = state.apply(&frame);
         conn.dirty.all |= changed.all;
         conn.dirty.server |= changed.server;
         conn.dirty.members |= changed.members;
         conn.dirty.channels |= changed.channels;
         conn.dirty.voice |= changed.voice;
+        // Which conversations are sealed is told with the channels, and one
+        // can be so by a word of theirs alone, in a history for one.
+        let pins = self.pins.changes();
+        if conn.pins != pins {
+            conn.pins = pins;
+            conn.dirty.channels = true;
+        }
         if let Frame::Ready(ready) = &frame {
             conn.chat.settle(state);
             let told = conn.marks.login(state, &ready.blocked);
@@ -1125,6 +1174,21 @@ pub(crate) fn refusal(server: &str, reference: Option<String>, e: &Error) -> Upd
             code: "local".into(),
             message: e.to_string(),
             reference,
+            call: None,
+        }),
+    })
+}
+
+/// Something this side has to say, by its key: as an error of the server's
+/// that is about nothing it was asked under an id.
+fn said(server: &str, key: &str) -> Update {
+    Update::Server(ServerUpdate::Frame {
+        server: server.to_owned(),
+        frame: Box::new(Frame::Error {
+            code: "local".into(),
+            message: key.to_owned(),
+            reference: None,
+            call: None,
         }),
     })
 }
@@ -1190,4 +1254,45 @@ fn unit() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
     f64::from(nanos % 1_000_003) / 1_000_003.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server that stays away is told as that after eight attempts, and
+    /// then tried every few minutes: a phone that stays connected would
+    /// otherwise hear nothing after an update of the server until someone
+    /// opened the app. `wake` (the app in front, the network back) tries
+    /// it at once.
+    #[tokio::test]
+    async fn a_server_given_up_on_is_still_tried_now_and_then() {
+        const SERVER: &str = "http://127.0.0.1:9";
+        let cache = tempfile::tempdir().unwrap();
+        let config = serde_json::from_value(serde_json::json!({ "cache": cache.path() })).unwrap();
+        let (out, mut told) = Out::new();
+        let mut w = Worker::new(config, out, voice::Sound::new());
+        let kept = serde_json::from_value(serde_json::json!({ "address": SERVER })).unwrap();
+        w.conns.insert(SERVER.into(), Conn::new(kept));
+        for _ in 0..retry::LIMIT {
+            w.lost(SERVER, None).await;
+        }
+        let mut last = String::new();
+        while let Ok((text, _)) = told.try_recv() {
+            last = text;
+        }
+        assert!(last.contains("\"unreachable\""), "{last}");
+        for _ in 0..3 {
+            let wait = w.conns[SERVER].retry_at.unwrap() - Instant::now();
+            assert!(
+                wait > Duration::from_secs(220) && wait <= Duration::from_secs(375),
+                "{wait:?}"
+            );
+            w.lost(SERVER, None).await;
+        }
+        // Woken, it is tried at once, with the quick attempts before it.
+        w.server_command(ServerCmd::Wake).await;
+        assert_eq!(w.conns[SERVER].failures, 0);
+        assert!(w.conns[SERVER].retry_at.is_none());
+    }
 }

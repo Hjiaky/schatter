@@ -66,11 +66,22 @@ class Core(private val door: Door = NativeDoor) {
     private val _speaking = MutableStateFlow<Set<String>>(emptySet())
     val speaking: StateFlow<Set<String>> = _speaking.asStateFlow()
 
+    /** The newest still of everyone in the call whose camera is on: a JPEG in base64, whose size and form the core checked. */
+    private val _stills = MutableStateFlow<Map<String, String>>(emptyMap())
+    val stills: StateFlow<Map<String, String>> = _stills.asStateFlow()
+
+    /** In which size what is watched comes, by what it is watched by. */
+    private val _sizes = MutableStateFlow<Map<String, SizeState>>(emptyMap())
+    val sizes: StateFlow<Map<String, SizeState>> = _sizes.asStateFlow()
+
     private val _link = MutableStateFlow(LinkState())
     val link: StateFlow<LinkState> = _link.asStateFlow()
 
     private val _frames = MutableSharedFlow<ServerFrame>(extraBufferCapacity = 256)
     val frames: SharedFlow<ServerFrame> = _frames.asSharedFlow()
+    private val _onlines = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    /** Servers that came online anew: what was asked on the connection before is answered by nobody. */
+    val onlines: SharedFlow<String> = _onlines.asSharedFlow()
 
     private val _came = MutableSharedFlow<Came>(extraBufferCapacity = 256)
     val came: SharedFlow<Came> = _came.asSharedFlow()
@@ -94,8 +105,8 @@ class Core(private val door: Door = NativeDoor) {
 
     // --------------------------------------------------------------- running
 
-    /** [servers]: address, key and whose identity goes there, as they were kept. */
-    fun start(identities: List<Own>, servers: List<Kept>, cache: String): String? {
+    /** [servers]: address, key and whose identity goes there, as they were kept. [keep]: a folder for what the core keeps itself. */
+    fun start(identities: List<Own>, servers: List<Kept>, cache: String, keep: String? = null): String? {
         _servers.value = servers.map { Server(it.address, savedName = it.name) }
         val wrong = door.start(
             buildJsonObject {
@@ -106,6 +117,7 @@ class Core(private val door: Door = NativeDoor) {
                     }
                 }
                 put("cache", cache)
+                put("keep", keep)
             }.toString(),
         )
         if (wrong != null) return wrong
@@ -169,6 +181,7 @@ class Core(private val door: Door = NativeDoor) {
                         undelivered = emptySet(),
                     )
                 }
+                if (server != null) _onlines.tryEmit(server)
                 val id = u.text("id")
                 if (server != null && id != null) onPin(server, id)
             }
@@ -178,13 +191,14 @@ class Core(private val door: Door = NativeDoor) {
                     info = u.read("info") ?: it.info,
                     channels = u.read("channels") ?: it.channels,
                     dms = u.read("dms") ?: it.dms,
+                    sealed = u.read<Set<String>>("sealed") ?: it.sealed,
                     dmMentions = u.read("dm_mentions") ?: it.dmMentions,
                     groups = u.read("groups") ?: it.groups,
                     members = u.read<List<Member>>("members")?.associateBy(Member::id) ?: it.members,
                     former = u.read("former") ?: it.former,
                     voice = u.read<List<VoiceState>>("voice")?.associateBy(VoiceState::user) ?: it.voice,
                 )
-            }
+            }.also { if (u["voice"] != null && server == _call.value.server) dropStills() }
             "server.removed" -> {
                 _servers.update { all -> all.filter { it.address != server } }
                 ephemeral.forget(server ?: return)
@@ -221,7 +235,23 @@ class Core(private val door: Door = NativeDoor) {
                 _came.tryEmit(Came(server ?: return, message))
             }
             "upload.progress", "upload.done", "upload.failed" -> uploads.take(u)
-            "voice.call" -> _call.value = WireJson.decodeFromJsonElement(u)
+            "voice.call" -> {
+                val before = _call.value
+                val call: CallState = WireJson.decodeFromJsonElement(u)
+                _call.value = call
+                if (!call.on || call.server != before.server || call.channel != before.channel) _stills.value = emptyMap()
+                _sizes.update { it.filterKeys(call.watching::contains) }
+            }
+            "voice.still" -> {
+                val user = u.text("user") ?: return
+                val data = u.text("data") ?: return
+                _stills.update { if (it.size < STILLS || user in it) it + (user to data) else it }
+            }
+            "voice.size" -> {
+                val user = u.text("user") ?: return
+                val size: SizeState = WireJson.decodeFromJsonElement(u)
+                _sizes.update { if (it.size < STILLS || user in it) it + (user to size) else it }
+            }
             "voice.speaking" -> _speaking.value = u.read<List<String>>("users").orEmpty().toSet()
             "voice.link" -> _link.value = WireJson.decodeFromJsonElement(u)
             else -> when (u.text("area")) {
@@ -230,6 +260,13 @@ class Core(private val door: Door = NativeDoor) {
                 "sounds" -> sounds.take(u)
             }
         }
+    }
+
+    /** A still goes with the camera it is of. */
+    private fun dropStills() {
+        val call = _call.value
+        val voice = server(call.server)?.voice.orEmpty()
+        _stills.update { all -> all.filterKeys { voice[it]?.let { v -> v.camera && v.channel == call.channel } == true } }
     }
 
     /** With [log] for [channel]. Of the logs of channels that were on the screen the last few are held. */
@@ -369,8 +406,19 @@ class Core(private val door: Door = NativeDoor) {
 
     fun newIdentity(name: String): Result<Own> = identity(question("identity_new", name))
     fun identityOf(secret: String, name: String): Result<Own> = identity(question("identity_of", secret, name))
-    fun importIdentity(file: String): Result<Own> = identity(question("identity_import", file))
+    /** What a file holds: an identity, or one that a password opens ([unlockIdentity]). */
+    fun importIdentity(file: String): Result<InFile> {
+        val o = question("identity_import", file) as? JsonObject
+        return if (o?.flag("locked") == true) Result.success(InFile.Locked(file, o.text("name") ?: "")) else identity(o).map(InFile::Open)
+    }
     fun exportIdentity(own: Own): String? = (question("identity_export", own.secret, own.name) as? JsonObject)?.text("file")
+
+    /** These two work a key out of the password, which takes a while: never on the main thread. */
+    fun unlockIdentity(file: InFile.Locked, password: String): Result<Own> = identity(question("identity_unlock", file.text, password))
+    fun lockIdentity(own: Own, password: String): Result<String> {
+        val o = question("identity_lock", own(own).toString(), password) as? JsonObject
+        return o?.text("file")?.let { Result.success(it) } ?: Result.failure(Said(o?.text("error") ?: "core.identity.damaged"))
+    }
 
     /** An address or an invite link taken apart; fails with a [Said]. */
     fun link(text: String): Result<Link> {
@@ -395,6 +443,15 @@ class Core(private val door: Door = NativeDoor) {
 
 /** Logs held of a server: more than can be open at once (`MAX_OPEN` in android/rust/src/chat.rs). */
 private const val HELD_LOGS = 7
+/** Stills held at once: as many as the core hands over before it leaves one out. */
+private const val STILLS = 64
+
+/** What the file of an identity holds. */
+sealed interface InFile {
+    class Open(val own: Own) : InFile
+    /** [text] is the file, [name] whose it says it is. */
+    class Locked(val text: String, val name: String) : InFile
+}
 
 /** What went wrong, as a key of the words (`t(key)`). */
 class Said(val key: String) : Exception(key)
@@ -525,6 +582,12 @@ class Voice internal constructor(private val core: Core) {
 
     fun talk(on: Boolean) = core.send("voice", "talk") { put("on", on) }
     fun keyframe(user: String) = core.send("voice", "keyframe") { put("user", user) }
+
+    /** In which size what is watched is to come: `auto`, `large` or `small`. */
+    fun size(user: String, choice: String) = core.send("voice", "size") { put("user", user); put("choice", choice) }
+
+    /** How many of the phone's pixels high it is drawn. */
+    fun placed(user: String, height: Float) = core.send("voice", "placed") { put("user", user); put("height", height) }
 }
 
 /** Pictures and files (android/rust/src/media.rs); what comes of it is told in [Core.mediaNews]. */

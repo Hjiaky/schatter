@@ -5,9 +5,9 @@
 //! channel. The server never decodes or mixes media: RTP packets are
 //! forwarded as they arrive, so the added latency is one network hop.
 //!
-//! Screen sharing rides the same connection: the sharer sends a video track
-//! (and optionally the capture's audio), which is forwarded the same way, but
-//! only to participants who asked to watch.
+//! Screens and cameras ride the same connection: whoever shows one sends a
+//! video track (and with a screen, optionally the capture's audio), which is
+//! forwarded the same way, but only to participants who asked to watch.
 //!
 //! The engine is sans-IO ([`str0m`]) and owns all connections on one task.
 //! It knows nothing about WebSockets or permissions; it receives [`Cmd`]s and
@@ -20,17 +20,25 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use schatter_proto::screen_stream_id;
+use schatter_proto::{camera_stream_id, screen_stream_id};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::config::DtlsCert;
 use str0m::format::{Codec, PayloadParams};
-use str0m::media::{Direction, KeyframeRequestKind, MediaKind, Mid, Pt};
+use str0m::media::{
+    Direction, KeyframeRequestKind, MediaKind, Mid, Pt, Rid, Simulcast, SimulcastLayer,
+};
 use str0m::net::{Protocol, Receive};
 use str0m::rtp::{ExtensionValues, RtpPacket, RtpWrite, SeqNo};
 use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input, Output, Rtc};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tracing::{debug, info};
+
+use crate::budget::TokenBucket;
+use crate::layers::{
+    self, Heard, LEAST_RATE, LINGER, Layer, Layers, MOVE_EVERY, Vp8Counts, WAIT_FOR_WANTED,
+};
+use crate::proto::Video;
 
 pub type SessionId = u64;
 
@@ -54,7 +62,7 @@ pub enum Cmd {
     },
     /// Deafened participants are not sent any audio. Muted ones are
     /// shown to everyone as muted, so their microphone is not passed on
-    /// (their screen and its sound are).
+    /// (their camera, their screen and its sound are).
     SetDeafened {
         session: SessionId,
         deafened: bool,
@@ -65,20 +73,27 @@ pub enum Cmd {
         session: SessionId,
         gagged: bool,
     },
-    /// The participant wants to publish a screen; `audio` adds a slot for
-    /// the capture's sound.
-    ScreenStart {
+    /// The participant wants to publish a video; `audio` adds a slot for
+    /// the sound that comes with it (a screen's: a camera has none), and
+    /// `layers` says that it can be sent in several sizes, and in which.
+    VideoStart {
         session: SessionId,
+        video: Video,
         audio: bool,
+        layers: Option<Layers>,
     },
-    ScreenStop {
+    VideoStop {
         session: SessionId,
+        video: Video,
     },
-    /// Subscribe `session` to (or unsubscribe it from) `origin`'s screen.
+    /// Subscribe `session` to (or unsubscribe it from) a video of `origin`,
+    /// in the size it has use for.
     Watch {
         session: SessionId,
         origin: SessionId,
+        video: Video,
         watch: bool,
+        layer: Layer,
     },
 }
 
@@ -93,19 +108,48 @@ pub enum Event {
         sdp: String,
     },
     /// Server-initiated renegotiation. `screen` names the m-lines (video,
-    /// audio) that wait for this participant's screen capture.
+    /// audio) that wait for this participant's screen capture, `camera` the
+    /// one that waits for their camera.
     Offer {
         session: SessionId,
         tag: u64,
         sdp: String,
         screen: Option<(String, Option<String>)>,
+        camera: Option<String>,
     },
-    /// A viewer of `session`'s screen cannot take the video codec it is sent
+    /// A viewer of this video of `session` cannot take the codec it is sent
     /// in. `accepts` names what that viewer could take instead.
-    ScreenCodecs {
+    Codecs {
         session: SessionId,
         tag: u64,
+        video: Video,
         accepts: Vec<String>,
+    },
+    /// Which sizes of this video of `session` anyone looks at: only those
+    /// need to be sent. Said of a video that has several, as it starts and
+    /// when it changes.
+    Wanted {
+        session: SessionId,
+        tag: u64,
+        video: Video,
+        layers: Layers,
+    },
+    /// `session` is now sent this size of a video of the user `of`, which
+    /// comes in the sizes `layers`.
+    Shown {
+        session: SessionId,
+        tag: u64,
+        of: String,
+        video: Video,
+        layer: Layer,
+        layers: Layers,
+    },
+    /// Of a hundred packets sent to `session` in the last second, how many
+    /// were lost on the way. Said to who watches something, when it changes.
+    Line {
+        session: SessionId,
+        tag: u64,
+        lost: u8,
     },
     /// The connection ended without a [`Cmd::Leave`].
     Closed {
@@ -148,14 +192,20 @@ pub struct Link {
     pub loss_down: Option<f32>,
     pub bytes_up: u64,
     pub bytes_down: u64,
-    /// Bytes per second since the measurement before.
+    /// Bytes per second over the last few seconds.
     pub rate_up: u64,
     pub rate_down: u64,
     at: Option<Instant>,
 }
 
-/// How often a connection is measured.
-const STATS_EVERY: Duration = Duration::from_secs(2);
+/// How often a connection is measured, and over how long its rates are.
+/// The library says of the packets of the last second which were lost.
+const STATS_EVERY: Duration = Duration::from_secs(1);
+const RATES_OVER: Duration = Duration::from_millis(1900);
+
+/// Of fewer packets than this in a second, one that is missing says nothing
+/// about a line.
+const TELLING: u32 = 20;
 
 impl VoiceHandle {
     pub fn send(&self, cmd: Cmd) {
@@ -207,11 +257,18 @@ pub fn is_offer(offer: &str) -> bool {
     std::panic::catch_unwind(|| SdpOffer::from_sdp_string(offer).is_ok()).unwrap_or(false)
 }
 
+/// What is passed on of one video at most, in bytes per second.
+#[derive(Clone, Copy, Debug)]
+pub struct Rates {
+    pub screen: f64,
+    pub camera: f64,
+}
+
 /// Binds the UDP socket and spawns the engine task.
 pub async fn start(
     port: u16,
     ips: Vec<IpAddr>,
-    screen_max_mbit: u32,
+    rates: Rates,
     events: mpsc::UnboundedSender<Event>,
 ) -> Result<VoiceHandle> {
     // One DTLS certificate for all connections. Generating one per join is
@@ -246,7 +303,6 @@ pub async fn start(
     let for_engine = stats.clone();
     let queued = Arc::new(AtomicUsize::new(0));
     let taken = queued.clone();
-    let video_rate = f64::from(screen_max_mbit.max(1)) * 125_000.0;
 
     // A thread and a clock of its own. Voice is the one thing here that
     // cannot wait: on the threads everything else shares, a slow request to
@@ -276,8 +332,9 @@ pub async fn start(
                     dirty: false,
                     queue: Vec::new(),
                     dtls_cert,
-                    video_rate,
+                    rates,
                     joins: 0,
+                    looked: Instant::now(),
                 };
                 engine.run(rx, taken).await;
             });
@@ -300,11 +357,25 @@ struct Engine {
     /// Output of peers that still has to reach other peers.
     queue: Vec<Propagated>,
     dtls_cert: DtlsCert,
-    /// Upstream budget for one screen share, in bytes per second.
-    video_rate: f64,
+    /// Upstream budgets for one video of each kind.
+    rates: Rates,
     /// Connections made so far; the next one's `epoch`.
     joins: u64,
+    /// When it was last gone through who looks at which layer.
+    looked: Instant,
 }
+
+/// How often what layers are looked at is gone through, where nothing else
+/// asks for it.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+
+/// A viewer is told of the size of one picture as often as they may be moved
+/// ([`MOVE_EVERY`]), and this often at once (a share that starts again right
+/// after they were moved). [`TrackOut::takes_layer`] and [`VideoIn::comes`]
+/// already see to that; this holds whatever they overlook. A frame that a
+/// packet of media sets off is on no budget of a member's, and there are
+/// thousands of packets a second.
+const SHOWN_AT_ONCE: f64 = 3.0;
 
 struct Peer {
     stats: Arc<Mutex<HashMap<SessionId, Link>>>,
@@ -333,6 +404,8 @@ struct Peer {
     /// M-lines the server added to this connection so far, by weight (see
     /// [`MAX_LINES`]). They are never taken out again, only stopped.
     lines: usize,
+    /// The lines of slots that have ended ([`Peer::forget_ended`]).
+    ended: Vec<Mid>,
     /// Streams (RTP SSRCs) this peer has sent from, and how many new ones
     /// it may still start; see [`Peer::takes_stream`].
     streams: HashSet<u32>,
@@ -345,17 +418,25 @@ struct Peer {
     heard: bool,
     /// The m-line carrying this peer's microphone, once negotiated.
     mid_in: Option<Mid>,
-    screen: ScreenIn,
-    /// Sessions whose screen this peer asked to watch.
-    watching: HashSet<SessionId>,
+    screen: VideoIn,
+    camera: VideoIn,
+    /// The videos this peer asked to watch, by whose they are, and in which
+    /// layer.
+    watching: HashMap<(SessionId, Video), Layer>,
     outs: Vec<TrackOut>,
+    /// Packets passed on to this peer since its line was last measured, how
+    /// many of a hundred were lost on the way there, and what of that it was
+    /// told ([`Event::Line`]).
+    passed_on: u32,
+    lost: u8,
+    lost_told: Option<u8>,
     deafened: bool,
     muted: bool,
     gagged: bool,
     close_reason: Option<String>,
     /// Upstream budgets, indexed by [`Kind`]. Whatever a participant sends
     /// is multiplied by the number of listeners, so it is capped here.
-    budgets: [Budget; 3],
+    budgets: [Budget; 4],
 }
 
 /// Byte budget for one upstream track (a token bucket).
@@ -392,8 +473,8 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(20);
 const MAX_LINES: usize = 128;
 
 /// New streams a peer may start at once, per second after that, and in
-/// all. A microphone is one, a screen share three, and a share may be
-/// started every ten seconds.
+/// all. A microphone is one, a screen share three, a camera two, one in
+/// layers up to six, and a share may be started every ten seconds.
 const NEW_STREAMS_AT_ONCE: f64 = 32.0;
 const NEW_STREAMS_PER_SECOND: f64 = 0.5;
 const MAX_STREAMS: usize = 2048;
@@ -424,6 +505,11 @@ const MAX_RTP_PAYLOAD: usize = 1400;
 const MAX_SDP_STREAMS: usize = 2 * MAX_LINES + 16;
 const MAX_SDP_CANDIDATES: usize = 256;
 
+/// Layers one description may name in all its sections. For each that a
+/// section asks to be sent the library sets a stream up, with nothing sent
+/// yet. A video line weighs 4 of [`MAX_LINES`] and has three at most.
+const MAX_SDP_LAYERS: usize = MAX_LINES;
+
 /// Addresses one connection may send from. The library keeps every address
 /// an authenticated STUN request came from for as long as the connection
 /// lasts, and goes through them at each step: a member who sends their
@@ -431,13 +517,15 @@ const MAX_SDP_CANDIDATES: usize = 256;
 /// everyone. A client has one, and another each time its network changes.
 const MAX_SOURCES: usize = 32;
 
-/// Whether a client's description names no more streams and candidates
-/// than a client has ([`MAX_SDP_STREAMS`], [`MAX_SDP_CANDIDATES`]). Counted
+/// Whether a client's description names no more streams, candidates and
+/// layers than a client has ([`MAX_SDP_STREAMS`], [`MAX_SDP_CANDIDATES`],
+/// [`MAX_SDP_LAYERS`]). Counted
 /// on the text, before it is parsed: each spelling counts as its own, so
 /// what the parser would take as one can only count as more here.
 fn modest(sdp: &str) -> bool {
     let mut streams = std::collections::HashSet::new();
     let mut candidates = std::collections::HashSet::new();
+    let mut layers = 0;
     for line in sdp.split(['\r', '\n']) {
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("a=ssrc:") {
@@ -446,8 +534,14 @@ fn modest(sdp: &str) -> bool {
             streams.extend(rest.split_whitespace().skip(1));
         } else if line.starts_with("a=candidate:") {
             candidates.insert(line);
+        } else if let Some(rest) = line.strip_prefix("a=simulcast:") {
+            // `send l;m;h recv l,m`: every word and every name in it.
+            layers += rest.split([' ', ';', ',']).count().saturating_sub(1);
         }
-        if streams.len() > MAX_SDP_STREAMS || candidates.len() > MAX_SDP_CANDIDATES {
+        if streams.len() > MAX_SDP_STREAMS
+            || candidates.len() > MAX_SDP_CANDIDATES
+            || layers > MAX_SDP_LAYERS
+        {
             return false;
         }
     }
@@ -540,6 +634,7 @@ enum Kind {
     Voice,
     ScreenVideo,
     ScreenAudio,
+    Camera,
 }
 
 impl Kind {
@@ -548,12 +643,27 @@ impl Kind {
             Kind::Voice => 0,
             Kind::ScreenVideo => 1,
             Kind::ScreenAudio => 2,
+            Kind::Camera => 3,
         }
+    }
+
+    /// Which video it belongs to: what one has to watch to be sent it. A
+    /// voice belongs to none.
+    fn of(self) -> Option<Video> {
+        match self {
+            Kind::Voice => None,
+            Kind::ScreenVideo | Kind::ScreenAudio => Some(Video::Screen),
+            Kind::Camera => Some(Video::Camera),
+        }
+    }
+
+    fn is_picture(self) -> bool {
+        self.media() == MediaKind::Video
     }
 
     fn media(self) -> MediaKind {
         match self {
-            Kind::ScreenVideo => MediaKind::Video,
+            Kind::ScreenVideo | Kind::Camera => MediaKind::Video,
             Kind::Voice | Kind::ScreenAudio => MediaKind::Audio,
         }
     }
@@ -562,14 +672,15 @@ impl Kind {
     /// video (VP8 and H.264 alike) and Opus, the only codecs enabled.
     fn clock_rate(self) -> u32 {
         match self {
-            Kind::ScreenVideo => 90_000,
+            Kind::ScreenVideo | Kind::Camera => 90_000,
             Kind::Voice | Kind::ScreenAudio => 48_000,
         }
     }
 }
 
-/// The upstream screen share of a peer.
-struct ScreenIn {
+/// A video a peer publishes: their screen, or their camera.
+struct VideoIn {
+    video: Video,
     /// What the participant asked for.
     want: bool,
     audio: bool,
@@ -582,6 +693,22 @@ struct ScreenIn {
     carried: bool,
     state: InState,
     last_keyframe_request: Option<Instant>,
+    /// The layers this video comes in, as its owner said; `None` for one
+    /// that is as it is.
+    layers: Option<Layers>,
+    /// Whether what comes on its slots comes under the names of the layers,
+    /// or as one that has none (a client may answer an offer of several
+    /// without them); `None` before its first packet, which says so for the
+    /// whole of the capture ([`VideoIn::comes`]).
+    named: Option<bool>,
+    /// When each layer last arrived, was last looked at, was last asked for
+    /// a whole picture, and what it may take.
+    heard: Heard,
+    wanted: [Option<Instant>; 3],
+    asked: [Option<Instant>; 3],
+    lanes: [Budget; 3],
+    /// What its owner was last told that is looked at; nothing before.
+    told: Layers,
     /// The viewer who asked for a keyframe last, passed on or not, and when.
     last_ask: Option<(SessionId, Instant)>,
 }
@@ -595,16 +722,86 @@ enum InState {
     Stopping,
 }
 
-impl ScreenIn {
-    fn new() -> Self {
+impl VideoIn {
+    /// `rate`: what is passed on of all of it.
+    fn new(video: Video, rate: f64, now: Instant) -> Self {
+        let lane = |layer: Layer| Budget::new((rate * layer.share()).max(LEAST_RATE), now);
         Self {
+            video,
             want: false,
             audio: false,
             restart: false,
             carried: false,
             state: InState::Off,
             last_keyframe_request: None,
+            layers: None,
+            named: None,
+            heard: Heard::default(),
+            wanted: [None; 3],
+            asked: [None; 3],
+            lanes: Layer::ALL.map(lane),
+            told: Layers::default(),
             last_ask: None,
+        }
+    }
+
+    /// A new capture comes in `layers`: nothing that was heard of the last
+    /// one holds for it, and its owner is told anew what is looked at. (What
+    /// they were told of the last one may still be on its way.)
+    fn begin(&mut self, layers: Option<Layers>) {
+        self.layers = layers.filter(|l| *l != Layers::HIGH);
+        self.named = None;
+        self.heard = Heard::default();
+        self.wanted = [None; 3];
+        self.asked = [None; 3];
+        self.told = Layers::default();
+    }
+
+    /// Whether a packet that comes under a name (`named`), or under none,
+    /// is of this capture. The library takes both on one line where the
+    /// answer named no layers, and a video that is one thing and the other
+    /// in turn would move everyone who watches it with every packet.
+    fn comes(&mut self, named: bool) -> bool {
+        *self.named.get_or_insert(named) == named
+    }
+
+    /// Whether it is to have slots and has none yet.
+    fn opens(&self) -> bool {
+        self.want && self.state == InState::Off
+    }
+
+    /// Whether its slots are to be taken away.
+    fn closes(&self) -> bool {
+        (!self.want || self.restart) && matches!(self.state, InState::Open(..))
+    }
+
+    /// What the slots it asks for count as (see [`MAX_LINES`]).
+    fn lines(&self) -> usize {
+        weight(MediaKind::Video)
+            + if self.audio {
+                weight(MediaKind::Audio)
+            } else {
+                0
+            }
+    }
+
+    /// `Some(has_audio)` while it is there to be watched.
+    fn published(&self) -> Option<bool> {
+        match self.state {
+            // Starting again: still shared, as far as viewers go.
+            _ if self.want && self.carried => Some(self.audio),
+            InState::Open(_, audio) => Some(audio.is_some()),
+            _ => None,
+        }
+    }
+
+    /// The m-lines waiting for the capture, for the client.
+    fn slots(&self) -> Option<(String, Option<String>)> {
+        match self.state {
+            InState::Negotiating(video, audio) | InState::Open(video, audio) => {
+                Some((video.to_string(), audio.map(|a| a.to_string())))
+            }
+            _ => None,
         }
     }
 }
@@ -616,9 +813,13 @@ struct TrackOut {
     epoch: u64,
     kind: Kind,
     /// Tells the receiving client what the track is: `{user}` for a voice,
-    /// [`screen_stream_id`] for both tracks of a screen.
+    /// [`screen_stream_id`] for both tracks of a screen,
+    /// [`camera_stream_id`] for a camera.
     stream_id: String,
     state: OutState,
+    /// What it was made for has ended: it goes, and one that starts later
+    /// gets a track of its own.
+    over: bool,
     /// Payload type translation (incoming → this connection), cached.
     pt: Option<(Pt, Pt)>,
     /// Sequence number of the first forwarded packet, to rebase onto a stream
@@ -631,6 +832,23 @@ struct TrackOut {
     seq_floor: u64,
     /// How this viewer's own keyframe requests are rationed (video).
     asks: Asks,
+    /// Of a video in several layers, the one this viewer is sent; `None`
+    /// before the first whole picture of one.
+    layer: Option<Layer>,
+    /// The video came in several when something last went out on this track:
+    /// its viewer was told of sizes.
+    sized: bool,
+    /// What its viewer is still to be told of that ([`Event::Shown`]), and
+    /// how often they are told anything.
+    news: Option<(Layer, Layers)>,
+    says: TokenBucket,
+    /// When it was last moved to another, or since when it waits for the
+    /// first.
+    moved: Option<Instant>,
+    /// Whole pictures asked for to move it, rationed like its own requests:
+    /// everyone else who watches that layer pays for them.
+    moves: Asks,
+    counts: Vp8Counts,
     /// The sharer was told that this viewer cannot take its codec.
     told: bool,
     /// Added to every number this track sends, and the highest it sent:
@@ -720,6 +938,13 @@ impl TrackOut {
         self.seq_base = None;
         self.seq_last = None;
         self.seq_floor = 0;
+        self.layer = None;
+        // Which size of the last one they are sent is not so any more. That
+        // it comes in one still is, and is said no second time.
+        if self.sized {
+            self.news = None;
+        }
+        self.moved = None;
         self.pt = None;
         self.told = false;
         self.resumed = true;
@@ -754,8 +979,17 @@ impl Asks {
     /// Two viewers asking within this long lost the same picture.
     const SAME_LOSS: Duration = Duration::from_secs(2);
 
+    /// The longest wait between whole pictures asked for because a viewer is
+    /// moved to another layer. Shorter: a window made large and small again
+    /// is no sign of a line that cannot carry what it asks for.
+    const LONGEST_MOVE: Duration = Duration::from_secs(8);
+
     /// Whether a request made at `now` is passed on to the sharer.
     fn allow(&mut self, now: Instant) -> bool {
+        self.allow_within(now, Self::LONGEST_WAIT)
+    }
+
+    fn allow_within(&mut self, now: Instant, longest: Duration) -> bool {
         let wait = match self.last {
             None => Self::FIRST_WAIT,
             Some((at, wait)) => {
@@ -766,7 +1000,7 @@ impl Asks {
                 if since >= Self::FORGET {
                     Self::FIRST_WAIT
                 } else {
-                    (wait * 2).min(Self::LONGEST_WAIT)
+                    (wait * 2).min(longest)
                 }
             }
         };
@@ -811,6 +1045,7 @@ struct Published {
     voice: bool,
     /// `Some(has_audio)` while a screen is being published.
     screen: Option<bool>,
+    camera: bool,
 }
 
 /// Something a peer produced that concerns other peers.
@@ -818,15 +1053,19 @@ enum Propagated {
     Rtp {
         session: SessionId,
         kind: Kind,
+        /// Which layer of a video that comes in several.
+        layer: Option<Layer>,
         /// Codec parameters of the packet on the sender's connection (video).
         params: Option<PayloadParams>,
         packet: Box<RtpPacket>,
     },
-    /// A viewer needs a keyframe of `origin`'s screen.
-    /// `viewer` asks the sharer `origin` for a keyframe; `rationed` when the
-    /// viewer asked again too soon ([`Asks`]).
+    /// `viewer` asks `origin` for a keyframe of this video; `rationed` when
+    /// the viewer asked again too soon ([`Asks`]).
     Keyframe {
         origin: SessionId,
+        video: Video,
+        /// Where it comes in several: the one they are sent, or wait for.
+        layer: Layer,
         viewer: SessionId,
         rationed: bool,
     },
@@ -992,13 +1231,13 @@ impl Engine {
                 let (need_keyframes, carried) =
                     contain(peer, |peer| peer.accept_answer(&sdp)).unwrap_or_default();
                 self.dirty = true;
-                // A share started again is open: its viewers' tracks take
+                // A video started again is open: its viewers' tracks take
                 // the new capture from here.
-                if carried {
+                if !carried.is_empty() {
                     for other in &mut self.peers {
                         for out in &mut other.outs {
                             if out.origin == session
-                                && matches!(out.kind, Kind::ScreenVideo | Kind::ScreenAudio)
+                                && out.kind.of().is_some_and(|video| carried.contains(&video))
                             {
                                 out.carry_on();
                             }
@@ -1006,10 +1245,8 @@ impl Engine {
                     }
                 }
                 let now = Instant::now();
-                for origin in need_keyframes {
-                    if let Some(origin) = self.peer(origin) {
-                        contain(origin, |origin| origin.request_keyframe(now));
-                    }
+                for (origin, video, want) in need_keyframes {
+                    self.fresh_picture(origin, video, want, now);
                 }
             }
             Cmd::Leave { session } => self.remove(session),
@@ -1028,55 +1265,219 @@ impl Engine {
                     peer.gagged = gagged;
                 }
             }
-            Cmd::ScreenStart { session, audio } => {
+            Cmd::VideoStart {
+                session,
+                video,
+                audio,
+                layers,
+            } => {
                 if let Some(peer) = self.peer(session) {
-                    let screen = &mut peer.screen;
+                    let shown = peer.video(video);
+                    shown.begin(layers);
                     // A new capture always gets fresh slots; those who
                     // watch keep theirs.
                     // Slots that are being taken away already are followed
                     // by fresh ones as it is.
-                    if screen.state != InState::Stopping {
-                        screen.restart = screen.state != InState::Off;
-                        screen.carried = screen.restart;
+                    if shown.state != InState::Stopping {
+                        shown.restart = shown.state != InState::Off;
+                        shown.carried = shown.restart;
                     }
-                    screen.want = true;
-                    screen.audio = audio;
+                    shown.want = true;
+                    shown.audio = audio;
                     self.dirty = true;
+                    self.look_through(Instant::now());
                 }
             }
-            Cmd::ScreenStop { session } => {
+            Cmd::VideoStop { session, video } => {
                 let Some(peer) = self.peer(session) else {
                     return;
                 };
-                peer.screen.want = false;
-                peer.screen.restart = false;
-                peer.screen.carried = false;
-                // Whoever watched this share watched this share: the next
-                // one is asked for again, not sent along unasked.
+                let shown = peer.video(video);
+                shown.want = false;
+                shown.restart = false;
+                shown.carried = false;
+                // Whoever watched this one watched this one: the next is
+                // asked for again, not sent along unasked.
                 for other in &mut self.peers {
-                    other.watching.remove(&session);
+                    other.watching.remove(&(session, video));
+                    for out in &mut other.outs {
+                        out.over |= out.origin == session && out.kind.of() == Some(video);
+                    }
                 }
                 self.dirty = true;
             }
             Cmd::Watch {
                 session,
                 origin,
+                video,
                 watch,
+                layer,
             } => {
-                // A screen that is not shared has no viewers: a watch that
-                // arrives after the share ended must not wait for the next.
-                let shared = self.peer(origin).is_some_and(|p| p.screen.want);
-                if let Some(peer) = self.peer(session) {
-                    let changed = if watch && shared && origin != session {
-                        peer.watching.insert(origin)
-                    } else {
-                        peer.watching.remove(&origin)
-                    };
-                    // Asking again for what already holds is no reason to
-                    // go through everyone's tracks.
-                    self.dirty |= changed;
+                // What is not shown has no viewers: a watch that arrives
+                // after it ended must not wait for the next.
+                let shown = self.peer(origin).is_some_and(|p| p.video(video).want);
+                let Some(peer) = self.peer(session) else {
+                    return;
+                };
+                let on = watch && shown && origin != session;
+                let before = if on {
+                    peer.watching.insert((origin, video), layer)
+                } else {
+                    peer.watching.remove(&(origin, video))
+                };
+                let changed = before.is_some() != on;
+                // Looked at again, on the track that is still there
+                // ([`Peer::negotiate`]): the picture begins anew.
+                let kept = changed
+                    && on
+                    && peer.outs.iter().any(|o| {
+                        o.origin == origin
+                            && !o.over
+                            && o.kind.is_picture()
+                            && o.kind.of() == Some(video)
+                            && matches!(o.state, OutState::Open(_))
+                    });
+                // Asking again for what already holds is no reason to
+                // go through everyone's tracks.
+                self.dirty |= changed;
+                let now = Instant::now();
+                if kept {
+                    // The others pay for it with sharpness: rationed like a
+                    // viewer who is moved, or whoever looks away and back
+                    // without end would order one after the other.
+                    let mut asks = false;
+                    if let Some(peer) = self.peer(session) {
+                        for out in &mut peer.outs {
+                            if out.origin == origin && out.kind.of() == Some(video) {
+                                // Nothing was sent on it meanwhile.
+                                out.stand_by();
+                                asks |= out.kind.is_picture()
+                                    && out.moves.allow_within(now, Asks::LONGEST_MOVE);
+                            }
+                        }
+                    }
+                    if asks || self.alone(session, origin, video) {
+                        self.fresh_picture(origin, video, layer, now);
+                    }
+                }
+                // What is not looked at yet has to be asked for before it
+                // can come.
+                if before != on.then_some(layer) {
+                    self.look_through(now);
                 }
             }
+        }
+    }
+
+    /// Whether nobody but `viewer` looks at this video, or would pay for a
+    /// whole picture of it.
+    fn alone(&self, viewer: SessionId, origin: SessionId, video: Video) -> bool {
+        let looks = |p: &Peer| p.watching.contains_key(&(origin, video));
+        !self.peers.iter().any(|p| p.session != viewer && looks(p))
+    }
+
+    /// Asks for the whole picture with which `origin`'s video begins for
+    /// someone who starts to look at it.
+    fn fresh_picture(&mut self, origin: SessionId, video: Video, want: Layer, now: Instant) {
+        if let Some(origin) = self.peer(origin) {
+            contain(origin, |origin| {
+                let shown = origin.video(video);
+                let layer = shown.layers.and_then(|all| {
+                    // One that is not sent yet begins with one by itself.
+                    shown.heard.arriving().nearest(want).or(all.nearest(want))
+                });
+                origin.request_keyframe(video, layer, now);
+            });
+        }
+    }
+
+    /// Goes through who looks at which layer of each video that has
+    /// several, and tells its owner where that changed. A layer that
+    /// someone wants is asked for at once, one that nobody does is let go
+    /// after [`LINGER`], and where nobody watches it is the high one, as
+    /// for a video that has no other: whoever comes next finds a picture.
+    fn look_through(&mut self, now: Instant) {
+        self.looked = now;
+        let mut wants: Vec<(SessionId, Video, Layer)> = Vec::new();
+        for peer in &self.peers {
+            for (&(origin, video), &layer) in &peer.watching {
+                wants.push((origin, video, layer));
+            }
+        }
+        let mut news = Vec::new();
+        // What a viewer was told too often to be told at once.
+        let mut late = Vec::new();
+        for peer in &mut self.peers {
+            let (session, tag) = (peer.session, peer.tag);
+            // Whoever watches nothing has no use for it.
+            if peer.watching.is_empty() {
+                peer.lost_told = None;
+            } else if peer.lost_told != Some(peer.lost) {
+                peer.lost_told = Some(peer.lost);
+                news.push(Event::Line {
+                    session,
+                    tag,
+                    lost: peer.lost,
+                });
+            }
+            for out in &mut peer.outs {
+                if let Some(video) = out.kind.of()
+                    && !out.over
+                    && peer.watching.contains_key(&(out.origin, video))
+                    && let Some(size) = out.tells()
+                {
+                    late.push((session, tag, out.origin, video, size));
+                }
+            }
+            for shown in [&mut peer.screen, &mut peer.camera] {
+                let Some(all) = shown.layers.filter(|_| shown.want) else {
+                    continue;
+                };
+                let video = shown.video;
+                for (_, _, want) in wants
+                    .iter()
+                    .filter(|(o, v, _)| *o == session && *v == video)
+                {
+                    if let Some(layer) = all.nearest(*want) {
+                        shown.wanted[layer.index()] = Some(now);
+                    }
+                }
+                let lately = |l: &Layer| {
+                    let at = shown.wanted[l.index()];
+                    at.is_some_and(|at| now.saturating_duration_since(at) < LINGER)
+                };
+                let mut layers = all
+                    .iter()
+                    .filter(lately)
+                    .fold(Layers::default(), Layers::with);
+                if layers.is_empty() {
+                    layers = Layers::HIGH;
+                }
+                if layers != shown.told {
+                    shown.told = layers;
+                    news.push(Event::Wanted {
+                        session,
+                        tag,
+                        video,
+                        layers,
+                    });
+                }
+            }
+        }
+        for (session, tag, origin, video, (layer, layers)) in late {
+            if let Some(of) = self.peers.iter().find(|p| p.session == origin) {
+                news.push(Event::Shown {
+                    session,
+                    tag,
+                    of: of.user.clone(),
+                    video,
+                    layer,
+                    layers,
+                });
+            }
+        }
+        for event in news {
+            self.emit(event);
         }
     }
 
@@ -1110,6 +1511,7 @@ impl Engine {
             .context("accepting offer")?;
 
         self.joins += 1;
+        let now = Instant::now();
         self.peers.push(Peer {
             stats: self.stats.clone(),
             session,
@@ -1124,27 +1526,30 @@ impl Engine {
             connected: false,
             broken: false,
             lines: 0,
+            ended: Vec::new(),
             streams: HashSet::new(),
             new_streams: NEW_STREAMS_AT_ONCE,
             streams_at: Instant::now(),
             on_trial: VecDeque::new(),
             heard: false,
             mid_in: None,
-            screen: ScreenIn::new(),
-            watching: HashSet::new(),
+            screen: VideoIn::new(Video::Screen, self.rates.screen, now),
+            camera: VideoIn::new(Video::Camera, self.rates.camera, now),
+            watching: HashMap::new(),
             outs: Vec::new(),
+            passed_on: 0,
+            lost: 0,
+            lost_told: None,
             deafened: false,
             gagged: false,
             muted: false,
             close_reason: None,
-            budgets: {
-                let now = Instant::now();
-                [
-                    Budget::new(AUDIO_RATE, now),
-                    Budget::new(self.video_rate, now),
-                    Budget::new(AUDIO_RATE, now),
-                ]
-            },
+            budgets: [
+                Budget::new(AUDIO_RATE, now),
+                Budget::new(self.rates.screen, now),
+                Budget::new(AUDIO_RATE, now),
+                Budget::new(self.rates.camera, now),
+            ],
         });
         self.dirty = true;
         Ok(answer.to_sdp_string())
@@ -1162,7 +1567,7 @@ impl Engine {
     /// peers are stopped by the next negotiation pass.
     fn forget(&mut self, session: SessionId) {
         for peer in &mut self.peers {
-            peer.watching.remove(&session);
+            peer.watching.retain(|(origin, _), _| *origin != session);
             // The id is that of their connection to the server and will be
             // used again if they join another channel: a track that still
             // waits for them here must not start carrying them from there.
@@ -1244,6 +1649,10 @@ impl Engine {
                 self.dirty = false;
                 self.negotiate();
             }
+            let now = Instant::now();
+            if now.saturating_duration_since(self.looked) >= LOOK_EVERY {
+                self.look_through(now);
+            }
 
             let mut deadline = Instant::now() + Duration::from_millis(250);
             let mut queue = std::mem::take(&mut self.queue);
@@ -1271,6 +1680,7 @@ impl Engine {
             Propagated::Rtp {
                 session,
                 kind,
+                layer,
                 params,
                 packet,
             } => {
@@ -1283,6 +1693,25 @@ impl Engine {
                 let channel = sender.channel.clone();
                 let epoch = sender.epoch;
                 let now = Instant::now();
+                // What there is of a video in several layers, and whether
+                // this packet is one to begin with.
+                let sizes = layer.and_then(|layer| {
+                    let shown = match kind.of()? {
+                        Video::Screen => &sender.screen,
+                        Video::Camera => &sender.camera,
+                    };
+                    let codec = params?.spec().codec;
+                    Some(Sizes {
+                        layer,
+                        all: shown.layers?,
+                        arriving: shown.heard.arriving(),
+                        begins: layers::begins_whole_picture(codec, &packet.payload),
+                        vp8: codec == Codec::Vp8,
+                    })
+                });
+                // Viewers to be told that they are sent another layer, and
+                // whether one needs a whole picture for it.
+                let (mut tells, mut waits) = (Vec::new(), false);
                 // Viewers that turn out unable to show this codec.
                 let mut stuck = Vec::new();
                 for (idx, peer) in self.peers.iter_mut().enumerate() {
@@ -1293,18 +1722,43 @@ impl Engine {
                         continue;
                     }
                     // Deafened means no sound; pictures still arrive.
-                    if peer.session != session
-                        && !(peer.deafened && kind != Kind::ScreenVideo)
-                        && let Some(Some(mid)) = contain(peer, |peer| {
-                            peer.forward((session, epoch), kind, params, &packet, now)
-                        })
-                    {
-                        stuck.push((idx, mid));
+                    if peer.session == session || (peer.deafened && !kind.is_picture()) {
+                        continue;
+                    }
+                    let forwarded = contain(peer, |peer| {
+                        peer.forward((session, epoch), kind, sizes.as_ref(), params, &packet, now)
+                    });
+                    match forwarded {
+                        Some(Forwarded::Stuck(mid)) => stuck.push((idx, mid)),
+                        Some(Forwarded::Tells(layer, layers)) => {
+                            tells.push((peer.session, peer.tag, layer, layers));
+                        }
+                        Some(Forwarded::Waits) => waits = true,
+                        Some(Forwarded::Done) | None => {}
                     }
                 }
-                if stuck.is_empty() {
-                    return;
+                if let Some(video) = kind.of() {
+                    if waits && let Some(origin) = self.peer(session) {
+                        contain(origin, |origin| {
+                            origin.request_keyframe(video, layer, now);
+                        });
+                    }
+                    let of = self.peers.iter().find(|p| p.session == session);
+                    let of = of.map(|p| p.user.as_str()).unwrap_or_default();
+                    for (session, tag, layer, layers) in tells {
+                        self.emit(Event::Shown {
+                            session,
+                            tag,
+                            of: of.to_owned(),
+                            video,
+                            layer,
+                            layers,
+                        });
+                    }
                 }
+                let Some(video) = kind.of().filter(|_| !stuck.is_empty()) else {
+                    return;
+                };
                 // Tell the sharer what those viewers could show instead.
                 let Some(origin) = self.peers.iter().find(|p| p.session == session) else {
                     return;
@@ -1320,36 +1774,33 @@ impl Engine {
                         continue;
                     };
                     debug!(
-                        "voice session {} cannot show the screen of {session}; takes {accepts:?}",
+                        "voice session {} cannot show the {video:?} of {session}; takes {accepts:?}",
                         self.peers[idx].session
                     );
-                    self.emit(Event::ScreenCodecs {
+                    self.emit(Event::Codecs {
                         session,
                         tag,
+                        video,
                         accepts,
                     });
                 }
             }
             Propagated::Keyframe {
                 origin,
+                video,
+                layer,
                 viewer,
                 rationed,
             } => {
                 let now = Instant::now();
-                let alone = !self
-                    .peers
-                    .iter()
-                    .any(|p| p.session != viewer && p.watching.contains(&origin));
+                let alone = self.alone(viewer, origin, video);
                 if let Some(peer) = self.peer(origin) {
-                    let screen = &mut peer.screen;
-                    let other = screen
-                        .last_ask
-                        .filter(|(s, _)| *s != viewer)
-                        .map(|(_, t)| t);
-                    screen.last_ask = Some((viewer, now));
-                    if !rationed || refused_anyway(alone, other, screen.last_keyframe_request, now)
-                    {
-                        contain(peer, |peer| peer.request_keyframe(now));
+                    let shown = peer.video(video);
+                    let other = shown.last_ask.filter(|(s, _)| *s != viewer).map(|(_, t)| t);
+                    shown.last_ask = Some((viewer, now));
+                    let layer = shown.layers.and_then(|all| all.nearest(layer));
+                    if !rationed || refused_anyway(alone, other, shown.last_keyframe_request, now) {
+                        contain(peer, |peer| peer.request_keyframe(video, layer, now));
                     }
                 }
             }
@@ -1368,12 +1819,8 @@ impl Engine {
                 user: p.user.clone(),
                 channel: p.channel.clone(),
                 voice: p.mid_in.is_some(),
-                screen: match p.screen.state {
-                    // Starting again: still shared, as far as viewers go.
-                    _ if p.screen.want && p.screen.carried => Some(p.screen.audio),
-                    InState::Open(_, audio) => Some(audio.is_some()),
-                    _ => None,
-                },
+                screen: p.screen.published(),
+                camera: p.camera.published().is_some(),
             })
             .collect();
 
@@ -1384,7 +1831,8 @@ impl Engine {
                     session: peer.session,
                     tag: peer.tag,
                     sdp,
-                    screen: peer.screen_slots(),
+                    screen: peer.screen.slots(),
+                    camera: peer.camera.slots().map(|(video, _)| video),
                 });
             }
         }
@@ -1449,13 +1897,22 @@ impl TrackOut {
             stream_id: match kind {
                 Kind::Voice => origin.user.clone(),
                 Kind::ScreenVideo | Kind::ScreenAudio => screen_stream_id(&origin.user),
+                Kind::Camera => camera_stream_id(&origin.user),
             },
             state: OutState::ToOpen,
+            over: false,
             pt: None,
             seq_base: None,
             seq_last: None,
             seq_floor: 0,
             asks: Asks::default(),
+            layer: None,
+            sized: false,
+            news: None,
+            says: TokenBucket::new(SHOWN_AT_ONCE, 1.0 / MOVE_EVERY.as_secs_f64()),
+            moved: None,
+            moves: Asks::default(),
+            counts: Vp8Counts::default(),
             told: false,
             carry: 0,
             sent_last: None,
@@ -1463,6 +1920,85 @@ impl TrackOut {
             stamp_last: None,
             resumed: false,
         }
+    }
+
+    /// Whether a packet of one of several layers goes out on this track,
+    /// for a viewer who has use for `want`.
+    ///
+    /// A viewer is sent one layer at a time and goes over to another only
+    /// where that one begins a whole picture; until it does, the one they
+    /// have goes on. Which one they are to have is the server's to say:
+    /// what they asked for, and of what arrives the nearest to it.
+    fn takes_layer(&mut self, sizes: &Sizes, want: Layer, now: Instant) -> Takes {
+        // One that arrives late, or was only now asked for, is given a
+        // moment: whoever looks at a text large is not shown it small
+        // because that came first. A larger one than they asked for will do
+        // sooner.
+        let since = *self.moved.get_or_insert(now);
+        let stood = now.saturating_duration_since(since);
+        let ideal = sizes.all.nearest(want);
+        let there = sizes.arriving.nearest(want);
+        let waits = if there >= ideal {
+            layers::WAIT_FOR_SMALLER
+        } else {
+            WAIT_FOR_WANTED
+        };
+        let aim = if self.layer.is_none() && stood < waits {
+            ideal
+        } else {
+            there
+        };
+        let settled = self.layer == Some(sizes.layer);
+        // The one they have is as good while nothing better arrives, and
+        // changes come one after another, not all at once.
+        if aim != Some(sizes.layer) || (!settled && self.layer.is_some() && stood < MOVE_EVERY) {
+            return if settled { Takes::Goes } else { Takes::No };
+        }
+        if settled {
+            return Takes::Goes;
+        }
+        if !sizes.begins {
+            // For the first picture one was asked for already: where that
+            // is lost it is as if the viewer asked again.
+            let asks = match self.layer {
+                Some(_) => self.moves.allow_within(now, Asks::LONGEST_MOVE),
+                None => self.asks.allow(now),
+            };
+            return if asks { Takes::Waits } else { Takes::No };
+        }
+        self.count_on();
+        self.counts.move_on();
+        self.layer = Some(sizes.layer);
+        self.sized = true;
+        self.news = Some((sizes.layer, sizes.all));
+        self.moved = Some(now);
+        Takes::Goes
+    }
+
+    /// Nothing was sent on this track for a while: it begins anew with the
+    /// layer that is wanted.
+    fn stand_by(&mut self) {
+        if self.layer.take().is_some() {
+            self.moved = None;
+            self.news = None;
+        }
+    }
+
+    /// What its viewer is to be told now of the size they are sent. What
+    /// they were told too often for waits ([`Engine::look_through`]), and
+    /// what comes after it takes its place.
+    fn tells(&mut self) -> Option<(Layer, Layers)> {
+        self.news.take_if(|_| self.says.take())
+    }
+
+    /// What comes next counts from somewhere else, and goes out after what
+    /// was sent.
+    fn count_on(&mut self) {
+        self.carry = self.sent_last.unwrap_or(self.carry);
+        self.seq_base = None;
+        self.seq_last = None;
+        self.seq_floor = 0;
+        self.resumed = true;
     }
 
     fn mid(&self) -> Option<Mid> {
@@ -1491,6 +2027,13 @@ impl Peer {
 }
 
 impl Peer {
+    fn video(&mut self, video: Video) -> &mut VideoIn {
+        match video {
+            Video::Screen => &mut self.screen,
+            Video::Camera => &mut self.camera,
+        }
+    }
+
     /// Whether a datagram from this peer is taken. One that would start
     /// yet another stream is not: the library keeps a little for every
     /// stream id it has seen and never lets go of it, so a peer sending
@@ -1595,6 +2138,14 @@ impl Peer {
                         }
                     }
                     RtcEvent::PeerStats(s) => {
+                        let passed_on = std::mem::take(&mut self.passed_on);
+                        let lost = s.egress_loss_fraction.filter(|f| f.is_finite());
+                        self.lost = match lost {
+                            Some(part) if passed_on >= TELLING => {
+                                (part.clamp(0.0, 1.0) * 100.0).round() as u8
+                            }
+                            _ => 0,
+                        };
                         {
                             let mut all = self.stats.lock().unwrap_or_else(|e| e.into_inner());
                             let before = all.get(&self.session).copied().unwrap_or_default();
@@ -1621,15 +2172,21 @@ impl Peer {
                                 rate_down: rate(s.peer_bytes_tx, before.bytes_down),
                                 at: Some(s.timestamp),
                             };
-                            all.insert(self.session, link);
+                            // The one before stands until there is enough
+                            // for the next.
+                            if secs.is_none_or(|secs| secs >= RATES_OVER.as_secs_f64()) {
+                                all.insert(self.session, link);
+                            }
                         }
                     }
                     RtcEvent::RtpPacket(packet) => {
                         // Only what passed authentication gets here.
                         self.heard = true;
                         if packet.payload.len() <= MAX_RTP_PAYLOAD
-                            && let Some((kind, params)) = self.classify(&packet)
-                            && self.budgets[kind.index()].allow(
+                            && let Some((kind, layer, params)) = self.classify(&packet)
+                            && self.affords(
+                                kind,
+                                layer,
                                 packet.payload.len().saturating_add(PACKET_OVERHEAD),
                                 packet.timestamp,
                             )
@@ -1637,6 +2194,7 @@ impl Peer {
                             queue.push(Propagated::Rtp {
                                 session: self.session,
                                 kind,
+                                layer,
                                 params,
                                 packet: Box::new(packet),
                             });
@@ -1646,14 +2204,21 @@ impl Peer {
                         let wanted = self
                             .outs
                             .iter_mut()
-                            .find(|o| o.kind == Kind::ScreenVideo && o.mid() == Some(request.mid));
+                            .find(|o| o.kind.is_picture() && o.mid() == Some(request.mid));
                         // A viewer who keeps asking is a viewer whose
                         // connection cannot carry the stream; the others
                         // should not pay for that (`refused_anyway` says
                         // when a refused request is passed on all the same).
-                        if let Some(out) = wanted {
+                        // One for a camera that is not looked at now is
+                        // nobody's.
+                        if let Some(out) = wanted
+                            && let Some(video) = out.kind.of()
+                            && let Some(want) = self.watching.get(&(out.origin, video))
+                        {
                             queue.push(Propagated::Keyframe {
                                 origin: out.origin,
+                                video,
+                                layer: out.layer.unwrap_or(*want),
                                 viewer: self.session,
                                 rationed: !out.asks.allow(Instant::now()),
                             });
@@ -1672,30 +2237,65 @@ impl Peer {
     /// Whether `mid` is an m-line the server added to this connection.
     fn owns_mid(&self, mid: Mid) -> bool {
         self.outs.iter().any(|o| o.mid() == Some(mid))
-            || matches!(self.screen.state,
-                InState::Negotiating(v, a) | InState::Open(v, a) if v == mid || a == Some(mid))
+            || [&self.screen, &self.camera].iter().any(|shown| {
+                matches!(shown.state,
+                    InState::Negotiating(v, a) | InState::Open(v, a) if v == mid || a == Some(mid))
+            })
     }
 
-    /// Which of this peer's upstream tracks an incoming packet belongs to.
-    fn classify(&mut self, packet: &RtpPacket) -> Option<(Kind, Option<PayloadParams>)> {
-        let mid = self
+    /// Whether a packet is within what this peer may have passed on: of
+    /// the layer it is of, and of the whole video.
+    fn affords(&mut self, kind: Kind, layer: Option<Layer>, bytes: usize, now: Instant) -> bool {
+        if let (Some(layer), Some(video)) = (layer, kind.of()) {
+            let shown = self.video(video);
+            if !shown.lanes[layer.index()].allow(bytes, now) {
+                return false;
+            }
+            shown.heard.hear(layer, now);
+        }
+        self.budgets[kind.index()].allow(bytes, now)
+    }
+
+    /// Which of this peer's upstream tracks an incoming packet belongs to,
+    /// and which layer of it, where it has several.
+    fn classify(
+        &mut self,
+        packet: &RtpPacket,
+    ) -> Option<(Kind, Option<Layer>, Option<PayloadParams>)> {
+        let (mid, rid) = self
             .rtc
             .direct_api()
             .stream_rx(&packet.header.ssrc)
-            .map(|stream| stream.mid())?;
+            .map(|stream| (stream.mid(), stream.rid()))?;
         if Some(mid) == self.mid_in {
-            return Some((Kind::Voice, None));
+            return Some((Kind::Voice, None, None));
         }
-        let InState::Open(video, audio) = self.screen.state else {
-            return None;
-        };
+        let (shown, video, audio) =
+            [&self.screen, &self.camera]
+                .into_iter()
+                .find_map(|shown| match shown.state {
+                    InState::Open(v, a) if v == mid || a == Some(mid) => Some((shown, v, a)),
+                    _ => None,
+                })?;
         // A share that was stopped, by its owner or because they may no
         // longer share, is over at once, not when they get round to
         // answering the offer that takes its slots away.
-        if !self.screen.want {
+        if !shown.want {
             return None;
         }
+        let which = shown.video;
+        let picture = match which {
+            Video::Screen => Kind::ScreenVideo,
+            Video::Camera => Kind::Camera,
+        };
         if mid == video {
+            // A client that was offered layers and answered without them
+            // sends its picture as it is, under no name.
+            let layer = match (shown.layers, rid) {
+                (Some(all), Some(rid)) => Some(Layer::named(&rid).filter(|layer| all.has(*layer))?),
+                _ => None,
+            };
+            let several = shown.layers.is_some();
             let pt = packet.header.payload_type;
             let params = self
                 .rtc
@@ -1704,41 +2304,47 @@ impl Peer {
                 .iter()
                 .find(|p| p.pt() == pt)
                 .copied()?;
-            Some((Kind::ScreenVideo, Some(params)))
+            // Which it does is said by the first packet, and what comes the
+            // other way after that is not of it.
+            if several && !self.video(which).comes(layer.is_some()) {
+                return None;
+            }
+            Some((picture, layer, Some(params)))
         } else if Some(mid) == audio {
-            Some((Kind::ScreenAudio, None))
+            Some((Kind::ScreenAudio, None, None))
         } else {
             None
         }
     }
 
-    /// The m-lines waiting for this peer's screen capture, for the client.
-    fn screen_slots(&self) -> Option<(String, Option<String>)> {
-        match self.screen.state {
-            InState::Negotiating(video, audio) | InState::Open(video, audio) => {
-                Some((video.to_string(), audio.map(|a| a.to_string())))
-            }
-            _ => None,
-        }
-    }
-
     /// Asks the sharer's encoder for a keyframe so a new viewer gets a
-    /// picture. Throttled: several viewers often ask at once.
-    fn request_keyframe(&mut self, now: Instant) {
-        let InState::Open(video, _) = self.screen.state else {
+    /// picture, of the layer named where there are several. Throttled:
+    /// several viewers often ask at once.
+    fn request_keyframe(&mut self, video: Video, layer: Option<Layer>, now: Instant) {
+        let shown = self.video(video);
+        let InState::Open(mid, _) = shown.state else {
             return;
         };
-        let recently = self
-            .screen
-            .last_keyframe_request
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(500));
-        if recently {
+        let last = match layer {
+            Some(layer) => &mut shown.asked[layer.index()],
+            None => &mut shown.last_keyframe_request,
+        };
+        if last.is_some_and(|t| now.duration_since(t) < Duration::from_millis(500)) {
             return;
         }
+        let rid = layer.map(|layer| Rid::from(layer.name()));
         let mut api = self.rtc.direct_api();
-        if let Some(stream) = api.stream_rx_by_mid(video, None) {
-            stream.request_keyframe(KeyframeRequestKind::Pli);
-            self.screen.last_keyframe_request = Some(now);
+        // Nothing of that layer came yet, or it comes under no name: then
+        // there is one stream or none.
+        let named = rid.is_some() && api.stream_rx_by_mid(mid, rid).is_some();
+        let Some(stream) = api.stream_rx_by_mid(mid, rid.filter(|_| named)) else {
+            return;
+        };
+        stream.request_keyframe(KeyframeRequestKind::Pli);
+        let shown = self.video(video);
+        shown.last_keyframe_request = Some(now);
+        if let Some(layer) = layer {
+            shown.asked[layer.index()] = Some(now);
         }
     }
 
@@ -1749,8 +2355,8 @@ impl Peer {
             return None;
         }
 
-        // Downstream: every voice in the channel, plus the screens this peer
-        // chose to watch.
+        // Downstream: every voice in the channel, plus the screens and
+        // cameras this peer chose to watch.
         let mut wanted: Vec<(&Published, Kind)> = Vec::new();
         for origin in published {
             if origin.session == self.session || origin.channel != self.channel {
@@ -1760,18 +2366,37 @@ impl Peer {
                 wanted.push((origin, Kind::Voice));
             }
             if let Some(has_audio) = origin.screen
-                && self.watching.contains(&origin.session)
+                && self.watching.contains_key(&(origin.session, Video::Screen))
             {
                 wanted.push((origin, Kind::ScreenVideo));
                 if has_audio {
                     wanted.push((origin, Kind::ScreenAudio));
                 }
             }
+            // Cameras are looked at for a moment and closed again, one after
+            // the other. A line is never taken out of a connection
+            // ([`MAX_LINES`]), so the track of one that is closed stays
+            // while the camera is on, and carries nothing
+            // ([`Peer::forward`]): opened again, it needs no new one.
+            let kept = |o: &TrackOut| {
+                o.origin == origin.session
+                    && o.epoch == origin.epoch
+                    && o.kind == Kind::Camera
+                    && !o.over
+                    && matches!(o.state, OutState::Negotiating(_) | OutState::Open(_))
+            };
+            if origin.camera
+                && (self.watching.contains_key(&(origin.session, Video::Camera))
+                    || self.outs.iter().any(kept))
+            {
+                wanted.push((origin, Kind::Camera));
+            }
         }
         let is_wanted = |out: &TrackOut| {
-            wanted.iter().any(|(origin, kind)| {
-                origin.session == out.origin && origin.epoch == out.epoch && *kind == out.kind
-            })
+            !out.over
+                && wanted.iter().any(|(origin, kind)| {
+                    origin.session == out.origin && origin.epoch == out.epoch && *kind == out.kind
+                })
         };
         // Never offered and no longer wanted: forget. Open and no longer
         // wanted: stop.
@@ -1789,6 +2414,7 @@ impl Peer {
                 o.origin == origin.session
                     && o.epoch == origin.epoch
                     && o.kind == *kind
+                    && !o.over
                     && !matches!(o.state, OutState::ToStop(_) | OutState::NegotiatingStop(_))
             });
             if !exists {
@@ -1796,15 +2422,12 @@ impl Peer {
             }
         }
 
-        let screen = &self.screen;
-        let open_screen = screen.want && screen.state == InState::Off;
-        let close_screen =
-            (!screen.want || screen.restart) && matches!(screen.state, InState::Open(..));
+        let changes = |shown: &VideoIn| shown.opens() || shown.closes();
         let outs_change = self
             .outs
             .iter()
             .any(|o| matches!(o.state, OutState::ToOpen | OutState::ToStop(_)));
-        if !open_screen && !close_screen && !outs_change {
+        if !changes(&self.screen) && !changes(&self.camera) && !outs_change {
             return None;
         }
         let adding = self
@@ -1813,13 +2436,11 @@ impl Peer {
             .filter(|o| o.state == OutState::ToOpen)
             .map(|o| weight(o.kind.media()))
             .sum::<usize>()
-            + if !open_screen {
-                0
-            } else if self.screen.audio {
-                weight(MediaKind::Video) + weight(MediaKind::Audio)
-            } else {
-                weight(MediaKind::Video)
-            };
+            + [&self.screen, &self.camera]
+                .into_iter()
+                .filter(|shown| shown.opens())
+                .map(VideoIn::lines)
+                .sum::<usize>();
         // Not the same number for everyone: connections that began together
         // would otherwise all start over at the same moment.
         let most = MAX_LINES - stagger(self.session);
@@ -1850,22 +2471,35 @@ impl Peer {
                 _ => {}
             }
         }
-        if open_screen {
-            let video = change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
-            let audio = self
-                .screen
-                .audio
-                .then(|| change.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None));
-            self.screen.state = InState::Negotiating(video, audio);
-        } else if close_screen {
-            if let InState::Open(video, audio) = self.screen.state {
-                change.stop_media(video);
-                if let Some(audio) = audio {
-                    change.stop_media(audio);
+        for shown in [&mut self.screen, &mut self.camera] {
+            if shown.opens() {
+                let mut slot = |media, simulcast| {
+                    change.add_media(media, Direction::RecvOnly, None, None, simulcast)
+                };
+                // Only who said that they can is offered to send several:
+                // a browser takes such an offer as asked to.
+                let several = shown.layers.map(|layers| Simulcast {
+                    send: Vec::new(),
+                    recv: layers
+                        .iter()
+                        .map(|layer| SimulcastLayer::new(layer.name()))
+                        .collect(),
+                });
+                let video = slot(MediaKind::Video, several);
+                let audio = shown.audio.then(|| slot(MediaKind::Audio, None));
+                shown.state = InState::Negotiating(video, audio);
+            } else if shown.closes() {
+                if let InState::Open(video, audio) = shown.state {
+                    change.stop_media(video);
+                    if let Some(audio) = audio {
+                        change.stop_media(audio);
+                    }
+                    self.ended
+                        .extend([Some(video), audio].into_iter().flatten());
                 }
+                shown.state = InState::Stopping;
+                shown.restart = false;
             }
-            self.screen.state = InState::Stopping;
-            self.screen.restart = false;
         }
 
         let Some((offer, pending)) = change.apply() else {
@@ -1878,12 +2512,32 @@ impl Peer {
         Some(offer.to_sdp_string())
     }
 
-    /// Applies the client's answer. Returns the sessions whose screen this
-    /// peer just started receiving and therefore needs a keyframe from,
-    /// and whether a share of its own that started again is open now.
-    fn accept_answer(&mut self, sdp: &str) -> (Vec<SessionId>, bool) {
+    /// Lets go of what was received in slots that have ended. The word on
+    /// which packets arrived names one of the streams there are, whichever
+    /// comes first, and a browser does not listen to one that names a stream
+    /// it has ended: it then takes its line for worse and worse, down to
+    /// where a screen shared after a camera, or after another screen, gets
+    /// next to nothing.
+    fn forget_ended(&mut self) {
+        let mut api = self.rtc.direct_api();
+        let sizes = || Layer::ALL.map(|l| Some(Rid::from(l.name())));
+        for &mid in &self.ended {
+            for rid in sizes().into_iter().chain([None]) {
+                while let Some(ssrc) = api.stream_rx_by_mid(mid, rid).map(|s| s.ssrc()) {
+                    if !api.remove_stream_rx(ssrc) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Applies the client's answer. Returns the videos this peer just
+    /// started receiving and therefore needs a keyframe of, and which of its
+    /// own that started again are open now.
+    fn accept_answer(&mut self, sdp: &str) -> (Vec<(SessionId, Video, Layer)>, Vec<Video>) {
         let Some((pending, _)) = self.pending.take() else {
-            return (Vec::new(), false);
+            return Default::default();
         };
         let result = modest(sdp)
             .then_some(sdp)
@@ -1898,62 +2552,76 @@ impl Peer {
         if let Err(e) = result {
             debug!("voice session {} bad answer: {e}", self.session);
             self.kill("negotiation_failed");
-            return (Vec::new(), false);
+            return Default::default();
         }
 
+        self.forget_ended();
         let mut need_keyframes = Vec::new();
         for out in &mut self.outs {
             if let OutState::Negotiating(mid) = out.state {
                 out.state = OutState::Open(mid);
-                if out.kind == Kind::ScreenVideo {
-                    need_keyframes.push(out.origin);
+                if out.kind.is_picture()
+                    && let Some(video) = out.kind.of()
+                    && let Some(want) = self.watching.get(&(out.origin, video))
+                {
+                    need_keyframes.push((out.origin, video, *want));
                 }
             }
         }
         self.outs
             .retain(|o| !matches!(o.state, OutState::NegotiatingStop(_)));
-        let mut carried = false;
-        self.screen.state = match self.screen.state {
-            InState::Negotiating(video, audio) => {
-                // Unless it is to start again once more right away.
-                if !self.screen.restart {
-                    carried = std::mem::take(&mut self.screen.carried);
+        let mut carried = Vec::new();
+        for shown in [&mut self.screen, &mut self.camera] {
+            shown.state = match shown.state {
+                InState::Negotiating(video, audio) => {
+                    // Unless it is to start again once more right away.
+                    if !shown.restart && std::mem::take(&mut shown.carried) {
+                        carried.push(shown.video);
+                    }
+                    // What came until now came on the slots of the last one.
+                    shown.named = None;
+                    InState::Open(video, audio)
                 }
-                InState::Open(video, audio)
-            }
-            InState::Stopping => InState::Off,
-            state => state,
-        };
+                InState::Stopping => InState::Off,
+                state => state,
+            };
+        }
         (need_keyframes, carried)
     }
 
     /// Forwards one RTP packet from `origin` on the matching downstream track.
-    /// Returns the m-line of that track the first time it turns out that
-    /// this receiver cannot take the codec the packet is in.
     fn forward(
         &mut self,
         (origin, epoch): (SessionId, u64),
         kind: Kind,
+        sizes: Option<&Sizes>,
         params: Option<PayloadParams>,
         packet: &RtpPacket,
         now: Instant,
-    ) -> Option<Mid> {
+    ) -> Forwarded {
         // Whoever stopped watching is sent nothing more, also while the
         // offer that takes the track away has to wait for an answer.
-        if kind != Kind::Voice && !self.watching.contains(&origin) {
-            return None;
-        }
-        let out = self
+        let want = match kind.of() {
+            Some(video) => match self.watching.get(&(origin, video)) {
+                Some(want) => *want,
+                None => return Forwarded::Done,
+            },
+            None => Layer::High,
+        };
+        let Some(out) = self
             .outs
             .iter_mut()
-            .find(|o| o.origin == origin && o.epoch == epoch && o.kind == kind)?;
+            .find(|o| o.origin == origin && o.epoch == epoch && o.kind == kind && !o.over)
+        else {
+            return Forwarded::Done;
+        };
         let OutState::Open(mid) = out.state else {
-            return None;
+            return Forwarded::Done;
         };
         // Whatever is written to a connection that is not up yet waits in it
         // for as long as it takes, which a client can make forever.
         if !self.rtc.is_connected() {
-            return None;
+            return Forwarded::Done;
         }
 
         // Payload type numbers are per connection; translate.
@@ -1967,16 +2635,47 @@ impl Peer {
                 };
                 let Some(to) = translated else {
                     // This receiver cannot take the codec.
-                    let news = kind == Kind::ScreenVideo && !out.told;
+                    let news = kind.is_picture() && !out.told;
                     out.told = true;
-                    return news.then_some(mid);
+                    return if news {
+                        Forwarded::Stuck(mid)
+                    } else {
+                        Forwarded::Done
+                    };
                 };
                 out.pt = Some((pt_in, to));
                 to
             }
         };
 
-        let seq_no: SeqNo = out.number(*packet.seq_no)?.into();
+        let mut payload = packet.payload.clone();
+        // It came in several and comes in one from here on: whoever was told
+        // which they are sent is told that too.
+        if sizes.is_none() && std::mem::take(&mut out.sized) {
+            out.layer = None;
+            out.news = Some((Layer::High, Layers::HIGH));
+        }
+        if let Some(sizes) = sizes {
+            match out.takes_layer(sizes, want, now) {
+                Takes::Goes => {}
+                Takes::Waits => return Forwarded::Waits,
+                Takes::No => return Forwarded::Done,
+            }
+            if sizes.vp8
+                && let Some(counted) = out.counts.rewrite(&payload)
+            {
+                payload = counted.into();
+            }
+        }
+
+        let done = match out.tells() {
+            Some((layer, layers)) => Forwarded::Tells(layer, layers),
+            None => Forwarded::Done,
+        };
+        let Some(seq_no) = out.number(*packet.seq_no) else {
+            return done;
+        };
+        let seq_no: SeqNo = seq_no.into();
         let time = out.stamp(packet.header.timestamp, kind.clock_rate(), now);
 
         // Only the audio level survives the hop; transport extensions are
@@ -1988,15 +2687,18 @@ impl Peer {
         };
 
         let mut api = self.rtc.direct_api();
-        let stream = api.stream_tx_by_mid(mid, None)?;
+        let Some(stream) = api.stream_tx_by_mid(mid, None) else {
+            return done;
+        };
         stream.write_rtp(
-            RtpWrite::new(pt, seq_no, time, now, packet.payload.clone())
+            RtpWrite::new(pt, seq_no, time, now, payload)
                 .marker(packet.header.marker)
                 // Lost video packets are worth resending; late audio is not.
-                .nackable(kind == Kind::ScreenVideo)
+                .nackable(kind.is_picture())
                 .ext_vals(ext),
         );
-        None
+        self.passed_on = self.passed_on.saturating_add(1);
+        done
     }
 
     /// Which of `codecs` (video codecs of a sharer's connection) this
@@ -2012,7 +2714,38 @@ impl Peer {
     }
 }
 
-/// How a video codec is named in [`Event::ScreenCodecs`].
+/// A packet of a video that comes in several layers: which it is of, which
+/// there are, which arrive now, and whether a decoder can begin at it.
+struct Sizes {
+    layer: Layer,
+    all: Layers,
+    arriving: Layers,
+    begins: bool,
+    vp8: bool,
+}
+
+/// What becomes of such a packet on one viewer's track.
+enum Takes {
+    /// It goes out.
+    Goes,
+    /// The viewer is to have this layer and needs a whole picture of it.
+    Waits,
+    No,
+}
+
+/// What came of handing a packet to a viewer.
+enum Forwarded {
+    /// It was passed on, or was none of theirs.
+    Done,
+    /// They cannot take the codec it is in; said once of the m-line.
+    Stuck(Mid),
+    /// They are to be told which layer they are sent from here on, of which.
+    Tells(Layer, Layers),
+    /// A whole picture of its layer is needed for them.
+    Waits,
+}
+
+/// How a video codec is named in [`Event::Codecs`].
 fn codec_name(params: &PayloadParams) -> Option<String> {
     let spec = params.spec();
     match spec.codec {
@@ -2070,8 +2803,12 @@ mod tests {
             dirty: false,
             queue: Vec::new(),
             dtls_cert,
-            video_rate: 2_500_000.0,
+            rates: Rates {
+                screen: 2_500_000.0,
+                camera: 312_500.0,
+            },
             joins: 0,
+            looked: Instant::now(),
         }
     }
 
@@ -2165,6 +2902,14 @@ mod tests {
         assert!(!modest(&named(&stream, MAX_SDP_STREAMS + 1)));
         assert!(!modest(&named(&group, MAX_SDP_STREAMS / 2 + 1)));
         assert!(!modest(&named(&candidate, MAX_SDP_CANDIDATES + 1)));
+        // Layers: what a connection full of videos has, and not one line
+        // that asks for thousands.
+        let three = |_| "a=simulcast:send l;m;h\r\n".to_owned();
+        assert!(modest(&named(&three, MAX_LINES / 4)));
+        assert!(!modest(&named(&three, MAX_LINES)));
+        let many: Vec<String> = (0..4000).map(|n| n.to_string()).collect();
+        let many = format!("a=simulcast:recv {}\r\n", many.join(";"));
+        assert!(!modest(&format!("{OFFER}{many}")));
         // Bare line feeds and carriage returns end a line as well.
         assert!(!modest(&named(&stream, 400).replace("\r\n", "\n")));
         assert!(!modest(&named(&stream, 400).replace("\r\n", "\r")));
@@ -2203,9 +2948,11 @@ mod tests {
         fn with_pending_offer(engine: &mut Engine) {
             engine.remove(1);
             engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
-            engine.handle_cmd(Cmd::ScreenStart {
+            engine.handle_cmd(Cmd::VideoStart {
+                video: Video::Screen,
                 session: 1,
                 audio: true,
+                layers: None,
             });
             engine.drive();
             assert!(engine.peers[0].pending.is_some());
@@ -2265,9 +3012,11 @@ mod tests {
     async fn an_offer_left_unanswered_ends_the_connection() {
         let (mut engine, mut seen) = engine_with_events().await;
         engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
-        engine.handle_cmd(Cmd::ScreenStart {
+        engine.handle_cmd(Cmd::VideoStart {
+            video: Video::Screen,
             session: 1,
             audio: false,
+            layers: None,
         });
         engine.drive();
         let (_, since) = engine.peers[0].pending.as_mut().expect("an offer is out");
@@ -2285,9 +3034,11 @@ mod tests {
         // As many as allowed were added over time; the next ones do not fit.
         // (A screen with sound weighs five.)
         engine.peers[0].lines = MAX_LINES - 5;
-        engine.handle_cmd(Cmd::ScreenStart {
+        engine.handle_cmd(Cmd::VideoStart {
+            video: Video::Screen,
             session: 1,
             audio: true,
+            layers: None,
         });
         engine.drive();
         assert!(engine.peers.is_empty());
@@ -2328,6 +3079,7 @@ mod tests {
             channel: "c".into(),
             voice: true,
             screen: None,
+            camera: false,
         };
         engine.peers[0]
             .outs
@@ -2350,6 +3102,7 @@ mod tests {
             channel: "c".into(),
             voice: true,
             screen: None,
+            camera: false,
         };
         // Peer 1 has an open track for session 2 ...
         let mut out = TrackOut::new(&published(&engine), Kind::Voice);
@@ -2390,6 +3143,7 @@ mod tests {
             channel: "c".into(),
             voice: true,
             screen: None,
+            camera: false,
         };
         let mut out = TrackOut::new(&published, Kind::Voice);
         assert_eq!(out.number(5_000), Some(1));
@@ -2501,18 +3255,25 @@ mod tests {
         let watch = || Cmd::Watch {
             session: 1,
             origin: 2,
+            video: Video::Screen,
             watch: true,
+            layer: Layer::High,
         };
         // A screen nobody shares cannot be watched ahead of time.
         engine.handle_cmd(watch());
         assert!(engine.peers[0].watching.is_empty());
-        engine.handle_cmd(Cmd::ScreenStart {
+        engine.handle_cmd(Cmd::VideoStart {
+            video: Video::Screen,
             session: 2,
             audio: false,
+            layers: None,
         });
         engine.handle_cmd(watch());
-        assert!(engine.peers[0].watching.contains(&2));
-        engine.handle_cmd(Cmd::ScreenStop { session: 2 });
+        assert!(engine.peers[0].watching.contains_key(&(2, Video::Screen)));
+        engine.handle_cmd(Cmd::VideoStop {
+            session: 2,
+            video: Video::Screen,
+        });
         // The next share of 2 is not sent to 1 unasked.
         assert!(engine.peers[0].watching.is_empty());
     }
@@ -2626,6 +3387,7 @@ mod tests {
             channel: "c".into(),
             voice: true,
             screen: Some(true),
+            camera: false,
         };
         let mut out = TrackOut::new(&published, Kind::ScreenVideo);
         assert_eq!(out.number(40_000), Some(1));
@@ -2658,6 +3420,7 @@ mod tests {
             channel: "c".into(),
             voice: true,
             screen: Some(true),
+            camera: false,
         };
         let rate = Kind::ScreenVideo.clock_rate();
         let start = Instant::now();

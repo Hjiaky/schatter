@@ -6,18 +6,19 @@
   let {
     title,
     onclose,
+    onaway = onclose,
     wide = false,
     large = false,
     huge = false,
     children,
-  }: { title: string; onclose: () => void; wide?: boolean; large?: boolean; huge?: boolean; children: Snippet } = $props();
+  }: { title: string; onclose: () => void; /** Escape, or a press beside it, where that is to do something else first. */ onaway?: () => void; wide?: boolean; large?: boolean; huge?: boolean; children: Snippet } = $props();
 
   let panel = $state<HTMLDivElement>();
 
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       e.preventDefault();
-      onclose();
+      onaway();
       return;
     }
     if (e.key !== 'Tab' || !panel) return;
@@ -47,7 +48,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="backdrop" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && onclose()}>
+<div class="backdrop" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && onaway()}>
   <div class="panel" class:wide class:large class:huge role="dialog" aria-modal="true" aria-label={title} tabindex="-1" bind:this={panel}>
     <header>
       <h2>{title}</h2>

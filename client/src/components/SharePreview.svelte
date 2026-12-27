@@ -3,6 +3,7 @@
   import { t } from '../lib/i18n.svelte';
   import { MAX_SCREEN_TITLE } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
+  import { drawFrame } from '../lib/still';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import Viewers from './Viewers.svelte';
@@ -63,23 +64,7 @@
   let large = $state(false);
   let video = $state<HTMLVideoElement>();
 
-  /** Plays the capture just long enough to copy one frame of it. */
-  async function snap(to: HTMLCanvasElement, from: MediaStream) {
-    const el = document.createElement('video');
-    el.muted = true;
-    el.srcObject = from;
-    try {
-      await el.play();
-      if (!el.videoWidth) return;
-      to.width = WIDTH;
-      to.height = Math.round((WIDTH * el.videoHeight) / el.videoWidth);
-      to.getContext('2d')?.drawImage(el, 0, 0, to.width, to.height);
-    } catch {
-      /* the share ended meanwhile */
-    } finally {
-      el.srcObject = null;
-    }
-  }
+  const snap = (to: HTMLCanvasElement, from: MediaStream) => drawFrame(to, from, { width: WIDTH, height: 10 * WIDTH });
 
   $effect(() => {
     const to = canvas;

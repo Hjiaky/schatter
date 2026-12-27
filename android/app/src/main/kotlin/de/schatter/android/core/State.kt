@@ -78,6 +78,8 @@ data class Server(
     val info: ServerInfo? = null,
     val channels: List<Channel> = emptyList(),
     val dms: List<Dm> = emptyList(),
+    /** The conversations in which what is written goes out sealed, by channel. */
+    val sealed: Set<String> = emptySet(),
     /** How many messages wait in conversations, by channel. */
     val dmMentions: Map<String, Int> = emptyMap(),
     val groups: List<Group> = emptyList(),
@@ -148,6 +150,17 @@ data class CallState(
 ) {
     val on: Boolean get() = status != CallStatus.IDLE
 }
+
+/** In which size something watched comes (`voice.size`). */
+@Serializable
+data class SizeState(
+    /** There are several to choose from. */
+    val several: Boolean = false,
+    /** `auto`, `large` or `small`. */
+    val choice: String = "auto",
+    /** Smaller than there is room for: because of this phone's `line`, or of its `sender`. */
+    val why: String? = null,
+)
 
 @Serializable
 data class LinkState(

@@ -31,12 +31,13 @@ use rune::{
 use schatter_core::State;
 use schatter_core::wire::{Action, AuditEntry, CaseState, Frame, Request, Role};
 
+use super::fuse::Fuse;
 use super::i18n::{self, t, tn, tp};
 use super::icons::icon;
 use super::parts::{self, Kind, Named, Reach};
 use super::theme::*;
 use super::{Acting, Client, Dialog, cut};
-use crate::cases::{By, Held, clock, refusal};
+use crate::cases::{By, Held, clock, not_fused, refusal};
 use crate::fetch::Wanted as Picture;
 use crate::net::{Cmd, Key};
 use crate::skin::{self, Look, ODDS, TIER_COLOUR, TIERS, Wanted};
@@ -44,16 +45,16 @@ use crate::unbox::{self, HOLD, JOLT, Plan, ROLL};
 
 /// How long the server is waited for before it is said that it has not
 /// answered.
-const PATIENCE: Duration = Duration::from_secs(10);
+pub(super) const PATIENCE: Duration = Duration::from_secs(10);
 
 /// How large a picture out of a case is drawn, in points, and whether it is
 /// one among many, which stand still (`still` in the web client). It is
 /// made for the window's density ([`Shown::pixels`]), as a browser draws
 /// one: made larger and shown smaller, its hard edges went soft.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Shown {
-    w: f32,
-    h: f32,
+pub(super) struct Shown {
+    pub(super) w: f32,
+    pub(super) h: f32,
     still: bool,
 }
 
@@ -72,7 +73,7 @@ const fn shown(w: f32, h: f32, still: bool) -> Shown {
 
 /// A tile of the shelf, a tile of the strip, and the band of a card. Few
 /// sizes, so that one picture serves several places.
-const TILE: Shown = shown(141.0, TILE_BAND, true);
+pub(super) const TILE: Shown = shown(141.0, TILE_BAND, true);
 const STRIP: Shown = shown(150.0, 52.0, true);
 /// A tile of the strip as it flies past: a quarter of that each way, which
 /// resvg makes some sixteen times faster, and which nobody sees sharper at
@@ -92,6 +93,10 @@ const UNDER: f32 = 44.0;
 /// it starts full; a tile and the gap after it.
 const LEAD: usize = 4;
 const PITCH: f32 = 158.0;
+
+/// Under this height a window has no room for the crucible and, under it, a
+/// shelf that scrolls.
+const LOW_WINDOW: f32 = 680.0;
 
 /// The right-hand column of the collection.
 const SIDE: f32 = 300.0;
@@ -138,6 +143,14 @@ pub struct CasesUi {
     sheen_said: Cell<usize>,
 }
 
+impl CasesUi {
+    /// The next sound of the collection: whatever sounded before it is not
+    /// wanted any more.
+    fn next_sound(&self) -> u64 {
+        self.turn.fetch_add(1, Ordering::AcqRel) + 1
+    }
+}
+
 /// The owner's form for giving cases, on one server.
 #[derive(Default)]
 struct Gift {
@@ -168,15 +181,15 @@ struct Shelved {
 pub struct Collection {
     pub server: Key,
     /// The tier shown alone, and whether the rarest come first.
-    only: Option<u32>,
+    pub(super) only: Option<u32>,
     rare: bool,
-    chosen: Option<String>,
-    discarding: bool,
+    pub(super) chosen: Option<String>,
+    pub(super) discarding: bool,
     /// The select whose options are open: `tier` or `order`.
-    choosing: Option<&'static str>,
+    pub(super) choosing: Option<&'static str>,
     /// Since when the server has been asked to open a case.
     asking: Option<Instant>,
-    refusal: Option<&'static str>,
+    pub(super) refusal: Option<&'static str>,
     /// The ids held when a case was asked for: until its picture has been
     /// shown, nothing newer is.
     before: Option<HashSet<String>>,
@@ -184,10 +197,15 @@ pub struct Collection {
     /// turned to it.
     won: Option<String>,
     offered: bool,
-    scene: Option<Scene>,
+    pub(super) scene: Option<Scene>,
     /// The strip, thrown when a case was asked for, so that its pictures
     /// are made while the server answers.
     thrown: Option<unbox::Thrown>,
+    /// Items being fused ([`super::fuse`]): the crucible stands where the
+    /// case does.
+    pub(super) fuse: Option<Fuse>,
+    /// "Fuse…" was pressed and nothing can be fused: why is said.
+    pub(super) explain: bool,
 }
 
 impl Collection {
@@ -206,6 +224,8 @@ impl Collection {
             offered: false,
             scene: None,
             thrown: None,
+            fuse: None,
+            explain: false,
         }
     }
 
@@ -222,7 +242,7 @@ pub struct GiftCases {
 }
 
 /// An opening, from the answer on.
-struct Scene {
+pub(super) struct Scene {
     start: Instant,
     /// Without motion, what was in it is shown at once.
     motion: bool,
@@ -241,12 +261,33 @@ struct Scene {
     passed: Cell<[u32; 4]>,
 }
 
-/// A letter that rises from what was in the case, and goes.
-struct Spark {
+/// A letter that rises from what was in the case, or came out of the
+/// crucible, and goes.
+pub(super) struct Spark {
     x: f32,
     sign: char,
     rise: f32,
     wait: f32,
+}
+
+impl Spark {
+    /// When it is gone, in seconds after the reveal.
+    pub(super) fn gone(&self) -> f64 {
+        f64::from(self.wait + 1400.0) / 1000.0
+    }
+}
+
+/// The sparks of `tier`: none for the commonest, a shower for the rarest.
+pub(super) fn sparks(tier: u32, next: &mut impl FnMut() -> f64) -> Vec<Spark> {
+    let rank = tier.min(skin::MAX_TIER) as usize;
+    (0..SPARKS[rank])
+        .map(|_| Spark {
+            x: (next() * 100.0) as f32,
+            sign: ['\'', '.', '*', '+'][((next() * 4.0) as usize).min(3)],
+            rise: (50.0 + next() * 110.0) as f32,
+            wait: (next() * (300.0 + rank as f64 * 250.0)) as f32,
+        })
+        .collect()
 }
 
 /// Where an opening is.
@@ -281,11 +322,7 @@ impl Scene {
             Phase::Reveal(t) => {
                 let rank = self.won.tier as f64;
                 let prize = (420.0 + rank * 60.0) / 1000.0;
-                let sparks = self
-                    .sparks
-                    .iter()
-                    .map(|s| f64::from(s.wait + 1400.0) / 1000.0)
-                    .fold(0.0, f64::max);
+                let sparks = self.sparks.iter().map(Spark::gone).fold(0.0, f64::max);
                 self.motion && t < prize.max(sparks)
             }
             _ => true,
@@ -354,7 +391,7 @@ fn squash(u: f64) -> (f32, f32) {
 }
 
 /// A value along keyframes at `offsets`, `u` from 0 to 1.
-fn keyframes(offsets: &[f64], values: &[f64], u: f64) -> f64 {
+pub(super) fn keyframes(offsets: &[f64], values: &[f64], u: f64) -> f64 {
     let u = u.clamp(0.0, 1.0);
     for i in 1..offsets.len().min(values.len()) {
         if u <= offsets[i] {
@@ -367,11 +404,11 @@ fn keyframes(offsets: &[f64], values: &[f64], u: f64) -> f64 {
 }
 
 /// A tier's colour.
-fn colour(tier: u32) -> rune::Color {
+pub(super) fn colour(tier: u32) -> rune::Color {
     rgb(TIER_COLOUR[tier.min(skin::MAX_TIER) as usize])
 }
 
-fn tier_name(tier: u32) -> String {
+pub(super) fn tier_name(tier: u32) -> String {
     t(&format!(
         "cases.tier.{}",
         TIERS[tier.min(skin::MAX_TIER) as usize]
@@ -379,14 +416,14 @@ fn tier_name(tier: u32) -> String {
 }
 
 /// A finish in the language in use; one it has no word for goes by its id.
-fn finish_name(finish: &str) -> String {
+pub(super) fn finish_name(finish: &str) -> String {
     let key = format!("cases.finish.{finish}");
     let said = t(&key);
     if said == key { finish.to_owned() } else { said }
 }
 
 /// A heat as the language in use writes it: three places after the point.
-fn heat_of(look: &Look) -> String {
+pub(super) fn heat_of(look: &Look) -> String {
     i18n::localized(&look.heat_text())
 }
 
@@ -403,7 +440,7 @@ fn shelved(id: &str, look: Look) -> Shelved {
 
 /// What `item` looks like; were it not an item, it is shown as the
 /// commonest.
-fn look_of(item: &schatter_core::wire::Item) -> Look {
+pub(super) fn look_of(item: &schatter_core::wire::Item) -> Look {
     Look::of_item(item.tier, item.seed, item.heat).unwrap_or(Look {
         tier: 0,
         seed: item.id.clone(),
@@ -450,18 +487,46 @@ pub fn audit(e: &AuditEntry, state: &State) -> Option<String> {
     })
 }
 
-/// The sound of an opening, on a thread of its own: the latch and the strip
-/// at once, what was in it when it shows. Made after the picture started,
-/// so what was missed is left out; another opening, or the dialog going,
-/// silences it.
+/// A sound that is made on the thread for it ([`sound`]): handed what
+/// plays a part of it, after what plays already, and what says whether it
+/// is still wanted.
+type Making = Box<dyn FnOnce(&dyn Fn(Vec<f32>), &dyn Fn() -> bool) + Send>;
+
+/// The sound of an opening: the latch and the strip at once, what was in it
+/// when it shows. Made after the picture started, so what was missed is
+/// left out.
+fn opening_sound(start: Instant, plan: Plan, won: Look, motion: bool, volume: f64) -> Making {
+    Box::new(move |play, wanted| {
+        let mut reveal_at = Duration::ZERO;
+        if motion {
+            let mut roll = unbox::roll_sound(&plan, volume);
+            let late = (start.elapsed().as_secs_f64() * 48_000.0) as usize;
+            roll.drain(..late.min(roll.len()));
+            play(roll);
+            reveal_at = Duration::from_secs_f64(JOLT + ROLL + HOLD);
+        }
+        let reveal = unbox::reveal_sound(&won, volume);
+        // Handed over a little early: it is played after what is left of
+        // the strip, and no more than ten seconds are held.
+        let due = start + reveal_at.saturating_sub(Duration::from_millis(250));
+        while Instant::now() < due {
+            if !wanted() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        play(reveal);
+    })
+}
+
+/// Makes a sound of the collection on a thread of its own, one at a time.
+/// Another one after it, or the dialog going, silences it.
 fn sound(
     net: tokio::sync::mpsc::UnboundedSender<Cmd>,
     turn: Arc<AtomicU64>,
     sounding: Arc<AtomicBool>,
     mine: u64,
-    start: Instant,
-    scene: (Plan, Look, bool),
-    volume: f64,
+    making: Making,
 ) {
     if sounding.swap(true, Ordering::AcqRel) {
         return;
@@ -477,32 +542,13 @@ fn sound(
         .name("unbox".into())
         .spawn(move || {
             let _done = done;
-            let (plan, won, motion) = scene;
-            let current = || turn.load(Ordering::Acquire) == mine;
-            let mut reveal_at = Duration::ZERO;
-            if motion {
-                let mut roll = unbox::roll_sound(&plan, volume);
-                let late = (start.elapsed().as_secs_f64() * 48_000.0) as usize;
-                roll.drain(..late.min(roll.len()));
-                if !current() {
-                    return;
+            let wanted = || turn.load(Ordering::Acquire) == mine;
+            let play = |part: Vec<f32>| {
+                if wanted() {
+                    let _ = net.send(Cmd::Unbox(Some(part)));
                 }
-                let _ = net.send(Cmd::Unbox(Some(roll)));
-                reveal_at = Duration::from_secs_f64(JOLT + ROLL + HOLD);
-            }
-            let reveal = unbox::reveal_sound(&won, volume);
-            // Handed over a little early: it is played after what is left
-            // of the strip, and no more than ten seconds are held.
-            let due = start + reveal_at.saturating_sub(Duration::from_millis(250));
-            while Instant::now() < due {
-                if !current() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            if current() {
-                let _ = net.send(Cmd::Unbox(Some(reveal)));
-            }
+            };
+            making(&play, &wanted);
         });
     if let Err(e) = started {
         log::warn!("no sound for the case: {e}");
@@ -513,8 +559,18 @@ fn sound(
 impl Client {
     // -------------------------------------------------------- the state
 
-    fn held_mut(&mut self, key: &str) -> &mut Held {
+    pub(super) fn held_mut(&mut self, key: &str) -> &mut Held {
         self.cases.held.entry(key.to_owned()).or_default()
+    }
+
+    /// Makes a sound of the collection on the thread for it.
+    pub(super) fn collection_sound(
+        &self,
+        making: impl FnOnce(&dyn Fn(Vec<f32>), &dyn Fn() -> bool) + Send + 'static,
+    ) {
+        let (turn, sounding) = (self.cases.turn.clone(), self.cases.sounding.clone());
+        let mine = self.cases.next_sound();
+        sound(self.net.clone(), turn, sounding, mine, Box::new(making));
     }
 
     pub(super) fn held(&self, key: &str) -> Option<&Held> {
@@ -543,6 +599,8 @@ impl Client {
         {
             d.asking = None;
         }
+        // A new connection answers nothing asked on the old one.
+        self.fuse_refused(key, "cases.fuse.refused.silent");
         self.trace_cases(key);
     }
 
@@ -608,26 +666,16 @@ impl Client {
                     .unwrap_or_else(|| unbox::throw(LEAD, &mut next));
                 let plan = thrown.plan(won.clone());
                 let lead = thrown.lead;
-                let rank = won.tier.min(skin::MAX_TIER) as usize;
-                let sparks = (0..SPARKS[rank])
-                    .map(|_| Spark {
-                        x: (next() * 100.0) as f32,
-                        sign: ['\'', '.', '*', '+'][((next() * 4.0) as usize).min(3)],
-                        rise: (50.0 + next() * 110.0) as f32,
-                        wait: (next() * (300.0 + rank as f64 * 250.0)) as f32,
-                    })
-                    .collect();
+                let sparks = sparks(won.tier, &mut next);
                 let start = Instant::now();
-                let mine = self.cases.turn.fetch_add(1, Ordering::AcqRel) + 1;
+                let mine = self.cases.next_sound();
                 if volume > 0.0 {
                     sound(
                         self.net.clone(),
                         self.cases.turn.clone(),
                         self.cases.sounding.clone(),
                         mine,
-                        start,
-                        (plan.clone(), won.clone(), motion),
-                        volume,
+                        opening_sound(start, plan.clone(), won.clone(), motion, volume),
                     );
                 }
                 d.scene = Some(Scene {
@@ -643,11 +691,24 @@ impl Client {
                 });
                 true
             }
+            Frame::CaseCrafted { item } => {
+                if self.held_mut(key).fused(item) {
+                    self.fuse_answered(key, item);
+                }
+                true
+            }
             Frame::Error {
                 code,
                 message,
                 reference: Some(r),
+                ..
             } => {
+                if r == "case_craft" {
+                    self.held_mut(key).fusing = false;
+                    self.trace(|| format!("fuse refused {}", cut(code, 32)));
+                    self.fuse_refused(key, not_fused(code));
+                    return true;
+                }
                 if r == "case_open" {
                     self.held_mut(key).refused_with(code);
                     self.trace(|| format!("case refused {}", cut(code, 32)));
@@ -733,7 +794,10 @@ impl Client {
             return false;
         };
         let key = d.server.clone();
-        let mut changed = false;
+        let mut changed = self.fuse_poll(tx, seen);
+        let Some(Dialog::Collection(d)) = &mut self.dialog else {
+            return changed;
+        };
         if d.asking
             .is_some_and(|at| now.duration_since(at) >= PATIENCE)
         {
@@ -810,7 +874,7 @@ impl Client {
     /// goes on sounding.
     pub(super) fn cases_closing(&mut self) {
         if let Some(Dialog::Collection(d)) = &self.dialog
-            && d.scene.is_some()
+            && (d.scene.is_some() || d.fuse.is_some())
         {
             self.cases.turn.fetch_add(1, Ordering::AcqRel);
             self.send(Cmd::Unbox(None));
@@ -896,7 +960,7 @@ impl Client {
     }
 
     /// Wears the item `id`, or none.
-    fn wear(&self, key: &str, id: Option<String>) {
+    pub(super) fn wear(&self, key: &str, id: Option<String>) {
         if !self.server(key).is_some_and(|s| s.has("cases_switch")) {
             return;
         }
@@ -928,7 +992,14 @@ impl Client {
         }
     }
 
-    fn collection_mut(&mut self) -> Option<&mut Collection> {
+    pub(super) fn collection(&self) -> Option<&Collection> {
+        match &self.dialog {
+            Some(Dialog::Collection(d)) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub(super) fn collection_mut(&mut self) -> Option<&mut Collection> {
         match &mut self.dialog {
             Some(Dialog::Collection(d)) => Some(d),
             _ => None,
@@ -999,7 +1070,7 @@ impl Client {
 
     /// The picture of `look` for where it is shown (its foil in it with
     /// `foil`), if there is room to make it.
-    fn skin_pixels(&self, look: &Look, shown: Shown, foil: bool) -> Option<Pixels> {
+    pub(super) fn skin_pixels(&self, look: &Look, shown: Shown, foil: bool) -> Option<Pixels> {
         let (w, h) = shown.pixels(crate::fetch::density());
         self.cases.painter.borrow_mut().want(Wanted {
             look: look.clone(),
@@ -1008,6 +1079,16 @@ impl Client {
             foil,
             small: shown.still,
         })
+    }
+
+    /// Asks for every picture of `look` that is shown once it is: the large
+    /// one, the one beside the shelf and the one on it. Made while the
+    /// pieces still run together, they are there when it is struck.
+    pub(super) fn picture_ahead(&self, look: &Look) {
+        let foil = band_foil(look);
+        for (shown, foil) in [(LARGE, foil), (PICKED, foil), (TILE, true)] {
+            self.skin_pixels(look, shown, foil);
+        }
     }
 
     /// A picture out of a case, as `SkinBand` draws it: on the ground of
@@ -1458,9 +1539,13 @@ impl Client {
         let blocked = self.blocked(&key);
         let busy = d.busy(now);
 
-        // The shelf: until what was in the case has been shown, not it.
-        let items: Vec<&schatter_core::wire::Item> = held
-            .items
+        // The shelf: until what was in the case has been shown, not it; and
+        // what was given to be fused, until what came of it is.
+        let fuse = d.fuse.as_ref();
+        let picking = fuse.is_some_and(|f| f.picking(now));
+        let items: Vec<&schatter_core::wire::Item> = fuse
+            .and_then(Fuse::frozen)
+            .unwrap_or(&held.items)
             .iter()
             .filter(|i| d.before.as_ref().is_none_or(|b| b.contains(&i.id)))
             .collect();
@@ -1474,7 +1559,15 @@ impl Client {
             .filter(|i| only.is_none_or(|t| i.tier == t))
             .map(|i| shelved(&i.id, look_of(i)))
             .collect();
-        if d.rare {
+        if let Some(f) = fuse.filter(|_| picking) {
+            // Picking what to give up: one tier, and the oldest first, as
+            // the server lists them.
+            shelf = items
+                .iter()
+                .filter(|i| i.tier == f.rank())
+                .map(|i| shelved(&i.id, look_of(i)))
+                .collect();
+        } else if d.rare {
             // A sort keeps the order of equals: within a tier the newest
             // stay first.
             shelf.sort_by(|a, b| {
@@ -1487,6 +1580,9 @@ impl Client {
         let picked = d
             .chosen
             .as_ref()
+            // What came of fusing stands large in the crucible: it is marked
+            // on the shelf, and not shown a second time beside it.
+            .filter(|c| !picking && fuse.and_then(Fuse::made) != Some(c.as_str()))
             .and_then(|c| shelf.iter().find(|i| i.id == *c))
             .cloned();
         let count = shelf.len();
@@ -1543,8 +1639,14 @@ impl Client {
             .nowrap(),
         );
         let max = room.to_string();
-        let mut stage_part = col().gap(S3).child(stage).child(foot);
-        if let Some(r) = d.refusal {
+        let mut stage_part = match fuse {
+            Some(f) => self.fuse_stage(&key, f, cx),
+            None => col().gap(S3).child(stage).child(foot),
+        };
+        let on = on && fuse.is_none();
+        if fuse.is_some() {
+            // What is refused and what a case may hold is said of a case.
+        } else if let Some(r) = d.refusal {
             stage_part = stage_part
                 .child(parts::error_text(tp(r, &[("max", &max)]), th).key("case-refused"));
         } else if blocked == Some("cases.refused.full") {
@@ -1586,8 +1688,10 @@ impl Client {
                 .font(weight(TEXT_M, BOLD))
                 .color(th.text)
                 .key("items-count")
-                .grow(1.0)
-                .min_w(0.0),
+                // Whole, or the filters go under it: in a narrow window
+                // they would lie on it.
+                .nowrap()
+                .grow(1.0),
         );
         let mut list = None;
         if items.len() > 1 {
@@ -1688,11 +1792,52 @@ impl Client {
                 _ => None,
             };
         }
-        let mut shelf_part = col().gap(S3).child(header);
-        if items.is_empty() {
-            shelf_part = shelf_part.child(parts::hint(t("cases.items.none"), th).key("items-none"));
+        let mut shelf_part = col().gap(S3);
+        if !picking {
+            shelf_part = shelf_part.child(header);
+        }
+        // What the shelf is for, and the other thing one can do with it.
+        let hint = if items.is_empty() {
+            parts::hint(t("cases.items.none"), th).key("items-none")
         } else {
-            shelf_part = shelf_part.child(parts::hint(t("cases.items.hint"), th));
+            parts::hint(
+                t(match fuse {
+                    Some(f) if picking && !f.locked() && !f.has_room() => "cases.fuse.full",
+                    _ if picking => "cases.fuse.hint",
+                    _ => "cases.items.hint",
+                }),
+                th,
+            )
+        };
+        let mut lead = row().center_y().flex_wrap().gap(S3).child(hint.grow(1.0));
+        if self.fuse_takes(&key) > 0 && fuse.is_none() {
+            let start = parts::btn("fuse-start", t("cases.fuse.start"), Kind::Plain, th)
+                .h(H_ICON)
+                .px(S3);
+            lead = lead.child(if busy {
+                start.disabled(true).opacity(0.5).cursor(Cursor::Default)
+            } else {
+                start.on_press_tx(|c: &mut Client, tx| c.fuse_start(None, tx))
+            });
+        }
+        shelf_part = shelf_part.child(lead);
+        if d.explain && fuse.is_none() {
+            let why = if on {
+                self.fuse_too_few(&key)
+            } else {
+                t("cases.refused.off")
+            };
+            shelf_part = shelf_part.child(
+                row()
+                    .key("fuse-why")
+                    .w_full()
+                    .padding(S3)
+                    .radius(RADIUS_S)
+                    .fill(th.surface_side)
+                    .child(parts::small(why, th.text).wrap().shrink()),
+            );
+        }
+        if !items.is_empty() {
             let rows = count.div_ceil(COLUMNS);
             let version = {
                 use std::hash::{Hash, Hasher};
@@ -1719,12 +1864,56 @@ impl Client {
 
         // ---- the side
         let mut side = col().w(SIDE).gap(S5);
+        let beside = picked.is_some();
         if let Some(p) = picked {
             side = side.child(self.picked_view(&key, &p, held, d.discarding));
         }
-        side = side.child(self.mine_view(&key, held, d.chosen.is_some()));
-        side = side.child(self.how_view(&key, held, &limits, on));
+        side = side.child(self.mine_view(&key, held, beside));
+        side = side.child(self.how_view(&key, held, &limits, s.has("cases")));
 
+        if let Some(f) = fuse {
+            let shelf_part = shelf_part.opacity(f.around(now));
+            // Another shelf once it is told what came of it: from its top.
+            // The crucible stays in view, and the shelf goes by under it; in
+            // a low window there is no room for both, and it goes by too.
+            let low = cx
+                .layout_size("schatter")
+                .is_some_and(|size| size[1] < LOW_WINDOW);
+            let scrolled = |key: &'static str| {
+                col()
+                    .key(key)
+                    .shrink()
+                    .min_h(0.0)
+                    .scroll(rune::ScrollSpec::default())
+                    .scroll_edge_fade(24.0)
+                    // What the keyboard goes to is clear of where it fades.
+                    .scroll_margin(28.0)
+            };
+            let main = if low {
+                scrolled(if picking { "fuse-all" } else { "made-all" })
+                    .child(col().w_full().gap(S4).child(stage_part).child(shelf_part))
+            } else {
+                col().min_h(0.0).gap(S4).child(stage_part).child(
+                    scrolled(if picking { "fuse-shelf" } else { "made-shelf" }).child(shelf_part),
+                )
+            };
+            return col()
+                .key("fuse-root")
+                .gap(S4)
+                .shrink()
+                .min_h(0.0)
+                .child(self.title(t("cases.title"), cx))
+                .child(
+                    row()
+                        .key("collection-fuse")
+                        .gap(S5)
+                        .shrink()
+                        .min_h(0.0)
+                        .child(main.grow(1.0).min_w(0.0))
+                        .child(scrolled("fuse-side").child(side)),
+                )
+                .children(self.fuse_flights(f, now));
+        }
         col()
             .gap(S4)
             .shrink()
@@ -1887,67 +2076,16 @@ impl Client {
                 let won = &scene.won;
                 let rank = won.tier.min(skin::MAX_TIER);
                 let tint = colour(rank);
-                let (size, seen) = if scene.motion {
-                    let length = (420.0 + f64::from(rank) * 60.0) / 1000.0;
-                    let u = (t / length).clamp(0.0, 1.0);
-                    let u = 1.0 - (1.0 - u).powi(3);
-                    let peak = 1.06 + f64::from(rank) * 0.02;
-                    (
-                        keyframes(&[0.0, 0.55, 1.0], &[0.55, peak, 1.0], u),
-                        keyframes(&[0.0, 0.55, 1.0], &[0.0, 1.0, 1.0], u),
+                let prize = self
+                    .prize_view(
+                        won,
+                        t,
+                        scene.motion,
+                        &scene.sparks,
+                        (300.0, 96.0),
+                        self.th.text,
                     )
-                } else {
-                    (1.0, 1.0)
-                };
-                let mut prize = el()
-                    .key("unbox-won")
-                    .w(300.0)
-                    .h(96.0)
-                    .mb(S2)
-                    .radius(RADIUS_S)
-                    .box_shadow(Shadow {
-                        spread: 2.0,
-                        color: tint,
-                        ..Shadow::default()
-                    })
-                    .box_shadow(Shadow {
-                        blur: 24.0 + rank as f32 * 14.0,
-                        color: tint,
-                        ..Shadow::default()
-                    })
-                    .scale(size as f32)
-                    .scale_motion(Anim::INSTANT)
-                    .opacity(seen as f32)
-                    .child(
-                        el().radius(RADIUS_S)
-                            .clip_rounded(RADIUS_S)
-                            .child(self.band("unbox-won", won, LARGE, (300.0, 96.0))),
-                    );
-                if scene.motion {
-                    let ms = (t * 1000.0) as f32;
-                    for s in &scene.sparks {
-                        let u = ((ms - s.wait) / 1400.0).clamp(0.0, 1.0);
-                        if u <= 0.0 || u >= 1.0 {
-                            continue;
-                        }
-                        let eased = 1.0 - (1.0 - u) * (1.0 - u);
-                        let alpha = if u < 0.2 {
-                            u / 0.2
-                        } else {
-                            1.0 - (u - 0.2) / 0.8
-                        };
-                        prize = prize.child(
-                            text(s.sign.to_string())
-                                .font(TEXT_M.mono())
-                                .color(th.text)
-                                .nowrap()
-                                .absolute(s.x / 100.0 * 300.0, 0.0)
-                                .offset(0.0, -s.rise * eased)
-                                .offset_motion(Anim::INSTANT)
-                                .opacity(alpha),
-                        );
-                    }
-                }
+                    .mb(S2);
                 // Its finish, pattern and heat stand beside the stage,
                 // where it is picked once shown (`picked_view`): not twice.
                 col()
@@ -1969,6 +2107,84 @@ impl Client {
         }
     }
 
+    /// What was in the case, or came out of the crucible, `t` seconds after
+    /// it was struck: its picture with a ring and a glow in its tier's
+    /// colour, the wider the rarer, and the sparks that rise from it
+    /// (`Prize.svelte`).
+    pub(super) fn prize_view(
+        &self,
+        won: &Look,
+        t: f64,
+        motion: bool,
+        sparks: &[Spark],
+        (w, h): (f32, f32),
+        ink: rune::Color,
+    ) -> El {
+        let rank = won.tier.min(skin::MAX_TIER);
+        let tint = colour(rank);
+        let (size, seen) = if motion {
+            let length = (420.0 + f64::from(rank) * 60.0) / 1000.0;
+            let u = (t / length).clamp(0.0, 1.0);
+            let u = 1.0 - (1.0 - u).powi(3);
+            let peak = 1.08 + f64::from(rank) * 0.03;
+            (
+                keyframes(&[0.0, 0.55, 1.0], &[0.55, peak, 1.0], u),
+                keyframes(&[0.0, 0.55, 1.0], &[0.0, 1.0, 1.0], u),
+            )
+        } else {
+            (1.0, 1.0)
+        };
+        let mut prize = el()
+            .key("unbox-won")
+            .w(w)
+            .h(h)
+            .radius(RADIUS_S)
+            .box_shadow(Shadow {
+                spread: 2.0,
+                color: tint,
+                ..Shadow::default()
+            })
+            .box_shadow(Shadow {
+                blur: 24.0 + rank as f32 * 14.0,
+                color: tint,
+                ..Shadow::default()
+            })
+            .scale(size as f32)
+            .scale_motion(Anim::INSTANT)
+            .opacity(seen as f32)
+            .child(
+                el().radius(RADIUS_S)
+                    .clip_rounded(RADIUS_S)
+                    .child(self.band("unbox-won", won, LARGE, (w, h))),
+            );
+        if motion {
+            let ms = (t * 1000.0) as f32;
+            for s in sparks {
+                let u = ((ms - s.wait) / 1400.0).clamp(0.0, 1.0);
+                if u <= 0.0 || u >= 1.0 {
+                    continue;
+                }
+                let eased = 1.0 - (1.0 - u) * (1.0 - u);
+                let alpha = if u < 0.2 {
+                    u / 0.2
+                } else {
+                    1.0 - (u - 0.2) / 0.8
+                };
+                prize = prize.child(
+                    text(s.sign.to_string())
+                        .font(TEXT_M.mono())
+                        .color(ink)
+                        .nowrap()
+                        .absolute(s.x / 100.0 * w, 0.0)
+                        .offset(0.0, -s.rise * eased)
+                        .offset_motion(Anim::INSTANT)
+                        .opacity(alpha),
+                );
+            }
+        }
+        prize
+    }
+
     fn shelf_row_key(&self, i: usize) -> String {
         let shelf = self.cases.shelf.borrow();
         match shelf.get(i * COLUMNS) {
@@ -1981,10 +2197,11 @@ impl Client {
     fn shelf_row(&self, i: usize) -> El {
         let th = &self.th;
         let shelf = self.cases.shelf.borrow().clone();
-        let (key, chosen) = match &self.dialog {
-            Some(Dialog::Collection(d)) => (d.server.clone(), d.chosen.clone()),
-            _ => return row(),
+        let Some(d) = self.collection() else {
+            return row();
         };
+        let (key, chosen) = (d.server.clone(), d.chosen.clone());
+        let fuse = d.fuse.as_ref().filter(|f| f.picking(Instant::now()));
         let worn = self.held(&key).and_then(|h| h.worn.clone());
         let mut line = row().w_full().gap(S2).pb(S2);
         let start = i.saturating_mul(COLUMNS);
@@ -1994,7 +2211,13 @@ impl Client {
                 continue;
             };
             let on_card = worn.as_deref() == Some(item.id.as_str());
-            let picked = chosen.as_deref() == Some(item.id.as_str());
+            // One that lies in the crucible has left its place here, which
+            // stays free for it; the one on the card cannot go there.
+            let taken = fuse.is_some_and(|f| f.holds(&item.id));
+            let barred = fuse.is_some_and(|f| on_card || f.locked());
+            // The crucible has no place left for it: pressed, it says so.
+            let over = !taken && !barred && fuse.is_some_and(|f| !f.has_room());
+            let picked = fuse.is_none() && chosen.as_deref() == Some(item.id.as_str());
             let said = tp(
                 if on_card {
                     "cases.item.saidWorn"
@@ -2020,49 +2243,99 @@ impl Client {
                 )
             };
             let id = item.id.clone();
-            let mut tile = col()
-                .key(format!("item-{}", item.id))
-                .role("button")
-                .label(said)
-                .checked(picked)
-                .focusable(true)
-                .press_on_return()
-                .grow(1.0)
-                .min_w(0.0)
-                .radius(RADIUS_S)
-                .clip_rounded(RADIUS_S)
-                .fill(if picked {
-                    th.fill_hover
-                } else {
-                    th.surface_side
-                })
-                .hover_fill(if picked { th.fill_hover } else { th.fill })
-                .cursor(Cursor::Pointer)
-                .child(
-                    el().w_full().h(TILE_BAND).fill(th.surface_rail).children(
-                        self.skin_pixels(&item.look, TILE, true)
-                            .map(|p| el().w_full().h(TILE_BAND).pixels_fit(&p, SurfaceFit::Fill)),
-                    ),
-                )
-                .child(el().w_full().h(S1).fill(colour(item.look.tier)))
-                .child(
-                    col()
-                        .h(UNDER)
-                        .px(S2)
-                        .justify_center()
-                        .child(parts::small(item.finish.clone(), th.text).truncate())
-                        .child(under.truncate()),
-                )
-                .on_press(move |c: &mut Client| {
-                    if let Some(d) = c.collection_mut() {
-                        d.chosen = if d.chosen.as_deref() == Some(id.as_str()) {
-                            None
-                        } else {
-                            Some(id.clone())
-                        };
-                        d.discarding = false;
-                    }
-                });
+            let mut tile =
+                col()
+                    .key(format!("item-{}", item.id))
+                    .role("button")
+                    .label(said)
+                    .checked(picked || taken)
+                    .focusable(!barred)
+                    .press_on_return()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .radius(RADIUS_S)
+                    .focus_ring(2.0, 0.0, th.accent)
+                    .fill(if picked {
+                        th.fill_hover
+                    } else {
+                        th.surface_side
+                    })
+                    .hover_fill(if picked {
+                        th.fill_hover
+                    } else if barred || over {
+                        th.surface_side
+                    } else {
+                        th.fill
+                    })
+                    .cursor(if barred || over {
+                        Cursor::Default
+                    } else {
+                        Cursor::Pointer
+                    })
+                    // Cut to the tile's shape inside it: cut itself, it would lose
+                    // the ring of the keyboard's focus.
+                    .child(
+                        col()
+                            .w_full()
+                            .radius(RADIUS_S)
+                            .clip_rounded(RADIUS_S)
+                            .child(
+                                el().w_full()
+                                    .h(TILE_BAND)
+                                    .fill(th.surface_rail)
+                                    .opacity(if taken {
+                                        0.12
+                                    } else if fuse.is_some() && on_card || over {
+                                        0.4
+                                    } else {
+                                        1.0
+                                    })
+                                    .children(self.skin_pixels(&item.look, TILE, true).map(|p| {
+                                        el().w_full().h(TILE_BAND).pixels_fit(&p, SurfaceFit::Fill)
+                                    })),
+                            )
+                            .child(el().w_full().h(S1).fill(colour(item.look.tier)).opacity(
+                                if taken {
+                                    0.12
+                                } else if over {
+                                    0.4
+                                } else {
+                                    1.0
+                                },
+                            ))
+                            .child(
+                                col()
+                                    .h(UNDER)
+                                    .px(S2)
+                                    .opacity(if taken { 0.55 } else { 1.0 })
+                                    .justify_center()
+                                    .child(
+                                        parts::small(
+                                            item.finish.clone(),
+                                            if over { th.text_2 } else { th.text },
+                                        )
+                                        .truncate(),
+                                    )
+                                    .child(under.truncate()),
+                            ),
+                    )
+                    .disabled(barred)
+                    .aria_disabled(over)
+                    .on_press_tx(move |c: &mut Client, tx| {
+                        if c.collection()
+                            .and_then(|d| d.fuse.as_ref())
+                            .is_some_and(|f| f.picking(Instant::now()))
+                        {
+                            c.fuse_toggle(&id, tx);
+                        } else if let Some(d) = c.collection_mut() {
+                            d.chosen = if d.chosen.as_deref() == Some(id.as_str()) {
+                                None
+                            } else {
+                                Some(id.clone())
+                            };
+                            d.discarding = false;
+                        }
+                    });
             if on_card || picked {
                 tile = tile.box_shadow(Shadow {
                     spread: 2.0,

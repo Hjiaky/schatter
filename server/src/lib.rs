@@ -10,6 +10,7 @@ pub mod db;
 pub mod desktop;
 pub mod ephemeral;
 pub mod files;
+pub mod layers;
 pub mod limits;
 pub mod media;
 pub mod proto;
@@ -275,7 +276,10 @@ impl Server {
         let voice = voice::start(
             cfg.voice_port.unwrap_or(addr.port()),
             voice::candidate_ips(&cfg.voice_ip),
-            cfg.screen_max_mbit,
+            voice::Rates {
+                screen: f64::from(cfg.screen_max_mbit.max(1)) * 125_000.0,
+                camera: f64::from(cfg.camera_kbit()) * 125.0,
+            },
             voice_tx,
         )
         .await?;
@@ -343,6 +347,27 @@ impl Server {
                 }));
                 if counted.is_err() {
                     tracing::error!("counting time in voice did not finish");
+                }
+            }
+        });
+
+        // Files their author wanted gone again go when their time is over,
+        // in turn with the requests; also those whose time ended while the
+        // server was off.
+        let ending = app.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(app::EXPIRED_EVERY);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                every.tick().await;
+                let _turn = ending.turn().await;
+                let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Err(e) = ending.drop_expired_files(db::now_ms()) {
+                        tracing::error!("dropping files whose time is over: {e:#}");
+                    }
+                }));
+                if swept.is_err() {
+                    tracing::error!("the sweep of files whose time is over did not finish");
                 }
             }
         });

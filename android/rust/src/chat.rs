@@ -300,6 +300,12 @@ impl Conn {
         self.asked.clear();
     }
 
+    /// Before a `ready` is taken in: a conversation with something unsent in
+    /// it stays, whether or not the server lists it.
+    pub(crate) fn hold(&self, state: &mut State) {
+        state.hold(self.unsent.iter().map(|m| m.channel.clone()));
+    }
+
     /// The server said everything (anew). Before it is told: what it does
     /// not know of what was read here is put right.
     pub(crate) fn settle(&mut self, state: &mut State) {
@@ -758,6 +764,7 @@ impl Worker {
             let why = match e {
                 schatter_core::Error::Closed => "core.conn.notConnected".to_owned(),
                 schatter_core::Error::Timeout(_) => "core.conn.noResponse".to_owned(),
+                schatter_core::Error::InDoubt => "chat.sealed.doubt".to_owned(),
                 _ => e.to_string(),
             };
             if let Some(conn) = self.conns.get_mut(server) {
@@ -997,6 +1004,7 @@ impl Worker {
                 code,
                 message,
                 reference: Some(id),
+                ..
             } => {
                 let why = if code == "guest" {
                     "core.guest.refused".into()
@@ -1262,7 +1270,7 @@ fn difference(
 /// A number that is another one once a message is to be drawn differently.
 fn print(state: &State, m: &Message) -> u64 {
     let mut h = DefaultHasher::new();
-    (m.seq, m.ts, m.at, m.ping, m.verified).hash(&mut h);
+    (m.seq, m.ts, m.at, m.ping, m.verified, m.seal).hash(&mut h);
     (&m.author, &m.content, &m.meta).hash(&mut h);
     m.edit.as_ref().map(|e| e.ts).hash(&mut h);
     for r in &m.reactions {
@@ -1399,6 +1407,33 @@ mod tests {
         chat.settle(&mut s);
         assert_eq!(s.channels[0].read_seq, Some(9));
         assert!(chat.unsent.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unsent_message_keeps_its_conversation() {
+        let dm = |channel: &str| schatter_core::wire::Dm {
+            channel: channel.into(),
+            peer: HER.into(),
+            last_seq: 4,
+            read_seq: Some(4),
+            archived: None,
+        };
+        let mut chat = Conn {
+            me: ME.into(),
+            unsent: vec![Unsent {
+                channel: "talk".into(),
+                ..unsent("1")
+            }],
+            ..Conn::default()
+        };
+        let mut s = state(Some(3));
+        s.dms = vec![dm("talk"), dm("other")];
+        let ready = json!({ "t": "ready", "me": s.me, "server": s.server, "channels": [] });
+        chat.hold(&mut s);
+        s.apply(&Frame::parse(&ready.to_string()).unwrap());
+        chat.settle(&mut s);
+        assert_eq!(s.dms.len(), 1);
+        assert_eq!(chat.unsent.len(), 1);
     }
 
     #[test]

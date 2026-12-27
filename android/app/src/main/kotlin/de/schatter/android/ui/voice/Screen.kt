@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -92,6 +93,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import de.schatter.android.core.CAMERA
 import de.schatter.android.core.CallState
 import de.schatter.android.core.CallStatus
 import de.schatter.android.core.Server
@@ -115,7 +117,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-// Watching someone's shared screen (client/src/components/ScreenTile.svelte, ScreenStage.svelte).
+// Watching someone's shared screen or their camera (client/src/components/ScreenTile.svelte, ScreenStage.svelte).
 // A phone has room for one at a time: opening the page watches a screen, leaving it stops, and
 // going to another one lets go of the one before. What one does not see costs nobody any data.
 
@@ -130,12 +132,20 @@ private const val REST_MS = 3000L
 /** Names read out or listed at most: a server says who watches. */
 private const val NAMES = 200
 
-/** The shares one may watch in the call one is in. */
-internal fun sharesIn(call: CallState, server: Server?): List<VoiceState> =
-    server?.voice?.values?.filter { it.screen && it.channel == call.channel && it.user != server.me?.id }.orEmpty()
+/** Something one can watch: the screen of someone, or their camera. [key] is what it is watched by. */
+internal class Share(val by: VoiceState, val camera: Boolean) {
+    val key: String get() = if (camera) by.cameraKey else by.user
+}
 
+/** What one may watch in the call one is in: the screens, then the cameras. */
+internal fun sharesIn(call: CallState, server: Server?): List<Share> {
+    val others = server?.voice?.values?.filter { it.channel == call.channel && it.user != server.me?.id }.orEmpty()
+    return others.filter { it.screen }.map { Share(it, false) } + others.filter { it.camera }.map { Share(it, true) }
+}
+
+/** [what]: whose screen, by their id, or whose camera ([VoiceState.cameraKey]). */
 @Composable
-fun ScreenPage(user: String) {
+fun ScreenPage(what: String) {
     val app = app
     val voice = app.core.voice
     val call by app.core.call.collectAsStateWithLifecycle()
@@ -144,18 +154,20 @@ fun ScreenPage(user: String) {
     val server = servers.firstOrNull { it.address == call.server }
     val shares = sharesIn(call, server)
 
-    /** Whose screen it is now: another one is a tap away. */
-    var watched by rememberSaveable { mutableStateOf(user) }
+    /** What it is now: another one is a tap away. */
+    var watched by rememberSaveable { mutableStateOf(what) }
+    val camera = watched.startsWith(CAMERA)
+    val whose = watched.removePrefix(CAMERA)
     val connected = call.status == CallStatus.CONNECTED
     val there = watched in call.watching
 
     fun close(stop: Boolean) {
         if (stop) voice.watch(watched, false)
-        app.nav.close(Place.Screen(user))
+        app.nav.close(Place.Screen(what))
     }
 
     // It ends with the share and with the call. While the call is being made again nobody can tell.
-    val over = !call.on || connected && shares.none { it.user == watched }
+    val over = !call.on || connected && shares.none { it.key == watched }
     LaunchedEffect(over) { if (over) close(stop = false) }
     LaunchedEffect(watched, connected) {
         if (!connected || over) return@LaunchedEffect
@@ -171,10 +183,10 @@ fun ScreenPage(user: String) {
 
     var muted by rememberSaveable(watched) { mutableStateOf(false) }
     val volume = settings.screenVolumes[watched]?.takeIf(Float::isFinite)?.coerceIn(0f, MAX_VOLUME) ?: 1f
-    LaunchedEffect(watched, there, muted, volume) { if (there) voice.volume(watched, if (muted) 0f else volume, screen = true) }
+    LaunchedEffect(watched, there, muted, volume) { if (there && !camera) voice.volume(watched, if (muted) 0f else volume, screen = true) }
 
     val pictures = LocalPictures.current
-    val decoder = remember { ScreenDecoder(pictures, voice::keyframe).apply { watch(user) } }
+    val decoder = remember { ScreenDecoder(pictures, voice::keyframe).apply { watch(what) } }
     DisposableEffect(decoder) { decoder.start(); onDispose(decoder::end) }
     LaunchedEffect(watched) { decoder.watch(watched) }
     val shown by decoder.shown.collectAsStateWithLifecycle()
@@ -191,25 +203,32 @@ fun ScreenPage(user: String) {
     val view = LocalView.current
     DisposableEffect(shown.picture) { view.keepScreenOn = shown.picture; onDispose { view.keepScreenOn = false } }
 
-    val name = server?.nameOf(watched) ?: watched.take(8)
-    val state = server?.voice?.get(watched)
+    val sizes by app.core.sizes.collectAsStateWithLifecycle()
+    val size = sizes[watched]
+    // As large as it is drawn, small in the small window beside other apps.
+    var drawn by remember { mutableIntStateOf(0) }
+    LaunchedEffect(watched, there, drawn) { if (there && drawn > 0) voice.placed(watched, drawn.toFloat()) }
+
+    val name = server?.nameOf(whose) ?: whose.take(8)
+    val state = server?.voice?.get(whose)
     // The title is apart from the sentence around it, whichever way it is written.
-    val caption = state?.title?.let { t("voice.title.showing", "name" to name, "title" to "\u2068$it\u2069") } ?: name
+    val caption = state?.title?.takeIf { !camera }?.let { t("voice.title.showing", "name" to name, "title" to "\u2068$it\u2069") } ?: name
 
     val names = state?.viewers.orEmpty().take(NAMES).map { server?.nameOf(it) ?: it.take(8) }
 
     var controls by remember { mutableStateOf(true) }
     var who by remember { mutableStateOf(false) }
+    var choosing by remember { mutableStateOf(false) }
     var held by remember { mutableStateOf(false) }
     var touched by remember { mutableIntStateOf(0) }
-    val stay = who || held || !shown.picture || readAloud()
+    val stay = who || choosing || held || !shown.picture || readAloud()
     LaunchedEffect(controls, touched, stay) { if (controls && !stay) { delay(REST_MS); controls = false } }
 
     var lens by remember(watched) { mutableStateOf(Lens()) }
     Box(Modifier.fillMaxSize().background(Media).clipToBounds()) {
         Picture(
             decoder, shape, if (small) Lens() else lens, { lens = it }, caption,
-            onTap = { controls = !controls || stay; who = false; touched++ },
+            onTap = { controls = !controls || stay; who = false; choosing = false; touched++ }, onDrawn = { drawn = it },
         )
         // What a surface showed last stays on it: it is not what is there now.
         if (!shown.picture) Box(Modifier.matchParentSize().background(Media))
@@ -226,25 +245,33 @@ fun ScreenPage(user: String) {
             )
             !shown.picture -> Waiting(Modifier.align(Alignment.Center))
         }
+        size?.why?.let { SizeNote(it, name) }
         val calm = LocalCalm.current
         val seenBy by animateFloatAsState(if (controls || stay) 1f else 0f, tween(if (calm) 0 else DUR), label = "controls")
         if (seenBy > 0f) Box(Modifier.matchParentSize().alpha(seenBy)) {
-            Head(caption, t("voice.tile.stopWatchingLabel", "name" to name), { close(stop = true) }) {
-                Viewers(state?.viewers.orEmpty().size, names) { who = !who }
+            Head(caption, t(if (camera) "voice.camera.stop" else "voice.tile.stopWatchingLabel", "name" to name), { close(stop = true) }) {
+                // Who watches a camera is for the one in front of it.
+                if (!camera) Viewers(state?.viewers.orEmpty().size, names) { who = !who }
             }
             if (who && names.isNotEmpty()) Names(names)
             Foot {
+                if (choosing && size?.several == true) SizeChoice(size.choice, t("voice.size.label", "name" to name)) { choice ->
+                    choosing = false
+                    touched++
+                    voice.size(watched, choice)
+                }
                 if (shares.size > 1) Shares(shares, server, watched, settings.faces) { next ->
                     touched++
                     watched = next
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     val percent = (volume * 100).roundToInt()
-                    Over(
+                    // A camera has no sound of its own: how loud someone speaks is theirs.
+                    if (camera) Spacer(Modifier.weight(1f)) else Over(
                         if (muted || call.deafened) "speaker-off" else "speaker",
                         t(if (muted) "voice.tile.unmuteLabel" else "voice.tile.muteLabel", "name" to name),
                     ) { muted = !muted; touched++ }
-                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    if (!camera) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                         Level(
                             volume, t("voice.tile.volume", "name" to name, "percent" to percent), Modifier.weight(1f, fill = false).widthIn(max = 280.dp).fillMaxWidth(),
                             onHold = { held = it },
@@ -254,6 +281,7 @@ fun ScreenPage(user: String) {
                         }
                         Say(t("voice.tile.percent", "percent" to percent), Modifier.widthIn(min = 56.dp).padding(start = S2), Small, OnMedia, lines = 1)
                     }
+                    if (size?.several == true) Over("sliders", t("voice.size.label", "name" to name)) { choosing = !choosing; touched++ }
                     Box(
                         Modifier.press({ lens = Lens(fill = !lens.fill); touched++ }, pressed = OnMedia.copy(alpha = 0.2f))
                             .heightIn(min = Touch).padding(horizontal = S3),
@@ -306,7 +334,7 @@ internal data class Lens(val fill: Boolean = false, val zoom: Float = 1f, val x:
 }
 
 @Composable
-private fun BoxScope.Picture(decoder: ScreenDecoder, shape: Size, lens: Lens, onLens: (Lens) -> Unit, says: String, onTap: () -> Unit) {
+private fun BoxScope.Picture(decoder: ScreenDecoder, shape: Size, lens: Lens, onLens: (Lens) -> Unit, says: String, onTap: () -> Unit, onDrawn: (Int) -> Unit) {
     var box by remember { mutableStateOf(Size.Zero) }
     val now by rememberUpdatedState(lens)
     val form by rememberUpdatedState(shape)
@@ -330,6 +358,7 @@ private fun BoxScope.Picture(decoder: ScreenDecoder, shape: Size, lens: Lens, on
     ) {
         if (box.isEmpty()) return@Box
         val fitted = Lens.fitted(box, shape)
+        LaunchedEffect(fitted.height) { onDrawn(fitted.height.roundToInt()) }
         val at = lens.held(box, fitted)
         val scale = at.scale(box, fitted)
         with(LocalDensity.current) {
@@ -411,23 +440,55 @@ private fun BoxScope.Names(names: List<String>) = LazyColumn(
         .widthIn(max = 280.dp).heightIn(max = 240.dp).clip(RoundedCornerShape(RadiusS)).background(MediaScrim).padding(horizontal = S3, vertical = S2),
 ) { items(names) { Say(it, style = Small, color = OnMedia) } }
 
-/** The other screens in the channel: one tap away. */
+/** In which size it is to come (client/src/components/SizeChoice.svelte): one of three. */
 @Composable
-private fun Shares(shares: List<VoiceState>, server: Server?, watched: String, faces: Boolean, onPick: (String) -> Unit) = LazyRow(
+private fun SizeChoice(now: String, label: String, onPick: (String) -> Unit) = Column(
+    Modifier.fillMaxWidth().padding(horizontal = S2).clip(RoundedCornerShape(RadiusS)).background(MediaScrim).semantics { contentDescription = label },
+) {
+    for ((choice, words) in listOf("auto" to "voice.size.auto", "large" to "voice.size.large", "small" to "voice.size.small")) Row(
+        Modifier.fillMaxWidth().press({ onPick(choice) }, pressed = OnMedia.copy(alpha = 0.2f)).semantics { selected = choice == now }.heightIn(min = Touch).padding(horizontal = S3),
+        Arrangement.spacedBy(S2), Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(18.dp)) { if (choice == now) Icon("check", size = 18.dp, color = OnMedia) }
+        Say(t(words), style = Small, color = OnMedia)
+    }
+}
+
+/** That it is not the picture that was wished for, and whose doing that is. */
+@Composable
+private fun BoxScope.SizeNote(why: String, name: String) {
+    val (words, tip) = when (why) {
+        "line" -> t("voice.size.line") to t("voice.size.lineTip")
+        "large" -> t("voice.size.only") to t("voice.size.onlyTip", "name" to name)
+        else -> t("voice.size.sender") to t("voice.size.senderTip", "name" to name)
+    }
+    Say(
+        words,
+        Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = Touch + S1)
+            .clip(RoundedCornerShape(RadiusS)).background(MediaScrim).semantics { contentDescription = tip }.padding(horizontal = S3, vertical = S1),
+        Small, OnMedia, lines = 1,
+    )
+}
+
+/** The other screens and cameras in the channel: one tap away. */
+@Composable
+private fun Shares(shares: List<Share>, server: Server?, watched: String, faces: Boolean, onPick: (String) -> Unit) = LazyRow(
     Modifier.fillMaxWidth().semantics { contentDescription = t("voice.stage.label") }.padding(horizontal = S2), horizontalArrangement = Arrangement.spacedBy(S2),
 ) {
-    items(shares, key = { it.user }) { share ->
-        val on = share.user == watched
-        val name = server?.nameOf(share.user) ?: share.user.take(8)
+    items(shares, key = { it.key }) { share ->
+        val on = share.key == watched
+        val user = share.by.user
+        val name = server?.nameOf(user) ?: user.take(8)
         Row(
             Modifier.press(
-                { if (!on) onPick(share.user) }, ground = if (on) OnMedia.copy(alpha = 0.25f) else MediaScrim, pressed = OnMedia.copy(alpha = 0.35f),
-                label = t("sidebar.screen.watch", "name" to name),
+                { if (!on) onPick(share.key) }, ground = if (on) OnMedia.copy(alpha = 0.25f) else MediaScrim, pressed = OnMedia.copy(alpha = 0.35f),
+                label = t(if (share.camera) "voice.camera.watch" else "sidebar.screen.watch", "name" to name),
             ).semantics { selected = on }.height(Touch).padding(horizontal = S3),
             Arrangement.spacedBy(S2), Alignment.CenterVertically,
         ) {
-            Avatar(server, share.user, 24.dp, faces = faces)
+            Avatar(server, user, 24.dp, faces = faces)
             Say(name, Modifier.widthIn(max = 160.dp), Small, OnMedia, lines = 1)
+            Icon(if (share.camera) "camera" else "screen", size = 14.dp, color = OnMedia)
         }
     }
 }

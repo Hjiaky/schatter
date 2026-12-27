@@ -8,7 +8,7 @@ mod common;
 
 use common::{Client, channel, join, start, start_with, wait, with_owner};
 use schatter_core::wire::{Action, ChannelKind, Frame, Request, Role};
-use schatter_core::{Error, Event, Identity, Options, Session, State, verify};
+use schatter_core::{Error, Event, Identity, Options, Session, State, new_id, verify};
 
 #[tokio::test]
 async fn logging_in_and_being_refused() {
@@ -243,13 +243,18 @@ async fn ephemeral_messages_and_their_files_pass_through() {
         mime: "application/octet-stream".into(),
         spoiler: false,
     };
-    let id = owner
-        .ephemeral(
+    let id = new_id().unwrap();
+    let packed = owner
+        .pack(
             &general,
-            "the code is 4711",
+            &id,
             std::slice::from_ref(&file),
-            60,
+            vec![data.clone().into()],
         )
+        .unwrap();
+    assert_eq!(*packed.data()[0], data, "in a channel, as it is");
+    owner
+        .ephemeral_as(&id, &general, "the code is 4711", &packed, 60)
         .await
         .unwrap();
     let (to, relay) = wait(&mut owner, |f| match f {
@@ -297,7 +302,14 @@ async fn ephemeral_messages_and_their_files_pass_through() {
     assert_eq!(whole, data);
 
     // A transfer the sender stops ends for those who wait.
-    let id = owner.ephemeral(&general, "", &files, 60).await.unwrap();
+    let id = new_id().unwrap();
+    let packed = owner
+        .pack(&general, &id, &files, vec![data.clone().into()])
+        .unwrap();
+    owner
+        .ephemeral_as(&id, &general, "", &packed, 60)
+        .await
+        .unwrap();
     wait(&mut mo_session, |f| {
         matches!(f, Frame::Eph { .. }).then_some(())
     })
@@ -311,8 +323,12 @@ async fn ephemeral_messages_and_their_files_pass_through() {
     assert_eq!(reason, "gone");
 
     // What a server would refuse is not sent.
-    assert!(owner.ephemeral(&general, "x", &[], 5).await.is_err());
-    assert!(owner.ephemeral("a\nb", "x", &[], 60).await.is_err());
+    assert!(owner.ephemeral(&general, "x", 5).await.is_err());
+    assert!(owner.ephemeral("a\nb", "x", 60).await.is_err());
+    // A file that is not the size it is said to have, and one too few.
+    assert!(owner.pack(&general, &id, &files, vec![]).is_err());
+    let short = vec![vec![1u8].into()];
+    assert!(owner.pack(&general, &id, &files, short).is_err());
     assert!(owner.eph_piece(&id, 0, 0, &[]).await.is_err());
 }
 

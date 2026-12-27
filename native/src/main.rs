@@ -19,11 +19,13 @@ mod cases;
 mod changelog;
 mod desktop;
 mod effects;
+mod elsewhere;
 mod fetch;
 mod film;
 mod icon;
 mod idb;
 mod inbox;
+mod keyring;
 mod leveldb;
 mod migrate;
 mod names;
@@ -37,6 +39,7 @@ mod retry;
 mod skin;
 mod sounds;
 mod stage;
+mod still;
 mod store;
 mod toast;
 mod ui;
@@ -204,25 +207,50 @@ fn main() {
         }
         return;
     }
+    // The key the identities are sealed with is asked of the system's
+    // keyring, and what is not sealed yet is (`store/seal.rs`). One that is
+    // open answers at once; one that is not may ask the person, for which
+    // the window does not wait.
+    let store = Arc::new(store);
+    let first = !store.has_identity();
+    let ring = store.begin(true);
+    let said = ring.recv_timeout(keyring::ANSWER + std::time::Duration::from_millis(500));
     // The first start: what the desktop app left on this machine is
     // taken over, if it left anything (`migrate.rs`).
-    let moved = if store.has_identity() {
+    let mut moved = if first {
+        migrate::first_start(&store)
+    } else {
+        None
+    };
+    // One that is sealed and does not open is said in the window, which
+    // then has nobody to be. A file that cannot be read is put aside and a
+    // new identity made, as the web client does, and the person is told.
+    let shut = store.shut();
+    let mut set_aside = None;
+    let identity = if shut.is_some() {
         None
     } else {
-        migrate::first_start(&store)
-    };
-    // An identity file that cannot be read is put aside and a new one
-    // made, as the web client does, and the person is told in the window.
-    let (store, identity, set_aside) =
         match store.identity_or_aside(args.name.as_deref().unwrap_or("")) {
-            Ok((identity, set_aside)) => (Arc::new(store), identity, set_aside),
+            Ok((identity, aside)) => {
+                set_aside = aside;
+                Some(identity)
+            }
             Err(why) => {
                 // No identity can be made or kept at all (no folder to write
                 // to): nothing to show a window over.
                 eprintln!("{why}");
                 std::process::exit(1);
             }
-        };
+        }
+    };
+
+    // Begun before and left before there was a name: as at the first start.
+    if !first
+        && identity.as_ref().is_some_and(|i| i.name.trim().is_empty())
+        && store.list().is_empty()
+    {
+        moved = migrate::still_sealed();
+    }
 
     // A server asked for now; every server of the rail is connected to
     // in any case.
@@ -234,13 +262,24 @@ fn main() {
     let gate = gate_from_env(store.gate(), std::env::var("SCHATTER_GATE").ok().as_deref());
     let start = ui::Start {
         gate,
-        name: args.name.clone().unwrap_or_else(|| identity.name.clone()),
+        name: args
+            .name
+            .clone()
+            .unwrap_or_else(|| match (&identity, &shut) {
+                (Some(identity), _) => identity.name.clone(),
+                (None, Some(shut)) => shut.name.clone(),
+                (None, None) => String::new(),
+            }),
         address: args.address.clone().unwrap_or_default(),
         invite: code,
         moved,
         set_aside,
     };
-    let me = identity.id().to_owned();
+    let me = match (&identity, &shut) {
+        (Some(identity), _) => identity.id().to_owned(),
+        (None, Some(shut)) => shut.id.clone(),
+        (None, None) => String::new(),
+    };
     let trace = args.trace;
     // Where a desktop finds the icon. Not for tests, which run a program
     // that is gone once they end.
@@ -252,20 +291,26 @@ fn main() {
     // any window opens.
     #[cfg(windows)]
     desktop::register_identity(store.dir());
-    if trace {
-        println!("TRACE identity {}", identity.id());
+    if trace && identity.is_some() {
+        println!("TRACE identity {me}");
     }
 
     let stage = stage::Stage::default();
     let player = film::Players::default();
-    let (cmds, updates) = net::start(
-        identity,
-        store.clone(),
-        stage.clone(),
-        player.clone(),
-        gate,
-        trace,
-    );
+    let (cmds, updates, ends) = net::ends();
+    let boot = {
+        let (store, stage, player) = (store.clone(), stage.clone(), player.clone());
+        move |identity| net::start(identity, store, stage, player, gate, trace, ends)
+    };
+    let boot: ui::identity::Boot = Box::new(boot);
+    // Who one is not yet, the window finds out, and starts it then.
+    let boot = match identity {
+        Some(identity) => {
+            boot(identity);
+            None
+        }
+        None => Some(boot),
+    };
 
     rune::set_app_id(icon::APP_ID);
     // The window is made with its state by `init` below; `AppSpec` wants
@@ -288,9 +333,10 @@ fn main() {
         spec.families = ("'System Font', Inter", spec.families.1);
     }
     spec.poll = Some(|s: &mut ui::Client, _, tx| s.poll(tx));
-    // Where nothing in the window has the keys; where something has, the
-    // window's root hears them first (`ui::view`).
-    spec.on_key = Some(|s: &mut ui::Client, e, tx| s.key(e, tx));
+    // Where nothing in the window has the keys, or what has them did not
+    // take this one; where something has, the window's root hears them
+    // first (`ui::view`).
+    spec.on_key = Some(|s: &mut ui::Client, e, tx| s.key_left(e, tx));
     // Clear glass shows what is behind the window, where the desktop hands
     // it over. A window has to be made for that, and is only for that
     // theme: every other one gets the window it always had.
@@ -353,9 +399,25 @@ fn main() {
     ui::Client::listen(handle.clone(), updates);
     let at_start = start.clone();
     let started = handle.clone();
-    let app =
-        app.init(move || ui::Client::new(cmds, stage, player, store, me, start, trace, handle));
-    started.update(move |s: &mut ui::Client, tx| s.started(at_start, tx));
+    let app = app.init(move || {
+        let mut s = ui::Client::new(cmds, stage, player, store, me, start.clone(), trace, handle);
+        if let (Some(shut), Some(boot)) = (shut, boot) {
+            s.shut(shut, boot, start);
+        }
+        s
+    });
+    // What the keyring says only now, the window hears.
+    if said.is_err() {
+        let waits = started.clone();
+        let _ = std::thread::Builder::new()
+            .name("keyring-late".into())
+            .spawn(move || {
+                if let Ok(said) = ring.recv() {
+                    waits.update(move |s: &mut ui::Client, tx| s.ring_said(said, tx));
+                }
+            });
+    }
+    started.update(move |s: &mut ui::Client, tx| s.begin(at_start, tx));
     if let Err(why) = app.try_run() {
         eprintln!("no window: {why}");
         std::process::exit(1);

@@ -99,7 +99,7 @@ try {
 
   /** A connection let in by a server that proved its key; the hooks are recorded. */
   async function connect({ ready = {}, base = `https://s${sockets.length}.example`, viewing = () => false } = {}) {
-    const calls = { unseen: [], reacted: [], gone: [], pokes: [], disconnected: 0 };
+    const calls = { unseen: [], reacted: [], gone: [], pokes: [], stills: [], layers: [], lines: [], offers: [], disconnected: 0 };
     const hooks = new Proxy(
       {
         identity: () => ME,
@@ -108,12 +108,26 @@ try {
         onReactionToMine: (_c, r) => calls.reacted.push(r),
         onMessageGone: (_c, ch, id) => calls.gone.push(id),
         onPoke: (_c, p) => calls.pokes.push(p),
+        onLayersWanted: (_c, kind, layers) => calls.layers.push([kind, layers]),
+        onLayerShown: (_c, kind, user, layer, layers) => calls.layers.push([kind, user, layer, layers]),
+        onLine: (_c, lost) => calls.lines.push(lost),
+        onCameraStill: (_c, user, data) => calls.stills.push({ user, data }),
+        onVoiceOffer: (_c, sdp, screen, camera) => calls.offers.push({ screen, camera }),
         onDisconnected: () => calls.disconnected++,
         stripLocation: () => false,
       },
       { get: (t, k) => t[k] ?? (() => undefined) },
     );
     const conn = new ServerConn(base, hooks);
+    const ws = await letIn(conn, ready);
+    return { conn, ws, calls };
+  }
+  /** The same connection again after it was lost: the page stays open. */
+  async function again(c, ready) {
+    c.ws.drop();
+    c.ws = await letIn(c.conn, ready);
+  }
+  async function letIn(conn, ready) {
     conn.connect();
     await settle(2);
     const ws = sockets.at(-1);
@@ -134,7 +148,7 @@ try {
       ...ready,
     });
     await settle();
-    return { conn, ws, calls };
+    return ws;
   }
   /** Loads a channel's newest page, with `messages` in it. */
   async function load(c, ch, messages) {
@@ -452,6 +466,45 @@ try {
     assert.equal(c.conn.status, 'ready');
   });
 
+  // --- cameras: who has one on, its slot, and its stills ------------------------------------------
+  await check('a camera is of someone in a channel, its slot a word and its still a short text', async () => {
+    const state = (more) => ({ user: OLIVIA.pub, channel: GENERAL, muted: false, deafened: false, screen: false, ...more });
+    const c = await connect();
+    const told = (more) => {
+      c.ws.deliver({ t: 'voice_state', state: state(more) });
+      const st = c.conn.voice[OLIVIA.pub];
+      return st && [st.camera, st.camera_viewers?.length];
+    };
+    assert.deepEqual(told({ camera: true, camera_viewers: [ME.pub, 'x', 5, MALLORY.pub] }), [true, 2]);
+    for (const camera of ['yes', 1, {}, null, undefined]) assert.deepEqual(told({ camera, camera_viewers: [ME.pub] }), [undefined, undefined]);
+    c.ws.deliver({ t: 'camera_snap', user: OLIVIA.pub, data: 'AAAA' });
+    for (const bad of [{ user: 'x', data: 'AAAA' }, { user: OLIVIA.pub }, { user: OLIVIA.pub, data: 5 }, { user: OLIVIA.pub, data: 'A'.repeat(50_000) }]) {
+      c.ws.deliver({ t: 'camera_snap', ...bad });
+    }
+    assert.deepEqual(c.calls.stills, [{ user: OLIVIA.pub, data: 'AAAA' }]);
+    // Sizes of a picture: three words, and the one we are sent among those there are.
+    c.ws.deliver({ t: 'layers_wanted', kind: 'screen', layers: ['l', 'h'] });
+    c.ws.deliver({ t: 'layer_shown', user: OLIVIA.pub, kind: 'camera', layer: 'm', layers: ['l', 'm', 'h'] });
+    for (const bad of [{ kind: 'x', layers: ['h'] }, { kind: 'screen' }, { kind: 'screen', layers: [] }, { kind: 'screen', layers: ['xl', 5] }]) {
+      c.ws.deliver({ t: 'layers_wanted', ...bad });
+    }
+    c.ws.deliver({ t: 'layers_wanted', kind: 'camera', layers: Array(5000).fill('h') });
+    const shown = { user: OLIVIA.pub, kind: 'camera', layer: 'm', layers: ['m', 'h'] };
+    for (const bad of [{ user: 'x' }, { kind: 5 }, { layer: 'l' }, { layer: 'auto' }, { layers: 'mh' }]) c.ws.deliver({ t: 'layer_shown', ...shown, ...bad });
+    assert.deepEqual(c.calls.layers, [
+      ['screen', ['l', 'h']],
+      ['camera', OLIVIA.pub, 'm', ['l', 'm', 'h']],
+      ['camera', ['h', 'h', 'h']],
+    ]);
+    // What our line loses: a part of a hundred, or nothing is said of it.
+    for (const lost of [0, 12, 100, -1, 101, 0.5, NaN, '12', null, undefined, [12], 1e300]) c.ws.deliver({ t: 'line', lost });
+    assert.deepEqual(c.calls.lines, [0, 12, 100]);
+    c.ws.deliver({ t: 'voice_offer', sdp: 'v=0', camera: { video: 'abc' } });
+    for (const camera of [5, 'abc', {}, { video: 5 }, { video: 'x'.repeat(65) }, []]) c.ws.deliver({ t: 'voice_offer', sdp: 'v=0', camera });
+    assert.deepEqual(c.calls.offers, [{ screen: undefined, camera: { video: 'abc' } }]);
+    assert.equal(c.conn.status, 'ready');
+  });
+
   // --- bots: who is one is the server's word, what they offer is their own ------------------------
   await check('commands are offered only from a bot that signed them', async () => {
     const c = await connect();
@@ -715,6 +768,502 @@ try {
       { k: 'channel_create', name: 'open', kind: 'text', view: ['r:member'] },
       { k: 'channel_create', name: 'usual', kind: 'text' },
     ]);
+  });
+
+  // --- sealed conversations (dm_enc): the counterpart of `sealed` in core/tests/hostile.rs --------
+  const D = await vite.ssrLoadModule('/src/lib/dm.ts');
+  const TALK = D.dmChannelId(SERVER.pub, ME.pub, OLIVIA.pub);
+  const hers = D.Conversation.of(OLIVIA.secret, OLIVIA.pub, SERVER.pub, ME.pub);
+  const CAN = 1_700_000_000_000;
+  const statement = (by, { server = SERVER.pub, enc = 1 } = {}) => ({ enc, ts: CAN, sig: signHex(by, P.dmKeyPayload(server, enc, CAN)) });
+  const PINNED = `schatter.sealed.${SERVER.pub}`;
+  const clearSealed = () => [...store.keys()].filter((k) => k.startsWith('schatter.sealed')).forEach((k) => store.delete(k));
+  /** What a server says of someone who has a conversation with us, and maybe a client that can. */
+  const withHer = (dm_key, more = {}) => ({
+    members: [member(ME, 'Bob'), { ...member(OLIVIA, 'Olivia'), ...(dm_key ? { dm_key } : {}) }],
+    dms: [{ channel: TALK, peer: OLIVIA.pub, last_seq: 1, read_seq: 1 }],
+    ...more,
+  });
+  const sealing = (features = [...FEATURES, 'dm_enc', 'edit']) => ({ server: guestInfo(false, { features }) });
+  const sealedBy = (author, text, { id = newId(), what = 'msg', meta = '{"enc":1}', inner = '', talk = hers } = {}) =>
+    message(author, TALK, talk.seal(what, author.pub, id, inner, text), { id, meta });
+
+  await check('sealed: a server cannot talk anyone back into the clear', async () => {
+    clearSealed();
+    const first = await connect({ ready: withHer(statement(OLIVIA), sealing()) });
+    const gone = await connect({ ready: withHer(null) });
+    for (const c of [first, gone]) {
+      // Her statement goes, then she does, then the feature, then the conversation from the list.
+      c.ws.deliver({ t: 'member', member: member(OLIVIA, 'Olivia') });
+      c.ws.deliver({ t: 'server', server: guestInfo(false) });
+      c.ws.deliver({ t: 'ready', me: member(ME, 'Bob'), server: guestInfo(false), channels: [], members: [member(ME, 'Bob')], voice: [], dms: [] });
+      c.ws.deliver({ t: 'dm', dm: { channel: TALK, peer: OLIVIA.pub, last_seq: 1, read_seq: 1 } });
+      // Or the server calls the conversation a channel for all.
+      if (c === gone) {
+        c.ws.deliver({ t: 'channel_deleted', id: TALK });
+        c.ws.deliver({ t: 'channel', channel: channel(TALK, 'olivia', 0) });
+        await settle();
+        assert.equal(c.conn.channel(TALK), undefined);
+        c.ws.deliver({ t: 'dm', dm: { channel: TALK, peer: OLIVIA.pub, last_seq: 1, read_seq: 1 } });
+      }
+      await settle();
+      assert.ok(c.conn.seals(TALK));
+      await load(c, TALK, [message(ME, TALK, 'from before')]);
+      c.conn.sendMessage(TALK, 'a secret', { at: [OLIVIA.pub], cmds: ['/secret'] });
+      c.conn.editMessage(c.conn.logs[TALK].items[0], 'a secret');
+      await c.conn.sendEphemeral(TALK, 'a secret', [], 60).catch(() => {});
+      for (const [t, what] of [['send', 'msg'], ['edit', 'edit'], ['eph', 'eph']]) {
+        const [f] = sent(c, t);
+        assert.ok(!JSON.stringify(f).includes('secret'), JSON.stringify(f));
+        assert.equal(f.meta, '{"enc":1}');
+        assert.equal(hers.open(what, ME.pub, f.id, f.content).text, 'a secret');
+      }
+    }
+  });
+  /** Writes in every way there is; what is refused is refused before anything goes out. Says how many went. */
+  async function writeAll(c) {
+    const log = (c.conn.logs[TALK] ??= { items: [], more: false, moreAfter: false, loaded: true, loading: false });
+    log.items.push({ ...message(ME, TALK, 'a secret kept'), id: 'failedfailedfailed1', failed: 'no answer', verified: true });
+    const own = { ...message(ME, TALK, 'from before'), verified: true };
+    let went = 0;
+    const ways = [
+      () => c.conn.sendMessage(TALK, 'a secret'),
+      () => c.conn.sendMessage(TALK, '/secret'),
+      () => c.conn.editMessage(own, 'a secret'),
+      () => c.conn.retryMessage(TALK, 'failedfailedfailed1'),
+      () => void c.conn.sendEphemeral(TALK, 'a secret', [{ file: new File(['a secret'], 'secret.txt'), spoiler: false }], 60).catch(() => {}),
+    ];
+    for (const way of ways) {
+      const before = c.ws.sent.length;
+      try {
+        way();
+      } catch {
+        assert.equal(c.ws.sent.length, before, 'refused, and still sent');
+      }
+      await settle(20);
+      went += c.ws.sent.length > before ? 1 : 0;
+    }
+    for (const f of c.ws.sent) assert.ok(!JSON.stringify(f).includes('secret'), JSON.stringify(f));
+    // Past everything that seals, and with a file that would go up as it is.
+    for (const t of ['send', 'edit', 'eph']) assert.throws(() => c.conn.send({ t, channel: TALK, id: newId(), ts: 1, ttl: 60, content: 'a secret', sig: '' }));
+    await assert.rejects(c.conn.upload(TALK, new File(['a secret'], 'secret.txt'), { spoiler: false, onProgress() {}, signal: new AbortController().signal }));
+    return went;
+  }
+  const limits = { content: 4000, meta: 4096, name: 32, channel_name: 48, eph_files: 8388608, upload: 1e6 };
+  const able = () => ({ server: guestInfo(false, { features: [...FEATURES, 'dm_enc', 'edit'], limits }) });
+
+  await check('sealed: a lost connection does not open what was sealed', async () => {
+    for (const her of [[member(OLIVIA, 'Olivia')], []]) {
+      clearSealed();
+      const c = await connect({ ready: withHer(statement(OLIVIA), able()) });
+      const members = [member(ME, 'Bob'), ...her];
+      const named = channel(TALK, 'general', 0);
+      // Not listed, as an honest server does with one nobody wrote in; then called a channel, at once and later.
+      for (const channels of [[channel(GENERAL, 'general', 0)], [channel(GENERAL, 'general', 0), named]]) {
+        await again(c, { ...able(), members, channels, dms: [] });
+        c.ws.deliver({ t: 'channel', channel: named });
+        await settle();
+        assert.equal(await writeAll(c), 5, 'whose it is is known for as long as the page is open');
+        assert.equal(c.conn.channel(TALK), undefined, 'a conversation is taken for a channel');
+        assert.ok(c.conn.seals(TALK));
+      }
+      // Ephemeral words of hers alone make a conversation, which no server lists either.
+      c.ws.deliver({ t: 'dm', dm: { channel: TALK, peer: OLIVIA.pub, last_seq: 0, read_seq: 0 } });
+      await settle();
+      assert.equal(c.conn.channel(TALK).kind, 'dm');
+      assert.equal(await writeAll(c), 5);
+    }
+  });
+
+  await check('sealed: a conversation is no channel after a reload either', async () => {
+    for (const [older, her] of [[false, true], [false, false], [true, true]]) {
+      clearSealed();
+      await connect({ ready: withHer(statement(OLIVIA), able()) });
+      // What a client from before this check kept: the people alone.
+      if (older) for (const k of [...store.keys()]) if (k.startsWith('schatter.sealed') && k !== PINNED) store.delete(k);
+      const members = [member(ME, 'Bob'), ...(her ? [member(OLIVIA, 'Olivia')] : [])];
+      const c = await connect({ ready: { ...able(), members, dms: [], channels: [channel(GENERAL, 'general', 0), channel(TALK, 'plans', 1)] } });
+      c.ws.deliver({ t: 'channel', channel: channel(TALK, 'plans', 1) });
+      await settle();
+      assert.equal(await writeAll(c), 0, 'nobody knows whose it is, and still something went out');
+      assert.equal(c.conn.channel(TALK), undefined);
+      assert.ok(c.conn.logs[TALK].items.some((m) => m.id === 'failedfailedfailed1'), 'what was refused is gone');
+      c.conn.sendMessage(GENERAL, 'for all');
+      assert.equal(sent(c, 'send').at(-1).content, 'for all');
+    }
+  });
+
+  await check('sealed: a server that names conversations for ever gets nobody forgotten', async () => {
+    clearSealed();
+    const c = await connect({ ready: withHer(statement(OLIVIA), able()) });
+    const others = (from) => Array.from({ length: 7000 }, (_, i) => (from + i).toString(16).padStart(64, '0')).map((peer) => ({ channel: D.dmChannelId(SERVER.pub, ME.pub, peer), peer, last_seq: 1, read_seq: 1 }));
+    // Just opened, so that it stays though no `ready` lists it.
+    for (let n = 0; n < 4; n++) c.ws.deliver({ t: 'ready', me: member(ME, 'Bob'), ...able(), channels: [], members: [member(ME, 'Bob')], voice: [], dms: others(n * 7000) });
+    await settle();
+    assert.ok(c.conn.seals(TALK));
+    assert.equal(await writeAll(c), 5);
+  });
+
+  await check('sealed: what was called a channel from the first is one no more once it is known', async () => {
+    clearSealed();
+    const members = withHer(statement(OLIVIA)).members;
+    const c = await connect({ ready: { ...able(), members, channels: [channel(TALK, 'plans', 0)] } });
+    assert.equal(c.conn.channel(TALK).kind, 'text', 'nobody can know yet');
+    c.ws.deliver({ t: 'dm', dm: { channel: TALK, peer: OLIVIA.pub, last_seq: 1, read_seq: 1 } });
+    await settle();
+    assert.equal(c.conn.channel(TALK).kind, 'dm');
+    assert.ok(c.conn.seals(TALK));
+    assert.equal(await writeAll(c), 5);
+  });
+
+  await check('sealed: whoever opens a conversation knows whose it is, whatever is answered', async () => {
+    for (const first of [[channel(GENERAL, 'general', 0)], [channel(GENERAL, 'general', 0), channel(TALK, 'plans', 1)]]) {
+      clearSealed();
+      const members = withHer(statement(OLIVIA)).members;
+      const c = await connect({ ready: { ...able(), members, channels: first } });
+      c.conn.openDm(OLIVIA.pub);
+      assert.equal(sent(c, 'dm_open').length, 1);
+      c.ws.deliver({ t: 'channel', channel: channel(TALK, 'Olivia', 0) });
+      await settle();
+      assert.notEqual(c.conn.channel(TALK)?.kind, 'text');
+      assert.equal(await writeAll(c), 5);
+      c.ws.deliver({ t: 'dm', dm: { channel: TALK, peer: OLIVIA.pub, last_seq: 0, read_seq: 0 } });
+      await settle();
+      assert.equal(c.conn.activeChannel, TALK);
+      assert.ok(c.conn.seals(TALK));
+    }
+  });
+
+  await check('sealed: past the last conversation none is opened, and that is said', async () => {
+    clearSealed();
+    const c = await connect({ ready: withHer(null, able()) });
+    const others = (from) => Array.from({ length: 7000 }, (_, i) => (from + i).toString(16).padStart(64, '0')).map((peer) => ({ channel: D.dmChannelId(SERVER.pub, ME.pub, peer), peer, last_seq: 1, read_seq: 1 }));
+    const members = [...withHer(null).members, member(MALLORY, 'Mallory')];
+    for (let n = 1; n < 4; n++) c.ws.deliver({ t: 'ready', me: member(ME, 'Bob'), ...able(), channels: [], members, voice: [], dms: others(n * 7000) });
+    await settle();
+    c.conn.openDm(MALLORY.pub);
+    assert.equal(sent(c, 'dm_open').length, 0);
+    assert.match(c.conn.notice, /as many conversations/);
+    // One there is opens as before.
+    c.conn.notice = null;
+    const there = c.conn.channels.find((x) => x.kind === 'dm');
+    c.conn.openDm(there.peer);
+    assert.deepEqual([c.conn.activeChannel, c.conn.notice], [there.id, null]);
+  });
+
+  await check('sealed: what is kept is read once for a login, not for each member and channel', async () => {
+    clearSealed();
+    const { getItem } = localStorage;
+    let reads = 0;
+    localStorage.getItem = (k) => {
+      if (k.startsWith('schatter.sealed')) reads += 1;
+      return getItem(k);
+    };
+    try {
+      const c = await connect({ ready: withHer(statement(OLIVIA), able()) });
+      const members = [...withHer(null).members, ...Array.from({ length: 5000 }, (_, i) => ({ id: (i + 1).toString(16).padStart(64, '0'), name: 'x', role: 'member', online: false }))];
+      const channels = Array.from({ length: 200 }, (_, i) => channel(`c${i}`, `c${i}`, i));
+      const dms = members.slice(2, 60).map(({ id: peer }) => ({ channel: D.dmChannelId(SERVER.pub, ME.pub, peer), peer, last_seq: 1, read_seq: 1 }));
+      reads = 0;
+      c.ws.deliver({ t: 'ready', me: member(ME, 'Bob'), ...able(), channels, members, voice: [], dms });
+      await settle();
+      assert.equal(c.conn.channels.length, 258 + 1);
+      assert.ok(reads <= 6, `${reads} times`);
+    } finally {
+      localStorage.getItem = getItem;
+    }
+  });
+
+  await check('sealed: a full storage does not open it either', async () => {
+    clearSealed();
+    const { setItem } = localStorage;
+    localStorage.setItem = () => {
+      throw new Error('full');
+    };
+    try {
+      const c = await connect({ ready: withHer(statement(OLIVIA), able()) });
+      await again(c, withHer(null, able()));
+      assert.equal(await writeAll(c), 5);
+    } finally {
+      localStorage.setItem = setItem;
+    }
+  });
+
+  await check('sealed: a second window knows whom the first one saw', async () => {
+    clearSealed();
+    const second = await connect({ ready: withHer(null, able()) });
+    assert.equal(second.conn.seals(TALK), false);
+    await connect({ ready: withHer(statement(OLIVIA), able()) });
+    second.conn.sendMessage(TALK, 'a secret');
+    assert.ok(!JSON.stringify(sent(second, 'send')).includes('secret'));
+    assert.ok(second.conn.seals(TALK));
+  });
+
+  await check('sealed: a statement from the future is made again, once', async () => {
+    const c = await connect({ ready: withHer(null, { ...sealing(), me: member(ME, 'Bob') }) });
+    for (let n = 0; n < 3; n++) c.ws.deliver({ t: 'error', code: 'bad_request', message: 'Your clock is too far ahead.', ref: 'dm_key' });
+    await settle();
+    const said = sent(c, 'dm_key');
+    assert.deepEqual([said.length, said[1].ts], [2, 1]);
+    assert.equal(said[1].sig, signHex(ME, P.dmKeyPayload(SERVER.pub, 1, 1)));
+    assert.equal(c.conn.notice, null);
+  });
+
+  await check('sealed: a statement she did not make is none', async () => {
+    for (const forged of [statement(MALLORY), statement(SERVER), statement(OLIVIA, { server: MALLORY.pub }), { ...statement(OLIVIA), enc: 2 }, { enc: 0, ts: -1, sig: 'x' }, 'yes']) {
+      clearSealed();
+      const c = await connect({ ready: withHer(forged, sealing()) });
+      assert.equal(c.conn.seals(TALK), false);
+      c.conn.sendMessage(TALK, 'hello');
+      assert.equal(sent(c, 'send')[0].content, 'hello');
+      assert.equal(store.get(PINNED), undefined);
+    }
+  });
+  await check('sealed: what does not open is not shown as a text', async () => {
+    clearSealed();
+    const c = await connect({ ready: withHer(null) });
+    const id = () => newId();
+    const [a, b, d, e, f, g] = [id(), id(), id(), id(), id(), id()];
+    const enc = '{"enc":1}';
+    const bad = [
+      message(OLIVIA, TALK, hers.seal('msg', OLIVIA.pub, b, '', 'hi'), { id: a, meta: enc }),
+      message(OLIVIA, TALK, hers.seal('msg', ME.pub, b, '', 'hi'), { id: b, meta: enc }),
+      message(OLIVIA, TALK, hers.seal('edit', OLIVIA.pub, d, '', 'hi'), { id: d, meta: enc }),
+      message(OLIVIA, TALK, 'just a text', { id: e, meta: enc }),
+      message(OLIVIA, TALK, hers.seal('msg', OLIVIA.pub, f, '', 'hi'), { id: f, meta: '{"enc":2}' }),
+      message(OLIVIA, TALK, 'just a text', { id: g, meta: '{"\\u0065nc":1}' }),
+      sealedBy(OLIVIA, ' \n'),
+      sealedBy(OLIVIA, 'a\0b'),
+      sealedBy(OLIVIA, 'x', { inner: '[]' }),
+    ];
+    const good = sealedBy(OLIVIA, 'hi', { meta: '{"re":"M0000000000000000000000001","enc":1}', inner: '{"cmds":["/a"],"files":[{}],"at":["x"]}' });
+    await load(c, TALK, [...bad, good]);
+    c.ws.deliver({ t: 'message', m: message(MALLORY, GENERAL, hers.seal('msg', MALLORY.pub, a, '', 'hi'), { meta: enc }) });
+    await settle();
+    const items = c.conn.logs[TALK].items;
+    for (const m of items.slice(0, -1)) assert.deepEqual([m.seal, m.content, m.meta, m.verified], ['shut', '', undefined, true], m.id);
+    const last = items.at(-1);
+    assert.deepEqual([last.seal, last.content, last.re, last.verified], ['open', 'hi', 'M0000000000000000000000001', true]);
+    assert.deepEqual(JSON.parse(last.meta), { cmds: ['/a'], re: 'M0000000000000000000000001' });
+    // One she signed and sealed is as good as a statement.
+    assert.ok(c.conn.seals(TALK));
+    assert.equal(JSON.parse(store.get(PINNED)), OLIVIA.pub.slice(0, 16));
+    // What is said of one elsewhere is not the text that came either.
+    c.ws.deliver({ t: 'message', m: message(OLIVIA, TALK, 'just a text', { meta: enc }) });
+    const { m } = c.calls.unseen.at(-1);
+    assert.equal(c.conn.wordsOf(m.content, m.meta, m.seal), 'This message cannot be decrypted here.');
+  });
+  await check('sealed: nobody signed it, nobody is remembered', async () => {
+    clearSealed();
+    const c = await connect({ ready: withHer(null) });
+    await load(c, TALK, [{ ...sealedBy(OLIVIA, 'hi'), sig: BAD_SIG }]);
+    assert.equal(c.conn.logs[TALK].items[0].verified, false);
+    assert.equal(c.conn.seals(TALK), false);
+  });
+  await check('sealed: an edit opens for the message it is of', async () => {
+    const c = await connect({ ready: withHer(null) });
+    const m = sealedBy(OLIVIA, 'one');
+    await load(c, TALK, [m]);
+    let ts = CAN;
+    const edited = (by, content) => {
+      ts += 1;
+      return { t: 'edited', channel: TALK, id: m.id, content, meta: '{"enc":1}', edit: { ts, sig: signHex(by, P.editPayload(SERVER.pub, TALK, m.id, ts, '{"enc":1}', content)) } };
+    };
+    const seal = (author, text) => hers.seal('edit', author.pub, m.id, '', text);
+    for (const [frame, want] of [
+      [edited(OLIVIA, seal(OLIVIA, 'two')), ['two', 'open', true]],
+      [edited(ME, seal(ME, 'not mine')), ['', 'shut', false]],
+      [edited(OLIVIA, seal(ME, 'not mine')), ['', 'shut', true]],
+      [edited(OLIVIA, m.content), ['', 'shut', true]],
+      [edited(OLIVIA, seal(OLIVIA, 'three')), ['three', 'open', true]],
+    ]) {
+      c.ws.deliver(frame);
+      await settle();
+      const [x] = c.conn.logs[TALK].items;
+      assert.deepEqual([x.content, x.seal, x.verified], want);
+    }
+  });
+  await check('sealed: an ephemeral message that does not open says nothing', async () => {
+    const c = await connect({ ready: withHer(null, sealing()) });
+    const h = 'ab'.repeat(32);
+    const inner = JSON.stringify({ files: [{ n: 'a', s: 3, h, m: 'x' }] });
+    const eph = (inside, outer) => {
+      const id = newId();
+      const ts = Date.now();
+      const content = hers.seal('eph', OLIVIA.pub, id, inside, 'psst');
+      const meta = JSON.stringify(outer);
+      return { t: 'eph', e: { id, channel: TALK, author: OLIVIA.pub, ts, ttl: 60, content, meta, sig: signHex(OLIVIA, P.ephemeralPayload(SERVER.pub, TALK, id, ts, 60, meta, content)), at: ts } };
+    };
+    const one = { s: 16424, h };
+    for (const frame of [eph('', { enc: 1, files: [one] }), eph(inner, { enc: 1 }), eph(inner, { enc: 1, files: [{ s: 3, h }] }), eph(inner, { enc: 1, files: [one, one] }), eph('x', { enc: 1, files: [one] }), eph('', { enc: 9 })]) {
+      c.ws.deliver(frame);
+      const e = c.conn.ephemeral[TALK].at(-1);
+      assert.deepEqual([e.id, e.seal, e.content, e.files.length], [frame.e.id, 'shut', '', 0]);
+    }
+    const good = eph(inner, { enc: 1, files: [one] });
+    c.ws.deliver(good);
+    const e = c.conn.ephemeral[TALK].at(-1);
+    assert.deepEqual([e.seal, e.content, e.files[0].n], ['open', 'psst', 'a']);
+    for (const x of [...c.conn.ephemeral[TALK]]) c.conn.dismissEphemeral(x.id);
+  });
+  await check('sealed: a statement is made once, and its refusal is nobody’s news', async () => {
+    const mine = statement(ME);
+    for (const [features, dm_key, says] of [[['dm_enc'], undefined, 1], [['dm_enc'], { ...mine, sig: BAD_SIG }, 1], [['dm_enc'], mine, 0], [[], undefined, 0]]) {
+      const ready = withHer(null, { ...sealing([...FEATURES, ...features]), me: { ...member(ME, 'Bob'), dm_key } });
+      const c = await connect({ ready });
+      c.ws.deliver({ t: 'error', code: 'rate_limited', message: 'x', ref: 'dm_key' });
+      c.ws.deliver({ t: 'ready', channels: [], voice: [], ...ready });
+      await settle();
+      assert.equal(c.conn.notice, null);
+      const said = sent(c, 'dm_key');
+      assert.equal(said.length, says);
+      for (const f of said) assert.equal(f.sig, signHex(ME, P.dmKeyPayload(SERVER.pub, 1, f.ts)));
+    }
+  });
+
+  // --- what did not get through (the counterpart of native/src/ui/unsent.rs) ------------------------
+  const waiting = (c, ch) => (c.conn.logs[ch]?.items ?? []).filter((m) => m.pending || m.failed).map((m) => m.content);
+  const texts = (c, ch) => (c.conn.logs[ch]?.items ?? []).map((m) => m.content);
+  /** As a server hands on what it was sent. */
+  const taken = (f) => ({ seq: ++seq, author: ME.pub, at: f.ts + 5, ...f, t: undefined });
+
+  await check('unsent: a message waits with its text over a lost connection', async () => {
+    const c = await connect();
+    c.conn.sendMessage(GENERAL, 'did that arrive?');
+    c.conn.sendMessage(MODS, 'and this?');
+    const first = sent(c, 'send')[0];
+    await again(c);
+    assert.deepEqual(waiting(c, GENERAL), ['did that arrive?']);
+    assert.ok(c.conn.logs[GENERAL].items[0].failed);
+    assert.deepEqual(sent(c, 'messages_get').map((f) => [f.channel, f.ids.length]), [[GENERAL, 1], [MODS, 1]]);
+    // The history of the channel does not take it away, nor does a look at an older place and back.
+    const other = message(OLIVIA, GENERAL, 'hello');
+    await load(c, GENERAL, [other]);
+    assert.deepEqual(texts(c, GENERAL), ['hello', 'did that arrive?']);
+    c.conn.jump(GENERAL, newId());
+    c.ws.deliver({ t: 'history', channel: GENERAL, messages: [other], more: false, more_after: true });
+    assert.deepEqual(waiting(c, GENERAL), ['did that arrive?']);
+    c.conn.present(GENERAL);
+    await load(c, GENERAL, [other]);
+    // Sent again under an id of its own, and there once then.
+    c.conn.retryMessage(GENERAL, first.id);
+    const next = sent(c, 'send')[0];
+    assert.equal(next.content, first.content);
+    assert.notEqual(next.id, first.id);
+    c.ws.deliver({ t: 'message', m: taken(next) });
+    assert.deepEqual(texts(c, GENERAL), ['hello', 'did that arrive?']);
+    assert.deepEqual(waiting(c, GENERAL), []);
+    assert.deepEqual(waiting(c, MODS), ['and this?']);
+  });
+
+  await check('unsent: one that got through all the same is there once', async () => {
+    // Known from the newest page, from being asked for, from a page further back, and from being told late.
+    const ways = {
+      newest: (c, m) => load(c, MODS, [m]),
+      asked: async (c, m) => {
+        c.ws.deliver({ t: 'messages', channel: MODS, messages: [m], gone: [] });
+        await load(c, MODS, [m]);
+      },
+      older: async (c, m) => {
+        const later = message(OLIVIA, MODS, 'later');
+        c.conn.select(MODS);
+        c.ws.deliver({ t: 'history', channel: MODS, messages: [later], more: true });
+        assert.equal(waiting(c, MODS).length, 1);
+        c.conn.loadOlder(MODS);
+        c.ws.deliver({ t: 'history', channel: MODS, messages: [m], more: false });
+        await settle();
+        c.conn.logs[MODS].items = c.conn.logs[MODS].items.filter((x) => x.id !== later.id);
+      },
+      late: async (c, m) => {
+        await load(c, MODS, []);
+        c.ws.deliver({ t: 'message', m });
+      },
+      'late, unopened': async (c, m) => {
+        c.ws.deliver({ t: 'message', m });
+        assert.deepEqual(waiting(c, MODS), []);
+        await load(c, MODS, [m]);
+      },
+    };
+    for (const [way, tell] of Object.entries(ways)) {
+      const c = await connect();
+      c.conn.sendMessage(MODS, 'once');
+      const m = taken(sent(c, 'send')[0]);
+      await again(c);
+      assert.deepEqual(waiting(c, MODS), ['once'], way);
+      await tell(c, m);
+      await settle();
+      assert.deepEqual(texts(c, MODS), ['once'], way);
+      assert.deepEqual(waiting(c, MODS), [], way);
+      assert.equal(c.conn.logs[MODS].items[0].verified, true, way);
+    }
+    // Another's message under its id is not it.
+    const c = await connect();
+    c.conn.sendMessage(MODS, 'mine');
+    const { id } = sent(c, 'send')[0];
+    await again(c);
+    c.ws.deliver({ t: 'messages', channel: MODS, messages: [message(MALLORY, MODS, 'hers', { id })], gone: [] });
+    assert.deepEqual(waiting(c, MODS), ['mine']);
+  });
+
+  await check('unsent: one confirmed while an older place is on its way does not wait there', async () => {
+    const c = await connect();
+    await load(c, GENERAL, []);
+    c.conn.sendMessage(GENERAL, 'mine');
+    c.conn.sendMessage(GENERAL, 'not yet');
+    const [first] = sent(c, 'send');
+    c.conn.jump(GENERAL, newId());
+    c.ws.deliver({ t: 'message', m: taken(first) });
+    c.ws.deliver({ t: 'history', channel: GENERAL, messages: [message(OLIVIA, GENERAL, 'old')], more: false, more_after: true });
+    assert.deepEqual(texts(c, GENERAL), ['old', 'not yet']);
+  });
+
+  await check('unsent: its conversation stays, and it goes sealed again', async () => {
+    clearSealed();
+    const c = await connect({ ready: withHer(statement(OLIVIA), able()) });
+    c.conn.sendMessage(TALK, 'a secret');
+    // The server lists the conversation no more, and says nothing of what she can do.
+    const without = { ...withHer(null, able()), dms: [] };
+    await again(c, without);
+    assert.equal(c.conn.channel(TALK)?.kind, 'dm');
+    assert.equal(c.conn.isUnread(c.conn.channel(TALK)), false);
+    await load(c, TALK, []);
+    const [old] = c.conn.logs[TALK].items;
+    assert.deepEqual([old.content, !!old.failed], ['a secret', true]);
+    c.conn.retryMessage(TALK, old.id);
+    const [again1] = sent(c, 'send');
+    assert.ok(D.isSealed(again1.meta) && !JSON.stringify(c.ws.sent).includes('secret'));
+    assert.deepEqual(waiting(c, TALK), ['a secret']);
+    // It got through, and she has it: a conversation without anything that waits goes as it did.
+    c.ws.deliver({ t: 'message', m: taken(again1) });
+    assert.deepEqual(waiting(c, TALK), []);
+    await again(c, without);
+    assert.equal(c.conn.channel(TALK), undefined);
+  });
+
+  await check('unsent: what waits has an end, and is nobody else’s', async () => {
+    const { UNSENT_MAX } = await vite.ssrLoadModule('/src/lib/server.svelte.ts');
+    const c = await connect();
+    for (let n = 0; n < UNSENT_MAX; n++) c.conn.sendMessage(n % 2 ? GENERAL : MODS, `${n}`);
+    assert.throws(() => c.conn.sendMessage(MODS, 'more'), 'all of them on their way');
+    await again(c);
+    assert.ok(sent(c, 'messages_get').every((f) => f.ids.length <= 50));
+    c.conn.sendMessage(MODS, 'more');
+    assert.equal(waiting(c, MODS).length + waiting(c, GENERAL).length, UNSENT_MAX);
+    assert.equal(waiting(c, MODS).at(-1), 'more');
+    assert.ok(waiting(c, MODS).includes('98') && waiting(c, GENERAL).includes('99'), 'an old one made room');
+    // One sent again takes its own place, and nobody else's.
+    const all = () => [...waiting(c, MODS), ...waiting(c, GENERAL)].sort();
+    const before = all();
+    c.conn.retryMessage(GENERAL, c.conn.logs[GENERAL].items.find((m) => m.content === '99').id);
+    assert.deepEqual(all(), before);
+    // Channels whose logs make room for others keep it.
+    const channels = Array.from({ length: 40 }, (_, i) => channel(`${i}`.padStart(24, 'd'), `c${i}`, i));
+    await again(c, { channels: [channel(GENERAL, 'general', 0), channel(MODS, 'mods', 1), ...channels] });
+    for (const { id } of channels) await load(c, id, []);
+    assert.equal(waiting(c, MODS).length + waiting(c, GENERAL).length, UNSENT_MAX);
+    // Somebody else goes there now.
+    await again(c, { me: member(OLIVIA, 'Olivia', 'admin') });
+    assert.deepEqual([waiting(c, MODS), waiting(c, GENERAL)], [[], []]);
   });
 
   // --- R11-5: an identity this browser cannot read --------------------------------------------------

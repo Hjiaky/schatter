@@ -13,7 +13,7 @@ use std::time::Duration;
 use common::{Client, channel, join, wait, with_owner};
 use schatter_core::Event;
 use schatter_core::voice::{Call, Link, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
-use schatter_core::wire::{Action, ChannelKind, Frame, Request};
+use schatter_core::wire::{Action, ChannelKind, Frame, Layer, Request, Video};
 
 const RATE: u32 = 48_000;
 const FRAME: usize = 960;
@@ -42,6 +42,12 @@ struct Party {
     screen_ended: bool,
     sharing: bool,
     keyframes_wanted: usize,
+    camera: Option<bool>,
+    camera_whole: usize,
+    /// The sizes its camera is sent in, while it is sent in several, and
+    /// whole pictures asked for of each.
+    sizes: Vec<Layer>,
+    whole_of: Vec<Layer>,
     estimates: Vec<u64>,
     links: Vec<Link>,
     /// Bytes each picture of the screen is padded to.
@@ -71,6 +77,10 @@ impl Party {
             screen_ended: false,
             sharing: false,
             keyframes_wanted: 0,
+            camera: None,
+            camera_whole: 0,
+            sizes: Vec::new(),
+            whole_of: Vec::new(),
             estimates: Vec::new(),
             links: Vec::new(),
             picture: 3000,
@@ -111,6 +121,19 @@ impl Party {
                     Some(VoiceEvent::ScreenReady { audio, .. }) => self.screen = Some(audio),
                     Some(VoiceEvent::ScreenEnded) => self.screen_ended = true,
                     Some(VoiceEvent::KeyframeWanted) => self.keyframes_wanted += 1,
+                    Some(VoiceEvent::CameraReady { first }) => {
+                        assert_eq!(first, Some(VideoCodec::Vp8), "the first the server lists");
+                        self.camera = Some(true);
+                    }
+                    Some(VoiceEvent::CameraEnded) => self.camera = Some(false),
+                    Some(VoiceEvent::CameraKeyframeWanted) => {
+                        self.camera_whole += 1;
+                        self.whole_of.push(Layer::High);
+                    }
+                    Some(VoiceEvent::SmallKeyframeWanted { video, layer }) => {
+                        assert_eq!(video, Video::Camera);
+                        self.whole_of.push(layer);
+                    }
                     Some(VoiceEvent::Estimate(bits)) => {
                         self.estimates.push(bits);
                         if self.follow {
@@ -146,6 +169,7 @@ impl Party {
         let mut out = vec![0u8; 1500];
         let len = self.encoder.encode_float(&pcm, &mut out).unwrap();
         self.call.send_voice(&out[..len], FRAME as u32);
+        self.film();
 
         if self.sharing && self.screen.is_some() && !self.screen_ended {
             // Shaped like a VP8 frame (the lowest bit of the first byte is
@@ -156,6 +180,26 @@ impl Party {
             self.call.send_screen_video(VideoCodec::Vp8, &frame);
             self.call
                 .send_screen_audio(format!("sound {n}").as_bytes(), FRAME as u32);
+        }
+    }
+
+    /// A picture of the camera beside each 20 ms, while it is on.
+    fn film(&self) {
+        if !self.sizes.is_empty() && self.camera == Some(true) {
+            let n = self.n;
+            for layer in &self.sizes {
+                let mut frame = vec![u8::from(!n.is_multiple_of(25)) | 0x10, 0x02, 0x00];
+                frame.extend(format!("{} {n} ", layer.name()).as_bytes());
+                frame.resize(200 << (*layer as usize * 2), 0x5a);
+                self.call
+                    .send_layer(Video::Camera, *layer, VideoCodec::Vp8, &frame);
+            }
+        } else if self.camera == Some(true) {
+            let n = self.n;
+            let mut frame = vec![if n.is_multiple_of(25) { 0x10 } else { 0x11 }, 0x02, 0x00];
+            frame.extend(format!("camera {n} ").as_bytes());
+            frame.resize(1500, 0x5a);
+            self.call.send_camera(VideoCodec::Vp8, &frame);
         }
     }
 
@@ -249,6 +293,182 @@ fn numbers(frames: &[Arc<[u8]>], prefix: &str) -> Vec<u32> {
             text[at + prefix.len()..].split(' ').next()?.parse().ok()
         })
         .collect()
+}
+
+/// A camera beside a screen of the same person: each asked for apart, its
+/// stills for everyone, and over when it is turned off.
+#[tokio::test]
+async fn a_camera_is_shown_as_stills_and_live_to_who_asks() {
+    let (server, olivia_id, mut owner, ready) = with_owner().await;
+    let lounge = channel(&ready, ChannelKind::Voice);
+    let (_, mo_client, _) = join(&server, &mut owner, "Mo").await;
+    let o = olivia_id.id().to_owned();
+    let (camera, screen) = (Source::Camera(o.clone()), Source::Screen(o.clone()));
+    let mut olivia = Party::new(owner, &lounge, 400.0).await;
+    let mut mo = Party::new(mo_client, &lounge, 1300.0).await;
+    until(&mut olivia, &mut mo, "the call", |o, m| {
+        o.connected && m.connected
+    })
+    .await;
+
+    olivia.call.start_camera().await.unwrap();
+    olivia.call.start_screen(false).await.unwrap();
+    olivia.sharing = true;
+    until(&mut olivia, &mut mo, "both slots", |o, _| {
+        o.camera == Some(true) && o.screen == Some(false)
+    })
+    .await;
+    // What is no still is not sent.
+    assert!(olivia.call.send_still(b"nothing").await.is_err());
+    let mut still = vec![
+        0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 180, 1, 64, 1, 1, 0x11, 0,
+    ];
+    still.resize(900, 7);
+    olivia.call.send_still(&still).await.unwrap();
+    let seen = wait(&mut mo.client, |frame| match frame {
+        Frame::CameraSnap { user, data } if *user == o => schatter_core::wire::read_still(data),
+        _ => None,
+    });
+    let (_, seen) = tokio::join!(olivia.run(Duration::from_millis(300)), seen);
+    assert_eq!(seen, still);
+    assert!(mo.track(TrackKind::Video, &camera).is_none());
+
+    // The camera alone, then the screen as well, then the camera no more:
+    // its track stays where it is, and nothing comes on it.
+    mo.call.watch_camera(&o, true).await.unwrap();
+    until(&mut olivia, &mut mo, "the camera", |o, m| {
+        o.camera_whole > 0 && m.frames(TrackKind::Video, &camera).len() >= 20
+    })
+    .await;
+    assert!(mo.track(TrackKind::Video, &screen).is_none());
+    let numbered = numbers(mo.frames(TrackKind::Video, &camera), "camera ");
+    assert!(numbered.windows(2).all(|w| w[0] < w[1]), "{numbered:?}");
+    mo.call.watch(&o, true).await.unwrap();
+    until(&mut olivia, &mut mo, "the screen beside it", |_, m| {
+        m.frames(TrackKind::Video, &screen).len() >= 20
+    })
+    .await;
+    mo.call.watch_camera(&o, false).await.unwrap();
+    let both = Duration::from_millis(300);
+    tokio::join!(olivia.run(both), mo.run(both));
+    let (cameras, screens) = (
+        mo.frames(TrackKind::Video, &camera).len(),
+        mo.frames(TrackKind::Video, &screen).len(),
+    );
+    tokio::join!(olivia.run(both), mo.run(both));
+    assert_eq!(mo.frames(TrackKind::Video, &camera).len(), cameras);
+    assert!(mo.frames(TrackKind::Video, &screen).len() > screens);
+    let track = mo.track(TrackKind::Video, &camera).unwrap();
+    mo.call.watch_camera(&o, true).await.unwrap();
+    until(&mut olivia, &mut mo, "the camera again", |_, m| {
+        m.frames(TrackKind::Video, &camera).len() > cameras + 10
+    })
+    .await;
+    assert_eq!(mo.track(TrackKind::Video, &camera), Some(track));
+
+    olivia.call.stop_camera().await.unwrap();
+    until(&mut olivia, &mut mo, "the end of the camera", |o, m| {
+        o.camera == Some(false) && m.track(TrackKind::Video, &camera).is_none()
+    })
+    .await;
+    assert!(mo.track(TrackKind::Video, &screen).is_some());
+    assert!(olivia.closed.is_none() && mo.closed.is_none());
+}
+
+/// A camera in three sizes: its owner is told which are looked at, the
+/// viewer is sent the one they ask for, and over a change of size every
+/// picture goes on to arrive whole, one after the other.
+#[tokio::test]
+async fn a_camera_in_several_sizes_is_sent_in_the_one_asked_for() {
+    let (server, olivia_id, mut owner, ready) = with_owner().await;
+    let lounge = channel(&ready, ChannelKind::Voice);
+    let (_, mo_client, _) = join(&server, &mut owner, "Mo").await;
+    let o = olivia_id.id().to_owned();
+    let camera = Source::Camera(o.clone());
+    let mut olivia = Party::new(owner, &lounge, 400.0).await;
+    let mut mo = Party::new(mo_client, &lounge, 1300.0).await;
+    until(&mut olivia, &mut mo, "the call", |o, m| {
+        o.connected && m.connected
+    })
+    .await;
+    let all = [Layer::Low, Layer::Mid, Layer::High];
+    olivia.call.start_camera_in(&all).await.unwrap();
+    olivia.sizes = all.to_vec();
+    until(&mut olivia, &mut mo, "the slot", |o, _| {
+        o.camera == Some(true)
+    })
+    .await;
+
+    // How many of the last pictures are of `layer`, and all of them in turn.
+    let last = |m: &Party, layer: Layer, n: usize| {
+        let frames = m.frames(TrackKind::Video, &camera);
+        let of = |f: &Arc<[u8]>| f[3..].starts_with(format!("{} ", layer.name()).as_bytes());
+        frames.len() >= n && frames[frames.len() - n..].iter().all(of)
+    };
+    for (n, layer) in [Layer::Low, Layer::High, Layer::Mid]
+        .into_iter()
+        .enumerate()
+    {
+        olivia.whole_of.clear();
+        mo.call.watch_in(&o, Video::Camera, layer).await.unwrap();
+        until(&mut olivia, &mut mo, "the size asked for", |_, m| {
+            last(m, layer, 20)
+        })
+        .await;
+        // One that begins a whole picture came along by itself, or was
+        // asked for by its name.
+        assert!(
+            n == 0 || olivia.whole_of.contains(&layer),
+            "{:?}",
+            olivia.whole_of
+        );
+        // A viewer is moved once a second at most.
+        let while_ = Duration::from_millis(1100);
+        tokio::join!(olivia.run(while_), mo.run(while_));
+    }
+    let shown: Vec<Vec<Layer>> = {
+        let seen = |f: &Frame| match f {
+            Frame::LayerShown { layer, layers, .. } => {
+                assert_eq!(layers[..], all);
+                Some(vec![*layer])
+            }
+            _ => None,
+        };
+        mo.client.kept().iter().filter_map(seen).collect()
+    };
+    assert_eq!(shown, [[Layer::Low], [Layer::High], [Layer::Mid]]);
+    let wanted = olivia.client.kept().iter().filter_map(|f| match f {
+        Frame::LayersWanted { kind, layers } => Some((*kind, layers.clone())),
+        _ => None,
+    });
+    let wanted: Vec<_> = wanted.collect();
+    assert_eq!(wanted[0], (Video::Camera, vec![Layer::High]));
+    assert!(
+        wanted.contains(&(Video::Camera, vec![Layer::Low])),
+        "{wanted:?}"
+    );
+    // Who watches is told how their own line does, on which nothing is lost;
+    // who shows is not.
+    let lines = |p: &Party| -> Vec<u8> {
+        let lost = p.client.kept().iter().filter_map(|f| match f {
+            Frame::Line { lost } => Some(*lost),
+            _ => None,
+        });
+        lost.collect()
+    };
+    assert_eq!((lines(&mo), lines(&olivia)), (vec![0], vec![]));
+
+    // Every picture is whole, and each later than the last.
+    let frames = mo.frames(TrackKind::Video, &camera);
+    let number = |f: &Arc<[u8]>| -> u32 {
+        let text = String::from_utf8_lossy(&f[3..20]).into_owned();
+        text.split(' ').nth(1).unwrap().parse().unwrap()
+    };
+    let numbers: Vec<u32> = frames.iter().map(number).collect();
+    assert!(numbers.windows(2).all(|w| w[0] <= w[1]), "{numbers:?}");
+    let gaps = numbers.windows(2).filter(|w| w[1] - w[0] > 1).count();
+    assert!(gaps <= 1, "{gaps} gaps: {numbers:?}");
+    assert!(olivia.closed.is_none() && mo.closed.is_none());
 }
 
 #[tokio::test]
@@ -387,6 +607,24 @@ async fn two_clients_talk_share_leave_and_come_back() {
 /// A client that sends nothing while nobody speaks stamps the frame after
 /// a pause with when it was spoken: the other side sees the pause as a
 /// pause, not as sound that is late.
+/// Someone turns a camera on just as this person goes to another channel: the
+/// offer about it is on its way when they leave, and comes before the answer
+/// to the next join. It is of the call that is over, and ends nothing.
+#[tokio::test]
+async fn an_offer_of_the_call_before_does_not_end_the_next() {
+    let (_server, _id, owner, ready) = with_owner().await;
+    let lounge = channel(&ready, ChannelKind::Voice);
+    let mut olivia = Party::new(owner, &lounge, 262.0).await;
+    for camera in [None, Some("3")] {
+        let late = serde_json::json!({"t": "voice_offer", "sdp": "v=0\r\n", "camera": camera.map(|video| serde_json::json!({"video": video}))});
+        let late: Frame = serde_json::from_value(late).unwrap();
+        assert!(olivia.call.signal(&late));
+    }
+    olivia.run(Duration::from_secs(3)).await;
+    assert_eq!(olivia.closed, None);
+    assert!(olivia.connected);
+}
+
 #[tokio::test]
 async fn a_pause_arrives_as_a_pause() {
     let (server, _olivia_id, mut owner, ready) = with_owner().await;
@@ -626,6 +864,7 @@ impl Narrow {
         let join = Request::VoiceJoin {
             channel: lounge.to_owned(),
             sdp,
+            call: "a".repeat(16),
         };
         client.handle().request(join).await.unwrap();
         Narrow {
@@ -701,11 +940,11 @@ impl Narrow {
             tokio::select! {
                 _ = tokio::time::sleep_until(end) => return,
                 event = self.client.session.next() => match event {
-                    Some(Event::Frame(Frame::VoiceAnswer { sdp })) => {
+                    Some(Event::Frame(Frame::VoiceAnswer { sdp, .. })) => {
                         self.voice.answer(&sdp).unwrap();
                     }
-                    Some(Event::Frame(Frame::VoiceOffer { sdp, screen })) => {
-                        let sdp = self.voice.offer(&sdp, screen.as_ref()).unwrap();
+                    Some(Event::Frame(Frame::VoiceOffer { sdp, screen, .. })) => {
+                        let sdp = self.voice.offer(&sdp, screen.as_ref(), None).unwrap();
                         let answer = Request::VoiceSdp { sdp };
                         self.client.handle().request(answer).await.unwrap();
                     }
@@ -771,6 +1010,7 @@ async fn what_the_way_does_not_carry_is_left_out_and_not_shown_late() {
     olivia.line = Some(2_000_000);
     olivia.stubborn = Some(20_000); // fifty a second: 8 Mbit/s
     let start = Request::ScreenStart {
+        layers: Vec::new(),
         audio: false,
         title: None,
     };
@@ -831,6 +1071,7 @@ async fn the_estimate_follows_a_narrow_way_and_a_wider_one() {
 
     olivia.line = Some(2_000_000);
     let start = Request::ScreenStart {
+        layers: Vec::new(),
         audio: false,
         title: None,
     };

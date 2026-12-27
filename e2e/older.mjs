@@ -90,6 +90,8 @@ async function offersOnly(page, where, there, gone) {
 function keptTo(name, page, known) {
   for (const frame of sentBy(page)) {
     if (!known.includes(frame.t)) throw new Error(`${name} sent "${frame.t}", which this server did not list: ${JSON.stringify(frame).slice(0, 200)}`);
+    if ('layer' in frame || 'layers' in frame) throw new Error(`${name} spoke of sizes to a server that knows none: ${JSON.stringify(frame)}`);
+    if ('call' in frame) throw new Error(`${name} named a call to a server that knows no names: ${JSON.stringify(frame).slice(0, 200)}`);
     if (frame.t === 'send' && 'meta' in frame) throw new Error(`${name} sent a message with meta: ${frame.meta}`);
     if (frame.t === 'act' && !FIRST_ACTIONS.includes(JSON.parse(frame.act).k)) throw new Error(`${name} stated an action this server did not list: ${frame.act}`);
   }
@@ -221,7 +223,7 @@ try {
     await hears(gus, oliviaId);
     // And by the browsers' own count of what they receive.
     await waitFor('sound to arrive both ways', async () => (await loudness(olivia, gusId)) > 0.05 && (await loudness(gus, oliviaId)) > 0.05);
-    await offersOnly(gus, 'the voice panel', ['voice-mute', 'voice-deafen', 'screen-share', 'voice-leave'], [/soundboard/, /^sound-/]);
+    await offersOnly(gus, 'the voice panel', ['voice-mute', 'voice-deafen', 'screen-share', 'voice-leave'], [/soundboard/, /^sound-/, /^camera/]);
     step('two people in a voice channel hear each other, and are offered no soundboard');
 
     // Without `codecs` the client leaves the order of the video codecs to the browser.
@@ -351,11 +353,13 @@ try {
       sound: [/^sound-slots-/],
       files: [/^attach$/, /^open-files$/, /^files-all$/],
       files_all: [/^files-all$/],
+      files_ttl: [/^files-keep$/],
       eph: [/^eph-toggle$/],
       table_switch: [/^tables-switch$/],
       voice_text: [/^open-chat-/],
       card: [/^card-picture$/],
       cases_switch: [/^open-collection$/, /^cases-settings$/],
+      case_craft: [/^fuse-start$/],
     };
     const FRAMES = {
       act: ['act'],
@@ -374,7 +378,11 @@ try {
       table: ['table_join', 'table_send'],
       card: ['set_card'],
       cases: ['case_open', 'case_wear', 'case_drop'],
+      case_craft: ['case_craft'],
       screen_title: ['screen_title'],
+      camera: ['camera_start', 'camera_stop', 'camera_snap', 'watch'],
+      // What a page shows of it is in e2e/sealed.mjs, which takes a server from before it to one with it and back.
+      dm_enc: ['dm_key'],
     };
     // Every test id on the page that one of the patterns picks.
     const shown = (page) =>
@@ -397,6 +405,13 @@ try {
       await page.waitForTimeout(300);
       await add();
       await page.getByTestId('composer').fill('');
+      // A file that waits to be sent, where one can be attached, and what is asked of it.
+      if (await page.getByTestId('attach-file').count()) {
+        await page.getByTestId('attach-file').setInputFiles({ name: 'waits.txt', mimeType: 'text/plain', buffer: Buffer.from('waits\n') });
+        await page.getByTestId('chip').waitFor();
+        await add();
+        await page.getByTestId('chip-remove').click();
+      }
       await page.getByTestId('server-menu').click();
       await add();
       await page.getByTestId('menu-rename').click();
@@ -411,6 +426,13 @@ try {
         await add();
       }
       await page.keyboard.press('Escape');
+      // The collection, where there is one.
+      if (await page.getByTestId('open-collection').count()) {
+        await page.getByTestId('open-collection').click();
+        await page.getByTestId('collection').waitFor();
+        await add();
+        await page.keyboard.press('Escape');
+      }
       await page.getByTestId('open-settings').click();
       await page.getByTestId('settings-tab-profile').click().catch(() => {});
       await page.waitForTimeout(200);
@@ -424,18 +446,20 @@ try {
     }
     const picked = (seen, patterns) => [...seen].filter((id) => patterns.some((r) => r.test(id)));
 
+    server.stop();
     for (const left of [null, ...all]) {
       const listed = all.filter((f) => f !== left);
       const claimLink = await serverListing(listed);
       const olivia = await person('Olivia', claimLink);
       const seen = await look(olivia);
       if (left === null) {
+        if (sentOf(olivia, 'dm_key').length !== 1) throw new Error('a page did not say once that it can open sealed messages');
         for (const [feature, patterns] of Object.entries(SHOWS)) {
           for (const r of patterns) if (picked(seen, [r]).length === 0) throw new Error(`with every feature listed, nothing for ${feature} matches ${r}`);
         }
       } else {
-        // What is left out, and what needs it (reply, mention and files travel in `msg2`).
-        const needs = left === 'msg2' ? ['msg2', 'reply', 'mention', 'files'] : [left];
+        // What is left out, and what needs it (reply, mention and files travel in `msg2`; without the collection nothing in it is offered).
+        const needs = left === 'msg2' ? ['msg2', 'reply', 'mention', 'files'] : left === 'cases_switch' ? ['cases_switch', 'case_craft'] : [left];
         const extra = picked(seen, needs.flatMap((f) => SHOWS[f] ?? []));
         if (extra.length) throw new Error(`without ${left}: offered ${extra.join(', ')}`);
         const own = needs.flatMap((f) => FRAMES[f] ?? []);

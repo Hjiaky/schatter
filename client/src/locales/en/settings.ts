@@ -4,6 +4,7 @@ export default {
 
   'settings.tab.profile': 'Profile',
   'settings.tab.voice': 'Voice',
+  'settings.tab.camera': 'Camera',
   'settings.tab.screen': 'Screen sharing',
   'settings.tab.messages': 'Messages',
   'settings.tab.look': 'Appearance',
@@ -43,6 +44,47 @@ export default {
   'settings.identity.exportFirst': 'Export first',
   'settings.identity.neverSent': 'An identity file is never sent: it holds your key.',
   'settings.identity.imported': 'Identity imported. Reconnecting as {name}.',
+  'settings.identity.exportTitle': 'Export “{name}”',
+  'settings.identity.exportBody':
+    'Whoever has this file can be you on every server. With a password on it, the file alone is of no use to them.',
+  'settings.identity.protect': 'Protect the file with a password (recommended)',
+  'settings.identity.password': 'Password',
+  'settings.identity.passwordAgain': 'Password again',
+  'settings.identity.passwordDiffers': 'The two passwords are not the same.',
+  'settings.identity.passwordLost':
+    'If you forget this password, there is no way back: nobody can open the file without it or give it another one.',
+  'settings.identity.unprotected': 'Without a password, whoever finds this file is you. Keep it where only you can get at it.',
+  'settings.identity.save': 'Save file',
+  'settings.identity.locking': 'Locking…',
+  'settings.identity.unlockTitle': 'Password for the file',
+  'settings.identity.unlockBody': 'The file with “{name}” is protected with a password: the one chosen when it was exported.',
+  'settings.identity.unlockLost': 'Without this password nobody can open the file.',
+  'settings.identity.unlock': 'Open',
+  'settings.identity.unlocking': 'Opening…',
+
+  // Where the desktop programs keep the key
+  'settings.keyring.sealed': 'Your key is sealed with this system’s keyring. Without your login here, what lies on the disk is of no use to anyone.',
+  'settings.keyring.next':
+    'Your key is being sealed with this system’s keyring. Once the next start has opened it that way, it no longer lies on the disk as it is.',
+  'settings.keyring.boot':
+    'Your key is being sealed with this system’s keyring. It still lies on the disk as it is, until this computer has been restarted and the keyring opens it again.',
+  'settings.keyring.unsure':
+    'This system does not say whether it was restarted since your key was sealed. The keyring might still forget it, so your key lies on the disk as it is.',
+  'settings.keyring.unwritten': 'There is no room to store the sealed key, so your key lies on the disk as it is.',
+  'settings.keyring.none': 'This system has no keyring, so your key lies on the disk as it is.',
+  'settings.keyring.locked': 'This system’s keyring is locked, so your key lies on the disk as it is.',
+  'settings.keyring.asks':
+    'This system keeps keys in KWallet, which may ask for a password. Schatter does not do that to you by itself, so your key lies on the disk as it is.',
+  'settings.keyring.late': 'This system’s keyring does not answer, so your key lies on the disk as it is.',
+  'settings.keyring.wrong': 'This system’s keyring did not give back what it was given, so your key lies on the disk as it is.',
+  'settings.keyring.off':
+    'Sealing is switched off, so your key lies on the disk as it is: whoever gets at this disk can be you. This system’s keyring is left alone.',
+  'settings.keyring.unseal': 'Switch sealing off',
+  'settings.keyring.unsealTitle': 'Switch sealing off?',
+  'settings.keyring.unsealBody':
+    'Your key then lies on the disk as it is, and whoever gets at this disk can be you. In return Schatter never waits for this system’s keyring or its password again. “Seal it now” in the settings switches it back on.',
+  'settings.keyring.backup': 'Keep an exported file somewhere else: it is the only way back if this computer or its keyring is lost.',
+  'settings.keyring.seal': 'Seal it now',
 
   'settings.voice.noBrowser': 'This browser does not support voice.',
   'settings.voice.needsHttps': 'Voice needs a secure connection. Open this server over HTTPS to use the microphone.',
@@ -55,7 +97,30 @@ export default {
   'settings.voice.vad': 'When I speak',
   'settings.voice.open': 'Always',
   'settings.voice.ptt': 'Push to talk',
-  'settings.voice.pttHint': 'Others hear you only while you hold this key. It works while this window has the focus.',
+  'settings.voice.pttHint': 
+    'Others hear you only while you hold this key. It works while this window has the focus. In a text field, a key that writes only writes; one like F8 works there too.',
+  'settings.voice.pttHintAlso':
+    'Others hear you only while you hold this key. In Schatter’s own text fields, a key that writes only writes; one like F8 works there too.',
+  'settings.voice.pttHintPortal': 'Others hear you only while you hold this key, whichever program is in front.',
+  // The key the desktop took is another one, or it cannot be told whether it is; named under it (`elsewhereKey`)
+  'settings.voice.pttHintPortalOther':
+    'Others hear you only while you hold the key your desktop uses, named below, whichever program is in front. If that is another than this one, this one works in this window only.',
+  'settings.voice.elsewhere': 'Also while another program is in front, a game for instance',
+  'settings.voice.elsewhereLook':
+    'Only in a call and only this one key: Schatter looks whether it is held down, and keeps nothing of it. The other program still gets the key.',
+  'settings.voice.elsewherePortal':
+    'In a call your desktop passes on this one key, and may ask you first. Other programs do not get the key meanwhile.',
+  'settings.voice.elsewhereNone':
+    'This desktop passes no key on to a program in the background (on Wayland it needs the GlobalShortcuts portal for that). The key works in this window only.',
+  'settings.voice.elsewhereWrites':
+    'This key writes: if you type it in another program during a call, the others hear you while it is down. A key like F8 avoids that.',
+  'settings.voice.elsewhereWritesPortal':
+    'This key writes: during a call you cannot type it in any program. A key like F8 avoids that.',
+  'settings.voice.elsewhereKey': 'The key your desktop uses for it: {key}',
+  'settings.voice.elsewhereAsked': 'Your desktop has been asked for the key and has not answered yet.',
+  'settings.voice.elsewhereRefused': 'This key cannot be recognised in other programs. Pick another one.',
+  'settings.voice.elsewhereRefusedPortal':
+    'Your desktop did not give Schatter the key. To ask again, switch this off and on, or look in the shortcuts of your desktop’s settings.',
   'settings.voice.openHint': 'The microphone stays open: others hear everything, also while you are quiet.',
   'settings.voice.gate': 'Open the microphone above',
   'settings.voice.gateTip':
@@ -123,6 +188,19 @@ export default {
   'settings.shortcuts.ctrl': 'Ctrl',
   'settings.shortcuts.shift': 'Shift',
   'settings.shortcuts.pageDown': 'Page Down',
+
+  // Settings → Camera.
+  'settings.camera.device': 'Camera',
+  'settings.camera.deviceN': 'Camera {n}',
+  'settings.camera.res': 'Resolution',
+  'settings.camera.resTip': 'How many dots the picture has. 720p is plenty for a face; more needs a faster connection.',
+  'settings.camera.fps': 'Frame rate',
+  'settings.camera.fpsTip': 'Pictures per second. 30 is smooth; 15 needs less.',
+  'settings.camera.upTo': 'With these choices: up to {mbit} Mbit/s for everyone who watches you live.',
+  'settings.camera.look': 'Show the picture',
+  'settings.camera.lookAway': 'Hide the picture',
+  'settings.camera.ask': 'Show me the picture before my camera goes on',
+  'settings.camera.askHint': 'Off, the camera button sends your picture at once.',
 
   'settings.screen.what': 'What you share',
   'settings.screen.detail': 'Text and code',

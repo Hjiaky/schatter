@@ -7,6 +7,7 @@
   // docs/design/identity.md, section 9.1.
   import { apart } from '../lib/apart.svelte';
   import { app } from '../lib/app.svelte';
+  import { EMBERS, HIGH, LOW } from '../lib/fire';
   import { t } from '../lib/i18n.svelte';
   import type { Channel, VoiceState } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
@@ -19,21 +20,8 @@
   const voice = app.voice;
   const QUIET = { channel: 'sidebar.occupant.listenOnly', moderator: 'sidebar.occupant.mutedByModerator' } as const;
 
-  // The fire, five lines of nine letters. It burns low while people sit there, and high while
-  // one of them speaks; with nobody there it only glows.
-  const LOGS = ' ==###== ';
-  const fire = (...frames: string[][]) => frames.map((f) => [...f, LOGS].join('\n'));
-  const EMBERS = fire(['         ', '         ', '         ', '   .,.   '])[0];
-  const LOW = fire(
-    ['         ', '         ', '    )    ', '   (|/   '],
-    ['         ', '         ', '   (     ', '   \\|)   '],
-    ['         ', '         ', '    ,    ', '   (|)   '],
-  );
-  const HIGH = fire(
-    ['    )    ', '   ( )   ', '  ) ( (  ', ' ( \\|/ ) '],
-    ['   (     ', '   ) )   ', '  ( ) )  ', ' ) \\|/ ( '],
-    ['     )   ', '  ( (    ', ' ( ) ( ) ', '  )\\|/(  '],
-  );
+  // The fire (lib/fire.ts) burns low while people sit there, and high while one of them
+  // speaks; with nobody there it only glows.
 
   const here = $derived(voice.isIn(conn, channel.id) && voice.status !== 'failed');
   const occupants = $derived(conn.occupants(channel.id));
@@ -94,8 +82,10 @@
   const height = $derived(2 * size.dy + size.disc + 24);
   const middle = $derived(size.dy + size.disc / 2);
 
-  // A watched screen needs the room, and the channel list still says who is there.
-  const watching = $derived(here && Object.keys(voice.watching).some((user) => !apart.has(user)));
+  // A watched screen or camera needs the room, and the channel list still says who is there.
+  const watching = $derived(
+    here && (Object.keys(voice.watching).some((user) => !apart.has(user)) || Object.keys(voice.camera.watching).length > 0),
+  );
 </script>
 
 {#snippet person(o: VoiceState, disc: number)}
@@ -114,6 +104,8 @@
       <span class="state" title={t('sidebar.occupant.muted')}><Icon name="mic-off" size={14} /></span>
     {:else if o.screen}
       <span class="state" title={t('sidebar.occupant.sharing')}><Icon name="screen" size={14} /></span>
+    {:else if o.camera}
+      <span class="state" title={t('sidebar.occupant.camera')}><Icon name="camera" size={14} /></span>
     {/if}
   </span>
   </button>

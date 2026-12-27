@@ -27,8 +27,8 @@ one small program.
 
 **Status: early.** What a community needs every day works end to end: text with
 files, direct messages, voice, screen sharing, moderation, a desktop app, an
-app for Android. Not built: camera video, search, end-to-end encryption, an
-app for iPhones, federation.
+app for Android. Direct messages are end-to-end encrypted; channels and voice
+are not yet. Not built: search, an app for iPhones, federation.
 See the [roadmap](docs/ARCHITECTURE.md#roadmap).
 
 ## What it does today
@@ -37,7 +37,9 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   One data directory: a SQLite file, and next to it the files people attach.
   One port number (TCP for the app, UDP for voice).
 - **No accounts.** Your identity is a key pair created on your device. No
-  e-mail, no password, nothing to register. The same identity works on every
+  e-mail, no password, nothing to register. The desktop programs and the
+  Android app keep it sealed by the system's keyring, and the file you take
+  it along in can have a password on it. The same identity works on every
   server, and you can back it up as a file.
 - **Many servers, one client.** Connect to as many servers as you like at
   once.
@@ -51,20 +53,35 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   Nobody receives a stream they did not click on. A share can say what it
   shows ("Oxo is showing: Factorio"): the desktop app offers the window's
   title, which you see, change or remove, or switch off for good.
+- **Cameras.** You see your picture before anyone else does. While your camera is
+  on, the others in the call see a still of it, renewed every half minute;
+  whoever clicks it sees you live. It never turns itself on.
+- **A picture for each connection.** Screens and cameras are sent in more than
+  one size, and everyone gets the one their window has use for. On a slow
+  connection yours gets smaller, says why, and nobody else's does.
 - **Text channels** with history, unread markers that follow you to your
   other devices, and signed messages: every message carries its author's
   signature, so a server cannot forge them. Edit and delete, reply, react
   with emoji, mention people. Bold, italic, code, quotes and spoilers.
 - **Files.** Attach files and pictures to a message, up to the size and the
-  quota the operator sets. Photos lose their location data before they are
+  quota the operator sets, for good or for an hour, a day or a week. Photos lose their location data before they are
   sent, unless you switch that off. Moderators sort a channel's files into
   folders, rename and delete them.
-- **Direct messages** between two members of a server. No other member sees
-  them, whatever their role; they are stored in plain text, so whoever runs
-  the server could read them, and the app says so.
+- **Direct messages** between two members of a server, end-to-end encrypted.
+  They are sealed on the one device and opened on the other, with a key that
+  follows from your two identities; whoever runs the server sees who writes
+  to whom and when, and roughly how much, but not what. If the other person's
+  Schatter is too old for it, or the server is, the conversation says that it
+  is not encrypted. Once it is, a device that knows so never goes back: what
+  cannot be encrypted then is not sent.
+  What it does not give you: there is no forward secrecy, so whoever gets
+  hold of one of the two identities can read everything written before as
+  well. And in a browser the page itself comes from the server, so against
+  the person who runs it the apps protect better.
 - **Ephemeral messages**, with files, for what should not lie around: they go
   to whoever is connected at that moment and are kept by nobody, not by the
-  server and not in the browser.
+  server and not in the browser. Between two people they are encrypted like
+  direct messages, files included.
 - **Pokes**, to ask one person for their attention.
 - **Bots.** A program can join with a key of its own, like a person. An admin
   marks it as a bot, and everyone sees a robot. It can put commands under its
@@ -86,9 +103,10 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   only passes the moves on; an admin switches tables on.
 - **Cards and cases.** Everyone has a card with a background of their own.
   Members someone vouched for, and everyone above them, earn cases by time
-  in voice and open them for backgrounds to wear; the owner can give cases or switch them off.
+  in voice and open them for backgrounds to wear; ten of one tier can be fused into one of the
+  next. The owner can give cases or switch them off.
 - **A desktop app** for Linux and Windows around the same client: a tray
-  icon, keys for mute and deafen that work in other programs, notifications.
+  icon, keys for mute, deafen and push to talk that work in other programs, notifications.
   A server can hand it out; see [below](#desktop-app-releases).
 - **A native client** in Rust, without a browser inside, with the same look and
   nearly everything the web client does. Its first release is new, and nobody
@@ -178,6 +196,8 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--reset-owner` | | | Print a new claim link and exit, for a server whose owner lost their key. The previous owner becomes an admin |
 | `--trust-proxy` | `SCHATTER_TRUST_PROXY` | off | Behind a reverse proxy that sets `X-Forwarded-For`: take client addresses from it, which brings the per-address limit back. Never without such a proxy: the header is then whatever the client sends |
 | `--screen-max-mbit` | `SCHATTER_SCREEN_MAX_MBIT` | `20` | Highest bitrate accepted for one screen share |
+| `--camera-max-mbit` | `SCHATTER_CAMERA_MAX_MBIT` | `2.5` | Highest bitrate accepted for one camera |
+| `--max-video-publishers` | `SCHATTER_MAX_VIDEO_PUBLISHERS` | `16` | Most screens and cameras shown at once in one voice channel, together |
 | `--max-upload-mb` | `SCHATTER_MAX_UPLOAD_MB` | `25` | Largest file one upload may carry |
 | `--upload-daily-mb` | `SCHATTER_UPLOAD_DAILY_MB` | `500` | Most one member may start uploading per day (UTC) |
 | `--storage-quota-gb` | `SCHATTER_STORAGE_QUOTA_GB` | `5` | Room for all uploaded files together |
@@ -445,14 +465,15 @@ lies: `node e2e/hostile.mjs` (what nobody signed is not used),
 `node e2e/render.mjs` (what a server's colours, links and marks can make the
 page draw) and `node e2e/voice-local.mjs` (what the browser's voice keeps
 running, and what it takes from a server). `node e2e/bots.mjs` goes through
-what bots can and cannot do. What each test covers, and what CI
+what bots can and cannot do, `node e2e/fuse.mjs` through fusing ten items
+into one, `node e2e/camera.mjs` through what a camera shows, and to whom. What each test covers, and what CI
 runs, is in [docs/testing.md](docs/testing.md).
 
 ## How it works
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the identity model, the
 protocol, the voice engine, the security properties and the plan for
-end-to-end encryption, federation and **scatter mode** — keeping communities
+end-to-end encryption of channels and voice, federation and **scatter mode** — keeping communities
 reachable through relays and mesh networks when servers or the internet are
 blocked.
 

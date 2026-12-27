@@ -10,6 +10,8 @@ import de.schatter.android.ui.Words
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import java.text.NumberFormat
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 /** A file of a message: what its author signed, and whether the server still has it (`filesOf` of the web client). */
 data class ShownFile(
@@ -62,6 +64,19 @@ fun filesOf(message: Message): List<ShownFile> {
         )
     }
     return out.values.toList()
+}
+
+/** When the server deletes the files of a message by itself, or null if they are kept for good (`filesOf` in server.svelte.ts). */
+fun filesEnd(message: Message): Long? {
+    // Counted by the server from when the message reached it; one's own has not yet.
+    if (message.seq <= 0) return null
+    val ttl = try {
+        ((WireJson.parseToJsonElement(message.meta ?: return null) as? JsonObject)?.get("ttl") as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
+    } catch (_: Exception) {
+        null
+    }
+    if (ttl == null || ttl !in 60..30L * 86_400 || message.at > Long.MAX_VALUE - ttl * 1000) return null
+    return message.at + ttl * 1000
 }
 
 /** A size as the web client writes it (`formatBytes`). */

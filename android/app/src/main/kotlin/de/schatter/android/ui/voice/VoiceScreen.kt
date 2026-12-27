@@ -95,7 +95,11 @@ fun ColumnScope.VoiceScreen(server: Server, channel: String) {
     }
     BoxWithConstraints(Modifier.weight(1f)) {
         val low = maxHeight < 440.dp
-        val most = maxHeight * 0.55f
+        // The cameras stand under what scrolls, so that their row is never cut through.
+        val filmed = if (here) filmed(server, folk) else emptyList()
+        val alone = filmed.size == 1 && folk.none { it.screen }
+        val row = cameraWidth(maxWidth - (S3 + S4) * 2, alone) * (9 / 16f)
+        val most = if (filmed.isEmpty()) maxHeight * 0.55f else maxHeight * 0.6f - row - S4
         Column {
             val ground = Modifier.padding(horizontal = S3).clip(RoundedCornerShape(RadiusL)).background(look.surfaceRail)
             when {
@@ -103,6 +107,7 @@ fun ColumnScope.VoiceScreen(server: Server, channel: String) {
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), Arrangement.spacedBy(S5, Alignment.CenterVertically)) {
                         People(server, name, folk, here, if (here) speaking else emptySet(), large = true)
                     }
+                    Cameras(server, filmed, speaking, alone)
                     Foot(server, channel, call, here)
                 }
                 low -> Row(ground.fillMaxWidth().padding(horizontal = S3, vertical = S1), Arrangement.spacedBy(S3), Alignment.CenterVertically) { Line(server, channel, name, folk, call, here, speaking) }
@@ -110,6 +115,7 @@ fun ColumnScope.VoiceScreen(server: Server, channel: String) {
                     Column(Modifier.heightIn(max = most).verticalScroll(rememberScrollState()), Arrangement.spacedBy(S4)) {
                         People(server, name, folk, here, if (here) speaking else emptySet())
                     }
+                    Cameras(server, filmed, speaking, alone)
                     Foot(server, channel, call, here)
                 }
             }

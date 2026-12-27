@@ -32,6 +32,11 @@
 //! taker for whoever would rather receive: queues with an end, pictures
 //! and sound that found theirs full counted and dropped.
 //!
+//! A camera is shared the same way ([`CAMERA`] and its id as the target): it
+//! is looked at, encoded and handed on by the same loop, without a sound. It
+//! can be looked at before anything of it is encoded
+//! ([`Options::unseen`], [`Share::seen`]).
+//!
 //! What can be shared is listed by `schatter_video`, where the capture
 //! is: [`targets`] and [`Target`] are handed on from there, and a
 //! target's key (`screen`, `monitor:<n>`, `window:<id>`; `portal` for the
@@ -55,8 +60,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 pub use schatter_video::Picture;
+pub use schatter_video::camera::{Found, Trouble, cameras};
 pub use schatter_video::capture::{Target, choose, targets};
 pub use sound::ShareSound;
 #[cfg(target_os = "linux")]
@@ -73,6 +80,10 @@ pub type Pick = Option<Vec<String>>;
 
 /// Samples per channel in a frame of the screen's sound: 20 ms at 48 kHz.
 pub const FRAME: usize = 960;
+
+/// What a target that is a camera begins with; its id follows
+/// ([`cameras`]), none for the first there is.
+pub const CAMERA: &str = "camera:";
 
 /// What is shared: a share with another of these is another share.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,8 +102,12 @@ pub struct Options {
     /// Whose sound that is; see [`Share::hear`].
     pub programs: Pick,
     /// The size a small picture of what is shared fits into, handed to
-    /// [`Taker::preview`] once a second; `None` for none.
+    /// [`Taker::preview`] every [`Options::preview_every`]; `None` for none.
     pub preview: Option<(u32, u32)>,
+    pub preview_every: Duration,
+    /// Only the small picture is made at first, and nothing encoded, until
+    /// [`Share::seen`]: a camera is looked at before others see it.
+    pub unseen: bool,
 }
 
 impl Default for Options {
@@ -104,6 +119,8 @@ impl Default for Options {
             sound: false,
             programs: None,
             preview: None,
+            preview_every: Duration::from_secs(1),
+            unseen: false,
         }
     }
 }
@@ -147,6 +164,23 @@ pub struct How {
     /// should (`schatter_video::hardware_encoder`).
     pub card: bool,
     pub codec: Codec,
+    /// Whether the picture itself is made: not while everyone who watches
+    /// has use for the small one only.
+    pub large: bool,
+    /// A small one beside it, for who has no use or no line for more; made
+    /// from the same look.
+    pub small: Option<Small>,
+}
+
+/// The small picture of a share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Small {
+    /// How many lines it has, along the shorter side, whatever the large one
+    /// comes with (a camera gives what it can, not what was asked of it);
+    /// half of the large one's where that is not said.
+    pub lines: Option<u32>,
+    pub fps: u32,
+    pub bitrate: u32,
 }
 
 impl Default for How {
@@ -159,6 +193,8 @@ impl Default for How {
             motion: false,
             card: false,
             codec: Codec::H264,
+            large: true,
+            small: None,
         }
     }
 }
@@ -175,7 +211,23 @@ impl How {
             } else {
                 (by, of)
             },
+            small: self.small.map(|small| Small {
+                lines: small.lines.map(|n| n.max(16)),
+                fps: small.fps.clamp(1, 60),
+                ..small
+            }),
+            // Something is made, or nobody would have anything.
+            large: self.large || self.small.is_none(),
             ..self
+        }
+    }
+
+    /// How often the screen is looked at: as often as something is made of
+    /// it.
+    fn looks(&self) -> u32 {
+        match self.small {
+            Some(small) if !self.large => small.fps,
+            _ => self.fps,
         }
     }
 
@@ -194,7 +246,8 @@ impl How {
 /// What a share did in a second.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Second {
-    /// The size of its pictures, and what they were encoded in.
+    /// The size of its pictures, and what they were encoded in; of the
+    /// small ones, where only those are made.
     pub width: u32,
     pub height: u32,
     pub codec: Codec,
@@ -202,9 +255,11 @@ pub struct Second {
     pub hardware: bool,
     /// Pictures a second it was to send.
     pub fps: u32,
-    /// Pictures handed on, and their bytes.
+    /// Pictures handed on, and their bytes, those of the small ones too.
     pub pictures: u32,
     pub bytes: u64,
+    /// Small pictures handed on ([`How::small`]).
+    pub small: u32,
     /// Pictures the encoder left out to hold its bit rate, and those not
     /// made because there was no room for them ([`Taker::room`]).
     pub skipped: u32,
@@ -225,6 +280,9 @@ pub trait Taker: Send + 'static {
     /// An encoded picture, and whether it is a whole one (a keyframe:
     /// the first, one asked for, the first of a new size).
     fn picture(&mut self, codec: Codec, frame: Vec<u8>, whole: bool);
+
+    /// An encoded picture of the small size ([`How::small`]).
+    fn small_picture(&mut self, _codec: Codec, _frame: Vec<u8>) {}
 
     /// Whether a picture made now would go out now. While it would only
     /// wait behind others, none is made: the next one shows the screen as
@@ -293,7 +351,9 @@ impl Share {
             stop: Arc::default(),
             // The first picture has to be a whole one.
             whole: AtomicBool::new(true),
+            whole_small: AtomicBool::new(true),
             paused: AtomicBool::new(false),
+            unseen: AtomicBool::new(options.unseen),
             how: Mutex::new(how),
         });
         let thread = std::thread::Builder::new()
@@ -354,6 +414,11 @@ impl Share {
         self.told.whole.store(true, Ordering::Relaxed);
     }
 
+    /// The same of the small ones ([`How::small`]).
+    pub fn whole_small_picture(&self) {
+        self.told.whole_small.store(true, Ordering::Relaxed);
+    }
+
     /// Shares like this from the next picture on. Rates go on in the same
     /// stream; another size, codec, kind of picture or encoder begins a new
     /// one, with a whole picture.
@@ -365,6 +430,18 @@ impl Share {
     /// goes on).
     pub fn pause(&self, paused: bool) {
         self.told.paused.store(paused, Ordering::Relaxed);
+    }
+
+    /// What was only looked at goes to the taker from the next picture on,
+    /// which is a whole one.
+    pub fn seen(&self) {
+        self.whole_picture();
+        self.told.unseen.store(false, Ordering::Relaxed);
+    }
+
+    /// Only looked at again, as at first: nothing of it is encoded.
+    pub fn unseen(&self) {
+        self.told.unseen.store(true, Ordering::Relaxed);
     }
 
     /// Whose sound is heard from now on, where it can be told apart

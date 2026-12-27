@@ -14,6 +14,20 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   setBackground: (colour) => ipcRenderer.send('background', colour),
   setWords: (words) => ipcRenderer.send('words', words),
   setKeys: (keys) => ipcRenderer.invoke('keys', keys),
+  // The key to talk while another program is in front: how it can be heard here, which one, and what it does.
+  talkWay: () => ipcRenderer.invoke('talk-way').catch(() => 'none'),
+  setTalkKey: (key) => ipcRenderer.send('talk-key', key),
+  onTalk: (fn) => {
+    ipcRenderer.on('talk', (_e, t) => fn(t));
+  },
+  // The identity's key, sealed with the system's keyring.
+  seal: (secret, ask) => ipcRenderer.invoke('keyring-seal', secret, ask === true).catch(() => ({ why: 'none' })),
+  unseal: (sealed, how) => ipcRenderer.invoke('keyring-unseal', sealed, how).catch(() => ({ why: 'none' })),
+  keyringSince: ipcRenderer.sendSync('keyring-since'),
+  // The page's storage made anew, so that a key written over does not stay in its file.
+  renewStorage: (all) => ipcRenderer.invoke('storage-renew', all).catch(() => false),
+  storageLeft: ipcRenderer.sendSync('storage-left'),
+  storageKept: () => ipcRenderer.invoke('storage-kept').catch(() => {}),
   notify: (n) => ipcRenderer.send('notify', n),
   flash: (on) => ipcRenderer.send('flash', on === true),
   shareAudio: (on, pick) => ipcRenderer.invoke('share-audio', on, pick),
@@ -21,6 +35,9 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   sharePick: (pick) => ipcRenderer.invoke('share-pick', pick),
   // Absent where the system names no window: the page offers no setting for it then.
   ...(ipcRenderer.sendSync('share-title-can') ? { shareTitle: () => ipcRenderer.invoke('share-title').catch(() => null) } : {}),
+  // Main opens a camera only after this, and this only does something while the page's user presses
+  // something: that is asked here, in a world the page's own code does not reach.
+  allowCamera: () => (navigator.userActivation?.isActive ? ipcRenderer.invoke('allow-camera').catch(() => false) : Promise.resolve(false)),
   gpuEncoding: () => ipcRenderer.sendSync('gpu-encoding'),
   setGpuEncoding: (on) => ipcRenderer.invoke('gpu-encoding-set', on),
   canUpdate: ipcRenderer.sendSync('update-can'),

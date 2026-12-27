@@ -100,7 +100,8 @@ class ConnectedTest {
         context.door.sent.clear()
         app.connected.wake()
         assertTrue(context.door.sent.any { "\"wake\"" in it })
-        assertTrue(context.door.sent.any { "\"retry\"" in it && Water.URL in it })
+        // The engine tries them all by that alone (android/rust/src/engine.rs); asked twice it would connect twice.
+        assertFalse(context.door.sent.any { "\"retry\"" in it })
     }
 
     @Test fun howItIsIsToldOnceAndNotAtTheFirstStart() {

@@ -26,6 +26,11 @@ export const SCREEN_MBIT = [2, 4, 6, 8, 12, 16] as const;
 /** What a server passes on of one share where it does not say (`limits.screen_mbit`), in Mbit/s. */
 export const SCREEN_MBIT_SERVER = 20;
 
+export type CameraRes = '360' | '720' | '1080';
+export type CameraFps = 15 | 30;
+/** What a server passes on of one camera where it does not say (`limits.camera_kbit`). */
+export const CAMERA_KBIT_SERVER = 2500;
+
 export interface SettingsData {
   /** The microphone's device id; empty for the system's default. */
   inputDevice: string;
@@ -41,6 +46,8 @@ export interface SettingsData {
   gateHold: number;
   /** KeyboardEvent.code of the push-to-talk key. */
   pttKey: string;
+  /** Desktop app: the key talks in a call also while another program is in front. */
+  pttElsewhere: boolean;
   /** Electron accelerators ("Control+Alt+M") that work outside the window in the desktop app; null = none. */
   desktopKeys: { mute: string | null; deafen: string | null };
   sounds: boolean;
@@ -96,6 +103,14 @@ export interface SettingsData {
   sendWindowTitle: boolean;
   /** Playback volume 0..`MAX_VOLUME` of each user's screen audio. */
   screenVolumes: Record<string, number>;
+  /** The camera's device id; empty for the system's default (on a phone, the side `cameraFacing` names). */
+  cameraDevice: string;
+  /** On a phone: towards oneself, or away. */
+  cameraFacing: 'user' | 'environment';
+  cameraRes: CameraRes;
+  cameraFps: CameraFps;
+  /** The button of the camera first shows its picture, and only a second one sends it. */
+  cameraPreview: boolean;
   /** Photos lose the places they remember (GPS, camera) before they are uploaded. */
   stripLocation: boolean;
   /** Newest app version the desktop app already told about, per server address. */
@@ -118,6 +133,7 @@ const defaults: SettingsData = {
   gateThreshold: -45,
   gateHold: 300,
   pttKey: 'Backquote',
+  pttElsewhere: false,
   desktopKeys: { mute: null, deafen: null },
   sounds: true,
   cueVolume: 0.6,
@@ -144,6 +160,11 @@ const defaults: SettingsData = {
   shareSound: null,
   sendWindowTitle: true,
   screenVolumes: {},
+  cameraDevice: '',
+  cameraFacing: 'user',
+  cameraRes: '720',
+  cameraFps: 30,
+  cameraPreview: true,
   stripLocation: true,
   desktopNoticed: {},
   theme: 'system',
@@ -170,6 +191,19 @@ const MOTION_FACTOR = 1.5;
 /** Kept free below what the server passes on: an encoder overshoots, and lost packets are sent twice. */
 const SERVER_HEADROOM = 0.9;
 
+/** How a camera is captured and sent. */
+export interface CameraProfile {
+  height: number;
+  fps: CameraFps;
+  maxBitrate: number;
+}
+/** Upper bitrate in Mbit/s of a camera, by resolution and frame rate: a face before a wall that stands still. */
+const CAMERA_MBIT: Record<CameraRes, Record<CameraFps, number>> = {
+  '360': { 15: 0.35, 30: 0.5 },
+  '720': { 15: 1, 30: 1.5 },
+  '1080': { 15: 1.7, 30: 2.5 },
+};
+
 export interface ScreenProfile {
   /** Target size, or null to send the source resolution. */
   size: { width: number; height: number } | null;
@@ -194,6 +228,10 @@ function load(): SettingsData {
   // A device id is handed to the browser as it is: anything else is the default.
   if (typeof data.inputDevice !== 'string') data.inputDevice = '';
   if (typeof data.outputDevice !== 'string') data.outputDevice = '';
+  if (typeof data.cameraDevice !== 'string') data.cameraDevice = '';
+  if (data.cameraFacing !== 'environment') data.cameraFacing = 'user';
+  // Only a clear no lets the camera start unseen.
+  data.cameraPreview = (stored.cameraPreview as unknown) !== false;
   const k = data.desktopKeys as Partial<SettingsData['desktopKeys']> | null;
   const key = (v: unknown) => (typeof v === 'string' && v ? v : null);
   data.desktopKeys = { mute: key(k?.mute), deafen: key(k?.deafen) };
@@ -205,6 +243,8 @@ function load(): SettingsData {
   ) as Record<string, string>;
   data.attention = attentionPrefs(stored.attention);
   data.dnd = data.dnd === true;
+  // Only a clear yes: the key is then looked at while other programs are in front.
+  data.pttElsewhere = data.pttElsewhere === true;
   const sound = data.shareSound as unknown;
   data.shareSound = Array.isArray(sound) ? sound.filter((n): n is string => typeof n === 'string').slice(0, 64) : null;
   // Only a clear no switches it off.
@@ -235,6 +275,25 @@ export class Settings {
   screenVolumeOf(user: string): number {
     const v = this.data.screenVolumes[user];
     return typeof v === 'number' ? Math.min(MAX_VOLUME, Math.max(0, v)) : 1;
+  }
+
+  /** How our camera is captured and sent, below what the server passes on of one (`limits.camera_kbit`). */
+  cameraProfile(serverKbit = CAMERA_KBIT_SERVER): CameraProfile {
+    const d = this.data;
+    const res: CameraRes = d.cameraRes in CAMERA_MBIT ? d.cameraRes : '720';
+    const fps: CameraFps = d.cameraFps === 15 ? 15 : 30;
+    const ceiling = (serverKbit > 0 ? serverKbit : CAMERA_KBIT_SERVER) * SERVER_HEADROOM * 1000;
+    return { height: Number(res), fps, maxBitrate: Math.round(Math.min(CAMERA_MBIT[res][fps] * 1_000_000, ceiling)) };
+  }
+
+  /** What the server passes on of all sizes of one camera together, in bits a second. */
+  cameraRoom(serverKbit = CAMERA_KBIT_SERVER): number {
+    return Math.round((serverKbit > 0 ? serverKbit : CAMERA_KBIT_SERVER) * SERVER_HEADROOM * 1000);
+  }
+
+  /** The same of one share. */
+  screenRoom(serverMbit = SCREEN_MBIT_SERVER): number {
+    return Math.round((serverMbit > 0 ? serverMbit : SCREEN_MBIT_SERVER) * SERVER_HEADROOM * 1_000_000);
   }
 
   /**

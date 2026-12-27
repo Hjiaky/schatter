@@ -48,12 +48,14 @@ elsewhere):
 
 | | |
 |---|---|
-| `identity.json` | the first identity: the key, in the file the web client exports and imports, so the same person can be used from both; it goes to every server no other identity was chosen for; a file that cannot be read is moved to `identity.unreadable.<ms>.json` and a new identity is made; one replaced by a file at the first start is kept as `identity.previous-<first 8 of its key>.json` |
+| `identity.json` | the first identity: the key, sealed with the system's keyring where there is one (the Secret Service on Linux, DPAPI on Windows), else in the file the web client exports and imports, readable by you only; to be the same person elsewhere, export it in Settings → Profile; it goes to every server no other identity was chosen for; one whose key the keyring does not give stays as it is, and the window says so; a file that cannot be read is moved to `identity.unreadable.<ms>.json` and a new identity is made; one replaced by a file at the first start is kept as `identity.previous-<first 8 of its key>.json` |
 | `identities/<first 16 of its key>/` | the other identities (16 at most), each with its `identity.json`, its picture and its card's: made new or imported in Settings → Profile, or made for a server when it is added; one is chosen per server (`server.json`'s `who`) |
+| `identity.keyring.json` | nobody's: an identity of no use, sealed with the key a keyring was given; opened again after the computer was restarted (on Windows: the program), it shows that the keyring keeps the key, and only then yours are sealed |
 | `opened/` | the last picture opened from the picture viewer in the system's own viewer: fetched again and checked, never an address with the file key; emptied before the next one is kept |
 | `server.json` | the servers in the rail, in their order, each with the key it had on the first visit, and which identity goes to each where it is not the first (`who`) |
 | `settings.json` | the settings: theme, accent (`hue` 0 to 360, `chroma` 0 to 0.3), language, sounds, notifications (also for reactions: `notify_reactions`), what makes the window ask to be looked at in the background (`attention`: `join`, `dm`, `poke`, `stream`, `leave`), less motion (`less_motion`), devices, keys, screen sharing, volumes, whether the members list and its guests are open |
 | `read.json` | for servers that keep no read position of their own: how far each channel was read, by the server's key (what the web client keeps in the browser); a server taken off the list takes its marks |
+| `sealed-dms` | whom direct messages go to encrypted from now on, whatever a server says: a line for each server, its key and the first 16 digits of theirs, and one more (`=`) with those of the conversations; written by the core, and kept when a server is taken off the list ([docs/design/dm-encryption.md](../docs/design/dm-encryption.md)) |
 | `voice.json` | the voice gate: when the microphone is sent (`voice`, only while a voice is heard, the default; or `always`), the level that opens the gate (`threshold`, in dB from -70 to -10, default -45, the web client's; what an older version kept as `sensitivity`, a step of 4 dB from -5 to 10, is read as its level), whether noise is taken out (`clean`), whether a quiet voice is raised (`level`), how long it stays open after the voice (`hold`, in ms: 100 to 1500 in steps of 50, default 300) |
 | `sounds.json`, `sounds/` | one's own sounds of the soundboard |
 | `avatar` | one's picture, as it is sent to servers |
@@ -73,7 +75,29 @@ app goes on working as before. What was taken (also one's own sounds of
 the soundboard, from its IndexedDB), and what was not, is said at the top
 of the window. Where the folder does not read, the window says why; the
 identity then moves by hand: Settings → Profile → Export to a file in the
-desktop app, Settings → Profile → Replace with a file… here.
+desktop app, Settings → Profile → Replace with a file… here. The same goes
+for a desktop app that sealed its key with the system's keyring, which only
+that app can open: the first start says whose identity it is, and once its
+exported file is chosen there, the servers and the picture come along. Until
+you have a name here, every start says so again.
+
+**The keyring.** One random key is kept by the system's keyring, and the
+files of your identities are sealed with it. What lies on the disk, or in a
+backup of it, is then of no use without your login; any program you run
+yourself can still ask the keyring as this one does. Files from before are
+sealed once the computer was restarted after the update (on Windows: the
+program): the first start gives the keyring a key and seals nothing but an
+identity that is nobody's with it (`identity.keyring.json`), and only when that
+opens again after everything the keyring had in its memory is gone is it known
+to keep what it is given. Until then
+the settings say that your key lies there as it is. A keyring that wants a
+password for it does not count: nobody has to enter one. If yours is locked
+later, you are offered to switch the sealing off, as Settings → Profile does
+(`keyring.json` keeps that), and your keys lie there as they are. A folder named by
+`SCHATTER_NATIVE_DIR` is not sealed, since it may go to another computer
+(`SCHATTER_KEYRING=on` seals there too). Keep an exported file with a
+password somewhere else: it is the only way back if this computer or its
+keyring is lost.
 
 **Updates.** When a server one is on offers a newer release of this
 program, a line at the top of the window says so, as in the desktop app.
@@ -320,7 +344,11 @@ not; the uninstaller inside the installer stays unsigned either way.
 Push to talk takes a key of one's choice, and mute and deafen can have keys
 that work while another program is in front (Settings → Voice): a letter,
 a digit or the space bar with Ctrl, Alt or Super, or F1 to F24; they act
-only while in a call, as the desktop app's do. Everything is also a
+only while in a call, as the desktop app's do. The key to talk can work
+there as well ("Also while another program is in front"), and any key can
+be it: it is looked at and not taken, so a game still gets it. Under
+Wayland the desktop has to hand it on (the GlobalShortcuts portal), and
+then keeps it from other programs during the call. Everything is also a
 button.
 
 **Games** are behind the Games button in the channel's header, here as in
@@ -454,7 +482,11 @@ a second start on the same directory, which ends and shows the window of
 the first (also one that was minimised), a start on another directory,
 which runs beside it, and a start after the first was killed; and a window
 closed to the tray, which the tray's icon shows and hides and a second
-start shows. On the way it tests the microphone in the settings, mutes and
+start shows. `elsewhere` (`tests/elsewhere.rs`) then holds the key to talk
+in a terminal in front of the window: the other in the call hears it, the
+terminal gets it, and it is let go of with the window, the lock of the
+screen, another layout and the end of the call; then the same as a
+stand-in for a Wayland desktop's portal says it. On the way it tests the microphone in the settings, mutes and
 turns down the sound of a watched screen, and checks the words a closed
 call is explained in. Then `look` (`tests/look.rs`) fills two servers and
 goes through the window: formatted messages, a reply, a mention, editing,
@@ -465,9 +497,12 @@ away), a guest in the lobby who is made a member and the owner's switch for
 guest mode, and a film in a message (`tests/films/look.mp4`): played, its
 pictures counted as they move on, paused and played on, shown large and
 over by itself. A click on a notification is tested against a stand-in notification
-daemon on a bus of its own. It needs `xvfb openbox xdotool xclip
-imagemagick mesa-vulkan-drivers dbus` (xclip puts a picture on the
-clipboard, to be pasted into a message). Last, `bots` (`tests/bots.rs`): the
+daemon on a bus of its own. It needs `xvfb openbox xdotool xclip xterm
+x11-xkb-utils gnome-keyring imagemagick mesa-vulkan-drivers dbus` (xclip puts a picture on the
+clipboard, to be pasted into a message). `keyring` (`tests/keyring.rs`) runs the
+program with GNOME's real keyring on a bus and in a home of its own: open,
+locked (the password is typed into the system's own question), gone and set up
+anew; and beside a desktop app whose key is sealed. Last, `bots` (`tests/bots.rs`): the
 program marks a member as a bot from its menu, presses and types its
 commands, and what arrives is read at the bot.
 
@@ -514,6 +549,9 @@ the tries at a server that is not there to that part of what they are (the
 tries and their number, eight, stay), so that giving up is seen in seconds.
 `SCHATTER_TEST_RELEASE_KEY` takes another key than the release key, in a
 debug build only, so that tests can sign the packages they offer.
+`SCHATTER_CAMERA=test` puts a drawn person in the place of the camera, so
+that nothing is asked of a machine that has none; `SCHATTER_V4L2_DIR` names
+another directory than `/dev` to look for cameras in.
 `--trace` prints one line per event.
 
 `cargo test --release -p schatter-gate -- --nocapture` prints what the gate

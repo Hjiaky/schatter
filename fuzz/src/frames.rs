@@ -313,6 +313,30 @@ pub enum V<T> {
     Missing,
 }
 
+/// A size of a video, or a word that is none.
+#[derive(Arbitrary, Debug, Clone, Copy)]
+pub enum Size {
+    High,
+    Mid,
+    Low,
+    None,
+}
+
+impl Size {
+    fn name(self) -> &'static str {
+        match self {
+            Size::High => "h",
+            Size::Mid => "m",
+            Size::Low => "l",
+            Size::None => "xl",
+        }
+    }
+    fn list(sizes: &[Size]) -> String {
+        let names: Vec<String> = sizes.iter().map(|s| js(s.name())).collect();
+        format!("[{}]", names.join(","))
+    }
+}
+
 pub fn js(s: &str) -> String {
     serde_json::to_string(s).unwrap()
 }
@@ -1083,6 +1107,11 @@ pub enum Frame {
         text: V<Str>,
         sig: Sig,
     },
+    DmKey {
+        enc: V<Num>,
+        ts: V<Num>,
+        sig: Sig,
+    },
     Eph {
         channel: V<Str>,
         id: V<Str>,
@@ -1113,6 +1142,7 @@ pub enum Frame {
     CaseOpen,
     CaseWear(Option<V<Str>>),
     CaseDrop(V<Str>),
+    CaseCraft(V<Vec<Str>>),
     SoundAdd(V<Str>, Option<V<Str>>, V<Str>, B64),
     SoundUpdate(V<Str>, V<Str>, Option<V<Str>>, V<Str>),
     SoundDelete(V<Str>),
@@ -1140,14 +1170,17 @@ pub enum Frame {
     SetName(V<Str>),
     /// The frames from before `act`, which are refused.
     Legacy(u8),
-    VoiceJoin(V<Str>, Sdp),
+    VoiceJoin(V<Str>, Sdp, Option<V<Str>>),
     VoiceSdp(Sdp),
     VoiceLeave,
     VoiceState(V<bool>, V<bool>),
-    ScreenStart(Option<V<bool>>, Option<V<Str>>),
+    ScreenStart(Option<V<bool>>, Option<V<Str>>, Option<Vec<Size>>),
     ScreenStop,
     ScreenTitle(Option<V<Str>>),
     ScreenWatch(V<Str>, V<bool>),
+    CameraStart(Option<Vec<Size>>),
+    CameraStop,
+    Watch(V<Str>, bool, V<bool>, Option<Size>),
     TableJoin(V<Str>, V<Str>),
     TableLeave(V<Str>),
     TableSend(V<Str>, B64),
@@ -1273,6 +1306,13 @@ impl Frame {
                 let s = sig.make(c, |ts| p::poke_payload(sid, &to, &id, ts, &text), ts);
                 o.raw("sig", js(&s));
             }
+            DmKey { enc, ts, sig } => {
+                o = Obj::new("dm_key");
+                let enc = u32::try_from(o.n("enc", enc, c)).unwrap_or(0);
+                let ts = o.n("ts", ts, c);
+                let s = sig.make(c, |ts| p::dm_key_payload(sid, enc, ts), ts);
+                o.raw("sig", js(&s));
+            }
             Eph {
                 channel,
                 id,
@@ -1367,6 +1407,10 @@ impl Frame {
             CaseDrop(id) => {
                 o = Obj::new("case_drop");
                 o.s("id", id, c);
+            }
+            CaseCraft(ids) => {
+                o = Obj::new("case_craft");
+                o.list("ids", ids, c);
             }
             SoundAdd(name, color, role, data) => {
                 o = Obj::new("sound_add");
@@ -1497,7 +1541,7 @@ impl Frame {
                 ];
                 o = Obj::new(L[usize::from(*i) % L.len()]);
             }
-            VoiceJoin(ch, sdp) => {
+            VoiceJoin(ch, sdp, call) => {
                 o = Obj::new("voice_join");
                 match ch {
                     V::Ok(Str::Auto) => {
@@ -1507,6 +1551,9 @@ impl Frame {
                     ch => drop(o.s("channel", ch, c)),
                 }
                 o.raw("sdp", js(&sdp.render(c)));
+                if let Some(call) = call {
+                    o.s("call", call, c);
+                }
             }
             VoiceSdp(sdp) => {
                 o = Obj::new("voice_sdp");
@@ -1518,13 +1565,16 @@ impl Frame {
                 o.b("muted", m, c);
                 o.b("deafened", d, c);
             }
-            ScreenStart(a, title) => {
+            ScreenStart(a, title, sizes) => {
                 o = Obj::new("screen_start");
                 if let Some(v) = a {
                     o.b("audio", v, c);
                 }
                 if let Some(t) = title {
                     o.s("title", t, c);
+                }
+                if let Some(sizes) = sizes {
+                    o.raw("layers", Size::list(sizes));
                 }
             }
             ScreenStop => o = Obj::new("screen_stop"),
@@ -1538,6 +1588,22 @@ impl Frame {
                 o = Obj::new("screen_watch");
                 o.s("user", u, c);
                 o.b("watch", w, c);
+            }
+            CameraStart(sizes) => {
+                o = Obj::new("camera_start");
+                if let Some(sizes) = sizes {
+                    o.raw("layers", Size::list(sizes));
+                }
+            }
+            CameraStop => o = Obj::new("camera_stop"),
+            Watch(u, camera, on, size) => {
+                o = Obj::new("watch");
+                o.s("user", u, c);
+                o.raw("kind", js(if *camera { "camera" } else { "screen" }));
+                o.b("on", on, c);
+                if let Some(size) = size {
+                    o.raw("layer", js(size.name()));
+                }
             }
             TableJoin(id, ch) => {
                 o = Obj::new("table_join");

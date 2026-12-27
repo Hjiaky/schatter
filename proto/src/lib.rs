@@ -116,6 +116,36 @@ pub fn poke_payload(server_id: &str, to: &str, id: &str, ts: i64, text: &str) ->
     format!("schatter-poke-v1\n{server_id}\n{to}\n{id}\n{ts}\n{text}")
 }
 
+/// The newest form of sealed text in a conversation that this version reads
+/// (`enc` in a message's `meta`, feature `dm_enc`):
+/// docs/design/dm-encryption.md.
+pub const DM_ENC: u32 = 1;
+
+/// A member states that they have a client that opens sealed messages up to
+/// the form `enc`, on this server, as of `ts`. It names no key: theirs is
+/// their id.
+pub fn dm_key_payload(server_id: &str, enc: u32, ts: i64) -> String {
+    format!("schatter-dmkey-v1\n{server_id}\n{enc}\n{ts}")
+}
+
+/// What a sealed text is filled up to before it is sealed, in bytes: all
+/// that shows of its length is which of these it is. The last holds a text
+/// of 4000 characters of four bytes each and a `meta` of 4096 bytes.
+pub const SEALED_SIZES: [usize; 9] = [128, 256, 512, 1024, 2048, 4096, 8192, 16_384, 24_576];
+/// Bytes a seal adds: its nonce before, its tag after.
+pub const SEAL_LEN: usize = 24 + 16;
+/// Characters of the longest sealed text, in base64.
+pub const MAX_SEALED_LEN: usize = (24_576 + SEAL_LEN).div_ceil(3) * 4;
+
+/// Whether that many bytes can be a sealed text: one of the sizes there
+/// are, with its seal. A server holds a sender to this and an honest client
+/// makes no other.
+pub fn sealed_len_ok(bytes: usize) -> bool {
+    bytes
+        .checked_sub(SEAL_LEN)
+        .is_some_and(|text| SEALED_SIZES.contains(&text))
+}
+
 /// Hex digits in the id of a direct-message channel.
 pub const DM_CHANNEL_ID_LEN: usize = 24;
 
@@ -246,18 +276,89 @@ pub fn verify(pubkey_hex: &str, payload: &str, sig_hex: &str) -> bool {
         .is_ok()
 }
 
+/// Sides and bytes a camera's still has at most (feature `camera`): the
+/// longer side, since a phone held upright sends an upright one.
+pub const MAX_STILL_SIDE: u32 = 320;
+pub const MAX_STILL_LEN: usize = 32 * 1024;
+
+/// Whether `data` is what a camera's still may be, as a server passes it
+/// on: a JPEG of at most [`MAX_STILL_LEN`] bytes that states a size of at
+/// most [`MAX_STILL_SIDE`] on either side. Nothing is decoded: every client
+/// in the call decodes it, so one that unpacks into a huge picture must not
+/// get there. A server holds the sender to this and a client the server.
+pub fn still_ok(data: &[u8]) -> bool {
+    let sides = 1..=MAX_STILL_SIDE;
+    data.len() <= MAX_STILL_LEN
+        && data.starts_with(&[0xff, 0xd8, 0xff])
+        && jpeg_size(data).is_some_and(|(w, h)| sides.contains(&w) && sides.contains(&h))
+}
+
+/// The width and height a JPEG states. Walks the segments up to the first
+/// frame header, which carries them.
+pub fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
+    let mut at = 2usize;
+    loop {
+        if *data.get(at)? != 0xff {
+            return None;
+        }
+        let marker = *data.get(at + 1)?;
+        match marker {
+            // Padding, and markers that stand alone.
+            0xff => at += 1,
+            0x01 | 0xd0..=0xd8 => at += 2,
+            // No marker of a JPEG. A decoder steps over these two bytes as
+            // strays and reads on behind them; taken for a segment with a
+            // length, they would hide the real size behind another.
+            0x00 | 0x02..=0xbf => return None,
+            // Start of frame (all kinds; C4, C8 and CC are other things).
+            0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
+                let h = u16::from_be_bytes(data.get(at + 5..at + 7)?.try_into().ok()?);
+                let w = u16::from_be_bytes(data.get(at + 7..at + 9)?.try_into().ok()?);
+                return Some((w.into(), h.into()));
+            }
+            // The picture data starts, or the file ends, without a frame header.
+            0xda | 0xd9 => return None,
+            _ => {
+                let len = u16::from_be_bytes(data.get(at + 2..at + 4)?.try_into().ok()?);
+                at += 2 + usize::from(len.max(2));
+            }
+        }
+    }
+}
+
+const SCREEN: &str = "screen-";
+const CAMERA: &str = "cam-";
+
 /// The stream id of a user's screen in a voice connection: `screen-`
 /// followed by the user id as unpadded base64url. A stream id may only be
 /// 64 characters from a small alphabet, which a prefix plus the 64 hex
 /// digits of a user id would exceed, so the id is packed.
 pub fn screen_stream_id(user: &str) -> String {
-    let bytes = hex::decode(user).unwrap_or_else(|_| user.as_bytes().to_vec());
-    format!("screen-{}", base64url(&bytes))
+    stream_id(SCREEN, user)
+}
+
+/// The stream id of a user's camera: `cam-` and the id as for a screen.
+pub fn camera_stream_id(user: &str) -> String {
+    stream_id(CAMERA, user)
 }
 
 /// The user whose screen a stream id names, if it names one.
 pub fn screen_stream_user(stream_id: &str) -> Option<String> {
-    let packed = stream_id.strip_prefix("screen-")?;
+    stream_user(SCREEN, stream_id)
+}
+
+/// The user whose camera a stream id names, if it names one.
+pub fn camera_stream_user(stream_id: &str) -> Option<String> {
+    stream_user(CAMERA, stream_id)
+}
+
+fn stream_id(prefix: &str, user: &str) -> String {
+    let bytes = hex::decode(user).unwrap_or_else(|_| user.as_bytes().to_vec());
+    format!("{prefix}{}", base64url(&bytes))
+}
+
+fn stream_user(prefix: &str, stream_id: &str) -> Option<String> {
+    let packed = stream_id.strip_prefix(prefix)?;
     // 32 bytes are 43 characters.
     if packed.len() != 43 {
         return None;
@@ -333,6 +434,53 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_stream_is_no_screen() {
+        let user = "0f".repeat(32);
+        let id = camera_stream_id(&user);
+        assert_eq!(id, format!("cam-{}", base64url(&[0x0f; 32])));
+        assert!(id.len() <= 64);
+        assert_eq!(camera_stream_user(&id), Some(user.clone()));
+        assert_eq!(screen_stream_user(&id), None);
+        assert_eq!(camera_stream_user(&screen_stream_id(&user)), None);
+        assert_eq!(camera_stream_user("cam-"), None);
+    }
+
+    /// The head of a JPEG that states this size, and `len` bytes in all.
+    fn jpeg(width: u16, height: u16, len: usize) -> Vec<u8> {
+        let mut out = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8];
+        out.extend(height.to_be_bytes());
+        out.extend(width.to_be_bytes());
+        out.extend([1, 1, 0x11, 0]);
+        out.resize(len.max(out.len()), 0);
+        out
+    }
+
+    #[test]
+    fn a_still_is_a_small_jpeg() {
+        for (w, h) in [(320, 180), (180, 320), (320, 320), (1, 1)] {
+            assert!(still_ok(&jpeg(w, h, 0)), "{w}x{h}");
+        }
+        assert!(still_ok(&jpeg(320, 180, MAX_STILL_LEN)));
+        assert!(!still_ok(&jpeg(320, 180, MAX_STILL_LEN + 1)));
+        for (w, h) in [(321, 180), (180, 321), (0, 180), (320, 0), (65535, 65535)] {
+            assert!(!still_ok(&jpeg(w, h, 0)), "{w}x{h}");
+        }
+        // Not a JPEG, and one that ends before it says how large it is.
+        for bad in [
+            &b""[..],
+            b"\x89PNG\r\n\x1a\n",
+            b"GIF89a",
+            &[0xff, 0xd8, 0xff],
+        ] {
+            assert!(!still_ok(bad));
+        }
+        let whole = jpeg(320, 180, 0);
+        for end in 0..whole.len() - 4 {
+            assert!(!still_ok(&whole[..end]), "{end}");
+        }
+    }
+
+    #[test]
     fn a_screen_title_is_one_short_line_that_reads_as_written() {
         for good in [
             "Factorio",
@@ -397,6 +545,24 @@ mod tests {
         ] {
             assert!(!other.starts_with("schatter-game-"));
         }
+    }
+
+    #[test]
+    fn a_sealed_text_has_one_of_nine_lengths() {
+        for size in SEALED_SIZES {
+            assert!(sealed_len_ok(size + SEAL_LEN));
+            for near in [size, size + SEAL_LEN - 1, size + SEAL_LEN + 1] {
+                assert!(!sealed_len_ok(near), "{near}");
+            }
+        }
+        assert!(!sealed_len_ok(0) && !sealed_len_ok(SEAL_LEN) && !sealed_len_ok(usize::MAX));
+        // Two bytes of length, a meta, a line break and the longest text.
+        assert!(2 + 4096 + 1 + 4000 * 4 <= SEALED_SIZES[8]);
+        assert_eq!(MAX_SEALED_LEN, 32_824);
+        assert_eq!(
+            dm_key_payload("srv", DM_ENC, 7),
+            "schatter-dmkey-v1\nsrv\n1\n7"
+        );
     }
 
     #[test]

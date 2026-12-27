@@ -9,7 +9,7 @@
   import { app } from '../lib/app.svelte';
   import { speakers } from '../lib/devices';
   import { CHECKED_MAX, mediaType } from '../lib/files';
-  import { formatBytes } from '../lib/util';
+  import { formatBytes, formatFull } from '../lib/util';
   import { t } from '../lib/i18n.svelte';
   import Icon from './Icon.svelte';
   import Lightbox, { type Picture } from './Lightbox.svelte';
@@ -17,6 +17,8 @@
   let { conn, message }: { conn: ServerConn; message: UiMessage } = $props();
 
   const files = $derived(conn.filesOf(message));
+  /** When those that are still there go by themselves: at the same time for all of a message. */
+  const ends = $derived(files.find((f) => !f.gone)?.ends);
   /** The key of the picture open in the viewer. */
   let viewing = $state<string | null>(null);
 
@@ -109,7 +111,8 @@
   <div class="files">
     {#each files as f (f.h)}
       {#if f.gone}
-        <p class="hint" data-testid="file-gone">{t('chat.file.removed')}</p>
+        <!-- Gone after its time, or taken away before. -->
+        <p class="hint" data-testid="file-gone">{t(f.ends && f.ends <= Date.now() ? 'chat.file.expired' : 'chat.file.removed')}</p>
       {:else}
         {@const covered = f.sp && !revealed.has(key(f))}
         <div class="item">
@@ -183,6 +186,9 @@
       {/if}
     {/each}
   </div>
+  {#if ends}
+    <p class="hint until" data-testid="files-until"><Icon name="timer" size={14} /> {t('chat.file.until', { date: formatFull(ends) })}</p>
+  {/if}
 {/if}
 
 {#if viewing !== null && start >= 0}
@@ -194,6 +200,13 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--s2);
+    margin-top: var(--s1);
+  }
+
+  .until {
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
     margin-top: var(--s1);
   }
 

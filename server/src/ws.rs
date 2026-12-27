@@ -8,15 +8,18 @@ use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use schatter_proto::{command_ok, is_invisible, valid_id};
+use schatter_proto::{MAX_STILL_LEN, MAX_STILL_SIDE, command_ok, is_invisible, valid_id};
 use tokio::sync::mpsc;
 
-use crate::app::{App, CaseChange, Out, Outbox, Perm, all_listed, open_to_guests, restricted};
+use crate::app::{
+    App, Asked, CaseChange, Out, Outbox, Perm, all_listed, open_to_guests, restricted,
+};
 use crate::auth;
 use crate::budget::{Budgets, TokenBucket};
 use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
 use crate::ephemeral;
 use crate::files::Refused;
+use crate::layers::{self, Layer, Layers};
 use crate::proto::*;
 use crate::voice::SessionId;
 
@@ -42,6 +45,8 @@ struct Reject {
     code: &'static str,
     message: String,
     r#ref: Option<String>,
+    /// Only one that was found to be an id ([`schatter_proto::valid_id`]).
+    call: Option<String>,
 }
 
 impl Reject {
@@ -60,6 +65,7 @@ impl Reject {
             code,
             message,
             r#ref: None,
+            call: None,
         }
     }
     fn bad(message: impl Into<String>) -> Self {
@@ -92,6 +98,7 @@ impl Reject {
             code: self.code,
             message: self.message,
             r#ref: self.r#ref,
+            call: self.call,
         }
     }
 }
@@ -711,6 +718,7 @@ fn ready_for(app: &App, all: &Common, me: &Member) -> Result<(ServerMsg, Option<
         },
         cases: app.db.case_state(&me.id, today())?,
         cases_group: all.cases_group.clone().filter(|_| !guest),
+        call: app.voice_call(&me.id),
     };
     Ok((ready, names))
 }
@@ -810,6 +818,67 @@ impl Conn {
             Ok(())
         } else {
             Err(Reject::new("rate_limited", "Slow down a little."))
+        }
+    }
+
+    /// Whether `me` may show others a screen or their camera in the call
+    /// they are in now. Nothing a silenced member sends is passed on: it
+    /// would be announced to everyone and shown to nobody.
+    fn may_show(&self, me: &Member) -> Reply {
+        active(me)?;
+        let app = &self.app;
+        match app.voice_channel_of(&self.user) {
+            Some(channel)
+                if !app.allowed(me, Perm::Share, &channel)
+                    || !app.allowed(me, Perm::Speak, &channel)
+                    || app.voice_silenced(&self.user) =>
+            {
+                Err(Reject::forbidden())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn show(
+        &self,
+        me: &Member,
+        video: Video,
+        audio: bool,
+        title: Option<String>,
+        layers: Option<Layers>,
+    ) -> Reply {
+        self.may_show(me)?;
+        let possible = layers::possible(video);
+        if layers.is_some_and(|l| l.iter().any(|layer| !possible.has(layer))) {
+            return Err(Reject::bad("A screen has no such size."));
+        }
+        match self
+            .app
+            .show(self.session, video, true, audio, title, layers)
+        {
+            Asked::Done => Ok(()),
+            Asked::Nowhere => Err(Reject::bad("Join a voice channel first.")),
+            Asked::Full => Err(Reject::new(
+                "full",
+                "As many screens and cameras as this server allows are shown in this channel already.",
+            )),
+        }
+    }
+
+    fn watch(&self, user: &str, video: Video, on: bool, layer: Option<Layer>) -> Reply {
+        self.limit(&self.budgets.voice_signal)?;
+        let layer = layer.unwrap_or(Layer::High);
+        match self.app.watch(self.session, user, video, on, layer) {
+            Asked::Full => Err(Reject::new(
+                "full",
+                format!("You can watch {MAX_WATCHED} screens and cameras at once."),
+            )),
+            // Unwatching someone who already left is not an error.
+            Asked::Nowhere if on => Err(Reject::not_found(match video {
+                Video::Screen => "Screen",
+                Video::Camera => "Camera",
+            })),
+            _ => Ok(()),
         }
     }
 
@@ -919,18 +988,7 @@ impl Conn {
 
     /// Tells the channel what attachments the file's message has now.
     fn file_changed(&self, entry: &FileEntry) -> Reply {
-        let files = self.app.db.live_files(&[&entry.msg])?.remove(&entry.msg);
-        let seq = self.app.db.message_ref(&entry.msg)?.map_or(0, |m| m.seq);
-        self.app.broadcast_about(
-            &entry.channel,
-            seq,
-            &ServerMsg::FileChanged {
-                channel: entry.channel.clone(),
-                msg: entry.msg.clone(),
-                files: files.unwrap_or_default(),
-            },
-        );
-        Ok(())
+        Ok(self.app.file_changed(&entry.channel, &entry.msg)?)
     }
 
     /// A channel admins manage. Conversations are not among them.
@@ -966,6 +1024,31 @@ impl Conn {
     fn dm_peer(&self, channel: &str) -> Reply<Option<String>> {
         let two = self.app.db.dm_members(channel)?;
         Ok(two.into_iter().find(|user| user != &self.user))
+    }
+
+    /// A statement that this member has a client that opens sealed messages.
+    /// It is what others go by when they write to them, so one timed out
+    /// may make it too: it is about reading.
+    fn dm_key(&self, key: DmKey) -> Reply {
+        let app = &self.app;
+        self.limit(&self.budgets.dm_key)?;
+        if key.enc != DM_ENC {
+            return Err(Reject::bad("This server knows no such form of sealing."));
+        }
+        check_ts(key.ts)?;
+        // One from the future could never be replaced.
+        if key.ts > db::now_ms().saturating_add(ephemeral::CLOCK_SLACK_MS) {
+            return Err(Reject::bad("Your clock is too far ahead."));
+        }
+        let payload = auth::dm_key_payload(app.key.id(), key.enc, key.ts);
+        if !auth::verify(&self.user, &payload, &key.sig) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        // One that is no newer than the one there is changes nothing.
+        if app.db.set_dm_key(&self.user, &key)? {
+            self.broadcast_member(&self.user)?;
+        }
+        Ok(())
     }
 
     fn send_dm_settings(&self) -> Reply {
@@ -1262,6 +1345,56 @@ impl Conn {
                     }
                 }
             }
+
+            // As with opening, whatever refuses it names the request.
+            ClientMsg::CaseCraft { ids } => (|| -> Reply {
+                self.limit(&self.budgets.cases)?;
+                active(&me)?;
+                self.cases_on()?;
+                let takes = crate::cases::CRAFT;
+                if ids.len() != takes {
+                    return Err(Reject::bad(format!("It takes exactly {takes} items.")));
+                }
+                // What can be no item's id is refused like one that is
+                // not there, or is someone else's.
+                if ids.iter().any(|id| !auth::is_hex(id, 16)) {
+                    return Err(Reject::not_found("Item"));
+                }
+                if ids.iter().collect::<std::collections::HashSet<_>>().len() != takes {
+                    return Err(Reject::bad("An item counts once."));
+                }
+                let new = auth::random_hex::<8>();
+                match app
+                    .db
+                    .fuse_items(&self.user, &ids, &new, crate::cases::roll_of)?
+                {
+                    db::Fused::Item(item) => {
+                        // What came of it, to the one that asked; to every
+                        // device of theirs what changed, one item to a
+                        // frame: that is all a frame says, also to a
+                        // client that knows nothing of fusing.
+                        let made = ServerMsg::CaseCrafted { item: item.clone() };
+                        app.send_to(self.session, &made);
+                        let mut ids = ids;
+                        let last = ids.pop();
+                        for id in ids {
+                            app.tell_cases(&self.user, today(), CaseChange::Drop(id));
+                        }
+                        if let Some(last) = last {
+                            app.tell_cases(&self.user, today(), CaseChange::Fused(last, item));
+                        }
+                        Ok(())
+                    }
+                    db::Fused::Missing => Err(Reject::not_found("Item")),
+                    db::Fused::Worn => Err(Reject::new(
+                        "worn",
+                        "You wear one of them. Take it off your card first.",
+                    )),
+                    db::Fused::Mixed => Err(Reject::bad("They are not all of one tier.")),
+                    db::Fused::Top => Err(Reject::bad("There is no tier above theirs.")),
+                }
+            })()
+            .map_err(|r: Reject| r.with_ref("case_craft")),
 
             ClientMsg::SoundAdd {
                 name,
@@ -1706,6 +1839,10 @@ impl Conn {
                 self.broadcast_member(&self.user)
             }
 
+            ClientMsg::DmKey { enc, ts, sig } => self
+                .dm_key(DmKey { enc, ts, sig })
+                .map_err(|r| r.with_ref("dm_key")),
+
             // The frames of clients from before `act`: the same actions,
             // unsigned, and for that reason not taken anymore.
             ClientMsg::ChannelCreate {}
@@ -1719,31 +1856,48 @@ impl Conn {
 
             // A refusal names what was refused: a client waiting for a
             // voice connection has to learn that none is coming.
-            ClientMsg::VoiceJoin { channel, sdp } => (|| {
-                self.limit(&self.budgets.voice)?;
-                active(&me)?;
-                let joined = self.channel(&me, &channel, ChannelKind::Voice, Perm::View)?;
-                if sdp.len() > 32 * 1024 {
-                    return Err(Reject::bad("Offer too large."));
-                }
-                if !crate::voice::is_offer(&sdp) {
-                    return Err(Reject::bad("That is not an offer."));
-                }
-                if !app.voice_room(sdp.len()) {
-                    return Err(Reject::new(
-                        "rate_limited",
-                        "Voice is busy. Try again shortly.",
-                    ));
-                }
-                if app.voice_others(&channel, &self.user) >= MAX_VOICE_MEMBERS {
-                    return Err(Reject::new("full", "This voice channel is full."));
-                }
-                let listen_only = !app.can(&me, Perm::Speak, &joined);
-                let gagged = app.db.voice_muted(&self.user)?;
-                app.voice_join(self.session, &self.user, &channel, sdp, listen_only, gagged);
-                Ok(())
-            })()
-            .map_err(|r: Reject| r.with_ref("voice_join")),
+            ClientMsg::VoiceJoin { channel, sdp, call } => {
+                let sound = call.as_deref().is_none_or(schatter_proto::valid_id);
+                let named = call.clone().filter(|_| sound);
+                (|| {
+                    self.limit(&self.budgets.voice)?;
+                    active(&me)?;
+                    let joined = self.channel(&me, &channel, ChannelKind::Voice, Perm::View)?;
+                    if sdp.len() > 32 * 1024 {
+                        return Err(Reject::bad("Offer too large."));
+                    }
+                    if !crate::voice::is_offer(&sdp) {
+                        return Err(Reject::bad("That is not an offer."));
+                    }
+                    if !sound {
+                        return Err(Reject::bad("A call's id is 16 to 40 letters and digits."));
+                    }
+                    if !app.voice_room(sdp.len()) {
+                        return Err(Reject::new(
+                            "rate_limited",
+                            "Voice is busy. Try again shortly.",
+                        ));
+                    }
+                    if app.voice_others(&channel, &self.user) >= MAX_VOICE_MEMBERS {
+                        return Err(Reject::new("full", "This voice channel is full."));
+                    }
+                    let listen_only = !app.can(&me, Perm::Speak, &joined);
+                    let gagged = app.db.voice_muted(&self.user)?;
+                    app.voice_join(
+                        self.session,
+                        &self.user,
+                        &channel,
+                        (sdp, call),
+                        listen_only,
+                        gagged,
+                    );
+                    Ok(())
+                })()
+                .map_err(|mut r: Reject| {
+                    r.call = named;
+                    r.with_ref("voice_join")
+                })
+            }
 
             ClientMsg::VoiceSdp { sdp } => {
                 // No budget of its own: only an answer to an offer the
@@ -1771,44 +1925,52 @@ impl Conn {
                 Ok(())
             }
 
-            ClientMsg::ScreenStart { audio, title } => (|| {
+            ClientMsg::ScreenStart {
+                audio,
+                title,
+                layers,
+            } => (|| {
                 self.limit(&self.budgets.voice)?;
-                active(&me)?;
                 let title = clean_screen_title(title.as_deref())?;
-                // Nothing a silenced member sends is passed on: their share
-                // would be announced to everyone and shown to nobody.
-                if let Some(channel) = app.voice_channel_of(&self.user)
-                    && (!app.allowed(&me, Perm::Share, &channel)
-                        || !app.allowed(&me, Perm::Speak, &channel)
-                        || app.voice_silenced(&self.user))
-                {
-                    return Err(Reject::forbidden());
-                }
-                if !app.screen_share(self.session, true, audio, title) {
-                    return Err(Reject::bad("Join a voice channel first."));
-                }
-                Ok(())
+                self.show(&me, Video::Screen, audio, title, layers)
             })()
             .map_err(|r: Reject| r.with_ref("screen_start")),
 
             ClientMsg::ScreenStop => {
-                app.screen_share(self.session, false, false, None);
+                app.show(self.session, Video::Screen, false, false, None, None);
                 Ok(())
             }
 
+            ClientMsg::CameraStart { layers } => (|| {
+                self.limit(&self.budgets.voice)?;
+                self.show(&me, Video::Camera, false, None, layers)
+            })()
+            .map_err(|r: Reject| r.with_ref("camera_start")),
+
+            ClientMsg::CameraStop => {
+                app.show(self.session, Video::Camera, false, false, None, None);
+                Ok(())
+            }
+
+            ClientMsg::CameraSnap { data } => (|| {
+                self.limit(&self.budgets.stills)?;
+                self.may_show(&me)?;
+                let data = check_still(data)?;
+                // The camera is this connection's: another device of the
+                // same member, or someone who shows nothing, has none.
+                if !app.camera_still(self.session, data) {
+                    return Err(Reject::bad("Turn your camera on first."));
+                }
+                Ok(())
+            })()
+            .map_err(|r: Reject| r.with_ref("camera_snap")),
+
             ClientMsg::ScreenTitle { title } => (|| {
                 self.limit(&self.budgets.screen_title)?;
-                active(&me)?;
                 let title = clean_screen_title(title.as_deref())?;
                 // Whoever may not share here now names no share either,
                 // whatever was so when theirs started.
-                if let Some(channel) = app.voice_channel_of(&self.user)
-                    && (!app.allowed(&me, Perm::Share, &channel)
-                        || !app.allowed(&me, Perm::Speak, &channel)
-                        || app.voice_silenced(&self.user))
-                {
-                    return Err(Reject::forbidden());
-                }
+                self.may_show(&me)?;
                 // The share is this connection's: another device of the
                 // same member, or someone who shares nothing, has none.
                 if !app.screen_title(self.session, title) {
@@ -1818,14 +1980,17 @@ impl Conn {
             })()
             .map_err(|r: Reject| r.with_ref("screen_title")),
 
-            ClientMsg::ScreenWatch { user, watch } => {
-                self.limit(&self.budgets.voice_signal)?;
-                // Unwatching someone who already left is not an error.
-                if !app.screen_watch(self.session, &user, watch) && watch {
-                    return Err(Reject::not_found("Screen"));
-                }
-                Ok(())
-            }
+            ClientMsg::ScreenWatch { user, watch } => self.watch(&user, Video::Screen, watch, None),
+
+            // The refusal says whose is not being watched.
+            ClientMsg::Watch {
+                user,
+                kind,
+                on,
+                layer,
+            } => self
+                .watch(&user, kind, on, layer)
+                .map_err(|r| r.with_ref(&user)),
 
             ClientMsg::TableJoin { id, channel } => self
                 .table_join(&me, &id, &channel)
@@ -2321,6 +2486,7 @@ impl Conn {
                 avatar: None,
                 card: None,
                 skin: None,
+                dm_key: None,
                 ..member.clone()
             },
         });
@@ -2359,6 +2525,7 @@ impl Conn {
                             avatar: None,
                             card: None,
                             skin: None,
+                            dm_key: None,
                             ..me.clone()
                         },
                     });
@@ -3152,7 +3319,7 @@ impl Conn {
             return Err(Reject::bad("A newer edit of this message exists."));
         }
         let info = meta.map(check_meta).transpose()?.unwrap_or_default();
-        check_content(content, !info.files.is_empty())?;
+        check_text(content, &info, of.kind)?;
         // An edit may drop files, never add or change one: each of its
         // entries is one of the stored meta's, as signed, in the same order.
         // Only the latest meta is stored, and edits only shrink the list, so
@@ -3179,6 +3346,12 @@ impl Conn {
         if !subset || info.dir != before.dir {
             return Err(Reject::bad(
                 "An edit can remove files from a message, not add or change them.",
+            ));
+        }
+        // What the readers are told of when a file goes is what holds.
+        if !listed.is_empty() && info.ttl != before.ttl {
+            return Err(Reject::bad(
+                "An edit cannot change how long the files of a message are kept.",
             ));
         }
         if info.re != message.reply_to {
@@ -3435,7 +3608,7 @@ impl Conn {
             }
             None => auth::message_payload(app.key.id(), channel, id, ts, content),
         };
-        check_content(content, !info.files.is_empty())?;
+        check_text(content, &info, target.kind)?;
         let mut answered = None;
         if let Some(original) = &info.re {
             // A reply points at a message that is there, in this channel.
@@ -3490,6 +3663,7 @@ impl Conn {
                     uploader: &self.user,
                     ts: now,
                     msg: id,
+                    ttl: info.ttl,
                 });
             }
         }
@@ -3562,11 +3736,15 @@ impl Conn {
                 "An ephemeral message is shown for 10 seconds to a day.",
             ));
         }
-        let files = match meta {
+        let (files, sealed) = match meta {
             Some(meta) => check_eph_meta(meta)?,
-            None => Vec::new(),
+            None => (Vec::new(), false),
         };
-        check_content(content, !files.is_empty())?;
+        if sealed {
+            check_sealed(content)?;
+        } else {
+            check_content(content, !files.is_empty())?;
+        }
         // What is above costs nothing but reading the frame; what follows
         // asks the database, checks a signature and sends to everyone.
         if !self.budgets.messages.take() {
@@ -3578,6 +3756,9 @@ impl Conn {
         active(me)?;
         let target = self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
         self.dm_reachable(channel)?;
+        if sealed && target.kind != ChannelKind::Dm {
+            return Err(not_sealed_here());
+        }
         // Not even past the server, and not in a conversation either.
         if !files.is_empty() {
             self.no_guest(me)?;
@@ -4238,6 +4419,28 @@ fn check_poke_text(text: &str) -> Reply {
     Ok(())
 }
 
+/// A camera's still, as it is passed on: base64 of a small JPEG
+/// ([`schatter_proto::still_ok`]), in the one spelling the server's own
+/// encoder gives it. It is not decoded any further.
+fn check_still(base64: String) -> Result<String, Reject> {
+    use base64::Engine as _;
+    let refused = || {
+        Reject::bad(format!(
+            "A still is a JPEG of at most {} KB and {MAX_STILL_SIDE} pixels a side.",
+            MAX_STILL_LEN / 1024
+        ))
+    };
+    if base64.len() > MAX_STILL_LEN.div_ceil(3) * 4 {
+        return Err(refused());
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(&base64)
+        .ok()
+        .filter(|data| schatter_proto::still_ok(data))
+        .map(|_| base64)
+        .ok_or_else(refused)
+}
+
 /// What a sharer says their screen shows, as it is passed on: trimmed, and
 /// none when nothing is left. It stands beside their name for everyone who
 /// sees the channel, so it is one line of at most [`MAX_SCREEN_TITLE`]
@@ -4295,6 +4498,40 @@ fn check_content(content: &str, has_files: bool) -> Reply {
     Ok(())
 }
 
+/// The text of a message or an edit, in the clear or sealed.
+fn check_text(content: &str, info: &MetaInfo, kind: ChannelKind) -> Reply {
+    if !info.enc {
+        return check_content(content, !info.files.is_empty());
+    }
+    if kind != ChannelKind::Dm {
+        return Err(not_sealed_here());
+    }
+    check_sealed(content)
+}
+
+/// In a channel nobody could open it: only two people have a key between
+/// them.
+fn not_sealed_here() -> Reject {
+    Reject::bad("Only direct messages can be sealed.")
+}
+
+/// A sealed text: base64 in its one spelling, of one of the lengths there
+/// are. What is inside is nothing this server can know.
+fn check_sealed(content: &str) -> Reply {
+    use base64::Engine as _;
+    let bytes = (content.len() <= schatter_proto::MAX_SEALED_LEN)
+        .then(|| {
+            base64::engine::general_purpose::STANDARD
+                .decode(content)
+                .ok()
+        })
+        .flatten();
+    if !bytes.is_some_and(|b| schatter_proto::sealed_len_ok(b.len())) {
+        return Err(Reject::bad("That is not a sealed message."));
+    }
+    Ok(())
+}
+
 /// Files of a channel listed at once: one frame, which has to stay far
 /// below what a connection may have queued.
 const MAX_FILES_LIST: usize = 2000;
@@ -4326,8 +4563,12 @@ struct MetaInfo {
     files: Vec<MetaFile>,
     /// Folder the files start in.
     dir: String,
+    /// Seconds after which the files go by themselves.
+    ttl: Option<i64>,
     /// Commands a bot offers as buttons under the message.
     cmds: Vec<String>,
+    /// The text is sealed: only its two people can open it.
+    enc: bool,
 }
 
 impl Default for MetaInfo {
@@ -4339,7 +4580,9 @@ impl Default for MetaInfo {
             here: false,
             files: Vec::new(),
             dir: "/".to_owned(),
+            ttl: None,
             cmds: Vec::new(),
+            enc: false,
         }
     }
 }
@@ -4414,10 +4657,15 @@ fn check_file(v: &serde_json::Value) -> Reply<MetaFile> {
     })
 }
 
+/// Size and SHA-256 of a file of an ephemeral message.
+type EphFile = (u64, [u8; 32]);
+
 /// The `meta` of an ephemeral message: `{"files":[...]}` and nothing else,
-/// each file with its name, size, SHA-256, type and maybe `sp`. Returns
-/// size and hash of each.
-fn check_eph_meta(meta: &str) -> Reply<Vec<(u64, [u8; 32])>> {
+/// each file with its name, size, SHA-256, type and maybe `sp`. Of one that
+/// is sealed, `"enc":1` and maybe files, each with the size and the SHA-256
+/// of what goes over the wire and nothing else. Returns size and hash of
+/// each, and whether it is sealed.
+fn check_eph_meta(meta: &str) -> Reply<(Vec<EphFile>, bool)> {
     use serde_json::Value;
     let bad = || Reject::bad("Invalid file in the message metadata.");
     if meta.len() > MAX_META_LEN || !auth::one_line(meta) {
@@ -4425,7 +4673,11 @@ fn check_eph_meta(meta: &str) -> Reply<Vec<(u64, [u8; 32])>> {
     }
     let map: serde_json::Map<String, Value> = serde_json::from_str(meta)
         .map_err(|_| Reject::bad("Message metadata must be a JSON object."))?;
-    if map.keys().any(|k| k != "files") {
+    let sealed = check_enc(&map, &["files"])?;
+    if sealed && !map.contains_key("files") {
+        return Ok((Vec::new(), true));
+    }
+    if map.keys().any(|k| k != "files" && k != "enc") {
         return Err(Reject::bad("Invalid message metadata."));
     }
     let Some(Value::Array(list)) = map.get("files") else {
@@ -4440,18 +4692,22 @@ fn check_eph_meta(meta: &str) -> Reply<Vec<(u64, [u8; 32])>> {
         let Value::Object(f) = f else {
             return Err(bad());
         };
-        if f.keys()
-            .any(|k| !matches!(k.as_str(), "n" | "s" | "h" | "m" | "sp"))
-        {
+        if f.keys().any(|k| match k.as_str() {
+            "s" | "h" => false,
+            "n" | "m" | "sp" => sealed,
+            _ => true,
+        }) {
             return Err(bad());
         }
         let text = |key: &str| f.get(key).and_then(Value::as_str);
         let h = text("h").filter(|h| auth::is_hex(h, 64)).ok_or_else(bad)?;
-        text("n").filter(|n| valid_file_name(n)).ok_or_else(bad)?;
-        // Shown by every client and never trusted, so only its size is checked.
-        text("m")
-            .filter(|m| (1..=100).contains(&m.len()))
-            .ok_or_else(bad)?;
+        if !sealed {
+            text("n").filter(|n| valid_file_name(n)).ok_or_else(bad)?;
+            // Shown by every client and never trusted, so only its size is checked.
+            text("m")
+                .filter(|m| (1..=100).contains(&m.len()))
+                .ok_or_else(bad)?;
+        }
         let s = f
             .get("s")
             .and_then(Value::as_u64)
@@ -4474,7 +4730,7 @@ fn check_eph_meta(meta: &str) -> Reply<Vec<(u64, [u8; 32])>> {
             "The files of an ephemeral message are at most 8 MB together.",
         ));
     }
-    Ok(out)
+    Ok((out, sealed))
 }
 
 /// `meta` is stored and passed on byte for byte; it is only checked here.
@@ -4518,6 +4774,18 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         Some(Value::String(dir)) if valid_folder(dir) => dir,
         Some(_) => return Err(Reject::bad("Invalid folder.")),
     };
+    let ttl = match map.get("ttl") {
+        None => None,
+        // Only of files: a message itself stays.
+        Some(v) => match v.as_i64() {
+            Some(secs) if !files.is_empty() && FILES_TTL.contains(&secs) => Some(secs),
+            _ => {
+                return Err(Reject::bad(
+                    "Files can be kept for one minute to thirty days, or for good.",
+                ));
+            }
+        },
+    };
     let cmds = match map.get("cmds") {
         None => Vec::new(),
         Some(Value::Array(list)) if (1..=MAX_COMMANDS).contains(&list.len()) => {
@@ -4545,8 +4813,28 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         here: flag("here")?,
         files,
         dir: dir.to_owned(),
+        ttl,
         cmds,
+        enc: check_enc(&map, &["re"])?,
     })
+}
+
+/// Whether `meta` says that the text is sealed, in the form this server
+/// knows. Beside it stands only what the server has to see: everything
+/// else goes inside.
+fn check_enc(map: &serde_json::Map<String, serde_json::Value>, beside: &[&str]) -> Reply<bool> {
+    match map.get("enc") {
+        None => Ok(false),
+        Some(v)
+            if v.as_u64() == Some(DM_ENC.into())
+                && map
+                    .keys()
+                    .all(|k| k == "enc" || beside.contains(&k.as_str())) =>
+        {
+            Ok(true)
+        }
+        Some(_) => Err(Reject::bad("Invalid metadata of a sealed message.")),
+    }
 }
 
 /// Only a bot's messages offer commands: a button under a person's words

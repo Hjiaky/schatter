@@ -280,6 +280,40 @@ function metal(skin: Skin, small: boolean): string {
 /** The whole sheet at a heat, `points` to the height of a band: to look at, not to wear. */
 export const metalSheet = (heat: number, points = 48) => metalPaint(METAL_SHEET.wide * points, METAL_SHEET.high * points, 0, 0, 1 / points, heat);
 
+/** The colours a fire burns in, dark to bright: those of fire, but one seed in eight blue or green, as salts make it. */
+const fireOf = (seed: number) =>
+  seed % 8 === 0 ? ['#071a52', '#1d56c9', '#58b6ff', '#e2f7ff'] : seed % 8 === 1 ? ['#06371c', '#17994a', '#7fe38a', '#efffd9'] : ['#6f1206', '#d43d16', '#f79a1f', '#ffe682'];
+
+/** Three colours one sees in a picture, as bright as they are when they glow: what it melts to (lib/fuse.ts). The native client has the same (`native/crates/skin`). */
+export const molten = (id: string, tier: Tier, heat: number): string[] => melting(id, tier, heat).map(glowing);
+
+/** `#rrggbb` with its brightest part near the top, its hue kept: what is dark in a picture is not dark as a light. */
+export function glowing(colour: string): string {
+  const c = [1, 3, 5].map((at) => parseInt(colour.slice(at, at + 2), 16));
+  const most = Math.max(...c);
+  const k = most > 0 && most < 230 ? Math.min(4, 230 / most) : 1;
+  return '#' + c.map((v) => Math.round(v * k).toString(16).padStart(2, '0')).join('');
+}
+
+function melting(id: string, tier: Tier, heat: number): string[] {
+  const skin = skinOf(id, tier, heat);
+  switch (skin.finish) {
+    // These have colours of their own and not those of the seed.
+    case 'flames':
+      return fireOf(skin.seed).slice(1);
+    case 'ember':
+      return ['#c7310f', '#f2701c', '#ffb347'];
+    case 'tempered':
+      return ['#804299', '#c99e33', '#5cb3ff'];
+    case 'crystal': {
+      const hue = dice(`${id}:${skin.seed}`)() * 360;
+      return [css(hue + 10, 0.6, 0.35), css(hue + 25, 0.6, 0.5), css(hue + 40, 0.6, 0.62)];
+    }
+    default:
+      return skin.colours.slice(1).map(hex);
+  }
+}
+
 function body(skin: Skin, id: string, small = false): string {
   const c = skin.colours.map(hex);
   const next = dice(`${id}:${skin.seed}`);
@@ -300,10 +334,8 @@ function body(skin: Skin, id: string, small = false): string {
     }
     case 'flames': {
       // A fire seen close: tongues in four rows, the darkest behind and the brightest in front,
-      // each a drop that leans. The hotter, the higher they reach. Fire has the colours of fire;
-      // one seed in eight burns blue or green, as salts make it.
-      const odd = skin.seed % 8;
-      const fire = odd === 0 ? ['#071a52', '#1d56c9', '#58b6ff', '#e2f7ff'] : odd === 1 ? ['#06371c', '#17994a', '#7fe38a', '#efffd9'] : ['#6f1206', '#d43d16', '#f79a1f', '#ffe682'];
+      // each a drop that leans. The hotter, the higher they reach.
+      const fire = fireOf(skin.seed);
       let out =
         `<linearGradient id="n" x2="0" y2="1"><stop offset="0" stop-color="#090404"/><stop offset="1" stop-color="${fire[0]}"/></linearGradient><rect width="${W}" height="${H}" fill="url(#n)"/>` +
         bend(skin.seed, '0.022 0.04', 13) +

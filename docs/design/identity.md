@@ -159,6 +159,7 @@ Worked out from those, in `tokens.css`, on every element that carries a theme: `
 
 The same in every theme, because a film is not themed: `--media` (black behind video),
 `--on-media` (white on it and on a colour somebody chose), `--media-scrim`, `--media-veil`.
+And `--night`, the ground of the crucible while it burns (§9.3).
 
 **Why the accent is three numbers.** A person may choose an accent of their own (§7.3). They
 choose hue and strength; the theme sets the lightness, and lightness is what contrast is made
@@ -313,7 +314,7 @@ components. A component's own `<style>` holds layout: grid, flex, gaps, position
 | Person | `use:person={{ conn, id }}` (`lib/people.svelte.ts`) on whatever shows someone: it opens the one card and the one menu of the app (`PersonCard`, which draws the card with `UserCard` and `SkinBand`). §9.2 |
 | Tabs beside a page | `.seg` as a `tablist`, laid out by the component: in a column beside the page, three to a row above it under 640 px (the settings) |
 | Dialog, avatar, icon, emoji picker | `Modal`, `Avatar`, `Icon`, `EmojiPicker` |
-| A background, the opening of a case, the shelf, giving cases | `SkinBand`, `CaseOpening`, `ItemGrid`, `GiftCases` (§9.3) |
+| A background, the opening of a case, fusing, what came of either, the shelf, giving cases | `SkinBand`, `CaseOpening`, `Crucible`, `Prize`, `ItemGrid`, `GiftCases` (§9.3) |
 
 **A bot's face.** `<Avatar bot>` is always a robot, also where faces are switched off and
 whatever picture there is: the same round disc as everyone, square eyes (five pairs, by the key),
@@ -523,13 +524,77 @@ colour and sparks in letters. The other tiles of the strip are thrown by the pub
 and where on its tile the strip rests says nothing: there are no staged near misses. A
 refusal is said in the interface's words, by the reason the server gives.
 
-- **Motion.** This is the third thing that moves by itself, with the waiting indicator and the
-  fire (L7): about seven seconds, once, on a press. Foil drifts and stars twinkle on the two
+- **Motion.** This and fusing (below) are the third thing that moves by itself, with the waiting
+  indicator and the fire (L7): about seven seconds, once, on a press. Foil drifts and stars twinkle on the two
   rarest tiers. With "Show less motion" or the system's setting the reveal comes at once and
   nothing drifts.
 - **Sound** is made in the browser from tones and noise (`lib/unbox.ts`), no files: a clack for
   every tile that passes, and at the reveal a knock, a drum and struck notes, deeper, longer
   and fuller with the tier, never higher. It follows the sound settings.
+
+**Fusing ten into one** (`Crucible.svelte`, `lib/fuse.ts`; native `ui/fuse.rs`, Android
+`Crucible.kt`) is a mode of the collection. "Fuse…" stands with the shelf; where there are not ten
+of one tier, it says what there is and what it takes, and does nothing else.
+
+- **The crucible stands where the case did.** People sit round a fire (§9.1), and here the pieces
+  do: ten places round a mould, which has the shape of the picture that will come of it and the
+  colour of its tier. With every piece the mould glows more and the fire in it (the same letters
+  as the voice stage's) burns higher: at first one only guesses the colour, at the tenth it jumps
+  once and stands lit. What one is about to get is seen before one gives anything up, and beside
+  it stands in words: "10 × Grey become 1 × Green. This cannot be undone."
+- **The shelf shows the tier that is fused and nothing else,** the oldest first, so there is
+  nothing on it that cannot be picked but the item on the card, which says why. A piece leaves its
+  tile and flies to the next free place, and back when it is taken out; its tile stays empty, so
+  nothing moves under the pointer. "Fill up" sends the oldest one after another, not all at once.
+  The crucible stays in view while the shelf goes by.
+- **A press, not a hold.** Holding would suit it, but a screen reader and a switch press and do
+  not hold, and one way for everyone is better than two. What protects from a slip is that all
+  ten have to lie there.
+- **It burns in the dark.** From the press on, the light over the crucible is out in every theme
+  (`--night`, tinted a little by the tier to come), and it comes back when the result is left, or
+  at once after a refusal. On a pale ground ten times three colours only soil each other; in the
+  dark they glow. What is written there is white. The pieces melt to colours of their pictures
+  made as bright as a light (`glowing`), each a drop with a small hot core and a short tail. They
+  lie over one another and are not added up: added they are white long before they meet, and it is
+  the colours of one's own pieces that are to be seen. White is only the one drop (`HOT`).
+- **What came of it lights the crucible.** When the strike has faded its colour stays, still, as
+  if the piece shone: round it, on the ground under it, on the walls, and a little on the page. So
+  the dark is the inside of something, on a pale page too. Where something is written it is dimmed
+  (4.5:1 at the least, also on gold).
+- **What moves, and when.** The press: the pieces lean in and the fire flickers, for as long as
+  the server takes (that is the waiting indicator here). Its answer: they run round the middle and
+  into it, their pictures fading into three colours of their own (`molten` in `lib/skin.ts`: what
+  one sees in that picture, not the tier's), one after another and all there at the same moment.
+  Then nothing, for about a third of a second: one drop, white hot. Then it is struck, and at
+  every tier with all there is (`strike` in `lib/fuse.ts`): the whole crucible lit in the colour
+  of what came of it, a flash, rings, sparks that fly out from behind the picture, and its own as
+  out of a case. Green has one ring and eighteen sparks, and gold four and fifty-two and more than
+  twice the time. It brightens once and only fades from there. It is struck where the drop
+  was and then makes room for its words. Two to three seconds, longer the rarer; "Skip" or a
+  press on the picture goes past it. A refusal lays every piece back where it was.
+- **It is seen in the crucible first.** Until it makes room for its words, nothing round the
+  crucible tells of it. Then the shelf fades in with it marked, and the buttons change in their
+  place, one row gone before the next comes. It stands there once: large in the crucible, not a second time beside the shelf, where
+  one's card stays as it was until the result is left. The tiers stay too, and
+  the recipe, now done, goes and leaves its place: nothing under the crucible moves, and a tier is
+  the way to the next. At that moment, and not before, a screen reader is told
+  what came of it, and the focus goes from "Skip" to the first of the new buttons; a press meant
+  for "Skip" that comes a moment late does nothing there, nor does the second of a double click on
+  "Fuse more". Whoever leaves goes on from the button that led in.
+- **Nothing is out of reach.** In a low window the crucible goes by with the shelf, and is brought
+  into view when it burns. A full crucible says so, shakes its head at an eleventh, and dims what
+  has no place in it. By the keyboard the focus stops short of the crucible that stays in view,
+  and goes on to the next piece when one is taken out. The item on the card is barred and its
+  words stay readable. A new connection ends the waiting for an answer at once.
+- **Less motion:** nothing flies, leans or flickers. The full crucible fades out and what came of
+  it fades in. This is the one fade that stays when motion is off: without it one picture would
+  be another between two blinks.
+- **Sound:** wood on wood for every piece, up the chord of C, two pieces to a note, the tenth
+  answered by a low fifth and a drum. Then air that rises with the pieces, cut off; silence that
+  is silence, without the breath that is drawn before a rare case; and the notes of the tier, as
+  out of a case. On a phone the pieces are felt as well.
+- **Cost.** Everything is moved by transforms and opacity the browser runs by itself, and all of
+  it once: a crucible that stands draws nothing (`e2e/perf.mjs` holds it to that).
 
 **The owner's side** is in the server's settings: cases on or off, and giving cases
 (`GiftCases.svelte`, also "Give cases…" in a person's menu). Who earns follows from the role.

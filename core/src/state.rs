@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::dm::Seal;
 use crate::verify;
 use crate::wire::{
     Channel, ChannelKind, Dm, FileRef, Frame, Group, MAX_GROUPS, Member, Message, ReactionCount,
@@ -112,9 +113,13 @@ pub struct State {
     pub members: BTreeMap<String, Member>,
     pub groups: Vec<Group>,
     pub dms: Vec<Dm>,
+    /// What the next `ready` does not take off the list ([`State::hold`]).
+    held: HashSet<String>,
     /// Who is in which voice channel, by user.
     pub voice: BTreeMap<String, VoiceState>,
     pub file_key: String,
+    /// Which conversations are sealed ([`State::seals`]).
+    seals: Option<crate::dm::Seals>,
     logs: HashMap<String, Log>,
     /// The channels whose logs were opened ([`State::use_log`]) or paged,
     /// the longest ago first; only channels that have a log.
@@ -137,8 +142,10 @@ impl State {
             members: BTreeMap::new(),
             groups: Vec::new(),
             dms: Vec::new(),
+            held: HashSet::new(),
             voice: BTreeMap::new(),
             file_key: String::new(),
+            seals: None,
             logs: HashMap::new(),
             log_use: Vec::new(),
             former: HashMap::new(),
@@ -150,13 +157,22 @@ impl State {
         state
     }
 
+    /// Conversations that stay in the list after the next `ready` whether or
+    /// not it names them, for an application that still has something to say
+    /// in there: a message that did not get through is shown nowhere else.
+    pub fn hold(&mut self, conversations: impl IntoIterator<Item = String>) {
+        self.held = conversations.into_iter().collect();
+    }
+
     /// Takes in a `ready`: everything is as it says. Logs of channels that
     /// are still there are kept.
     /// Each channel and conversation is taken once, the first time it is
     /// listed; what does not fit the bounds of [`crate::wire`] not at all.
     fn ready(&mut self, ready: Ready) {
         let was_guest = self.is_guest();
+        self.seals = ready.seals;
         self.me = ready.me;
+        self.me.dm_key = None;
         self.server = ready.server;
         let mut seen = HashSet::new();
         self.channels = ready
@@ -181,10 +197,11 @@ impl State {
         let mut seen = HashSet::new();
         // A conversation just opened has nothing in it yet, and a server
         // lists only those that have: it stays for as long as its other
-        // person does.
-        let opened = std::mem::take(&mut self.dms)
-            .into_iter()
-            .filter(|d| d.last_seq == 0 && self.members.contains_key(&d.peer));
+        // person does. So does one that is held.
+        let held = std::mem::take(&mut self.held);
+        let opened = std::mem::take(&mut self.dms).into_iter().filter(|d| {
+            held.contains(&d.channel) || (d.last_seq == 0 && self.members.contains_key(&d.peer))
+        });
         self.dms = ready
             .dms
             .into_iter()
@@ -232,10 +249,12 @@ impl State {
     }
 
     /// Takes in a member, or one again, within [`MAX_MEMBERS_BYTES`].
-    fn put_member(&mut self, member: Member) {
+    fn put_member(&mut self, mut member: Member) {
         if !member.fits() {
             return;
         }
+        // For the session, which has read it.
+        member.dm_key = None;
         let old = self.members.get(&member.id).map_or(0, weigh_member);
         let bytes = self.members_bytes - old + weigh_member(&member);
         if bytes <= MAX_MEMBERS_BYTES {
@@ -282,6 +301,15 @@ impl State {
 
     pub fn channels_of(&self, kind: ChannelKind) -> impl Iterator<Item = &Channel> {
         self.channels.iter().filter(move |c| c.kind == kind)
+    }
+
+    /// Whether what is written into this conversation goes out sealed, as
+    /// of now; `None` for a channel. Without a session (a state made from
+    /// frames alone) nothing is.
+    pub fn seals(&self, channel: &str) -> Option<bool> {
+        self.dms.iter().find(|d| d.channel == channel)?;
+        let of = |seals: &crate::dm::Seals| seals.of(channel);
+        Some(self.seals.as_ref().and_then(of).unwrap_or(false))
     }
 
     /// The messages known of a channel.
@@ -410,6 +438,7 @@ impl State {
                     if member.id == self.me.id {
                         let was_guest = self.is_guest();
                         self.me = member.clone();
+                        self.me.dm_key = None;
                         changed.messages = self.guest_changed(was_guest);
                     }
                     self.put_member(member.clone());
@@ -596,6 +625,7 @@ impl State {
                 content,
                 meta,
                 edit,
+                opened,
             } => {
                 let server_id = self.server.id.clone();
                 let fits = frame.fits();
@@ -608,6 +638,19 @@ impl State {
                     m.edit = Some(edit.clone());
                     // Here the author is known, so here it is checked.
                     m.verified = verify::message(&server_id, m);
+                    // What was signed is what came. What is read is what
+                    // was inside, if it is this author's.
+                    m.seal = Seal::Plain;
+                    if crate::dm::is_sealed(meta.as_deref()) {
+                        match opened.as_ref().filter(|o| o.author == m.author) {
+                            Some(opened) => {
+                                m.content = opened.content.clone();
+                                m.meta = opened.meta.clone();
+                                m.seal = Seal::Open;
+                            }
+                            None => crate::dm::shut(m),
+                        }
+                    }
                     self.settle(channel);
                     changed.messages = true;
                 }
@@ -775,6 +818,11 @@ impl State {
 /// is replaced, so a message heard live and again in a page is one.
 fn insert(log: &mut Log, mut m: Message) {
     m.mend();
+    // A session opened it or said that it does not open. Whoever hands this
+    // frames may not be one: what is sealed is not kept as a text.
+    if m.seal == Seal::Plain && crate::dm::is_sealed(m.meta.as_deref()) {
+        crate::dm::shut(&mut m);
+    }
     if let Some(at) = log.messages.iter().position(|known| known.id == m.id) {
         log.messages.remove(at);
     }
@@ -841,6 +889,7 @@ fn weigh_voice(v: &VoiceState) -> usize {
         + v.title.as_ref().map_or(0, String::len)
         + v.viewers
             .iter()
+            .chain(&v.camera_viewers)
             .map(|u| std::mem::size_of::<String>() + u.len())
             .sum::<usize>()
 }
@@ -912,6 +961,7 @@ fn react(reactions: &mut Vec<ReactionCount>, emoji: &str, on: bool, mine: bool) 
 mod tests {
     use super::*;
     use crate::Identity;
+    use crate::dm::Seal;
     use crate::wire::{Edit, Role};
     use schatter_proto as proto;
 
@@ -930,6 +980,7 @@ mod tests {
             avatar: None,
             card: None,
             skin: None,
+            dm_key: None,
         }
     }
 
@@ -983,6 +1034,7 @@ mod tests {
             ping: false,
             files: vec![],
             verified: false,
+            seal: Seal::Plain,
         };
         m.verified = verify::message(SERVER, &m);
         m
@@ -1088,6 +1140,38 @@ mod tests {
         older.features.clear();
         state.apply(&Frame::Server { server: older });
         assert!(!state.is_guest());
+    }
+
+    /// A message that did not get through is shown in its conversation and
+    /// nowhere else, so that stays though the server does not list it.
+    #[test]
+    fn a_conversation_that_is_held_stays_in_the_list() {
+        let me = Identity::generate("Mia").unwrap();
+        let mut first = ready(&me);
+        first.dms = ["one", "two"]
+            .map(|channel| Dm {
+                channel: channel.into(),
+                peer: "gone".into(),
+                last_seq: 3,
+                read_seq: None,
+                archived: None,
+            })
+            .to_vec();
+        let mut state = State::new(first.clone());
+        let listed = |state: &State| -> Vec<String> {
+            state.dms.iter().map(|d| d.channel.clone()).collect()
+        };
+        let mut next = first.clone();
+        next.dms.clear();
+        state.hold(["two".to_owned(), "never heard of".to_owned()]);
+        state.apply(&Frame::Ready(Box::new(next.clone())));
+        assert_eq!(listed(&state), ["two"]);
+        // Listed as well it is there once; and it is held for one `ready`.
+        state.hold(["two".to_owned()]);
+        state.apply(&Frame::Ready(Box::new(first)));
+        assert_eq!(listed(&state), ["one", "two"]);
+        state.apply(&Frame::Ready(Box::new(next)));
+        assert!(state.dms.is_empty());
     }
 
     #[test]
@@ -1259,6 +1343,7 @@ mod tests {
                     SERVER, "general", &id, ts, "", content,
                 )),
             },
+            opened: None,
         };
         // Her own edit holds.
         state.apply(&edit(&me, 2, "what I meant"));
@@ -1297,6 +1382,8 @@ mod tests {
                 listen_only: false,
                 viewers: vec![],
                 title: None,
+                camera: false,
+                camera_viewers: Vec::new(),
             },
         };
         assert!(state.apply(&voice(Some("voice"))).voice);

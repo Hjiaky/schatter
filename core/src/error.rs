@@ -24,10 +24,17 @@ pub enum Error {
     Protocol(String),
     /// The connection is gone.
     Closed,
-    /// The identity file is not one.
-    Identity(&'static str),
+    /// The identity file is not one, or needs a key.
+    Identity(crate::idfile::Problem),
     /// What was to be sent cannot be: too long, wrong form.
     Invalid(&'static str),
+    /// Words that were to go into a conversation nothing goes into in the
+    /// clear any more, with nobody known to seal them for: they stay here
+    /// ([`crate::dm::Pins`]).
+    InDoubt,
+    /// Another conversation, where as many are known as can be: until the
+    /// program is started again.
+    ManyTalks,
     /// The voice engine.
     Voice(String),
     /// The operating system has no random numbers.
@@ -49,8 +56,13 @@ impl fmt::Display for Error {
             Error::Refused { code, message } => write!(f, "refused ({code}): {message}"),
             Error::Protocol(why) => write!(f, "the server broke the protocol: {why}"),
             Error::Closed => write!(f, "the connection is closed"),
-            Error::Identity(why) => write!(f, "not an identity: {why}"),
+            Error::Identity(why) => write!(f, "{why}"),
             Error::Invalid(why) => write!(f, "cannot be sent: {why}"),
+            Error::InDoubt => write!(
+                f,
+                "not sent: this conversation is encrypted, and the server does not say who it is with"
+            ),
+            Error::ManyTalks => write!(f, "more conversations than can be known at once"),
             Error::Voice(why) => write!(f, "voice: {why}"),
             Error::Random => write!(f, "the operating system has no random numbers"),
         }

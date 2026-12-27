@@ -5,6 +5,140 @@ the server and gets the same changes as soon as the server is updated.
 
 ## Unreleased
 
+**Cameras**
+- You can turn your camera on in a voice channel, also while you share your
+  screen. You see the picture first, and nobody else does until you say so.
+  While it is on, everyone in the channel sees a still picture of you,
+  renewed every half minute; whoever clicks it sees you live. The settings
+  have the camera, its resolution and its frame rate. In the browser, the
+  app and the Rust client; on Android you can watch the others. The server
+  has to be updated first.
+- With the window in the tray, the tray's icon says that your camera is on or
+  your screen is shared, in the app and the Rust client. A camera that only
+  you look at stops when the window goes out of sight.
+- You can watch up to nine screens and cameras at once.
+- In the Rust client the buttons over narrow screens, such as phones shared
+  beside each other, are no longer cut off or over each other.
+
+**Collection**
+- Ten items of one tier can be fused into one of the next: grey into green,
+  up to purple into gold. In the collection, "Fuse…" puts a crucible where
+  the case stands; you pick what you give up or let it fill itself with the
+  oldest, and see what tier will come of it before you do it. What went in
+  is gone for good, so the item on your card cannot be picked. In the
+  browser, the app, the Rust client and on Android; the server has to be
+  updated first.
+- In a narrow window of the Rust client the filters no longer cover the
+  title of the collection, and the keyboard shows which item it is on.
+
+**Watching on a slow connection**
+- Screens and cameras are sent in more than one size, and you get the one
+  your window has use for. If your connection cannot keep up, your picture
+  becomes smaller instead of freezing, says so, and grows again by itself;
+  nobody else's changes. At the picture you can choose "Always large" or
+  "Always small"; should only the large one come, since the connection of
+  who sends it carries no more, the picture says so. In the browser, the
+  app, the Rust client and on Android; the server has to be updated first.
+- Where the server was asked for too much at once, a picture could stay small
+  for good and its sender be blamed for it. It is asked for again now. In the
+  browser, the app, the Rust client and on Android.
+- In the browser and the app, a line that loses packets every other second no
+  longer gets the large picture back every ten seconds.
+- A viewer's connection can no longer be flooded by somebody who sends their
+  picture in two ways at once. The server has to be updated.
+- A screen shared from a browser or the app after a camera, or after another
+  screen, no longer sometimes stays blurred or nearly still. The server has
+  to be updated.
+- In the Rust client the small picture of your own screen no longer sometimes
+  stays in the voice panel after you stopped sharing.
+
+**Files**
+- Files can be sent for a time only: an hour, a day or a week, chosen above
+  the message box once a file is attached. After that the server deletes
+  them, and the message says that they expired. Whoever opened a file
+  before may have kept it. In the browser, the app, the Rust client and on
+  Android; the server has to be updated first.
+
+**Connection**
+- A server that was away for longer than a minute and a half, for an
+  update say, comes back by itself: it is tried every few minutes, and at
+  once when you look at the window. Before, the app stayed offline until
+  you pressed "Try again". In the browser, the app, the Rust client and on
+  Android.
+- A message that was on its way when the connection broke no longer vanishes
+  as it comes back, in the browser and the app: it stays with its text, to be
+  sent again or discarded, also in a conversation that has no other message.
+  One that did arrive is not offered again, in the Rust client neither.
+
+- Going to another channel while someone there turned a camera or a screen on
+  could end the call that was just being made. In the browser, the app, the
+  Rust client and on Android.
+- A call is joined again by itself only if the connection was gone for less
+  than two minutes. Before, a laptop closed in a call could be back in the
+  channel the next day, with the microphone on. And a device that comes back
+  no longer throws you out of the call you went on with on another. Schatter
+  says so in both cases. In the browser, the app, the Rust client and on
+  Android; the server has to be updated for the second.
+- Changing channels quickly could end the new call with what the server still
+  had to say of the old one. In the browser, the app, the Rust client and on
+  Android; the server has to be updated first.
+
+**Invites**
+- The dialog that makes an invite lists the open ones you made, each with
+  a button to revoke it. A link you revoked is not offered again.
+
+**Direct messages**
+- Direct messages are end-to-end encrypted: only you and the other person
+  can read them, not whoever runs the server. It happens by itself as soon
+  as both of you have this version and the server does too, and then stays
+  that way. The head of the conversation says whether it is on; a click on
+  it shows the other person's key to compare. Ephemeral messages between
+  two people are encrypted as well, with their files. In the browser, the
+  app, the Rust client and on Android.
+- What it does not do: the server still sees who writes to whom and when.
+  Whoever gets hold of your identity can read old messages too, so take
+  care of it. Older messages stay as they were and are marked "not
+  encrypted". On a device with an older Schatter, encrypted messages show
+  up as gibberish: update it.
+- In the Rust client, what you type after opening another conversation from
+  the bell goes into that one. Now and then it went to the bell instead.
+- One conversation can be muted, from the menu of the person it is with.
+  Its messages are still counted.
+
+**Push to talk**
+- A key that writes no longer opens the microphone while you write in a
+  text field. A key like F8 still talks there too.
+- The key can also work while another program is in front, a game for
+  instance. It is off until you switch it on, under Voice at push to talk.
+  Schatter only looks whether this one key is held, only in a call, and the
+  game still gets the key. Under Wayland your desktop has to pass the key
+  on; the settings say so where it cannot, and which key it took. In the desktop app and the Rust
+  client; a browser cannot do it.
+
+**Your identity**
+- The file you export can have a password on it, and does unless you choose
+  otherwise. Without the password nobody can open it, you included: there is
+  no way back from a forgotten one. Files without a password still work. In
+  the browser, the app, the Rust client and on Android; a Schatter from
+  before this cannot open a file with a password.
+- The app and the Rust client seal your key with your system's keyring, on
+  Windows with your login. What lies on the disk is then of no use without
+  it. It happens by itself: on Linux once your computer was restarted, on
+  Windows at the second start of Schatter. Under Profile you see whether it
+  did. If the keyring is locked or gone nothing is lost: Schatter says so,
+  tries again, and takes an exported file. So keep one.
+- Nobody has to enter a password for that. Schatter seals by itself only
+  where your keyring opens without one. If it wants one later, Schatter
+  offers to switch the sealing off, and so do the settings under Profile.
+  Your key then lies on the disk as it is. On KDE the app seals
+  only when you ask it to, since KWallet may want a password.
+- Moving from the app to the Rust client now takes that exported file, since
+  only the app can open the key it sealed. Your servers come along.
+
+**Members**
+- Where two people have the same name, the start of their key stands under
+  the name and no longer takes its place.
+
 **Bots**
 - An admin can mark a member as a bot, in the menu of a person. A bot is
   always shown as a robot, with square eyes and an antenna, and has no

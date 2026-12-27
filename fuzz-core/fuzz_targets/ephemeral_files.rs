@@ -44,6 +44,8 @@ fuzz_target!(|input: Input| {
         meta: None,
         sig: String::new(),
         at: 0,
+        seal: Default::default(),
+        parts: None,
     };
     let _ = ephemeral::fresh(&e, input.now);
 

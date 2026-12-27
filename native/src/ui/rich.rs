@@ -15,6 +15,7 @@ use super::icons::icon;
 use super::markup::{Block, Inline};
 use super::parts::{self, Named, Reach};
 use super::theme::*;
+use super::time;
 use super::viewer::{Save, ViewPic, Viewer, given};
 use super::{Client, Dialog};
 use crate::fetch::Wanted;
@@ -587,15 +588,15 @@ pub fn blocks(m: &MsgRow, th: &Theme) -> El {
     let mut out = col().w_full();
     let mut lead = Some(format!("{} ({}): ", m.name, m.time));
     // "(edited)" at the end of the last words, where it goes there.
-    let inline = m
-        .edited
+    let beside = m.beside();
+    let inline = beside
         .is_some()
         .then(|| edited_at(m.head, m.blocked, &m.blocks))
         == Some(Edited::Inline);
     let last = m.blocks.len().saturating_sub(1);
     for (i, block) in m.blocks.iter().enumerate() {
         let id = format!("p-{}-{i}", m.id);
-        let tail = (inline && i == last).then(|| t("chat.edited"));
+        let tail = (inline && i == last).then(|| beside.clone()).flatten();
         match block {
             Block::Paragraph(nodes) => {
                 out = out.child(paragraph(
@@ -798,7 +799,16 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
     for (i, f) in m.files.iter().enumerate() {
         if f.removed {
             out = out.child(parts::hint(
-                format!("{} · {}", f.name, t("chat.file.removed")),
+                format!(
+                    "{} · {}",
+                    f.name,
+                    // Gone after its time, or taken away before.
+                    t(if f.ends.is_some_and(|at| at <= time::now_ms()) {
+                        "chat.file.expired"
+                    } else {
+                        "chat.file.removed"
+                    })
+                ),
                 th,
             ));
             continue;
@@ -1070,7 +1080,22 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
             );
         }
     }
-    out
+    // They go together: said once, under them.
+    let ends = m.files.iter().find(|f| !f.removed).and_then(|f| f.ends);
+    match ends {
+        Some(at) => col().child(out).child(
+            row()
+                .center_y()
+                .gap(S1)
+                .pt(S1)
+                .child(icon("timer", 14.0, th.text_3))
+                .child(parts::hint(
+                    tp("chat.file.until", &[("date", &time::full(at))]),
+                    th,
+                )),
+        ),
+        None => out,
+    }
 }
 
 impl Client {

@@ -5,8 +5,11 @@
 //! Chromium writes to a LevelDB directory in the app's own folder
 //! (`<userData>/Local Storage/leveldb`; `userData` is
 //! `~/.config/Schatter` on Linux, `%APPDATA%\Schatter` on Windows). The
-//! secret key is kept there as it is, not sealed with the system's
-//! keyring (`safeStorage`), so it can be read from outside.
+//! secret key is kept there as it is, or, by a later version on a
+//! system with a keyring, sealed for that app alone (`safeStorage`,
+//! `desktop/keyring.js`): Chromium's way of doing that is its own, so such
+//! an identity is not taken but named, and once the person took it along as
+//! a file, its servers come along too ([`servers_after`]).
 //!
 //! Taken: the identity, the servers (in their order, with the keys they
 //! had on the first visit, and the one looked at last), the settings that
@@ -37,11 +40,20 @@ pub enum Taken {
     Sounds(usize),
 }
 
+/// An identity only the desktop app can open, as far as it says who it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sealed {
+    pub id: String,
+    pub name: String,
+}
+
 /// What the first start found of the desktop app, for the window to say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     /// The desktop app's folder.
     pub from: PathBuf,
+    /// The identity there is sealed for that app: it moves as a file.
+    pub sealed: Option<Sealed>,
     pub taken: Vec<Taken>,
     /// What could not be read, and why; the identity is then to be moved
     /// by hand (exported there, imported here).
@@ -58,6 +70,8 @@ pub struct Report {
 pub struct Found {
     /// `None`: it keeps none. An error: it keeps one that does not read.
     pub identity: Option<Result<Identity, String>>,
+    /// The identity is there and sealed for the desktop app: whose it is.
+    pub sealed: Option<Sealed>,
     /// Servers in the rail, in order: the address as `store::canonical`
     /// writes it, and the name it had.
     pub servers: Vec<(String, String)>,
@@ -111,6 +125,7 @@ pub fn first_start(store: &Store) -> Option<Report> {
         Ok(found) => take_over(store, &found, &from),
         Err(why) => Report {
             from: from.clone(),
+            sealed: None,
             taken: Vec::new(),
             failed: Some(why),
             sounds_left: 0,
@@ -118,6 +133,25 @@ pub fn first_start(store: &Store) -> Option<Report> {
         },
     };
     Some(report)
+}
+
+/// At a later start, while nobody has a name here yet and no server is in
+/// the rail: the identity the desktop app keeps sealed is named again, so
+/// that a window closed at the first start loses neither the word of it nor
+/// what comes along with it. Nothing is taken: the first start did that.
+pub fn still_sealed() -> Option<Report> {
+    let from = desktop_dirs()
+        .into_iter()
+        .find(|d| d.join("Local Storage").join("leveldb").is_dir())?;
+    let sealed = find(&from).ok()?.sealed?;
+    Some(Report {
+        from,
+        sealed: Some(sealed),
+        taken: Vec::new(),
+        failed: None,
+        sounds_left: 0,
+        sounds_failed: None,
+    })
 }
 
 /// Reads what the desktop app at `dir` (its `userData`) keeps.
@@ -136,8 +170,16 @@ pub fn find(dir: &Path) -> Result<Found, String> {
                 .and_then(|t| serde_json::from_str(&t).map_err(|_| format!("{name}: not JSON"))),
         )
     };
+    let kept = value("schatter.identity");
+    let sealed = kept
+        .as_ref()
+        .and_then(|v| v.as_ref().ok())
+        .and_then(sealed_for_the_app);
     let mut found = Found {
-        identity: value("schatter.identity").map(|v| v.and_then(|v| identity(&v))),
+        identity: kept
+            .filter(|_| sealed.is_none())
+            .map(|v| v.and_then(|v| identity(&v))),
+        sealed,
         ..Found::default()
     };
     if let Some(Ok(Value::Array(list))) = value("schatter.servers") {
@@ -262,32 +304,9 @@ pub fn take_over(store: &Store, found: &Found, from: &Path) -> Report {
     // Servers are another person's without the identity they were used
     // with: only with it.
     if taken.contains(&Taken::Identity) {
-        let names = |address: &str| {
-            found
-                .servers
-                .iter()
-                .find(|(a, _)| a == address)
-                .map(|(_, n)| n.clone())
-                .unwrap_or_default()
-        };
-        let known: Vec<crate::store::Saved> = found
-            .pins
-            .iter()
-            .map(|(address, id)| crate::store::Saved {
-                address: address.clone(),
-                server_id: id.clone(),
-                name: names(address),
-            })
-            .collect();
-        match store.take_over_servers(&found.servers, &known, found.active.as_deref()) {
-            Ok(n) if n > 0 => taken.push(Taken::Servers(n)),
-            Ok(_) => {}
+        match take_servers(store, found) {
+            Ok(more) => taken.extend(more),
             Err(why) => failed = failed.or(Some(why)),
-        }
-        if let Some(avatar) = &found.avatar
-            && store.save_avatar(None, Some(avatar)).is_ok()
-        {
-            taken.push(Taken::Picture);
         }
     }
     if let Some(web) = &found.settings {
@@ -303,11 +322,55 @@ pub fn take_over(store: &Store, found: &Found, from: &Path) -> Report {
     let (sounds_left, sounds_failed) = take_sounds(store, found, &mut taken);
     Report {
         from: from.to_owned(),
+        sealed: found.sealed.clone(),
         taken,
         failed,
         sounds_left,
         sounds_failed,
     }
+}
+
+/// The servers of the desktop app with the keys they had, and one's
+/// picture: what goes with an identity.
+fn take_servers(store: &Store, found: &Found) -> Result<Vec<Taken>, String> {
+    let mut taken = Vec::new();
+    let names = |address: &str| {
+        found
+            .servers
+            .iter()
+            .find(|(a, _)| a == address)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_default()
+    };
+    let known: Vec<crate::store::Saved> = found
+        .pins
+        .iter()
+        .map(|(address, id)| crate::store::Saved {
+            address: address.clone(),
+            server_id: id.clone(),
+            name: names(address),
+        })
+        .collect();
+    let servers = store.take_over_servers(&found.servers, &known, found.active.as_deref())?;
+    if servers > 0 {
+        taken.push(Taken::Servers(servers));
+    }
+    if let Some(avatar) = &found.avatar
+        && store.save_avatar(None, Some(avatar)).is_ok()
+    {
+        taken.push(Taken::Picture);
+    }
+    Ok(taken)
+}
+
+/// The identity the desktop app at `from` keeps sealed came along as a
+/// file: what goes with it.
+pub fn servers_after(store: &Store, from: &Path) -> Vec<Taken> {
+    let taken = find(from).and_then(|found| take_servers(store, &found));
+    taken.unwrap_or_else(|why| {
+        log::warn!("the desktop app's servers were not taken over: {why}");
+        Vec::new()
+    })
 }
 
 /// Keeps one's own sounds of the desktop app among those kept here, as
@@ -369,6 +432,20 @@ fn text(raw: &[u8]) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Whose the identity is that the desktop app keeps sealed, where it no
+/// longer keeps it as it is as well (`keyring.svelte.ts`).
+fn sealed_for_the_app(kept: &Value) -> Option<Sealed> {
+    if kept.get("secret").is_some() || !kept.get("sealed").is_some_and(Value::is_string) {
+        return None;
+    }
+    let id = kept.get("pub").and_then(Value::as_str)?;
+    let name = kept.get("name").and_then(Value::as_str).unwrap_or("");
+    crate::store::is_key(id).then(|| Sealed {
+        id: id.to_owned(),
+        name: crate::store::saved_name(name.trim()),
+    })
 }
 
 /// The identity the web client keeps (`identity.ts`): the secret seed in
@@ -483,6 +560,9 @@ pub fn prefs_from(web: &Value, base: Prefs) -> Prefs {
     }
     if let Some(key) = text("pttKey").as_deref().and_then(key_name) {
         p.ptt_key = key;
+    }
+    if let Some(Value::Bool(on)) = web.get("pttElsewhere") {
+        p.ptt_elsewhere = *on;
     }
     if let Some(keys) = web.get("desktopKeys") {
         let key = |k: &str| keys.get(k).and_then(Value::as_str).map(str::to_owned);
@@ -749,6 +829,48 @@ mod tests {
         assert!(big.starts_with("zyxzyx") && big.ends_with("zyxende"));
     }
 
+    /// `sealed`: what the desktop app keeps once the system's keyring has
+    /// the key. It is said whose it is, nobody's servers are taken, and
+    /// with the identity out of a file they come along.
+    #[test]
+    fn a_sealed_identity_is_named_and_its_servers_wait_for_it() {
+        let own = Identity::from_secret_hex(SECRET, "Olivia").unwrap();
+        let from = fixture("sealed");
+        let found = find(&from).unwrap();
+        assert!(found.identity.is_none());
+        let sealed = Sealed {
+            id: own.id().to_owned(),
+            name: "Olivia".into(),
+        };
+        assert_eq!(found.sealed, Some(sealed.clone()));
+        let dir = scratch("sealed");
+        let store = Store::at(&dir).unwrap();
+        let report = take_over(&store, &found, &from);
+        assert_eq!(report.sealed, Some(sealed));
+        assert_eq!((report.failed, report.taken), (None, Vec::new()));
+        assert!(!store.has_identity() && store.list().is_empty());
+        store.replace_identity(&own).unwrap();
+        assert_eq!(servers_after(&store, &from), [Taken::Servers(2)]);
+        let quay = "https://quay.example.org";
+        assert_eq!(store.list()[0], (quay.to_owned(), "Quay".to_owned()));
+        assert_eq!(store.pin(quay).unwrap(), Some("ab".repeat(32)));
+        assert_eq!(store.active().as_deref(), Some(quay));
+        let _ = std::fs::remove_dir_all(&dir);
+        // While the plain key is there as well, it is taken as before; what
+        // says it is sealed and not whose is no identity.
+        let both = serde_json::json!({ "secret": SECRET, "sealed": "djEx", "pub": own.id() });
+        assert_eq!(sealed_for_the_app(&both), None);
+        assert_eq!(identity(&both).unwrap().id(), own.id());
+        for odd in [
+            serde_json::json!({ "sealed": "djEx" }),
+            serde_json::json!({ "sealed": 7, "pub": own.id() }),
+            serde_json::json!({ "sealed": "djEx", "pub": "../x" }),
+        ] {
+            assert_eq!(sealed_for_the_app(&odd), None);
+            assert!(identity(&odd).is_err());
+        }
+    }
+
     #[test]
     fn it_is_taken_over_and_the_desktop_apps_folder_is_left_as_it_was() {
         let here = scratch("taken");
@@ -924,7 +1046,7 @@ mod tests {
             "theme": "no such theme", "language": "xx", "cueVolume": 99, "mode": "open",
             "gateHold": 100000, "pttKey": "Backquote", "screenFps": 7, "screenMbit": 12,
             "volumes": {"short": 1, ("ef".repeat(32)): 5},
-            "noiseSuppression": false, "desktopKeys": {"mute": "Control+Alt+M", "deafen": null},
+            "noiseSuppression": false, "pttElsewhere": true, "desktopKeys": {"mute": "Control+Alt+M", "deafen": null},
         });
         let p = prefs_from(&web, Prefs::default());
         assert_eq!(
@@ -933,6 +1055,14 @@ mod tests {
         );
         assert_eq!(p.cue_volume, 1.0);
         assert_eq!(p.ptt_key, "`");
+        assert!(p.ptt_elsewhere);
+        // Off unless it was switched on, and nothing but a yes does that.
+        for odd in [
+            serde_json::json!({}),
+            serde_json::json!({"pttElsewhere": "true"}),
+        ] {
+            assert!(!prefs_from(&odd, Prefs::default()).ptt_elsewhere);
+        }
         assert_eq!((p.screen_fps, p.screen_mbit), (30, 12));
         assert_eq!(p.volumes.len(), 1);
         assert_eq!(p.volumes.values().next(), Some(&2.0));

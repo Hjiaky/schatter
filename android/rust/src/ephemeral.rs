@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use schatter_core::ephemeral::{self as eph, Broken, Incoming, Piece, Seen};
+use schatter_core::idfile::looks_like_identity;
 use schatter_core::wire::{Dm, Ephemeral as Wire, Frame, MAX_CONTENT, Ready};
-use schatter_core::{Identity, State};
+use schatter_core::{Seal, State};
 use schatter_proto::valid_id;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -133,7 +134,7 @@ pub fn load(cmd: &mut engine::Cmd, bytes: Vec<Vec<u8>>) -> Result<(), String> {
         .map(|(pick, bytes)| Loaded {
             hash: eph::hash(&bytes),
             kind: kind_of(&bytes, &pick.name.0),
-            identity: std::str::from_utf8(&bytes).is_ok_and(|t| Identity::import(t).is_ok()),
+            identity: std::str::from_utf8(&bytes).is_ok_and(looks_like_identity),
             data: Arc::new(bytes),
         })
         .collect();
@@ -196,6 +197,9 @@ pub struct Shown {
     /// Ours: why it was not (wholly) sent. A key, or the server's words.
     #[serde(skip_serializing_if = "Option::is_none")]
     failed: Option<String>,
+    /// How it came, or went.
+    #[serde(skip_serializing_if = "Seal::is_plain")]
+    seal: Seal,
 }
 
 #[derive(Debug, Serialize)]
@@ -300,6 +304,7 @@ struct Item {
     due: Option<Instant>,
     going: Option<Going>,
     incoming: Option<Incoming>,
+    seal: Seal,
 }
 
 impl Item {
@@ -371,6 +376,7 @@ impl Item {
             to: self.to,
             sending: self.sending,
             failed: self.failed.clone(),
+            seal: self.seal,
         }
     }
 }
@@ -628,6 +634,22 @@ impl Worker {
             return Err(("core.msg.metaTooBig", 0));
         }
 
+        // Sealed where the conversation is, and then a little larger.
+        let datas = data.iter().map(|d| d.data.clone()).collect();
+        let packed = handle
+            .pack(channel, id, &listed, datas)
+            .map_err(|e| match e {
+                schatter_core::Error::InDoubt => ("chat.sealed.doubt", 0),
+                _ => ("core.msg.sendingFailed", 0),
+            })?;
+        if !packed.is_empty() && packed.len() > most {
+            return Err(("chat.eph.tooLarge", most));
+        }
+        let seal = match state.seals(channel) {
+            Some(true) => Seal::Open,
+            _ => Seal::Plain,
+        };
+
         let now = now_ms();
         let shown = Duration::from_secs(u64::from(ttl));
         // Ours are held to the same room as those that arrive: past it a
@@ -670,6 +692,8 @@ impl Worker {
                 meta: None,
                 sig: String::new(),
                 at: now,
+                seal,
+                parts: None,
             },
             now,
         );
@@ -689,23 +713,27 @@ impl Worker {
             failed: None,
             due: Some(Instant::now() + SENT_WITHIN),
             going: (!data.is_empty()).then(|| Going {
-                files: data.into_iter().map(|d| d.data).collect(),
+                files: packed.data().to_vec(),
                 file: 0,
                 at: 0,
                 piece: limits.eph_piece.clamp(1024, eph::MAX_PIECE),
                 last: None,
             }),
             incoming: None,
+            seal,
         });
         conn.eph.changed = true;
         let tx = self.eph.tx.clone();
         let (server, channel, id) = (server.to_owned(), channel.to_owned(), id.to_owned());
         tokio::spawn(async move {
             let sent = handle
-                .ephemeral_as(&id, &channel, &text, &listed, ttl)
+                .ephemeral_as(&id, &channel, &text, &packed, ttl)
                 .await;
             if let Err(e) = sent {
-                let why = e.to_string();
+                let why = match e {
+                    schatter_core::Error::InDoubt => "chat.sealed.doubt".to_owned(),
+                    e => e.to_string(),
+                };
                 let _ = tx.send(Event::Failed { server, id, why }).await;
             }
         });
@@ -771,6 +799,7 @@ impl Worker {
                 code,
                 message,
                 reference: Some(id),
+                ..
             } => {
                 let Some(conn) = self.conns.get_mut(server) else {
                     return false;
@@ -834,7 +863,7 @@ impl Worker {
         if left <= 0
             || long
             || !valid_id(&e.id)
-            || (e.content.trim().is_empty() && files.is_empty())
+            || (e.content.trim().is_empty() && files.is_empty() && e.seal != Seal::Shut)
         {
             return;
         }
@@ -888,7 +917,7 @@ impl Worker {
             at: e.at,
             until: now.saturating_add(left),
             end: Instant::now() + Duration::from_millis(left.unsigned_abs()),
-            incoming: (room && !files.is_empty()).then(|| Incoming::new(&files)),
+            incoming: (room && !files.is_empty()).then(|| Incoming::of(e, &files)),
             files: files
                 .into_iter()
                 .map(|f| File {
@@ -909,6 +938,7 @@ impl Worker {
             failed: None,
             due: None,
             going: None,
+            seal: e.seal,
         });
         self.eph_changed(server);
         if theirs {
@@ -989,7 +1019,8 @@ impl Worker {
         if let Some((file, end)) = going.last.take()
             && let Some(f) = item.files.get_mut(file)
         {
-            f.got = end;
+            // Of a sealed file a little more goes out than it has.
+            f.got = end.min(f.size);
             conn.eph.moved.insert(id.to_owned());
         }
         while going

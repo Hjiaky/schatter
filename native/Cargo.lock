@@ -334,6 +334,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "argon2"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c"
+dependencies = [
+ "base64ct",
+ "blake2",
+ "cpufeatures 0.3.1",
+ "zeroize",
+]
+
+[[package]]
 name = "array-init"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -829,6 +841,15 @@ name = "bitflags"
 version = "2.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2261d10cca569e4643e526d8dc2e62e433cc8aba21ab764233731f8d369bf394"
+
+[[package]]
+name = "blake2"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b5d4d889834ee8ecfc0f8426ad30faf7cdcb10f741a8e6d7224d95325479f6f"
+dependencies = [
+ "digest 0.11.3",
+]
 
 [[package]]
 name = "blake3"
@@ -5273,11 +5294,14 @@ dependencies = [
 name = "schatter-core"
 version = "0.1.0"
 dependencies = [
+ "argon2",
  "base64 0.22.1",
+ "chacha20poly1305",
  "ed25519-dalek",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
+ "hkdf",
  "rustls",
  "rustls-native-certs",
  "schatter-proto",
@@ -5288,7 +5312,10 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
+ "unicode-normalization",
  "webpki-roots",
+ "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
@@ -5316,15 +5343,18 @@ dependencies = [
 name = "schatter-native"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "base64 0.22.1",
  "chrono",
  "clap",
  "embed-resource",
  "getrandom 0.4.3",
  "global-hotkey",
+ "hkdf",
  "image",
  "ksni",
  "log",
+ "num-bigint",
  "opus",
  "rune",
  "rune-fx",
@@ -5340,6 +5370,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sha2 0.11.1",
  "symphonia",
  "tokio",
  "url",
@@ -5348,7 +5379,9 @@ dependencies = [
  "windows 0.62.2",
  "windows-registry",
  "x11rb",
+ "xkeysym",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -5430,6 +5463,7 @@ dependencies = [
  "openh264",
  "openh264-sys2",
  "pipewire",
+ "schatter-proto",
  "serde_json",
  "vp8-decoder",
  "vp8-encoder",
@@ -5438,6 +5472,7 @@ dependencies = [
  "windows-sys 0.59.0",
  "x11rb",
  "zbus",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -6398,6 +6433,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
 name = "tokio"
 version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6724,6 +6765,15 @@ name = "unicode-ident"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f63a545481291138910575129486daeaf8ac54aee4387fe7906919f7830c7d9d"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-segmentation"

@@ -161,12 +161,8 @@ const de: Record<keyof typeof en, string> = {
   'android.settings.pictureHint':
     'PNG, JPEG oder GIF. Name und Bild gehören zu dieser Identität: Die Server, auf die sie geht, zeigen sie ihren Mitgliedern.',
   'android.settings.phone': 'Einstellungen des Telefons öffnen',
-  'android.settings.identity.exportTitle': '„{name}“ exportieren?',
-  'android.settings.identity.exportBody':
-    'Wer die Datei hat, kann auf jedem Server du sein. Speichere sie dort, wo nur du hinkommst: nicht in einem geteilten Ordner und nicht in einem Chat.',
   'android.settings.identity.exportGo': 'Ort wählen',
-  'android.settings.identity.exported':
-    'Exportiert. Wer diese Datei hat, kann auf jedem Server du sein: Bewahre sie dort auf, wo nur du hinkommst.',
+  'android.settings.identity.exported': 'Exportiert.',
   'android.settings.identity.exportFailed':
     'Deine Identität konnte nicht an diesen Ort exportiert werden. Falls dort jetzt eine leere Datei liegt, lösche sie.',
   'android.settings.identity.locked':

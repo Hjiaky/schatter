@@ -19,7 +19,7 @@ those of the time (the smoke test had 50 steps then).
 
 - `nodeIntegration: false`, `contextIsolation: true`, `sandbox: true`. The page gets exactly the bridge of spec §3 and nothing else.
 - The page's origin is `app://schatter/`. Navigation to any other origin is refused; http and https links open with `shell.openExternal`; nothing else is opened.
-- Microphone and screen are granted to `app://schatter` only (as built, a camera to nobody).
+- Microphone and screen are granted to `app://schatter` only (as built, a camera only right after a press, see desktop.md §7).
 - No change to the wire protocol except `desktop` in `/api/info` and the feature `desktop`.
 - No new runtime dependency in `client/`. In `desktop/`: `electron` and `electron-builder` as devDependencies, nothing else.
 - No global key is registered until the user picks one. Push to talk stays window-only (spec §5 stage 1).

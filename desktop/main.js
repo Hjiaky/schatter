@@ -1,10 +1,12 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, net, Notification, protocol, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, net, Notification, powerMonitor, protocol, safeStorage, session, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { keyring, since } from './keyring.js';
+import { keyOf, talkKey } from './talk.js';
 import { download, intact, newer, offerOk, placeAppImage, signedText } from './update.js';
 
 const ORIGIN = 'app://schatter';
@@ -230,11 +232,24 @@ const ipc = {
 };
 
 const allowed = new Set(['media', 'display-capture', 'notifications', 'fullscreen', 'clipboard-sanitized-write']);
-// `media` is the microphone (and, with no device named, a screen the display handler picks):
-// never a camera, which the client never asks for (review R18-5). A request lists what it wants
-// in `mediaTypes`, a check names one `mediaType`.
+// `media` is the microphone (and, with no device named, a screen the display handler picks). A
+// camera only where the page said beforehand that it is going to open one, which it can only
+// while its user presses something (`allowCamera` in preload.js): a press opens it once, within
+// ten seconds, and never together with the microphone, which the client asks for apart (review
+// R18-5). A request lists what it wants in `mediaTypes`, a check names one `mediaType`: that one
+// only tells the page whether it may know the names of the cameras, and it may once one was opened.
+const LENS_MS = 10_000;
+const lens = { until: 0, opened: false };
 const camera = (details) => details?.mediaType === 'video' || (Array.isArray(details?.mediaTypes) && details.mediaTypes.includes('video'));
-const permit = (permission, url, details) => allowed.has(permission) && isOurs(url) && !(permission === 'media' && camera(details));
+function permitCamera(details) {
+  if (!Array.isArray(details?.mediaTypes)) return lens.opened;
+  if (details.mediaTypes.length !== 1 || Date.now() >= lens.until) return false;
+  lens.until = 0;
+  lens.opened = true;
+  return true;
+}
+const permit = (permission, url, details) =>
+  allowed.has(permission) && isOurs(url) && (permission !== 'media' || !camera(details) || permitCamera(details));
 // A watched screen's window (`isScreenWindow`) is an empty page, whose address says nothing of
 // whose it is: which window asks does, and full screen is all one of them may have.
 const screenWindows = new WeakSet();
@@ -562,6 +577,10 @@ function start() {
       }
     });
     ipc.sync('share-title-can', () => !wayland);
+    ipc.handle('allow-camera', () => {
+      lens.until = Date.now() + LENS_MS;
+      return true;
+    });
     // Asked by the page once its share has a stream; what is not taken is gone with the next pick.
     ipc.handle('share-title', () => {
       const title = shareTitle;
@@ -620,6 +639,67 @@ function start() {
       return refused;
     });
     app.on('will-quit', () => globalShortcut.unregisterAll());
+    // The identity's key, sealed with the system's keyring (keyring.js). The page keeps what was sealed.
+    const ring = keyring({
+      crypt: safeStorage,
+      restart: () => {
+        app.relaunch({ execPath: appImage ?? process.execPath, args: process.argv.slice(1) });
+        app.quit();
+      },
+    });
+    const keyringSince = since();
+    ipc.sync('keyring-since', () => keyringSince);
+    ipc.handle('keyring-seal', (_e, text, ask) => ring.seal(text, ask));
+    ipc.handle('keyring-unseal', (_e, sealed, how) => ring.unseal(sealed, how ?? {}));
+    // Chromium writes the page's storage by adding to a file, and what was written over stays in
+    // it: the plain key too, after it was sealed. Emptying the storage makes a new file. The page
+    // hands over all of it first, which is kept beside it until a later start has it back.
+    const STORAGE_FILE = path.join(app.getPath('userData'), 'storage.json');
+    ipc.handle('storage-renew', async (_e, all) => {
+      if (!all || typeof all !== 'object' || !Object.values(all).every((v) => typeof v === 'string')) return false;
+      const text = JSON.stringify(all);
+      const beside = `${STORAGE_FILE}.new`;
+      try {
+        fs.writeFileSync(beside, text, { mode: 0o600, flush: true });
+        fs.renameSync(beside, STORAGE_FILE);
+        if (fs.readFileSync(STORAGE_FILE, 'utf8') !== text) throw new Error('not kept');
+      } catch {
+        fs.rmSync(STORAGE_FILE, { force: true });
+        return false;
+      }
+      // The page writes everything again, whatever comes of it; with a no it asks again next time.
+      return ses.clearStorageData({ storages: ['localstorage'] }).then(
+        () => true,
+        () => false,
+      );
+    });
+    ipc.sync('storage-left', () => {
+      try {
+        return JSON.parse(fs.readFileSync(STORAGE_FILE, 'utf8'));
+      } catch (e) {
+        // There is none, or nothing in it. One that is there and could not be read just now, held by
+        // a virus scanner say, is not the same: the page would take it for gone.
+        return e.code === 'ENOENT' || e instanceof SyntaxError ? null : false;
+      }
+    });
+    ipc.handle('storage-kept', () => {
+      // What the page wrote may still be on its way to the disk.
+      ses.flushStorageData();
+      fs.rmSync(STORAGE_FILE, { force: true });
+    });
+    // The key to talk while another program is in front (talk.js). The page says which key and
+    // when it is needed; it is told what the key does.
+    const talk = talkKey({
+      front: () => win.isDestroyed() || win.isFocused(),
+      tell: (t) => win.isDestroyed() || win.webContents.send('talk', t),
+      appId: DESKTOP_FILE.replace('.desktop', ''),
+    });
+    ipc.handle('talk-way', () => talk.way());
+    ipc.on('talk-key', (_e, key) => void talk.set(keyOf(key)));
+    // Windows says it here; on Linux the desktop says it over D-Bus (talk.js).
+    powerMonitor.on('lock-screen', () => talk.lock(true));
+    powerMonitor.on('unlock-screen', () => talk.lock(false));
+    app.on('will-quit', () => talk.stop());
     // A pick that cannot be read is no reason to share every program: then no sound.
     ipc.handle('share-audio', (_e, on, pick = null) => (on === true && !pickOk(pick) ? null : shareAudio(on === true, pickOk(pick) ? pick : null)));
     // Null where sound cannot be picked by program: not Linux, or no PipeWire.
@@ -745,6 +825,11 @@ function start() {
       screen.once('closed', () => win.isDestroyed() || win.removeListener('closed', close));
     });
     win.on('focus', () => win.flashFrame(false));
+    for (const event of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore']) win.on(event, () => talk.turned());
+    win.on('closed', () => talk.stop());
+    // A page that is gone, or loaded anew, asked for nothing.
+    win.webContents.on('render-process-gone', () => talk.stop());
+    win.webContents.on('did-navigate', () => talk.stop());
     setupTray(win);
     win.loadURL(ORIGIN + '/');
     if (auto) win.webContents.once('did-finish-load', () => runChecks(win));
@@ -793,6 +878,16 @@ async function runChecks(win) {
     const languages = wc.session.getSpellCheckerLanguages();
     return languages.length || dictionariesAsked ? `spell check in ${JSON.stringify(languages)}, ${dictionariesAsked} dictionaries asked for` : '';
   });
+  await check('keyring', async () => {
+    // Sealed and opened again where this system has a keyring, and said why where it has none. The
+    // rules are keyring.check.mjs's, and starts with one that is locked or gone ../e2e/keyring.mjs's.
+    const key = '5a'.repeat(32);
+    const [bad, made] = await run(`Promise.all([schatterDesktop.seal('not a key'), schatterDesktop.seal('${key}')])`);
+    if (bad.why !== 'wrong') return `sealed what is no key: ${JSON.stringify(bad)}`;
+    if ('why' in made) return ['none', 'locked', 'late', 'asks'].includes(made.why) ? '' : `not sealed: ${made.why}`;
+    const back = await run(`schatterDesktop.unseal(${JSON.stringify(made.sealed)})`);
+    return back.text === key && !made.sealed.includes(key) ? '' : `came back as ${JSON.stringify(back)}`;
+  });
   await check('ipc-sender', () => {
     // The page's own frame is heard; a frame inside it, a page from elsewhere and a frame that is gone are not.
     const ours = { parent: null, url: ORIGIN + '/' };
@@ -813,8 +908,12 @@ async function runChecks(win) {
     return s === 'granted' ? '' : `microphone is ${s}`;
   });
   await check('booted', async () => {
-    const n = await run(`document.querySelector('#app')?.children.length`);
-    return n > 0 ? '' : 'the client did not render';
+    // The page is there before the client is: that loads once it is known who one is (main.ts).
+    for (let i = 0; i < 50; i++) {
+      if ((await run(`document.querySelector('#app')?.children.length`)) > 0) return '';
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return 'the client did not render';
   });
   await check('gpu-encoding', async () => {
     if (process.platform !== 'linux') return (await run(`schatterDesktop.gpuEncoding()`)) === null ? '' : 'offered where there is nothing to switch';
@@ -831,10 +930,31 @@ async function runChecks(win) {
     const ours = ORIGIN + '/';
     const mic = permit('media', ours, { mediaTypes: ['audio'] }) && permit('media', ours, { mediaType: 'audio' });
     const screen = permit('media', ours, { mediaTypes: [] });
-    const cam = [{ mediaTypes: ['video'] }, { mediaTypes: ['audio', 'video'] }, { mediaType: 'video' }].filter((d) => permit('media', ours, d));
-    const asked = await run(`navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'granted', (e) => e.name)`);
-    const ok = mic && screen && !cam.length && asked !== 'granted';
-    return ok ? '' : `microphone ${mic}, screen ${screen}, camera granted for ${JSON.stringify(cam)}, asked: ${asked}`;
+    // Nobody pressed anything: no camera, however it is asked for, and the page cannot say so.
+    const forms = [{ mediaTypes: ['video'] }, { mediaTypes: ['audio', 'video'] }, { mediaType: 'video' }];
+    const cam = forms.filter((d) => permit('media', ours, d));
+    const open = `navigator.mediaDevices.getUserMedia({ video: true }).then((s) => (s.getTracks().forEach((t) => t.stop()), 'granted'), (e) => e.name)`;
+    const asked = await run(open);
+    const unpressed = await run(`new Promise((r) => setTimeout(r, 6000)).then(() => schatterDesktop.allowCamera())`);
+    if (!mic || !screen || cam.length || asked === 'granted' || unpressed !== false || lens.until) {
+      return `microphone ${mic}, screen ${screen}, camera granted for ${JSON.stringify(cam)}, asked: ${asked}, without a press: ${unpressed}`;
+    }
+    // A press opens it once: not with the microphone, not for another page, not a second time, not late.
+    const pressed = await wc.executeJavaScript(`schatterDesktop.allowCamera()`, true);
+    const left = lens.until - Date.now();
+    const both = permit('media', ours, forms[1]);
+    const foreign = permit('media', 'https://example.org/', forms[0]);
+    const once = permit('media', ours, forms[0]);
+    const twice = permit('media', ours, forms[0]);
+    lens.until = Date.now() - 1;
+    const late = permit('media', ours, forms[0]);
+    const named = permit('media', ours, forms[2]);
+    lens.until = 0;
+    // And asked for as the page does it: a machine without a camera has none to open, and says so.
+    const real = await wc.executeJavaScript(`schatterDesktop.allowCamera().then(() => ${open})`, true);
+    const again = await run(open);
+    const ok = pressed === true && left > 0 && left <= LENS_MS && !both && !foreign && once && !twice && !late && named && real !== 'NotAllowedError' && again !== 'granted';
+    return ok ? '' : `pressed ${pressed}, opened ${real}, then ${again}, ${left} ms, with the microphone ${both}, foreign ${foreign}, once ${once}, twice ${twice}, late ${late}, names ${named}`;
   });
   await check('notify-kept', () => {
     const shown = new Map();
@@ -1094,6 +1214,25 @@ async function runChecks(win) {
         got.push((await run(`schatterDesktop.setKeys({ mute: '${k}', deafen: null })`)).join());
     });
     return got.every((g) => g === 'mute') && !tried.length ? '' : `got ${got}, tried to register ${tried}`;
+  });
+  await check('talk', async () => {
+    // How the key to talk can be heard here; that needs the system's library in this process. The
+    // rules are talk.check.mjs's, and the key held in another program is ../e2e/talk.mjs's.
+    const way = await run(`schatterDesktop.talkWay()`);
+    const here = process.platform === 'win32' || (process.platform === 'linux' && process.env.XDG_SESSION_TYPE !== 'wayland' && !process.env.WAYLAND_DISPLAY);
+    if (here ? way !== 'look' : !['portal', 'none', null].includes(way)) return `the way is ${way}`;
+    await run(`window.gotTalk = []; schatterDesktop.onTalk((t) => gotTalk.push(t.state)), 0`);
+    for (const bad of ['7', '"F8"', '{ code: "../x", call: true }', '[]']) await run(`schatterDesktop.setTalkKey(${bad})`);
+    await new Promise((r) => setTimeout(r, 200));
+    if (way !== 'look') return '';
+    // A key this keyboard does not have is said to be none; one it has is not looked at with no call.
+    await run(`schatterDesktop.setTalkKey({ code: 'Nonsense', types: null, call: false, words: '' })`);
+    await new Promise((r) => setTimeout(r, 200));
+    await run(`schatterDesktop.setTalkKey({ code: 'F8', types: null, call: false, words: '' })`);
+    await new Promise((r) => setTimeout(r, 200));
+    await run(`schatterDesktop.setTalkKey(null)`);
+    const got = await run('gotTalk');
+    return got.join() === 'refused,off' ? '' : `the page was told ${got}`;
   });
   await check('notify', async () => {
     await run(`window.gotOpen = []; schatterDesktop.onOpen((o) => gotOpen.push(o))`);

@@ -27,10 +27,12 @@ export const askForHandle = (context) =>
 // A server of its own on a port of its own, with a new and empty data directory. `log` is what
 // it has written so far; `stop` ends it and removes what it kept. A new server starts in guest
 // mode, in which whoever joins sees next to nothing; the tests here are about everything else, so
-// it is off unless `args` say otherwise (e2e/guests.mjs).
-export function startServer(args) {
-  const port = 20000 + Math.floor(Math.random() * 20000);
-  const dataDir = mkdtempSync(join(tmpdir(), 'schatter-e2e-'));
+// it is off unless `args` say otherwise (e2e/guests.mjs). `before` is a server that was stopped
+// with `keep`: this one goes on where it was, at its address and with what it kept. The port is
+// below those the system hands out itself (from 32768 on Linux), one of which may be taken.
+export function startServer(args, before) {
+  const port = before?.port ?? 20000 + Math.floor(Math.random() * 12000);
+  const dataDir = before?.dataDir ?? mkdtempSync(join(tmpdir(), 'schatter-e2e-'));
   const server = spawn(
     binary,
     ['--listen', `127.0.0.1:${port}`, '--data-dir', dataDir, ...(args.includes('--guest-mode') ? [] : ['--guest-mode', 'off']), ...args],
@@ -45,9 +47,11 @@ export function startServer(args) {
     get log() {
       return serverLog;
     },
-    stop() {
+    stop(keep = false) {
+      const over = new Promise((done) => server.once('exit', done));
       server.kill();
-      rmSync(dataDir, { recursive: true, force: true });
+      if (!keep) rmSync(dataDir, { recursive: true, force: true });
+      return over;
     },
   };
 }

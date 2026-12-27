@@ -62,6 +62,8 @@ type Wake = Box<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 struct Inner {
     screens: Mutex<HashMap<String, Shown>>,
+    /// By user: the latest still of their camera, and its size.
+    stills: Mutex<HashMap<String, (Pixels, u32, u32)>>,
     /// Counts what the window has to lay out again for.
     changes: AtomicU64,
     wake: Mutex<Option<Wake>>,
@@ -109,9 +111,12 @@ pub struct Wanted {
 #[derive(Clone, Default)]
 pub struct Stage(Arc<Inner>);
 
-/// Screens held at once. Up to `ui::MAX_WATCHED` are watched; this is the
-/// end a server cannot push past.
-const MAX_SCREENS: usize = 8;
+/// Pictures held at once: up to `ui::MAX_WATCHED` screens and cameras are
+/// watched, and one's own screen and camera are here too. This is the end a
+/// server cannot push past.
+const MAX_SCREENS: usize = 11;
+/// Stills of cameras held at once: everyone in a voice channel, and room.
+pub const MAX_STILLS: usize = 64;
 
 /// How often a picture is made while the window says it is covered or
 /// draws nothing: it may have come back without saying so.
@@ -223,6 +228,15 @@ impl Stage {
         if let Some(shown) = self.lock().get_mut(user) {
             shown.drawn = (pixels(width), pixels(height));
         }
+    }
+
+    /// How many of the screen's pixels high `user`'s picture is drawn;
+    /// `None` before it was.
+    pub fn drawn(&self, user: &str) -> Option<u32> {
+        self.lock()
+            .get(user)
+            .map(|shown| shown.drawn.1)
+            .filter(|height| *height > 0)
     }
 
     /// Whether `user`'s picture is made as large as the window draws it,
@@ -381,6 +395,54 @@ impl Stage {
         if self.lock().remove(user).is_some() {
             self.changed();
         }
+    }
+
+    fn stills(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Pixels, u32, u32)>> {
+        self.0.stills.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Puts up a still of `user`'s camera, in the place of the last.
+    pub fn put_still(&self, user: &str, still: Picture) {
+        let (width, height) = (still.width, still.height);
+        let bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4));
+        if bytes != Some(still.bgra.len()) || width == 0 || height == 0 {
+            return;
+        }
+        let mut rgba = still.bgra;
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+            px[3] = 255;
+        }
+        {
+            let mut stills = self.stills();
+            if stills.len() >= MAX_STILLS && !stills.contains_key(user) {
+                return;
+            }
+            let pixels = Pixels::new();
+            pixels.set(width, height, rgba);
+            stills.insert(user.to_owned(), (pixels, width, height));
+        }
+        self.changed();
+    }
+
+    pub fn drop_still(&self, user: &str) {
+        let gone = self.stills().remove(user);
+        if gone.is_some() {
+            self.changed();
+        }
+    }
+
+    pub fn drop_stills(&self) {
+        let gone = std::mem::take(&mut *self.stills());
+        if !gone.is_empty() {
+            self.changed();
+        }
+    }
+
+    pub fn still(&self, user: &str) -> Option<(Pixels, u32, u32)> {
+        self.stills().get(user).cloned()
     }
 
     /// The newest picture of `user`'s screen and the screen's size.
@@ -625,6 +687,29 @@ mod tests {
             buffer.resize(256, 1);
             assert!(stage.put("a", (8, 8), (8, 8), buffer, &live));
         }
+    }
+
+    #[test]
+    fn stills_have_an_end_and_go() {
+        let stage = Stage::default();
+        for n in 0..MAX_STILLS + 5 {
+            stage.put_still(&format!("u{n}"), picture(2, 2, 16));
+        }
+        assert!(stage.still(&format!("u{}", MAX_STILLS - 1)).is_some());
+        assert!(stage.still(&format!("u{MAX_STILLS}")).is_none());
+        // Another of one who has one takes its place.
+        stage.put_still("u0", picture(4, 2, 32));
+        assert_eq!(stage.still("u0").map(|(_, w, h)| (w, h)), Some((4, 2)));
+        // What is no picture changes nothing.
+        stage.put_still("u0", picture(0, 0, 0));
+        stage.put_still("u0", picture(u32::MAX, u32::MAX, 16));
+        assert_eq!(stage.still("u0").map(|(_, w, h)| (w, h)), Some((4, 2)));
+        let changes = stage.changes();
+        stage.drop_still("u0");
+        stage.drop_still("u0");
+        assert_eq!(stage.changes(), changes + 1);
+        stage.drop_stills();
+        assert!(stage.still("u1").is_none());
     }
 
     #[test]

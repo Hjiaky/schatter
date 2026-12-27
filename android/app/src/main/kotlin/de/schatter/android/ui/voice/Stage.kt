@@ -2,7 +2,11 @@ package de.schatter.android.ui.voice
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,15 +29,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -49,7 +57,10 @@ import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import kotlin.math.floor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 // The people in a voice channel: they sit around a fire drawn in letters, as their faces are, and
 // whoever watches a shared screen sits in front of it (client/src/components/VoiceStage.svelte,
@@ -69,6 +80,12 @@ private val HIGH = listOf(
     fire("   (     ", "   ) )   ", "  ( ) )  ", " ) \\|/ ( "),
     fire("     )   ", "  ( (    ", " ( ) ( ) ", "  )\\|/(  "),
 )
+
+/** The same fire where items are fused, five lines each: embers with [filled] nothing in it, then low, then [high]; a picture of its own for every [frame]. */
+internal fun firePicture(high: Boolean, filled: Int, frame: Int): String {
+    val picture = if (filled == 0) EMBERS[0] else (if (high) HIGH else LOW)[frame % 3]
+    return "         \n".repeat(5 - picture.lines().size) + picture
+}
 
 @Composable
 fun Fire(people: Boolean, speaking: Boolean, modifier: Modifier = Modifier) {
@@ -210,6 +227,66 @@ fun Screens(server: Server, shown: List<Shown>, here: Boolean, speaking: Set<Str
         }
     }
 }
+
+/** Everyone else whose camera is on. */
+fun filmed(server: Server, folk: List<VoiceState>): List<VoiceState> = folk.filter { it.camera && it.user != server.me?.id }
+
+/** How wide a camera's tile is in a row of this width; [alone]: there is nothing else to see. */
+fun cameraWidth(row: Dp, alone: Boolean): Dp = if (alone) minOf(row, 240.dp) else minOf(row * 0.45f, 200.dp)
+
+/**
+ * The cameras of the others ([filmed]), beside one another: their newest still, and live on a page
+ * of its own ([ScreenPage]) for who taps it. Only someone in the call is sent a still.
+ */
+@Composable
+fun Cameras(server: Server, on: List<VoiceState>, speaking: Set<String>, alone: Boolean, modifier: Modifier = Modifier) {
+    if (on.isEmpty()) return
+    val stills by app.core.stills.collectAsStateWithLifecycle()
+    BoxWithConstraints(modifier.fillMaxWidth(), Alignment.Center) {
+        val width = cameraWidth(maxWidth, alone)
+        Row(Modifier.horizontalScroll(rememberScrollState()).semantics { contentDescription = t("voice.camera.label") }, Arrangement.spacedBy(S2)) {
+            for (v in on) Camera(server, v, stills[v.user], v.user in speaking, Modifier.width(width))
+        }
+    }
+}
+
+@Composable
+private fun Camera(server: Server, v: VoiceState, still: String?, speaking: Boolean, modifier: Modifier) {
+    val app = app
+    val name = server.nameOf(v.user)
+    // The one before stays until the next is read: a tile does not go black every half minute.
+    var picture by remember(v.user) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(v.user, still) { picture = if (still == null) null else withContext(Dispatchers.Default) { stillOf(still) } ?: picture }
+    val ring = if (speaking) Modifier.border(2.dp, look.live, RoundedCornerShape(RadiusS)) else Modifier
+    Box(
+        modifier.aspectRatio(16 / 9f).then(ring)
+            .press({ app.nav.to(Place.Screen(v.cameraKey)) }, ground = Media, pressed = look.fillHover, label = t("voice.camera.watch", "name" to name)),
+        Alignment.Center,
+    ) {
+        picture?.let { Image(it, null, Modifier.matchParentSize().clip(RoundedCornerShape(RadiusS))) } ?: Face(server, v.user, 40.dp)
+        Row(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(MediaScrim, RoundedCornerShape(bottomStart = RadiusS, bottomEnd = RadiusS)).padding(horizontal = S2, vertical = S1),
+            Arrangement.spacedBy(S1), Alignment.CenterVertically,
+        ) {
+            Say(name, Modifier.weight(1f), Small, OnMedia, lines = 1)
+            Icon("camera", size = 14.dp, color = OnMedia)
+        }
+    }
+}
+
+/** A still as a picture; null for what is none after all. */
+internal fun stillOf(data: String): ImageBitmap? = try {
+    val bytes = Base64.decode(data, Base64.DEFAULT)
+    val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
+    // Read here again, though the core has: what is decoded is what this says.
+    if (size.outWidth !in 1..STILL_SIDE || size.outHeight !in 1..STILL_SIDE) null
+    else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+} catch (_: IllegalArgumentException) {
+    null
+}
+
+private const val STILL_SIDE = 320
 
 // The same in every theme, because a film is not themed (client/src/theme/tokens.css: --media).
 private val Media = Color.Black

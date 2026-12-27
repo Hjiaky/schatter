@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.schatter.android.AppState
 import de.schatter.android.MAX_IDENTITIES
+import de.schatter.android.core.InFile
 import de.schatter.android.core.Member
 import de.schatter.android.core.Own
 import de.schatter.android.core.Said
@@ -274,12 +275,13 @@ private fun IdentityFile(own: Own, several: Boolean) {
     val app = app
     var note by remember(own.id) { mutableStateOf<Note?>(null) }
     var copied by remember(own.id) { mutableStateOf(false) }
-    // The picker may outlive this process: which identity it was for is kept, never what goes into the file.
-    var going by rememberSaveable { mutableStateOf<String?>(null) }
+    // What goes into the file, while the person chooses where. Never kept with the screen: where the
+    // process ended meanwhile, nothing is written, and that is said.
+    var file by remember(own.id) { mutableStateOf<String?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val which = app.identities.value.firstOrNull { it.id == going }
-        going = null
-        if (uri != null && which != null) app.scope.launch { note = app.export(which, uri) }
+        val what = file
+        file = null
+        if (uri != null) app.scope.launch { note = app.export(what, uri) }
     }
     Section(t("settings.identity.title")) {
         Marked(t(if (several) "android.settings.identity.about" else "settings.identity.about"), mapOf("key" to Mark.Tip(t("settings.identity.keyTip"))))
@@ -297,9 +299,9 @@ private fun IdentityFile(own: Own, several: Boolean) {
         Button(t("settings.identity.export"), {
             note = null
             app.nav.up(
-                Place.Confirm(t("android.settings.identity.exportTitle", "name" to own.name), t("android.settings.identity.exportBody"), t("android.settings.identity.exportGo"), danger = false) {
-                    going = own.id
-                    open(save, fileNameOf(own)) { note = Note(it, true) }
+                Place.ExportIdentity(own) {
+                    file = it
+                    open(save, fileNameOf(own)) { why -> note = Note(why, true) }
                 },
             )
         }, Modifier.fillMaxWidth(), icon = "download")
@@ -307,10 +309,9 @@ private fun IdentityFile(own: Own, several: Boolean) {
     }
 }
 
-/** Writes the file of an identity where the person chose, and nowhere else: not to a log, not to the clipboard. */
-private suspend fun AppState.export(own: Own, to: Uri): Note {
+/** Writes the [file] of an identity where the person chose, and nowhere else: not to a log, not to the clipboard. */
+private suspend fun AppState.export(file: String?, to: Uri): Note {
     val done = try {
-        val file = core.exportIdentity(own)
         withContext(Dispatchers.IO) { file != null && context.contentResolver.openOutputStream(to, "wt")?.use { it.write(file.toByteArray()) } != null }
     } catch (_: IOException) {
         false
@@ -351,17 +352,22 @@ private fun Identities(shown: Own, identities: List<Own>, servers: List<Server>)
         val wrong = app.keepIdentity(own)
         note = if (wrong == null) Note(done) else Note(t(wrong, "name" to own.name), true)
     }
+    /** Asks whether to keep who was found in a file. */
+    fun offer(found: Own) {
+        val name = nameIn(found)
+        val has = identities.firstOrNull { it.id == found.id }
+        if (has != null) note = Note(t("android.settings.identity.already", "name" to has.name), true)
+        else app.nav.up(
+            Place.Confirm(
+                t("android.settings.identity.importTitle", "name" to name), t("android.settings.identity.importBody", "short" to fingerprint(found.id)),
+                t("android.settings.identity.import"), danger = false,
+            ) { keep(found, t("android.settings.identity.added", "name" to name)) },
+        )
+    }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) app.scope.launch {
-            app.identityIn(uri).onFailure { note = Note(t((it as? Said)?.key ?: "core.identity.notFile"), true) }.onSuccess { found ->
-                val name = nameIn(found)
-                if (identities.any { it.id == found.id }) note = Note(t("android.settings.identity.already", "name" to identities.first { it.id == found.id }.name), true)
-                else app.nav.up(
-                    Place.Confirm(
-                        t("android.settings.identity.importTitle", "name" to name), t("android.settings.identity.importBody", "short" to fingerprint(found.id)),
-                        t("android.settings.identity.import"), danger = false,
-                    ) { keep(found, t("android.settings.identity.added", "name" to name)) },
-                )
+            app.identityIn(uri).onFailure { note = Note(t((it as? Said)?.key ?: "core.identity.notFile"), true) }.onSuccess { inFile ->
+                if (inFile is InFile.Locked) app.nav.up(Place.UnlockIdentity(inFile, ::offer)) else offer((inFile as InFile.Open).own)
             }
         }
     }
@@ -394,7 +400,7 @@ private fun nameIn(own: Own): String = cleanName(own.name).takeIf { nameProblem(
 /** `IDENTITY_MOST` in client/src/lib/identity.ts. */
 private const val IDENTITY_MOST = 64 * 1024
 
-private suspend fun AppState.identityIn(uri: Uri): Result<Own> = try {
+private suspend fun AppState.identityIn(uri: Uri): Result<InFile> = try {
     val file = withContext(Dispatchers.IO) { read(context, uri, IDENTITY_MOST) }
     if (file == null) Result.failure(Said("core.identity.notFile")) else core.importIdentity(file.decodeToString())
 } catch (_: IOException) {

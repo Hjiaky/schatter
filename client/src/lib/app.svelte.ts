@@ -1,28 +1,27 @@
 import { BLINK_MS, shouldBlink, type AttentionTrigger } from './attention';
-import { downloadIdentity, holdsIdentity, identitySetAside, importIdentity, keepPrevious, loadIdentity, saveIdentity, type Identity } from './identity';
+import { holdsIdentity, identitySetAside, loadIdentity, readIdentity, saveIdentity, type Identity, type Locked } from './identity';
 import { filesLabel, sha256Hex } from './files';
 import { SvelteMap } from 'svelte/reactivity';
 import { Inbox } from './inbox.svelte';
 import type { InboxEntry } from './inbox';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type AppPackage, type Channel, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
-import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './server.svelte';
+import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type AppPackage, type Channel, type ChannelKind, type DesktopBridge, type DesktopKey, type DesktopWord, type Ephemeral } from './protocol';
+import { ServerConn, type ConnHooks, type Poke, type ReactionToMine, type Heard } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Staged, type StagedFile } from './staged';
 import { Settings } from './settings.svelte';
-import { cleanName, fingerprint, hasStored, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
+import { canStore, cleanName, fingerprint, hasStored, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
 import { Voice } from './voice.svelte';
 import { createIdentity } from './identity';
+import { AVATAR_KEY, CARD_KEY, keyring } from './keyring.svelte';
 import { GameSession, loadModule } from './game/session.svelte';
 import { invitationIn, invitationTo, newTableId, playable, type Invitation } from './game/invitation';
-import { REPEATS, keyAction, type KeyAction } from './keys';
+import { REPEATS, keyAction, keyTypes, type KeyAction } from './keys';
 import { GAMES, type GameId, type GameInfo, type Hashes } from './game/games';
 
 const SERVERS_KEY = 'schatter.servers';
 const ACTIVE_KEY = 'schatter.active';
-const AVATAR_KEY = 'schatter.avatar';
-const CARD_KEY = 'schatter.card';
 
 interface SavedServer {
   base: string;
@@ -49,7 +48,12 @@ export type Dialog =
   | { kind: 'gift-cases'; conn: ServerConn; user: string }
   | { kind: 'files'; conn: ServerConn; channel?: string }
   /** `other`: a button beside the action that does something first and leaves the question open ("Export first"). */
-  | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void; other?: { label: string; run: () => void } };
+  /** Saves the identity as a file; `back` is what stands there again afterwards. */
+  | { kind: 'identity-export'; back: Dialog | null }
+  /** Asks for the password of a file; `done` gets what was in it. */
+  | { kind: 'identity-unlock'; locked: Locked; done: (id: Identity) => void }
+  /** `told`: there is nothing to decide, so there is one way out of it. */
+  | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; told?: true; run: () => void; other?: { label: string; run: () => void } };
 
 const UPDATE_CHECK_MS = 5 * 60 * 1000;
 
@@ -154,11 +158,21 @@ export class App {
     },
     onEphemeral: (conn, e) => this.notifyEphemeral(conn, e),
     onLeft: (conn) => this.removeServer(conn.base),
-    onVoiceAnswer: (conn, sdp) => this.voice.onAnswer(conn, sdp),
-    onVoiceOffer: (conn, sdp, screen) => this.voice.onOffer(conn, sdp, screen),
+    onVoiceAnswer: (conn, sdp, call) => this.voice.onAnswer(conn, sdp, call),
+    onVoiceOffer: (conn, sdp, screen, camera, call) => this.voice.onOffer(conn, sdp, screen, camera, call),
     onScreenCodecs: (conn, accepts) => this.voice.onScreenCodecs(conn, accepts),
-    onVoiceClosed: (conn, reason) => this.voice.onClosed(conn, reason),
-    onVoiceRefused: (conn, what, message) => this.voice.onRefused(conn, what, message),
+    onCameraCodecs: (conn, accepts) => this.voice.onCameraCodecs(conn, accepts),
+    onCameraStill: (conn, user, data) => this.voice.onCameraStill(conn, user, data),
+    onLayersWanted: (conn, kind, layers) => this.voice.onLayersWanted(conn, kind, layers),
+    onLayerShown: (conn, kind, user, layer, layers) => {
+      if (conn === this.voice.conn) this.voice.sizes.onShown(kind, user, layer, layers);
+    },
+    onLine: (conn, lost) => {
+      if (conn === this.voice.conn) this.voice.sizes.onLine(lost);
+    },
+    onWatchRefused: (conn, user, message) => this.voice.onWatchRefused(conn, user, message),
+    onVoiceClosed: (conn, reason, call) => this.voice.onClosed(conn, reason, call),
+    onVoiceRefused: (conn, what, message, call) => this.voice.onRefused(conn, what, message, call),
     onVoiceState: (conn, state, prev) => this.voice.onState(conn, state, prev),
     onPoke: (conn, poke) => this.poked(conn, poke),
     onTable: (conn, id, _channel, users) => this.tableSeen(conn, id, users),
@@ -207,6 +221,7 @@ export class App {
       this.focused = true;
       this.stopAttention();
       this.markActiveRead();
+      for (const s of this.servers) s.lookAgain();
     });
     window.addEventListener('blur', () => {
       this.focused = false;
@@ -215,6 +230,8 @@ export class App {
     document.addEventListener('visibilitychange', () => {
       this.focused = document.visibilityState === 'visible' && document.hasFocus();
       if (this.focused) this.stopAttention();
+      if (document.visibilityState === 'visible') for (const s of this.servers) s.lookAgain();
+      else this.voice.camera.outOfSight();
     });
 
     // Back on the network: the servers that were given up on get another try.
@@ -228,14 +245,21 @@ export class App {
     setInterval(() => void this.checkUpdate(), UPDATE_CHECK_MS);
 
     if (this.identity.name) this.start();
+    // In the desktop app: the key is sealed with the system's keyring, once the window stands.
+    void keyring.settle(this.identity);
     // fix-10 (R11-5): a stored identity that could not be read was kept aside, not overwritten; the person is told where.
-    if (identitySetAside) {
+    if (keyring.held !== null) this.tell(t('core.identity.setAsideTitle'), t('core.identity.held'));
+    else if (identitySetAside) this.tell(t('core.identity.setAsideTitle'), t('core.identity.setAside', { key: identitySetAside }));
+    else if (keyring.offer) {
+      // Nobody has to enter a password to be here: whoever had to is told how to do without, once.
+      keyring.offered();
       this.dialog = {
         kind: 'confirm',
-        title: t('core.identity.setAsideTitle'),
-        body: t('core.identity.setAside', { key: identitySetAside }),
-        action: t('common.close'),
-        run: () => {},
+        title: t('core.keyring.offerTitle'),
+        body: `${t('core.keyring.offer')} ${t('settings.keyring.unsealBody')}`,
+        action: t('settings.keyring.unseal'),
+        danger: true,
+        run: () => void keyring.switchOff(this.identity).then((done) => done || this.tell(t('settings.keyring.unseal'), t('core.keyring.notKept'))),
       };
     }
   }
@@ -342,6 +366,32 @@ export class App {
     return refused;
   }
 
+  /** The app only: how the key to talk can be heard while another program is in front; undefined until it said. */
+  talkWay = $state<'look' | 'portal' | 'none' | null>();
+
+  /** The app only: tells it the key to talk, for as long as it is to be heard in other programs. */
+  private bridgeTalkKey(desktop: DesktopBridge): void {
+    if (!desktop.talkWay || !desktop.setTalkKey) return;
+    const s = this.settings.data;
+    /** What the key types where it is, for the desktop's own dialog; null where the browser cannot say. */
+    let typed = $state<{ code: string; types: string | null }>({ code: '', types: null });
+    $effect(() => {
+      if (s.mode === 'ptt' && this.talkWay === undefined) void desktop.talkWay?.().then((way) => (this.talkWay = way));
+    });
+    $effect(() => {
+      const code = s.pttKey;
+      if (s.mode !== 'ptt' || !s.pttElsewhere) return;
+      void keyTypes(code).then((types) => {
+        if (s.pttKey === code) typed = { code, types };
+      });
+    });
+    $effect(() => {
+      const on = s.mode === 'ptt' && s.pttElsewhere && typed.code === s.pttKey;
+      desktop.setTalkKey?.(on ? { ...$state.snapshot(typed), call: this.voice.active && this.voice.status !== 'failed', words: t('settings.voice.ptt') } : null);
+    });
+    desktop.onTalk?.((k) => this.voice.heldElsewhere(k));
+  }
+
   /** In the desktop app: tell the tray the voice state and unread count, and take its keys. */
   private bridgeDesktop(): void {
     const desktop = typeof window !== 'undefined' ? window.schatterDesktop : undefined;
@@ -356,6 +406,10 @@ export class App {
       // The tray speaks the language the page is in; an app older than that keeps its English.
       $effect(() => {
         const word = (name: DesktopWord) => t(`core.desktop.${name}`);
+        // Behind its tooltip goes what others see of us: with the window in the tray, nothing else says it.
+        const { camera, shareOn } = this.voice;
+        const seen = camera.on && shareOn ? 'both' : camera.on ? 'camera' : shareOn ? 'screen' : null;
+        const state = (name: DesktopWord) => (seen ? `${word(name)}, ${t(`core.desktop.${seen}`)}` : word(name));
         desktop.setWords?.({
           show: word('show'),
           mute: word('mute'),
@@ -363,12 +417,13 @@ export class App {
           leave: word('leave'),
           quit: word('quit'),
           off: word('off'),
-          live: word('live'),
-          muted: word('muted'),
-          deaf: word('deaf'),
+          live: state('live'),
+          muted: state('muted'),
+          deaf: state('deaf'),
           tray: word('tray'),
         });
       });
+      this.bridgeTalkKey(desktop);
     });
     void this.applyDesktopKeys(this.settings.data.desktopKeys);
     desktop.onUpdateProgress?.((part) => {
@@ -439,7 +494,7 @@ export class App {
   }
 
   /** A system notification, if the user asked for them and wants this one. */
-  private notify(conn: ServerConn, m: Message, ping: boolean): void {
+  private notify(conn: ServerConn, m: Heard, ping: boolean): void {
     const level = conn.notifyLevel(m.channel);
     if (conn.channel(m.channel)?.kind === 'dm') this.attend('dm', level === 'none');
     if (level === 'none' || (level === 'mentions' && !ping)) return;
@@ -454,7 +509,9 @@ export class App {
     const title = t('core.notify.title', { author: conn.memberName(m.author), where });
     const body = !this.settings.data.notifyPreview
       ? t('core.notify.newMessage')
-      : (m.content ? plainText(m.content, (id) => conn.memberName(id)) : filesLabel(m.meta, (n) => tn('files.count', n))).slice(0, 200);
+      : m.seal === 'shut'
+        ? t('chat.sealed.shut')
+        : (m.content ? plainText(m.content, (id) => conn.memberName(id)) : filesLabel(m.meta, (n) => tn('files.count', n))).slice(0, 200);
     if (desktop) return desktop.notify({ title, body, tag: m.id, server: conn.base, channel: m.channel });
     // The same tag in every tab of this browser: one notification, not several.
     const n = new Notification(title, { body, tag: m.id });
@@ -467,7 +524,7 @@ export class App {
   }
 
   /** A message that mentions us, or a direct message, goes on the list behind the bell. */
-  private listUnseen(conn: ServerConn, m: Message, ping: boolean): void {
+  private listUnseen(conn: ServerConn, m: Heard, ping: boolean): void {
     if (!ping || conn.notifyLevel(m.channel) === 'none') return;
     this.inbox.add({
       kind: conn.channel(m.channel)?.kind === 'dm' ? 'dm' : 'mention',
@@ -476,7 +533,7 @@ export class App {
       msg: m.id,
       from: m.author,
       emoji: '',
-      text: conn.wordsOf(m.content, m.meta),
+      text: conn.wordsOf(m.content, m.meta, m.seal),
       at: Date.now(),
       read: false,
     });
@@ -897,13 +954,29 @@ export class App {
     const name = cleanName(raw);
     if (nameProblem(name, this.nameLimit)) return false;
     this.identity = { ...this.identity, name };
-    saveIdentity(this.identity);
+    if (!saveIdentity(this.identity)) this.notStored(t('core.identity.nameUnkept'));
     if (!this.started) {
       this.start();
     } else {
       for (const s of this.servers) s.setName(name);
     }
     return true;
+  }
+
+  /** Tells something about who one is, over whatever is open, which comes back after it. */
+  private tell(title: string, body: string): void {
+    const back = this.dialog;
+    this.dialog = { kind: 'confirm', title, body, action: t('common.close'), told: true, run: () => (this.dialog = back) };
+  }
+
+  private toldSession = false;
+  /** Says that what was just done holds for this session only: `full`, or once that nothing is ever stored here. */
+  private notStored(full: string): void {
+    if (canStore()) this.tell(t('core.identity.unkeptTitle'), full);
+    else if (!this.toldSession) {
+      this.toldSession = true;
+      this.tell(t('core.identity.unkeptTitle'), t('core.identity.session'));
+    }
   }
 
   // ------------------------------------------------------------------ games
@@ -1112,22 +1185,26 @@ export class App {
   /**
    * An identity file met where it was not asked for (dropped on the window, attached to a message,
    * put in a channel's files): it is never sent; it is offered to be taken instead, after asking,
-   * with the chance to save the one in use first. `done` runs once it was taken.
+   * with the chance to save the one in use first.
    */
-  offerIdentity(text: string, done?: () => void): void {
-    let next: Identity;
+  offerIdentity(text: string): void {
     try {
-      next = importIdentity(text);
+      const found = readIdentity(text);
+      if ('locked' in found) this.dialog = { kind: 'identity-unlock', locked: found.locked, done: (id) => this.askIdentity(id) };
+      else this.askIdentity(found);
     } catch (e) {
       this.say((e as Error).message);
-      return;
     }
+  }
+
+  /** Asks whether `next` is to take the place of the identity in use. */
+  private askIdentity(next: Identity): void {
     if (next.pub === this.identity.pub) {
       this.say(t('settings.identity.already'));
       return;
     }
     const current = this.identity;
-    this.dialog = {
+    const ask: Dialog = {
       kind: 'confirm',
       title: t('settings.identity.replaceTitle'),
       body: t('settings.identity.replaceBody', {
@@ -1137,12 +1214,12 @@ export class App {
       }),
       action: t('settings.identity.replace'),
       danger: true,
-      other: { label: t('settings.identity.exportFirst'), run: () => downloadIdentity(current) },
+      other: { label: t('settings.identity.exportFirst'), run: () => (this.dialog = { kind: 'identity-export', back: ask }) },
       run: () => {
-        this.importIdentity(text);
-        done?.();
+        if (!this.takeIdentity(next)) this.say(t('core.keyring.notKept'));
       },
     };
+    this.dialog = ask;
   }
 
   /**
@@ -1305,12 +1382,18 @@ export class App {
     }
   }
 
-  /** Replace the identity with an imported one and reconnect everywhere. */
-  importIdentity(text: string): void {
-    const next = importIdentity(text);
-    if (!next.name) next.name = this.identity.name;
+  /** Replace the identity with an imported one and reconnect everywhere. False, and nothing changed, where it could not be stored. */
+  takeIdentity(found: Identity): boolean {
+    const next = { ...found, name: found.name || this.identity.name };
+    const other = next.pub !== this.identity.pub;
+    // The one that goes is kept beside it, as the native client keeps `identity.previous-<key>.json`:
+    // an import does not lose a key that was never exported. Where there is no room for either, it
+    // stays who it was. Where nothing can be stored at all there is nothing to lose: it is who one is
+    // for this session, as whoever was here before was.
+    const kept = (!other || !this.identity.name || keyring.keepPrevious(this.identity)) && saveIdentity(next);
+    if (!kept && canStore()) return false;
     this.voice.leave();
-    if (next.pub !== this.identity.pub) {
+    if (other) {
       // The picture kept here was chosen for the identity that goes; it is not the new one's to wear.
       this.avatar = null;
       saveJson(AVATAR_KEY, null);
@@ -1323,16 +1406,15 @@ export class App {
         /* storage blocked: nothing was kept anyway */
       }
     }
-    // The one that goes is kept beside it: an import does not lose a key that was never exported.
-    if (next.pub !== this.identity.pub && this.identity.name) keepPrevious(this.identity);
     this.identity = next;
-    saveIdentity(next);
     this.inbox.setUser(next.pub);
     if (this.started) {
       for (const s of this.servers) s.reconnect();
     } else if (next.name) {
       this.start();
     }
+    if (!kept) this.tell(t('core.identity.unkeptTitle'), t('core.identity.session'));
+    return true;
   }
 }
 

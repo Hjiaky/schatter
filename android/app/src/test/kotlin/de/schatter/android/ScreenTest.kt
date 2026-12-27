@@ -123,6 +123,46 @@ class ScreenTest {
         compose.onNodeWithText("This phone cannot show the picture.").assertDoesNotExist()
     }
 
+    private fun size(user: String, choice: String = "auto", why: String? = null) =
+        """{"area":"voice","t":"size","user":"$user","several":true,"choice":"$choice"${why?.let { ""","why":"$it"""" }.orEmpty()}}"""
+
+    /** Where it comes in several sizes one can choose, and is told why it is the small one. */
+    @Test fun itsSizeIsChosen() {
+        open()
+        picture()
+        val choice = "Size of the picture of Olivia"
+        compose.onNodeWithContentDescription(choice).assertDoesNotExist()
+        assertTrue(sent("placed").last().let { """"user":"${Water.olivia}"""" in it && """"height":4""" in it })
+        door.tell(size(Water.olivia, why = "line"))
+        compose.waitUntil(5000) { app.core.sizes.value.isNotEmpty() }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Your connection does not carry the large picture", substring = true).assertExists()
+        door.tell(size(Water.olivia, "small", why = "large"))
+        compose.waitUntil(5000) { app.core.sizes.value.values.any { it.why == "large" } }
+        compose.waitForIdle()
+        compose.onNodeWithText("Only the large picture for now").assertExists()
+        shot("size-large")
+        compose.onNodeWithContentDescription(choice).performClick()
+        shot("size")
+        compose.onNodeWithText("Always large").performClick()
+        assertTrue(""""choice":"large"""" in sent("size").single())
+        compose.onNodeWithText("Always large").assertDoesNotExist()
+        // What is not watched any more has none.
+        door.tell(call(emptyList()))
+        compose.waitUntil(5000) { app.core.sizes.value.isEmpty() }
+    }
+
+    @Test fun itsSizeInGerman() {
+        open(theme = "moss-light")
+        app.store.set { it.copy(language = "de") }
+        picture()
+        door.tell(size(Water.olivia, why = "sender"))
+        compose.waitUntil(5000) { app.core.sizes.value.isNotEmpty() }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Größe des Bildes von Olivia").performClick()
+        shot("size-de")
+    }
+
     @Test fun reconnecting() {
         open()
         picture()
@@ -186,6 +226,27 @@ class ScreenTest {
         picture(1280, 720, Water.mei)
         assertTrue(open)
         compose.onNodeWithContentDescription("Stop watching the screen of Mei").assertExists()
+    }
+
+    @Test fun aCameraIsWatchedInItsPlace() {
+        val camera = "camera:${Water.mei}"
+        open(sharing(Water.olivia to title, Water.mei to ""","camera":true""").replace(""""channel":"${Water.LOUNGE}","screen":true,"viewers":["${Water.gus}"],"camera"""", """"channel":"${Water.LOUNGE}","camera""""))
+        picture()
+        compose.onNodeWithContentDescription("Watch the camera of Mei").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(Water.olivia to false, camera to true), sent("watch").map { (if (camera in it) camera else Water.olivia) to (""""on":true""" in it) })
+        door.tell(call(listOf(camera)))
+        val volumes = sent("volume").size
+        picture(1280, 720, camera)
+        compose.onNodeWithContentDescription("Stop watching the camera of Mei").assertExists()
+        shot("camera")
+        // It has no sound of its own to be set, and who watches is for Mei.
+        compose.onNodeWithContentDescription("Mute the screen of Mei").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Watching", substring = true).assertDoesNotExist()
+        assertEquals(volumes, sent("volume").size)
+        // Off, it is over.
+        door.tell(Water.state(sharing(Water.olivia to "")))
+        compose.waitUntil(5000) { !open }
     }
 
     @Test fun itsSoundIsAsLoudAsItWasSet() {

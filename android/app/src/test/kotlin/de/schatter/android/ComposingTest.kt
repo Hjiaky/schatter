@@ -58,6 +58,9 @@ class ComposingTest {
             encodeMeta("R", listOf("b", "c", "b"), all = true, here = true, files = listOf(file)),
         )
         assertNull(encodeMeta())
+        assertEquals("""{"files":[{"h":"aa"}],"ttl":3600}""", encodeMeta(files = listOf(WireJson.parseToJsonElement("""{"h":"aa"}""").jsonObject), ttl = 3600))
+        // Only of files: a message itself stays.
+        assertNull(encodeMeta(ttl = 3600))
         assertEquals((0..19).joinToString(",", """{"at":[""", "]}") { "\"u$it\"" }, encodeMeta(at = List(25) { "u$it" }))
     }
 

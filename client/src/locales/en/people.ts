@@ -33,6 +33,8 @@ export default {
   'people.receiving': 'Receiving',
   'people.message': 'Message',
   'people.copyIdentity': 'Copy identity key',
+  'people.dmMute': 'Mute direct messages',
+  'people.dmUnmute': 'Unmute direct messages',
   'people.block': 'Block',
   'people.unblock': 'Unblock',
   'people.makeAdmin': 'Make admin',

@@ -47,7 +47,10 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.semantics.password
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -90,12 +93,14 @@ fun Modifier.press(
     label: String? = null,
     role: Role = Role.Button,
     onLong: (() -> Unit)? = null,
+    /** Whether what cannot be pressed is dimmed as a whole; else it says so itself. */
+    dims: Boolean = true,
 ): Modifier {
     val source = remember { MutableInteractionSource() }
     val down by source.collectIsPressedAsState()
     return this
         // The ground fades too, or a button that cannot be pressed looks as if it could.
-        .alpha(if (enabled) 1f else 0.5f)
+        .alpha(if (enabled || !dims) 1f else 0.5f)
         .clip(RoundedCornerShape(radius))
         .background(if (down && enabled) pressed else ground)
         .combinedClickable(source, indication = null, enabled = enabled, role = role, onLongClick = onLong, onClick = onClick)
@@ -152,7 +157,7 @@ fun IconButton(
 @Composable
 fun Label(text: String, modifier: Modifier = Modifier) = Say(text, modifier, Small, look.text3)
 
-/** A line of text to write in. With [label] it is a field with its name above. */
+/** A line of text to write in. With [label] it is a field with its name above; [secret]: what is in it is not shown. */
 @Composable
 fun Field(
     value: String,
@@ -165,6 +170,7 @@ fun Field(
     actions: KeyboardActions = KeyboardActions.Default,
     style: TextStyle = Body,
     enabled: Boolean = true,
+    secret: Boolean = false,
 ) = Column(modifier, Arrangement.spacedBy(S2)) {
     if (label != null) Label(label)
     val source = remember { MutableInteractionSource() }
@@ -172,8 +178,9 @@ fun Field(
     val l = look
     BasicTextField(
         value, onChange,
-        Modifier.fillMaxWidth().semantics { contentDescription = label ?: placeholder },
+        Modifier.fillMaxWidth().semantics { contentDescription = label ?: placeholder; if (secret) password() },
         enabled = enabled,
+        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         textStyle = style.copy(color = l.text),
         keyboardOptions = keyboard, keyboardActions = actions,
         singleLine = lines == 1, maxLines = lines,

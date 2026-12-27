@@ -8,7 +8,7 @@ export default {
     'From the next start of Schatter on, what is behind the window shows through it, where the desktop lets a window be seen through; blurred where the desktop can blur (Windows 11, some Wayland desktops). Until then the glass keeps its own light.',
   'native.theme.metal': 'Liquid metal',
   'native.identity.file':
-    'Your identities are kept in {path}. Their files are the ones the web client exports and imports, so you can be the same person in both.',
+    'Your identities are kept in {path}. To be the same person elsewhere, export one: the files there open only on this computer, where its keyring seals them.',
   'native.device.output': 'Speakers or headphones',
   'native.device.micLost': 'The microphone is gone. Now in use: {name}.',
   'native.device.micLostNone': 'The microphone is gone, and there is no other one.',
@@ -37,11 +37,8 @@ export default {
     'Servers that see the same key know it is the same person. A new identity is not linked to your others.',
   'native.identity.tooMany': 'You have as many identities as this program keeps.',
   'native.identity.unnamed': 'Unnamed',
-  'native.dm.notice':
-    'Direct messages are private from other members. The person running {server} could read them until end-to-end encryption arrives.',
   'native.inbox.inDm': 'Direct message · {server}',
   'native.dm.archiveHint': 'Archive (a new message brings it back)',
-  'native.watch.most': 'No more than {n} screens are watched at once.',
   'native.share.gone':
     'What was chosen to share is not there any more. Choose again: “Share your screen”, then “Change” in the first line of its menu.',
   'native.share.windowNote':
@@ -73,7 +70,7 @@ export default {
   'native.game.noGame': 'No game to join in this channel.',
   'native.guests.mode': 'Guest mode',
   'native.guests.modeNote': 'Whoever only has an invite is a guest until a moderator makes them a member. Guests see only channels that are open to guests.',
-  'native.guests.about': 'Guests can write and speak in channels that are open to them, and see what was said there since they joined. They see no other channels and no older messages, and cannot upload files, share their screen, invite people or start direct messages.',
+  'native.guests.about': 'Guests can write and speak in channels that are open to them, and see what was said there since they joined. They see no other channels and no older messages, and cannot upload files, share their screen or camera, invite people or start direct messages.',
   'native.guests.promote_one': 'Make the {count} guest there is now a member',
   'native.guests.promote_other': 'Make all {count} guests there are now members',
   'native.guests.lobby': 'Make a lobby: a voice channel with a chat, open to guests',
@@ -157,6 +154,7 @@ export default {
   'native.identity.exportFirst': 'Export first',
   'native.identity.exported':
     'Exported to {path}. Anyone who has this file can be you on every server: keep it where only you can reach it.',
+  'native.identity.exportedLocked': 'Exported to {path}, protected with your password.',
   'native.identity.exportFailed': 'Could not export your identity: {why}',
   'native.identity.previousKept': 'Your previous identity is kept as “{file}” in this program’s folder.',
   'native.about.version':
@@ -189,6 +187,17 @@ export default {
   'native.viewer.openHint':
     'Opens a copy this program fetched and checked, kept in its own folder: no address with your file key leaves it.',
   'native.identity.fileKind': 'Schatter identity',
+  'native.identity.unopened_one':
+    '{count} more of your identities is kept here and does not open: its key is sealed with a keyring that does not have it. Its file stays as it is.',
+  'native.identity.unopened_other':
+    '{count} more of your identities are kept here and do not open: their keys are sealed with a keyring that does not have them. Their files stay as they are.',
+  'native.keyring.unwritten': 'The sealed file could not be written, so your key lies on the disk as it is.',
+  'native.keyring.beside_one': 'The key of {count} more identity kept here could not be sealed and lies on the disk as it is.',
+  'native.keyring.beside_other': 'The keys of {count} more identities kept here could not be sealed and lie on the disk as they are.',
+  'native.keyring.folder':
+    'This program keeps its things in a folder you chose, which may move to another computer. So your key lies there as it is, and no keyring seals it.',
+  'native.moved.sealed':
+    'On this computer the desktop app is “{name}”, key {key}. The system’s keyring seals that key for the desktop app alone. To be the same person here, export your identity there (Settings → Profile → Export to a file) and choose that file here: your servers come along.',
   'native.identity.already': '“{name}” is one of your identities already.',
   'native.identity.importTitle': 'Keep the identity “{name}”?',
   'native.identity.importBody':

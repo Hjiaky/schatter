@@ -87,6 +87,41 @@ function matches(binding: string, e: Press): boolean {
   );
 }
 
+/** Keys that change what stands in a text field, or where in it one writes, besides those that type a character. */
+const EDITS = new Set(['Dead', 'Process', 'Enter', 'Backspace', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
+/** Fields of a form that are not written in. */
+const NOT_WRITTEN = new Set(['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit']);
+
+/**
+ * Whether a key is for the text field it was pressed in. The key to talk is then no key to talk:
+ * a backtick in a message would open the microphone. One that writes nothing (F8, Ctrl on its
+ * own) talks there as everywhere.
+ */
+export function isWriting(e: Pick<Press, 'key'>, target: EventTarget | null): boolean {
+  const at = target as Partial<HTMLInputElement> | null;
+  const field =
+    at?.tagName === 'TEXTAREA' || (at?.tagName === 'INPUT' && !NOT_WRITTEN.has(at.type ?? '')) || at?.isContentEditable === true;
+  return field && ([...e.key].length === 1 || EDITS.has(e.key));
+}
+
+/**
+ * Whether a key, by its place, is one that is used in writing: heard while another program is in
+ * front, it sends while one writes there, which the settings say. F8, Ctrl or Caps Lock are not;
+ * Shift is, for its capitals, and AltGr.
+ */
+export function writes(code: string): boolean {
+  return (
+    /^(Key[A-Z]|Digit\d|Numpad.*|Arrow.*|Bracket.*|Intl.*|Shift.*)$/.test(code) ||
+    ['Backquote', 'Minus', 'Equal', 'Backslash', 'Semicolon', 'Quote', 'Comma', 'Period', 'Slash', 'Space', 'Enter', 'Tab', 'Backspace', 'Delete', 'Home', 'End', 'AltRight'].includes(code)
+  );
+}
+
+/** What the key at a place types on the layout in use, or null where the browser cannot say. */
+export async function keyTypes(code: string): Promise<string | null> {
+  const board = (navigator as unknown as { keyboard?: { getLayoutMap?(): Promise<Map<string, string>> } }).keyboard;
+  return (await board?.getLayoutMap?.().catch(() => null))?.get(code) ?? null;
+}
+
 /** The action of a key in the desktop app (`desktop`) or in a browser, if it has one. */
 export function keyAction(e: Press, desktop: boolean): KeyAction | null {
   for (const k of KEYS) {
@@ -94,4 +129,19 @@ export function keyAction(e: Press, desktop: boolean): KeyAction | null {
     if (binding && matches(binding, e)) return k.action;
   }
   return null;
+}
+
+/**
+ * Whether the key a desktop says it uses is the one asked for: `same`, surely `other`, or not to be
+ * told (`unsure`). `asked`: every name that one goes by, as the settings say it, as it types and as the
+ * desktop was asked for it (xkbcommon's: `space`, `dead_circumflex`). What a desktop says is meant for
+ * reading ("F8", "Press F8") and may be in any language. The native client has the same (`took`).
+ */
+export function tookKey(asked: (string | null | undefined)[], used: string): 'same' | 'other' | 'unsure' {
+  const plain = (x: string) => x.trim().toLowerCase().replaceAll('_', ' ');
+  const words = plain(used);
+  const names = asked.map((x) => plain(x ?? '')).filter(Boolean);
+  if (names.some((name) => words === name || words.endsWith(` ${name}`))) return 'same';
+  // One sign, or a key with a number: those are called the same everywhere.
+  return [...words].length === 1 || /(^|[^a-z0-9])f\d{1,2}([^a-z0-9]|$)/.test(words) ? 'other' : 'unsure';
 }

@@ -75,6 +75,8 @@ data class Limits(
     @SerialName("case_minutes") val caseMinutes: Int = 0,
     @SerialName("cases_daily") val casesDaily: Int = 0,
     @SerialName("case_gift") val caseGift: Int = 0,
+    /** Items of one tier that are fused into one of the next. */
+    @SerialName("case_craft") val caseCraft: Long = 0,
     val commands: Int = 0,
     val command: Int = 0,
 )
@@ -134,7 +136,13 @@ data class VoiceState(
     val viewers: List<String> = emptyList(),
     /** What their shared screen shows, as they put it. */
     val title: String? = null,
-)
+    val camera: Boolean = false,
+) {
+    /** What this person's camera is known by among what is watched (`voice::camera`); their screen goes by [user]. */
+    val cameraKey: String get() = CAMERA + user
+}
+
+const val CAMERA = "camera:"
 
 @Serializable
 data class Sound(val id: String, val name: String, val color: String? = null, val role: Role = Role.UNKNOWN, val file: String)
@@ -200,4 +208,13 @@ data class Message(
     val blocks: List<Node> = emptyList(),
     /** Buttons a bot put under it. */
     val commands: List<String> = emptyList(),
+    val seal: Seal = Seal.PLAIN,
 )
+
+/** How a message came (core/src/dm.rs): in the clear, sealed and opened, or sealed and not to be opened here. */
+@Serializable
+enum class Seal {
+    @SerialName("plain") PLAIN,
+    @SerialName("open") OPEN,
+    @SerialName("shut") SHUT,
+}

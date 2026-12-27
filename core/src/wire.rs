@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::dm::Seal;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelKind {
@@ -169,6 +171,9 @@ pub enum Request {
         ts: i64,
         sig: String,
     },
+    /// States that this identity has a client that opens sealed messages
+    /// (feature `dm_enc`). A session does so by itself.
+    DmKey(DmKey),
     History {
         channel: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -311,9 +316,12 @@ pub enum Request {
         moderator: u32,
         admin: u32,
     },
+    /// `call`: this client's own name for the join (feature `call`), which
+    /// comes back with all that is said of it.
     VoiceJoin {
         channel: String,
         sdp: String,
+        call: String,
     },
     VoiceSdp {
         sdp: String,
@@ -324,11 +332,15 @@ pub enum Request {
         deafened: bool,
     },
     /// `title`: what the share shows, on a server that lists
-    /// `screen_title` ([`schatter_proto::screen_title_ok`]).
+    /// `screen_title` ([`schatter_proto::screen_title_ok`]). `layers`: the
+    /// sizes this client can send it in, the high one among them, on a
+    /// server that lists `simulcast`.
     ScreenStart {
         audio: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<Layer>,
     },
     ScreenStop,
     /// What the running share shows (feature `screen_title`); empty for
@@ -339,6 +351,30 @@ pub enum Request {
     ScreenWatch {
         user: String,
         watch: bool,
+    },
+    /// Watches a camera, or a screen, of someone in the same voice channel
+    /// (feature `camera`). A screen is asked for with
+    /// [`Request::ScreenWatch`], which every server takes, but where a
+    /// `layer` goes with it: the largest size there is use for, on a server
+    /// that lists `simulcast`.
+    Watch {
+        user: String,
+        kind: Video,
+        on: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<Layer>,
+    },
+    /// Turns the camera on (feature `camera`): a `camera` slot follows in a
+    /// `voice_offer`. `layers` as for a screen.
+    CameraStart {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<Layer>,
+    },
+    CameraStop,
+    /// A still of the camera that is on, for everyone in the call: base64
+    /// of a JPEG ([`schatter_proto::still_ok`]).
+    CameraSnap {
+        data: String,
     },
     /// Sets (base64 of a PNG, JPEG or GIF, a wide band within
     /// `limits.card*`) or removes the picture behind the own card
@@ -359,6 +395,13 @@ pub enum Request {
     /// Throw the own item `id` away.
     CaseDrop {
         id: String,
+    },
+    /// Fuse `limits.case_craft` own items of one tier, none of them worn,
+    /// into one of the next (feature `case_craft`). Answered with
+    /// `case_crafted` and as many `cases`, each of which takes one of them
+    /// away and the last of which adds the new one.
+    CaseCraft {
+        ids: Vec<String>,
     },
     /// Sit down at a table (feature `table`); easier made with
     /// [`crate::Handle::table_join`], which the session then keeps track of.
@@ -600,6 +643,10 @@ pub struct Limits {
     pub upload_chunk: usize,
     pub files_per_msg: usize,
     pub screen_mbit: u32,
+    /// What the server passes on of one camera, in kbit/s, and how many
+    /// screens and cameras one can watch at once; 0 where it does not say.
+    pub camera_kbit: u32,
+    pub watched: usize,
     /// Bytes all files of one ephemeral message may have together; 0 where
     /// the server takes ephemeral messages without files, or none.
     pub eph_files: u64,
@@ -618,6 +665,9 @@ pub struct Limits {
     pub case_minutes: u32,
     pub cases_daily: u32,
     pub case_gift: u32,
+    /// Items of one tier that are fused into one of the next; 0 where the
+    /// server fuses none.
+    pub case_craft: usize,
     /// Commands a bot's message offers at most, and the characters of one;
     /// 0 where the server knows no bots.
     pub commands: usize,
@@ -639,6 +689,8 @@ impl Default for Limits {
             upload_chunk: 512 * 1024,
             files_per_msg: 10,
             screen_mbit: 1,
+            camera_kbit: 0,
+            watched: 0,
             eph_files: 0,
             eph_piece: 192 * 1024,
             card: 0,
@@ -649,6 +701,7 @@ impl Default for Limits {
             case_minutes: 0,
             cases_daily: 0,
             case_gift: 0,
+            case_craft: 0,
             commands: 0,
             command: 0,
         }
@@ -682,6 +735,28 @@ pub struct Member {
     /// The item they wear. Only ever within its ranges; see [`Skin`].
     #[serde(default)]
     pub skin: Option<Skin>,
+    /// Their statement that they have a client that opens sealed messages
+    /// (feature `dm_enc`). A session reads it: [`crate::dm`].
+    #[serde(default)]
+    pub dm_key: Option<DmKey>,
+}
+
+/// Who signed it has a client that opens sealed messages up to the form
+/// `enc`, as of `ts`, on one server ([`schatter_proto::dm_key_payload`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmKey {
+    pub enc: u32,
+    pub ts: i64,
+    pub sig: String,
+}
+
+impl DmKey {
+    /// Whether it is what such a statement can be.
+    pub fn sound(&self) -> bool {
+        self.enc >= 1
+            && (0..=schatter_proto::MAX_TIME_MS).contains(&self.ts)
+            && schatter_proto::is_hex(&self.sig, 128)
+    }
 }
 
 /// What an item looks like follows from these three; how is the
@@ -809,6 +884,9 @@ impl Member {
         }
         if self.skin.is_some_and(|skin| !skin.sound()) {
             self.skin = None;
+        }
+        if self.dm_key.as_ref().is_some_and(|key| !key.sound()) {
+            self.dm_key = None;
         }
     }
 }
@@ -1053,6 +1131,10 @@ pub struct Message {
     /// that puts words in someone's mouth is shown up by this.
     #[serde(skip_deserializing)]
     pub verified: bool,
+    /// How it came: in the clear, or sealed ([`crate::dm`]). `content` and
+    /// `meta` are what was inside where it was opened. Filled in here.
+    #[serde(skip_deserializing, skip_serializing_if = "Seal::is_plain")]
+    pub seal: Seal,
 }
 
 /// The `meta` of a message that offers `commands` as buttons, for a bot to
@@ -1122,6 +1204,13 @@ pub struct Ephemeral {
     /// When the server passed it on (unix ms). Not signed.
     #[serde(default)]
     pub at: i64,
+    /// As of a [`Message`].
+    #[serde(skip_deserializing, skip_serializing_if = "Seal::is_plain")]
+    pub seal: Seal,
+    /// What opens its files, where they come sealed: for
+    /// [`crate::ephemeral::Incoming::of`].
+    #[serde(skip)]
+    pub parts: Option<crate::dm::Parts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1175,6 +1264,67 @@ pub struct VoiceState {
     /// it is theirs: nobody signs it.
     #[serde(default)]
     pub title: Option<String>,
+    /// Their camera is on in this channel, and who chose to watch it.
+    #[serde(default)]
+    pub camera: bool,
+    #[serde(default)]
+    pub camera_viewers: Vec<String>,
+}
+
+/// A picture that moves, of someone in a voice channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Video {
+    Screen,
+    Camera,
+}
+
+/// A size a picture is sent in (feature `simulcast`), from the smallest to
+/// the largest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Layer {
+    #[serde(rename = "l")]
+    Low,
+    #[serde(rename = "m")]
+    Mid,
+    #[serde(rename = "h")]
+    High,
+}
+
+impl Layer {
+    /// What it is called in a session description.
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::Low => "l",
+            Layer::Mid => "m",
+            Layer::High => "h",
+        }
+    }
+}
+
+/// There are three, and a list of them names each once.
+fn layers_fit(layers: &[Layer]) -> bool {
+    layers.len() <= 3 && !layers.is_empty()
+}
+
+/// The bytes of a camera's still, if what a server passed on is one: a
+/// small JPEG that does not unpack into a large picture
+/// ([`schatter_proto::still_ok`]).
+pub fn read_still(data: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    if data.len() > schatter_proto::MAX_STILL_LEN.div_ceil(3) * 4 {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()
+        .filter(|jpeg| schatter_proto::still_ok(jpeg))
+}
+
+/// A still as it goes to the server; `None` for what it would refuse.
+pub fn write_still(jpeg: &[u8]) -> Option<String> {
+    use base64::Engine as _;
+    schatter_proto::still_ok(jpeg).then(|| base64::engine::general_purpose::STANDARD.encode(jpeg))
 }
 
 impl VoiceState {
@@ -1183,6 +1333,8 @@ impl VoiceState {
             && ids(&self.channel)
             && self.viewers.len() <= MAX_LISTED
             && ids(&self.viewers)
+            && self.camera_viewers.len() <= MAX_LISTED
+            && ids(&self.camera_viewers)
     }
 
     /// Takes out a title that cannot be: longer than a title is, not one
@@ -1190,7 +1342,14 @@ impl VoiceState {
     /// share nothing, or are in no channel). They are then shown as
     /// sharing without one. A program shows a title beside a name, so it
     /// is held to what a server holds the sharer to.
+    ///
+    /// Nor has someone in no channel a camera on, or one that is off a
+    /// viewer.
     pub fn mend(&mut self) {
+        self.camera &= self.channel.is_some();
+        if !self.camera {
+            self.camera_viewers = Vec::new();
+        }
         let shares = self.screen && self.channel.is_some();
         if self
             .title
@@ -1214,6 +1373,12 @@ pub struct ScreenSlots {
     pub video: String,
     #[serde(default)]
     pub audio: Option<String>,
+}
+
+/// The m-line of a `voice_offer` that waits for this client's camera.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CameraSlots {
+    pub video: String,
 }
 
 /// Everything a member is told on arrival, and again whenever what they may
@@ -1251,6 +1416,14 @@ pub struct Ready {
     /// The group whose members earn cases.
     #[serde(default)]
     pub cases_group: Option<String>,
+    /// What the call was called that this member is in, on whichever
+    /// connection: see [`crate::lifeline::OwnCalls`].
+    #[serde(default)]
+    pub call: Option<String>,
+    /// Which conversations are sealed. Not from the server: filled in by
+    /// the session this came through.
+    #[serde(skip)]
+    pub seals: Option<crate::dm::Seals>,
 }
 
 impl Ready {
@@ -1260,6 +1433,14 @@ impl Ready {
     /// as a server without it would have said it.
     pub fn mend(&mut self) {
         self.me.mend();
+        // A name no client can have given is still a call of someone else.
+        if self
+            .call
+            .as_deref()
+            .is_some_and(|id| !schatter_proto::valid_id(id))
+        {
+            self.call = Some(String::new());
+        }
         for member in &mut self.members {
             member.mend();
         }
@@ -1311,6 +1492,9 @@ pub enum Frame {
         /// Id of the request this error refers to.
         #[serde(default, rename = "ref")]
         reference: Option<String>,
+        /// Of a refused join: what that was called.
+        #[serde(default)]
+        call: Option<String>,
     },
     Message {
         m: Message,
@@ -1331,7 +1515,9 @@ pub enum Frame {
     },
     /// The text of a message was replaced. The frame does not name the
     /// author, so whoever keeps the message checks the new signature with
-    /// [`crate::verify::edited`].
+    /// [`crate::verify::edited`]. In a sealed conversation `content` and
+    /// `meta` are what was signed, not what is to be read: that is in
+    /// `opened`, if it opens as sealed by one of the two.
     Edited {
         channel: String,
         id: String,
@@ -1339,6 +1525,8 @@ pub enum Frame {
         #[serde(default)]
         meta: Option<String>,
         edit: Edit,
+        #[serde(skip)]
+        opened: Option<crate::dm::Opened>,
     },
     FileTicket {
         id: String,
@@ -1504,20 +1692,60 @@ pub enum Frame {
     VoiceState {
         state: VoiceState,
     },
+    /// `call` here, in the offer and at the end is what the join was called
+    /// that this is about; absent on a server without the feature.
     VoiceAnswer {
         sdp: String,
+        #[serde(default)]
+        call: Option<String>,
     },
     VoiceOffer {
         sdp: String,
         #[serde(default)]
         screen: Option<ScreenSlots>,
+        #[serde(default)]
+        camera: Option<CameraSlots>,
+        #[serde(default)]
+        call: Option<String>,
     },
     ScreenCodecs {
         accepts: Vec<String>,
     },
+    /// Someone watching this client's camera cannot show its codec.
+    CameraCodecs {
+        accepts: Vec<String>,
+    },
+    /// Which sizes of this client's screen or camera anyone looks at: the
+    /// others need not be made.
+    LayersWanted {
+        kind: Video,
+        layers: Vec<Layer>,
+    },
+    /// This client is now sent this size of `user`'s screen or camera, of
+    /// the sizes it comes in.
+    LayerShown {
+        user: String,
+        kind: Video,
+        layer: Layer,
+        layers: Vec<Layer>,
+    },
+    /// Of a hundred packets of media the server sent this client in the last
+    /// second, how many were lost on the way. For clients that cannot tell
+    /// that themselves; a call of this library can ([`crate::voice::Link`]).
+    Line {
+        lost: u8,
+    },
+    /// The latest still of someone's camera, in the call this client is
+    /// in: always one [`read_still`] reads.
+    CameraSnap {
+        user: String,
+        data: String,
+    },
     VoiceClosed {
         #[serde(default)]
         reason: String,
+        #[serde(default)]
+        call: Option<String>,
     },
     /// Who sits at a table this session joined, in the order they sat
     /// down. Empty: the table is over for this connection (it left, was
@@ -1542,7 +1770,7 @@ pub enum Frame {
     },
     /// What this member has of cases changed: the counts and what is
     /// worn as they are now, and at most one item that is new (`add`, out
-    /// of a case) and the id of one that is gone (`drop`). The items held
+    /// of a case or fused) and the id of one that is gone (`drop`). The items held
     /// are those of the last `ready` with every such change since. Only
     /// passed on when that can be: `add` is [`Item::sound`] and not held,
     /// `drop` is held, no more than [`MAX_ITEMS`] are held after it, and
@@ -1563,6 +1791,12 @@ pub enum Frame {
     /// when it is [`Item::sound`]. It changes nothing held: the `cases`
     /// frame with the same item as `add` does.
     CaseOpened {
+        item: Item,
+    },
+    /// What the items this session asked to fuse were made into. Only
+    /// passed on when it is [`Item::sound`]. As with [`Frame::CaseOpened`],
+    /// what is held changes with the `cases` frames, not with this.
+    CaseCrafted {
         item: Item,
     },
     /// A frame of a type this version does not know. Skipped, not an
@@ -1671,7 +1905,18 @@ impl Frame {
                     && info.invited_by.as_deref().is_none_or(id_fits)
             }
             Frame::Presence { presence } => id_fits(&presence.user),
-            Frame::ScreenCodecs { accepts } => list_fits(accepts, MAX_LIST, MAX_NAME),
+            Frame::CameraSnap { user, .. } => id_fits(user),
+            Frame::LayersWanted { layers, .. } => layers_fit(layers),
+            Frame::Line { lost } => *lost <= 100,
+            Frame::LayerShown {
+                user,
+                layer,
+                layers,
+                ..
+            } => id_fits(user) && layers_fit(layers) && layers.contains(layer),
+            Frame::ScreenCodecs { accepts } | Frame::CameraCodecs { accepts } => {
+                list_fits(accepts, MAX_LIST, MAX_NAME)
+            }
             Frame::Invite { code } => id_fits(code),
             Frame::Acted { id } => id_fits(id),
             // A page of the audit log is a hundred entries at most, and
@@ -1708,6 +1953,7 @@ impl Frame {
                 content,
                 meta,
                 edit,
+                ..
             } => {
                 id_fits(channel)
                     && id_fits(id)
@@ -1906,6 +2152,7 @@ impl VoiceState {
         id_fits(&self.user)
             && self.channel.as_deref().is_none_or(id_fits)
             && list_fits(&self.viewers, MAX_VIEWERS, MAX_ID)
+            && list_fits(&self.camera_viewers, MAX_VIEWERS, MAX_ID)
     }
 }
 

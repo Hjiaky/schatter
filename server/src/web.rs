@@ -327,7 +327,7 @@ fn content_disposition(inline: bool, name: &str) -> String {
 /// address holds a key that ends and access that can be taken away: a
 /// browser on a shared computer keeps the file no longer than a key lives
 /// after its last session (`app.rs`), not for a year.
-const DOWNLOAD_CACHE: &str = "private, max-age=600";
+const DOWNLOAD_CACHE_SECS: i64 = 600;
 
 /// The name to save a download under: that of the newest attachment of
 /// it the member may see (`seen` is newest first). A thumbnail has none
@@ -371,13 +371,21 @@ async fn download(
         .unwrap_or_default()
         .into_iter()
         // A guest has no file of a message from before they came.
-        .filter(|(channel, seq, _)| {
+        .filter(|(channel, seq, _, _)| {
             (!app.is_guest(&member) || *seq > app.floor(&member))
                 && app.allowed(&member, Perm::View, channel)
         })
-        .map(|(channel, _, name)| (channel, name))
         .collect();
     let may = !seen.is_empty();
+    // A file that goes by itself is not kept by a browser for longer than
+    // the last message with it keeps it.
+    let kept = seen
+        .iter()
+        .map(|(_, _, _, expires)| expires.unwrap_or(i64::MAX))
+        .max()
+        .map_or(0, |last| last.saturating_sub(crate::db::now_ms()) / 1000)
+        .clamp(0, DOWNLOAD_CACHE_SECS);
+    let seen: Vec<_> = seen.into_iter().map(|(c, _, name, _)| (c, name)).collect();
     let name = stored_name(&seen);
     let Some((size, mime)) = app.db.blob(&hash).ok().flatten().filter(|_| may) else {
         return not_found();
@@ -442,10 +450,9 @@ async fn download(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static(DOWNLOAD_CACHE),
-    );
+    if let Ok(v) = HeaderValue::from_str(&format!("private, max-age={kept}")) {
+        h.insert(header::CACHE_CONTROL, v);
+    }
     // The address holds the member's key: nothing shown from here (a link
     // in a PDF, say) may pass it on.
     h.insert(

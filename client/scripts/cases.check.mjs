@@ -1,7 +1,7 @@
 // Self-check for src/lib/cases.ts: `node scripts/cases.check.mjs`.
 // What a server says of cards and cases, read as from a server that lies.
 import assert from 'node:assert/strict';
-import { MAX_ITEMS, NO_CASES, applyCases, mendMember, readCard, readCases, readCasesGroup, readGain, readItem, readSkin } from '../src/lib/cases.ts';
+import { MAX_ITEMS, NO_CASES, applyCases, fusable, mendMember, readCard, readCases, readCasesGroup, readGain, readItem, readSkin, readTakes } from '../src/lib/cases.ts';
 
 const HASH = 'ab'.repeat(32);
 
@@ -174,5 +174,31 @@ assert.equal(mendMember(member).card, undefined);
 const groups = [{ id: 'g1' }, { id: 'g2' }];
 assert.equal(readCasesGroup('g2', groups), 'g2');
 for (const bad of [undefined, null, '', 'g3', 5, ['g1'], { id: 'g1' }]) assert.equal(readCasesGroup(bad, groups), null);
+
+// Fusing: ten `cases` frames, as a server from now on sends them, leave a shelf without the ten
+// and with the one, whoever applies them one after another; and a tenth frame that is lost, or
+// comes twice, is no shelf at all.
+{
+  const shelf = { ...NO_CASES, worn: 'w', items: [{ id: 'w', tier: 0, seed: 0, heat: 0 }, ...Array.from({ length: 12 }, (_, i) => ({ id: `g${i}`, tier: 0, seed: i, heat: 5 }))] };
+  const given = shelf.items.slice(1, 11).map((i) => i.id);
+  const made = { id: 'new', tier: 1, seed: 7, heat: 500 };
+  const frames = given.map((drop, i) => ({ cases: { n: 0, today: 0, ms: 0, worn: 'w' }, drop, ...(i === 9 ? { add: made } : {}) }));
+  let held = shelf;
+  for (const frame of frames) {
+    held = applyCases(held, frame);
+    assert.ok(held);
+  }
+  assert.deepEqual(held.items.map((i) => i.id), ['w', 'g10', 'g11', 'new']);
+  assert.equal(applyCases(held, frames[9]), null);
+
+  // What can be given up: a tier's own, oldest first, never what is on the card, never of the rarest.
+  assert.deepEqual(fusable(shelf, 0).map((i) => i.id), shelf.items.slice(1).map((i) => i.id));
+  assert.deepEqual(fusable({ ...shelf, items: [...shelf.items, { ...made, tier: 4 }] }, 4), []);
+  assert.deepEqual(fusable(shelf, 1), []);
+  // How many it takes is the server's word, as far as there are places for it.
+  assert.equal(readTakes(10), 10);
+  assert.equal(readTakes(5), 5);
+  for (const bad of [undefined, null, 0, 1, -10, 2.5, 21, 1e9, '10', [10], NaN]) assert.equal(readTakes(bad), 0, String(bad));
+}
 
 console.log('cases: ok');

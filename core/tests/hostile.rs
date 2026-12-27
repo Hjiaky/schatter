@@ -9,6 +9,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use schatter_core::lifeline::OwnCalls;
 use schatter_core::voice::{Call, VoiceEvent};
 use schatter_core::wire::{Frame, MAX_ITEMS, Request};
 use schatter_core::{Closed, Error, Event, Identity, Options, Session};
@@ -63,6 +64,15 @@ fn info(id: &str) -> Value {
 /// The handshake as an honest server does it, as `key`. Returns the user
 /// that logged in.
 async fn handshake(ws: &mut Ws, key: &Identity) -> String {
+    handshake_with(ws, key, |_, _| {}).await
+}
+
+/// The same, with a `ready` that `change` has changed for the user.
+async fn handshake_with(
+    ws: &mut Ws,
+    key: &Identity,
+    change: impl FnOnce(&mut Value, &str) + Send,
+) -> String {
     let hello = hear(ws).await;
     let nonce = "ab".repeat(32);
     let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
@@ -74,7 +84,9 @@ async fn handshake(ws: &mut Ws, key: &Identity) -> String {
     .await;
     let auth = hear(ws).await;
     let user = auth["user"].as_str().unwrap().to_owned();
-    say(ws, ready(key.id(), &user)).await;
+    let mut ready = ready(key.id(), &user);
+    change(&mut ready, &user);
+    say(ws, ready).await;
     user
 }
 
@@ -614,14 +626,230 @@ async fn a_server_that_goes_quiet_or_floods_is_left() {
     assert_eq!(session.say("c", "x", None).await.err(), Some(Error::Closed));
 }
 
+/// An offer where an answer is due is of the call before, on its way when
+/// that was left: it is passed over. A server that says nothing else has the
+/// call wait for its answer no longer than any other.
+#[tokio::test]
+async fn offers_where_an_answer_is_due_neither_end_a_call_nor_keep_it() {
+    let options = server(|mut ws| async move {
+        handshake(&mut ws, &me()).await;
+        assert_eq!(hear(&mut ws).await["t"], "voice_join");
+        for slots in ["screen", "camera"] {
+            let mut offer = json!({"t": "voice_offer", "sdp": "v=0\r\n"});
+            offer[slots] = json!({"video": "é".repeat(100)});
+            say(&mut ws, offer).await;
+        }
+        say(&mut ws, json!({"t": "invite", "code": "abc"})).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    let mut call = Call::join(&session.handle(), "voicechannel").await.unwrap();
+    let began = std::time::Instant::now();
+    for _ in 0..2 {
+        match next(&mut session).await {
+            Event::Frame(frame) => assert!(call.signal(&frame)),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(
+        next(&mut session).await,
+        Event::Frame(Frame::Invite { code: "abc".into() })
+    );
+    let closed = tokio::time::timeout(Duration::from_secs(40), async {
+        loop {
+            match call.next().await {
+                Some(VoiceEvent::Closed(why)) => break why,
+                Some(_) => {}
+                None => panic!("the call ended without saying so"),
+            }
+        }
+    })
+    .await
+    .expect("the call hung");
+    assert_eq!(closed, "timeout");
+    assert!(began.elapsed() > Duration::from_secs(10), "at the offers");
+    assert_eq!(call.next().await, None);
+}
+
+/// The answer an honest server would give to the join that offered `sdp`.
+fn answer_to(sdp: &str) -> (str0m::Rtc, String) {
+    use str0m::{Candidate, Rtc, change::SdpOffer};
+    let mut rtc = Rtc::builder()
+        .set_ice_lite(true)
+        .set_rtp_mode(true)
+        .clear_codecs()
+        .enable_opus(true, false)
+        .build(std::time::Instant::now());
+    rtc.add_local_candidate(Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap());
+    let offer = SdpOffer::from_sdp_string(sdp).unwrap();
+    let answer = rtc.sdp_api().accept_offer(offer).unwrap();
+    (rtc, answer.to_sdp_string())
+}
+
+/// Someone goes from channel to channel faster than the server answers: what
+/// it still has to say of the first call is not taken for the second, by the
+/// name of the call or, from a server that gives none, by the lines of the
+/// answer. The second is then answered and goes on.
+#[tokio::test]
+async fn what_is_said_of_the_call_before_does_not_reach_the_next() {
+    for named in [true, false] {
+        let (told, mut answered) = tokio::sync::mpsc::unbounded_channel();
+        let options = server(move |mut ws| async move {
+            handshake(&mut ws, &me()).await;
+            let first = hear(&mut ws).await;
+            let second = loop {
+                let frame = hear(&mut ws).await;
+                if frame["t"] == "voice_join" {
+                    break frame;
+                }
+            };
+            assert_ne!(first["call"], second["call"]);
+            for join in [&first, &second] {
+                let (mut rtc, answer) = answer_to(join["sdp"].as_str().unwrap());
+                let mut change = rtc.sdp_api();
+                change.add_media(
+                    str0m::media::MediaKind::Audio,
+                    str0m::media::Direction::SendOnly,
+                    Some("ab".repeat(32)),
+                    None,
+                    None,
+                );
+                let (offer, _pending) = change.apply().unwrap();
+                let mut frames = vec![
+                    json!({"t": "voice_answer", "sdp": answer}),
+                    json!({"t": "voice_offer", "sdp": offer.to_sdp_string()}),
+                    json!({"t": "voice_closed", "reason": "moved"}),
+                ];
+                if !named || join["call"] == second["call"] {
+                    frames.pop();
+                }
+                for mut frame in frames {
+                    if named {
+                        frame["call"] = join["call"].clone();
+                    }
+                    say(&mut ws, frame).await;
+                }
+            }
+            say(&mut ws, json!({"t": "invite", "code": "abc"})).await;
+            loop {
+                let frame = hear(&mut ws).await;
+                told.send(frame["t"].as_str().unwrap().to_owned()).unwrap();
+            }
+        })
+        .await;
+        let (mut session, _) = connect(&options).await.unwrap();
+        let first = Call::join(&session.handle(), "one").await.unwrap();
+        first.leave().await;
+        let mut call = Call::join(&session.handle(), "two").await.unwrap();
+        loop {
+            match next(&mut session).await {
+                Event::Frame(Frame::Invite { .. }) => break,
+                Event::Frame(frame) => {
+                    assert!(call.signal(&frame));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let said = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    said = answered.recv() => break said.unwrap(),
+                    event = call.next() => match event {
+                        Some(VoiceEvent::Closed(why)) => panic!("named: {named}: ended: {why}"),
+                        Some(_) => {}
+                        None => panic!("ended"),
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the offer to the second call was not answered");
+        assert_eq!(said, "voice_sdp", "named: {named}");
+    }
+}
+
+/// Answers for other connections are passed over, but not without end.
+#[test]
+fn answers_to_others_have_an_end() {
+    use schatter_core::voice::{Output, Voice};
+    let here = "127.0.0.1:9".parse().unwrap();
+    let now = std::time::Instant::now();
+    let mut other = Voice::new(here, now).unwrap();
+    let (_, wrong) = answer_to(&other.join_offer().unwrap());
+    let mut voice = Voice::new(here, now).unwrap();
+    let (_, right) = answer_to(&voice.join_offer().unwrap());
+    for _ in 0..64 {
+        voice.answer(&wrong).unwrap();
+    }
+    voice.answer(&right).unwrap();
+    let mut voice = Voice::new(here, now).unwrap();
+    voice.join_offer().unwrap();
+    assert!((0..70).any(|_| voice.answer(&wrong).is_err()));
+    assert!(matches!(voice.poll(), Output::Event(VoiceEvent::Closed(_))));
+}
+
+/// Whether a member is in a call on another device: by the name the call was
+/// given, whatever a server makes of it, or, from one that knows no such
+/// names, by the channel. The calls of before a person last joined count.
+#[tokio::test]
+async fn a_call_elsewhere_is_told_from_what_is_left_of_ones_own() {
+    let mine = ["a".repeat(32), "b".repeat(32)];
+    let long = "x".repeat(100_000);
+    for (call, there, features, elsewhere) in [
+        (json!(null), None, json!(["call"]), false),
+        (json!(mine[0]), Some("v"), json!(["call"]), false),
+        (json!(mine[1]), Some("v"), json!(["call"]), false),
+        (json!("c".repeat(32)), Some("v"), json!(["call"]), true),
+        // In a channel this member no longer sees.
+        (json!("c".repeat(32)), None, json!(["call"]), true),
+        (json!(null), Some("v"), json!(["call"]), true),
+        (json!(long), None, json!(["call"]), true),
+        (json!(null), None, json!([]), false),
+        (json!(null), Some("v"), json!([]), false),
+        (json!(null), Some("w"), json!([]), true),
+        // Left for `v` a moment ago, and the server may not know.
+        (json!(null), Some("u"), json!([]), false),
+    ] {
+        let options = server(move |mut ws| async move {
+            handshake_with(&mut ws, &me(), |ready, user| {
+                if let Some(channel) = there {
+                    ready["voice"] = json!([{"user": user, "channel": channel, "muted": false,
+                                             "deafened": false, "screen": false}]);
+                }
+                ready["call"] = call;
+                ready["server"]["features"] = features;
+            })
+            .await;
+            park(ws).await;
+        })
+        .await;
+        let (_session, ready) = connect(&options).await.unwrap();
+        let mut own = OwnCalls::default();
+        for (name, channel) in [("", "w"), (&mine[0], "u")] {
+            own.by_hand();
+            own.sent(name, channel);
+            own.taken();
+        }
+        own.by_hand();
+        // Asked for by hand, and nothing sent yet: taken over from anywhere.
+        assert!(!own.elsewhere(&ready));
+        own.sent(&mine[1], "v");
+        assert_eq!(own.elsewhere(&ready), elsewhere, "{ready:?}");
+        // The server took it: nothing is left in `u`.
+        own.taken();
+        let still = elsewhere || there == Some("u");
+        assert_eq!(own.elsewhere(&ready), still, "{ready:?}");
+        assert!(ready.call.is_none_or(|call| call.len() <= 40));
+    }
+}
+
 #[tokio::test]
 async fn a_voice_connection_a_server_breaks_ends_alone() {
     for answer in [
         json!({"t": "voice_answer", "sdp": "not sdp"}),
         json!({"t": "voice_answer", "sdp": "v=0\r\n"}),
         json!({"t": "voice_answer", "sdp": "x".repeat(600_000)}),
-        // An offer where an answer is due.
-        json!({"t": "voice_offer", "sdp": "v=0\r\n", "screen": {"video": "é".repeat(100)}}),
         json!({"t": "voice_closed", "reason": "r".repeat(10_000)}),
     ] {
         let options = server(move |mut ws| async move {
@@ -1314,6 +1542,13 @@ async fn cards_and_cases_a_server_makes_up_are_not_passed_on() {
             say(&mut ws, json!({"t": "case_opened", "item": item})).await;
         }
         say(&mut ws, json!({"t": "case_opened", "item": item("aa", 3, 500)})).await;
+        // Nor is one that ten items nobody gave were fused into.
+        for item in [item("dd", 5, 0), item("../dd", 1, 0), json!(["dd"]), json!(null)] {
+            say(&mut ws, json!({"t": "case_crafted", "item": item})).await;
+        }
+        say(&mut ws, json!({"t": "case_crafted", "item": item("dd", 1, 500)})).await;
+        // It is on no shelf for that: worn, it is not there.
+        say(&mut ws, json!({"t": "cases", "cases": worn("dd")})).await;
 
         // A later `ready` is mended like the first, and what was held
         // before it is held no longer.
@@ -1418,6 +1653,14 @@ async fn cards_and_cases_a_server_makes_up_are_not_passed_on() {
         }
         other => panic!("{other:?}"),
     }
+    unreadable(&mut session, 4).await;
+    match next(&mut session).await {
+        Event::Frame(Frame::CaseCrafted { item }) => {
+            assert_eq!((item.id.as_str(), item.tier, item.heat), ("dd", 1, 500));
+        }
+        other => panic!("{other:?}"),
+    }
+    unreadable(&mut session, 1).await;
     match next(&mut session).await {
         Event::Frame(Frame::Ready(ready)) => {
             assert_eq!((ready.me.skin, ready.cases.clone()), (None, None));
@@ -2436,6 +2679,7 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
             code,
             message,
             reference,
+            ..
         }) => {
             assert!(code.len() <= 64 + 3, "{}", code.len());
             assert!(message.len() <= 300 + 3, "{}", message.len());
@@ -2448,7 +2692,8 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
         Event::Frame(Frame::Error {
             code: "bad".into(),
             message: "no".into(),
-            reference: Some(MSG.into())
+            reference: Some(MSG.into()),
+            call: None,
         })
     );
     // A word the server refers to, as an honest one does.
@@ -2457,7 +2702,8 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
         Event::Frame(Frame::Error {
             code: "busy".into(),
             message: "no".into(),
-            reference: Some("voice_join".into())
+            reference: Some("voice_join".into()),
+            call: None,
         })
     );
     assert_eq!(
@@ -2465,7 +2711,8 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
         Event::Frame(Frame::Error {
             code: "bad".into(),
             message: "no".into(),
-            reference: None
+            reference: None,
+            call: None,
         })
     );
     // The server itself says so again: heard.
@@ -3197,6 +3444,8 @@ mod fix07 {
         let offer = Frame::VoiceOffer {
             sdp: "v=0\r\n".into(),
             screen: None,
+            camera: None,
+            call: None,
         };
         assert!(call.signal(&offer));
         let closed = tokio::time::timeout(Duration::from_secs(5), async {
@@ -3325,7 +3574,8 @@ mod fix07 {
     async fn a_call_goes_on_while_its_answer_waits_for_the_server() {
         let (_session, mut call) = a_call_whose_answer_waits().await;
         assert!(call.signal(&Frame::VoiceClosed {
-            reason: "kicked".into()
+            reason: "kicked".into(),
+            call: None,
         }));
         let closed = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
@@ -3349,6 +3599,8 @@ mod fix07 {
         assert!(call.signal(&Frame::VoiceOffer {
             sdp: "v=0\r\n".into(),
             screen: None,
+            camera: None,
+            call: None,
         }));
         let closed = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
@@ -3486,6 +3738,12 @@ fn honest_of_each() -> Vec<Value> {
         json!({"t": "presence", "presence": {"user": u, "joined_at": 1, "online_since": 2,
                "active_at": 3, "devices": 2}}),
         json!({"t": "screen_codecs", "accepts": ["VP8", "H264 42e01f 1"]}),
+        json!({"t": "camera_codecs", "accepts": ["VP8", "H264 42e01f 1"]}),
+        json!({"t": "camera_snap", "user": u, "data": "/9j/4AAEAAD/wAALCAC0AUABAREA"}),
+        json!({"t": "layers_wanted", "kind": "screen", "layers": ["l", "h"]}),
+        json!({"t": "layer_shown", "user": u, "kind": "camera", "layer": "m",
+               "layers": ["l", "m", "h"]}),
+        json!({"t": "line", "lost": 12}),
     ]
 }
 
@@ -3749,6 +4007,61 @@ async fn these_frames_with_the_wrong_types_or_without_what_they_need_are_refused
                 ("accepts", Some(json!(null))),
             ],
         ),
+        (
+            "camera_codecs",
+            vec![("accepts", Some(json!([1]))), ("accepts", None)],
+        ),
+        (
+            // Every client in the call decodes it: only a small JPEG.
+            "camera_snap",
+            vec![
+                ("user", None),
+                ("data", None),
+                ("data", Some(json!(5))),
+                ("data", Some(json!(""))),
+                ("data", Some(json!("%%%"))),
+                ("data", Some(json!(b64(b"\x89PNG\r\n\x1a\n")))),
+                ("data", Some(json!(b64(&jpeg(321, 180, 0))))),
+                ("data", Some(json!(b64(&jpeg(65535, 65535, 0))))),
+                ("data", Some(json!(b64(&jpeg(320, 180, 32 * 1024 + 1))))),
+                ("data", Some(json!(b64(&jpeg(320, 180, 0)[..12])))),
+            ],
+        ),
+        (
+            "layers_wanted",
+            vec![
+                ("kind", None),
+                ("kind", Some(json!("thoughts"))),
+                ("layers", None),
+                ("layers", Some(json!([]))),
+                ("layers", Some(json!(["xl"]))),
+                ("layers", Some(json!(["l", "l", "l", "l"]))),
+                ("layers", Some(json!("h"))),
+            ],
+        ),
+        (
+            "layer_shown",
+            vec![
+                ("user", None),
+                ("kind", Some(json!(1))),
+                ("layer", None),
+                ("layer", Some(json!("auto"))),
+                ("layers", Some(json!([]))),
+                // One the video does not come in.
+                ("layers", Some(json!(["l", "h"]))),
+            ],
+        ),
+        (
+            "line",
+            vec![
+                ("lost", None),
+                ("lost", Some(json!(-1))),
+                ("lost", Some(json!(101))),
+                ("lost", Some(json!(0.5))),
+                ("lost", Some(json!(1e30))),
+                ("lost", Some(json!("12"))),
+            ],
+        ),
     ] {
         let good = honest(kind);
         for (way, value) in ways {
@@ -3763,6 +4076,44 @@ async fn these_frames_with_the_wrong_types_or_without_what_they_need_are_refused
     for chunk in bad.chunks(50) {
         all_refused(chunk.to_vec()).await;
     }
+}
+
+/// The head of a JPEG that states this size, and `len` bytes in all.
+fn jpeg(width: u16, height: u16, len: usize) -> Vec<u8> {
+    let mut out = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8];
+    out.extend(height.to_be_bytes());
+    out.extend(width.to_be_bytes());
+    out.extend([1, 1, 0x11, 0]);
+    out.resize(len.max(out.len()), 0);
+    out
+}
+
+/// Whose camera is on is the server's word; that someone who is in no
+/// channel has one on, or that a camera that is off is watched, is not
+/// passed on.
+#[test]
+fn a_camera_of_nobody_there_is_not_on() {
+    let state = |more: Value| {
+        let mut state = json!({"user": "ab".repeat(32), "channel": "v", "camera": true,
+                               "camera_viewers": ["cd".repeat(32)]});
+        for (key, value) in more.as_object().unwrap() {
+            state[key] = value.clone();
+        }
+        let mut state: schatter_core::wire::VoiceState = serde_json::from_value(state).unwrap();
+        assert!(state.sound() && state.fits());
+        state.mend();
+        (state.camera, state.camera_viewers.len())
+    };
+    assert_eq!(state(json!({})), (true, 1));
+    assert_eq!(state(json!({"channel": null})), (false, 0));
+    assert_eq!(state(json!({"camera": false})), (false, 0));
+    // More of them than anyone could be watched by.
+    let many: Vec<String> = vec!["cd".repeat(32); 5000];
+    let crowd: schatter_core::wire::VoiceState = serde_json::from_value(
+        json!({"user": "ab".repeat(32), "channel": "v", "camera": true, "camera_viewers": many}),
+    )
+    .unwrap();
+    assert!(!crowd.fits());
 }
 
 /// A text of `n` bytes.
@@ -3831,6 +4182,12 @@ async fn these_frames_larger_than_any_server_sends_are_not_passed_on() {
             many(5000, json!("VP8")),
         ),
         with(&honest("screen_codecs"), "accepts", many(1, long(big))),
+        with(&honest("camera_codecs"), "accepts", many(1, long(big))),
+        with(&honest("camera_snap"), "user", long(big)),
+        with(&honest("camera_snap"), "data", long(big)),
+        with(&honest("layers_wanted"), "layers", many(5000, json!("h"))),
+        with(&honest("layer_shown"), "layers", many(5000, json!("m"))),
+        with(&honest("layer_shown"), "user", long(big)),
     ];
     all_refused(bad).await;
 }
@@ -3863,6 +4220,11 @@ async fn these_frames_for_what_is_not_there_change_nothing_held() {
         "member_info",
         "presence",
         "screen_codecs",
+        "camera_codecs",
+        "camera_snap",
+        "layers_wanted",
+        "layer_shown",
+        "line",
     ] {
         // Again and again, for a channel and a message nobody has.
         let frame = Frame::parse(&honest(kind).to_string()).unwrap();
@@ -4260,6 +4622,84 @@ async fn a_server_from_before_signed_actions_is_told_by_the_older_frames() {
     );
 }
 
+/// The engine makes a stream for every layer an offer asks for, whether or
+/// not anything is ever sent on it: an offer that names thousands ends the
+/// call instead. A size that was not asked for is not sent, and one that is
+/// asked for under a name of its own is nothing this client has.
+#[test]
+fn an_offer_names_only_so_many_layers() {
+    use schatter_core::voice::{Output, VideoCodec, Voice};
+    use schatter_core::wire::{CameraSlots, Layer, Video};
+    use std::time::Instant;
+    use str0m::change::SdpOffer;
+    use str0m::media::{Direction, MediaKind, Simulcast, SimulcastLayer};
+    use str0m::{Candidate, Rtc};
+    str0m::crypto::from_feature_flags().install_process_default();
+    let offered = |names: &[&str]| {
+        let now = Instant::now();
+        let mut voice = Voice::new("127.0.0.1:40000".parse().unwrap(), now).unwrap();
+        let offer = voice.join_offer().unwrap();
+        let mut server = Rtc::builder()
+            .set_ice_lite(true)
+            .set_rtp_mode(true)
+            .clear_codecs()
+            .enable_opus(true, false)
+            .enable_vp8(true)
+            .build(now);
+        let host = Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap();
+        server.add_local_candidate(host);
+        let offer = SdpOffer::from_sdp_string(&offer).unwrap();
+        let answer = server.sdp_api().accept_offer(offer).unwrap();
+        voice.answer(&answer.to_sdp_string()).unwrap();
+        let mut change = server.sdp_api();
+        let layers = (!names.is_empty()).then(|| Simulcast {
+            send: Vec::new(),
+            recv: names.iter().map(|n| SimulcastLayer::new(n)).collect(),
+        });
+        let mid = change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, layers);
+        let (next, _pending) = change.apply().unwrap();
+        let slot = CameraSlots {
+            video: mid.to_string(),
+        };
+        let taken = voice.offer(&next.to_sdp_string(), None, Some(&slot));
+        (voice, taken)
+    };
+    let sends = |voice: &mut Voice, layer| {
+        let frame = [0x10, 2, 0, 1, 2, 3];
+        let sent = voice.send_layer(
+            Instant::now(),
+            Video::Camera,
+            layer,
+            VideoCodec::Vp8,
+            &frame,
+        );
+        sent.is_ok()
+    };
+    let (mut voice, taken) = offered(&["l", "m", "h"]);
+    assert!(taken.unwrap().contains("a=simulcast:send l;m;h"));
+    assert!(sends(&mut voice, Layer::Low) && sends(&mut voice, Layer::High));
+
+    // As a server without layers offers: the picture as it is.
+    let (mut voice, taken) = offered(&[]);
+    assert!(!taken.unwrap().contains("simulcast"));
+    assert!(sends(&mut voice, Layer::High) && !sends(&mut voice, Layer::Low));
+
+    let (mut voice, taken) = offered(&["x", "h"]);
+    assert!(taken.is_ok());
+    assert!(!sends(&mut voice, Layer::Low) && !sends(&mut voice, Layer::Mid));
+    assert!(sends(&mut voice, Layer::High));
+
+    let many: Vec<String> = (0..3000).map(|n| format!("{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    for names in [&many[..], &many[..5]] {
+        let (mut voice, taken) = offered(names);
+        assert!(taken.is_err(), "{} layers", names.len());
+        let ended = std::iter::from_fn(|| Some(voice.poll())).take(50);
+        let ended = ended.filter(|o| matches!(o, Output::Event(VoiceEvent::Closed(_))));
+        assert_eq!(ended.count(), 1);
+    }
+}
+
 /// A server that orders, renames or leaves out the codecs of the line a
 /// screen goes on. What the core tells as the codec it lists first is one
 /// the connection can send in, or none; never a codec the server would
@@ -4330,7 +4770,7 @@ fn the_first_codec_of_a_screen_line_is_one_that_can_be_sent() {
             audio: None,
         };
         let next = mangle(&next);
-        if voice.offer(&next, Some(&slots)).is_err() {
+        if voice.offer(&next, Some(&slots), None).is_err() {
             continue;
         }
         let mut first = None;
@@ -4675,4 +5115,912 @@ async fn commands_are_offered_only_where_a_bot_signed_them() {
             .log("c")
             .is_none_or(|l| { l.messages.iter().all(|m| state.commands_of(m).is_empty()) })
     );
+}
+
+// ------------------------------------------- sealed conversations (dm_enc)
+
+mod sealed {
+    use super::*;
+    use schatter_core::dm::{Conversation, Purpose};
+    use schatter_core::{Pins, Seal, State};
+
+    const CAN: i64 = 1_700_000_000_000;
+
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    }
+
+    #[derive(Clone)]
+    struct Two {
+        /// Who is connected, and whom they talk to.
+        ada: Identity,
+        mo: Identity,
+        server: Identity,
+        channel: String,
+    }
+
+    impl Two {
+        fn new() -> Self {
+            let [ada, mo, server] = [me(), me(), me()];
+            let channel = schatter_proto::dm_channel_id(server.id(), ada.id(), mo.id());
+            Self {
+                ada,
+                mo,
+                server,
+                channel,
+            }
+        }
+
+        fn talk(&self) -> Conversation {
+            Conversation::new(&self.mo, self.server.id(), self.ada.id()).unwrap()
+        }
+
+        /// Mo as the server tells of him, with a statement signed by `by`.
+        fn mo_who_can(&self, by: &Identity, server: &str) -> Value {
+            let sig = by.sign(&schatter_proto::dm_key_payload(server, 1, CAN));
+            json!({"id": self.mo.id(), "name": "Mo", "role": "member",
+                   "dm_key": {"enc": 1, "ts": CAN, "sig": sig}})
+        }
+
+        fn ready(&self, mo: Value) -> Value {
+            let mut ready = ready(self.server.id(), self.ada.id());
+            ready["members"] = json!([mo]);
+            ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+            ready["dms"] = json!([self.dm()]);
+            ready
+        }
+
+        fn dm(&self) -> Value {
+            json!({"channel": self.channel, "peer": self.mo.id(), "last_seq": 1})
+        }
+
+        /// A message in the conversation, `content` and `meta` as given,
+        /// under `author`'s name and signature.
+        fn message(
+            &self,
+            seq: i64,
+            author: &Identity,
+            id: &str,
+            content: &str,
+            meta: &str,
+        ) -> Value {
+            self.message_in(&self.channel, seq, author, id, content, meta)
+        }
+
+        fn message_in(
+            &self,
+            channel: &str,
+            seq: i64,
+            author: &Identity,
+            id: &str,
+            content: &str,
+            meta: &str,
+        ) -> Value {
+            let sig = author.sign(&schatter_proto::message_payload_v2(
+                self.server.id(),
+                channel,
+                id,
+                CAN,
+                meta,
+                content,
+            ));
+            json!({"t": "message", "m": {"seq": seq, "id": id, "channel": channel,
+                "author": author.id(), "content": content, "meta": meta, "ts": CAN,
+                "at": CAN, "sig": sig}})
+        }
+    }
+
+    async fn login(ws: &mut Ws, two: &Two, first: Value) {
+        let hello = hear(ws).await;
+        let nonce = "ab".repeat(32);
+        let hers = hello["nonce"].as_str().unwrap().to_owned();
+        let proof = schatter_proto::server_proof_payload(&hers, &nonce);
+        let server = info(two.server.id());
+        let sig = two.server.sign(&proof);
+        let challenge =
+            json!({"t": "challenge", "v": 1, "server": server, "nonce": nonce, "sig": sig});
+        say(ws, challenge).await;
+        hear(ws).await;
+        say(ws, first).await;
+    }
+
+    async fn text(session: &mut Session) -> schatter_core::wire::Message {
+        loop {
+            match next(session).await {
+                Event::Frame(Frame::Message { m }) => return m,
+                Event::Closed(why) => panic!("{why:?}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Once it was seen that he can, nothing a server says leads back into
+    /// the clear: not a member without the statement, not a `ready` without
+    /// him, his conversation or the feature, not the next session, which
+    /// is told of the conversation. For one that is not, or is told that it
+    /// is a channel, see the two tests at the end.
+    #[tokio::test]
+    async fn a_server_cannot_talk_anyone_back_into_the_clear() {
+        let two = Two::new();
+        let (ada, channel) = (two.ada.clone(), two.channel.clone());
+        let pins = Pins::new();
+        for round in 0..2 {
+            let two = Two {
+                ada: two.ada.clone(),
+                mo: two.mo.clone(),
+                server: two.server.clone(),
+                channel: two.channel.clone(),
+            };
+            let bare = json!({"id": two.mo.id(), "name": "Mo", "role": "member"});
+            let mut options = server(move |mut ws| async move {
+                // In the second round he never says a thing.
+                let first = match round {
+                    0 => two.ready(two.mo_who_can(&two.mo, two.server.id())),
+                    _ => two.ready(bare.clone()),
+                };
+                login(&mut ws, &two, first).await;
+                say(&mut ws, json!({"t": "member", "member": bare})).await;
+                let mut none = two.ready(bare);
+                none["dms"] = json!([]);
+                none["members"] = json!([]);
+                say(&mut ws, none).await;
+                let gone = json!({"id": two.mo.id(), "name": "Mo", "role": "member", "gone": true});
+                say(&mut ws, json!({"t": "member", "member": gone})).await;
+                say(
+                    &mut ws,
+                    json!({"t": "read", "channel": two.channel, "seq": 1}),
+                )
+                .await;
+                let talk = Conversation::new(&two.mo, two.server.id(), two.ada.id()).unwrap();
+                for what in [Purpose::Message, Purpose::Edit, Purpose::Ephemeral] {
+                    let sent = hear(&mut ws).await;
+                    assert!(!sent.to_string().contains("secret"), "{sent}");
+                    let (id, content) = (sent["id"].as_str(), sent["content"].as_str());
+                    let opened = talk.open(what, two.ada.id(), id.unwrap(), content.unwrap());
+                    assert_eq!(opened.unwrap().1, "a secret", "{what:?}");
+                    assert_eq!(sent["meta"], r#"{"enc":1}"#);
+                }
+                say(&mut ws, json!({"t": "poked", "id": "x"})).await;
+                park(ws).await;
+            })
+            .await;
+            options.pins = pins.clone();
+            let (mut session, _) = Session::connect(&ada, &options).await.unwrap();
+            // All that the server had to say about him has been heard.
+            loop {
+                if let Event::Frame(Frame::Read { .. }) = next(&mut session).await {
+                    break;
+                }
+            }
+            session.say(&channel, "a secret", None).await.unwrap();
+            session.edit(&channel, MSG, "a secret", None).await.unwrap();
+            session.ephemeral(&channel, "a secret", 60).await.unwrap();
+            loop {
+                match next(&mut session).await {
+                    Event::Frame(Frame::Poked { .. }) => break,
+                    Event::Closed(why) => panic!("{why:?}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// A statement somebody else signed, or one for another server, is
+    /// none, and is not remembered.
+    #[tokio::test]
+    async fn a_statement_he_did_not_make_is_none() {
+        let two = Two::new();
+        let other = me();
+        let forged = [
+            two.mo_who_can(&other, two.server.id()),
+            two.mo_who_can(&two.server, two.server.id()),
+            two.mo_who_can(&two.mo, other.id()),
+            json!({"id": two.mo.id(), "name": "Mo", "role": "member",
+                   "dm_key": {"enc": 0, "ts": -5, "sig": "x"}}),
+        ];
+        for mo in forged {
+            let pins = Pins::new();
+            let first = two.ready(mo.clone());
+            let (ada, peer) = (two.ada.clone(), two.mo.id().to_owned());
+            let (key, channel) = (two.server.clone(), two.channel.clone());
+            let of = Two {
+                ada: ada.clone(),
+                mo: two.mo.clone(),
+                server: key.clone(),
+                channel: channel.clone(),
+            };
+            let mut options = server(move |mut ws| async move {
+                login(&mut ws, &of, first).await;
+                say(&mut ws, json!({"t": "member", "member": mo})).await;
+                let sent = hear(&mut ws).await;
+                assert_eq!(sent["content"], "hello");
+                say(&mut ws, json!({"t": "poked", "id": "x"})).await;
+                park(ws).await;
+            })
+            .await;
+            options.pins = pins.clone();
+            let (mut session, ready) = Session::connect(&ada, &options).await.unwrap();
+            let state = State::new(ready);
+            assert_eq!(state.seals(&channel), Some(false));
+            assert!(matches!(
+                next(&mut session).await,
+                Event::Frame(Frame::Member { .. })
+            ));
+            session.say(&channel, "hello", None).await.unwrap();
+            next(&mut session).await;
+            assert!(!pins.has(key.id(), &peer));
+        }
+    }
+
+    /// Whatever a server or the other person makes of a sealed text, it is
+    /// opened as what its author sealed or not at all, and what is not
+    /// opened is never shown as a text.
+    #[tokio::test]
+    async fn what_does_not_open_is_not_shown_as_a_text() {
+        let two = Two::new();
+        let talk = two.talk();
+        let id = |n: usize| format!("msg{n:017}");
+        let seal = |what, author: &Identity, id: &str, text: &str| {
+            talk.seal(what, author.id(), id, "", text).unwrap()
+        };
+        let enc = r#"{"enc":1}"#;
+        let (ada, mo) = (&two.ada, &two.mo);
+        let hi = |n: usize| seal(Purpose::Message, mo, &id(n), "hi");
+        let outsider = me();
+        let mut stolen = two.message(9, mo, &id(9), &hi(9), enc);
+        stolen["m"]["author"] = json!(outsider.id());
+        let big = "A".repeat(60_000);
+        let bad = vec![
+            // Sealed under another id, as another's, as another thing.
+            two.message(1, mo, &id(1), &hi(2), enc),
+            two.message(
+                2,
+                mo,
+                &id(2),
+                &seal(Purpose::Message, ada, &id(2), "hi"),
+                enc,
+            ),
+            two.message(3, mo, &id(3), &seal(Purpose::Edit, mo, &id(3), "hi"), enc),
+            two.message(
+                4,
+                mo,
+                &id(4),
+                &seal(Purpose::Ephemeral, mo, &id(4), "hi"),
+                enc,
+            ),
+            // Not sealed at all, or as nobody seals.
+            two.message(5, mo, &id(5), "just a text", enc),
+            two.message(6, mo, &id(6), "", enc),
+            two.message(7, mo, &id(7), &big, enc),
+            two.message(8, mo, &id(8), &hi(8), r#"{"enc":2}"#),
+            stolen,
+            two.message(
+                10,
+                mo,
+                &id(10),
+                &hi(10),
+                r#"{"enc":"1","re":"msg00000000000000001"}"#,
+            ),
+            // Nothing but white space inside, or a NUL.
+            two.message(
+                11,
+                mo,
+                &id(11),
+                &seal(Purpose::Message, mo, &id(11), " \n"),
+                enc,
+            ),
+            two.message(
+                12,
+                mo,
+                &id(12),
+                &seal(Purpose::Message, mo, &id(12), "a\0b"),
+                enc,
+            ),
+            // In a channel, where nobody has a key, and with the name of
+            // the field written another way.
+            two.message_in("c", 13, mo, &id(13), &hi(13), enc),
+            two.message(14, mo, &id(14), "just a text", r#"{"\u0065nc":1}"#),
+            // Beside something that does not read, and that written so too.
+            two.message(15, mo, &id(15), "just a text", r#"{"enc":1,"x":"\ud800"}"#),
+            two.message(16, mo, &id(16), "just a text", r#"{"\u0065nc":1,"#),
+        ];
+        let count = bad.len();
+        let good = two.message(20, mo, &id(20), &hi(20), enc);
+        // Signed by nobody: it opens, and is not a word of his.
+        let mut unsigned = two.message(21, mo, &id(21), &hi(21), enc);
+        unsigned["m"]["sig"] = json!("00".repeat(64));
+        let first = two.ready(json!({"id": mo.id(), "name": "Mo", "role": "member"}));
+        let of = Two {
+            ada: two.ada.clone(),
+            mo: two.mo.clone(),
+            server: two.server.clone(),
+            channel: two.channel.clone(),
+        };
+        let pins = Pins::new();
+        let mut options = server(move |mut ws| async move {
+            login(&mut ws, &of, first).await;
+            for frame in bad {
+                say(&mut ws, frame).await;
+            }
+            say(&mut ws, unsigned).await;
+            hear(&mut ws).await;
+            say(&mut ws, good).await;
+            park(ws).await;
+        })
+        .await;
+        options.pins = pins.clone();
+        let (mut session, ready) = Session::connect(&two.ada, &options).await.unwrap();
+        let mut state = State::new(ready);
+        for n in 0..count {
+            let m = text(&mut session).await;
+            assert_eq!((m.seal, m.content.as_str()), (Seal::Shut, ""), "{n}");
+            let answered = (n == 9).then(|| r#"{"re":"msg00000000000000001"}"#.to_owned());
+            assert_eq!(m.meta, answered, "{n}");
+            state.apply(&Frame::Message { m });
+        }
+        let m = text(&mut session).await;
+        assert!(!m.verified && m.seal == Seal::Open);
+        assert!(!pins.has(two.server.id(), two.mo.id()), "nobody signed one");
+        session.request(Request::Active).await.unwrap();
+        let m = text(&mut session).await;
+        assert!(m.verified && m.seal == Seal::Open);
+        assert_eq!(m.content, "hi");
+        assert!(pins.has(two.server.id(), two.mo.id()));
+        for m in &state.log(&two.channel).unwrap().messages {
+            assert!(m.content.is_empty());
+        }
+    }
+
+    /// An edit does not say whose message it is. One that opens as the
+    /// other's is not taken for this one's, and a frame that never came
+    /// through a session is not kept as a text.
+    #[tokio::test]
+    async fn an_edit_opens_for_the_message_it_is_of() {
+        let two = Two::new();
+        let talk = two.talk();
+        let enc = r#"{"enc":1}"#;
+        let (mo, ada) = (&two.mo, &two.ada);
+        let sealed =
+            |by: &Identity, text: &str| talk.seal(Purpose::Edit, by.id(), MSG, "", text).unwrap();
+        let edited = |by: &Identity, content: &str, ts: i64| {
+            let sig = by.sign(&schatter_proto::edit_payload(
+                two.server.id(),
+                &two.channel,
+                MSG,
+                ts,
+                enc,
+                content,
+            ));
+            json!({"t": "edited", "channel": two.channel, "id": MSG, "content": content,
+                   "meta": enc, "edit": {"ts": ts, "sig": sig}})
+        };
+        let first = talk
+            .seal(Purpose::Message, mo.id(), MSG, "", "one")
+            .unwrap();
+        let frames = vec![
+            two.message(1, mo, MSG, &first, enc),
+            edited(mo, &sealed(mo, "two"), CAN + 1),
+            // Hers, of his message; his, sealed as hers; and what it was
+            // sealed as the first time.
+            edited(ada, &sealed(ada, "not mine"), CAN + 2),
+            edited(mo, &sealed(ada, "not mine"), CAN + 3),
+            edited(mo, &first, CAN + 4),
+            edited(mo, &sealed(mo, "three"), CAN + 5),
+        ];
+        let ready_frame = two.ready(two.mo_who_can(mo, two.server.id()));
+        let of = Two {
+            ada: two.ada.clone(),
+            mo: two.mo.clone(),
+            server: two.server.clone(),
+            channel: two.channel.clone(),
+        };
+        let raw = frames[1].to_string();
+        let options = server(move |mut ws| async move {
+            login(&mut ws, &of, ready_frame).await;
+            for frame in frames {
+                say(&mut ws, frame).await;
+            }
+            park(ws).await;
+        })
+        .await;
+        let (mut session, ready) = Session::connect(&two.ada, &options).await.unwrap();
+        let mut state = State::new(ready);
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            let Event::Frame(frame) = next(&mut session).await else {
+                panic!()
+            };
+            state.apply(&frame);
+            let m = &state.log(&two.channel).unwrap().messages[0];
+            seen.push((m.content.clone(), m.seal, m.verified));
+        }
+        let of = |text: &str, seal, verified| (text.to_owned(), seal, verified);
+        assert_eq!(
+            seen,
+            [
+                of("one", Seal::Open, true),
+                of("two", Seal::Open, true),
+                of("", Seal::Shut, false),
+                of("", Seal::Shut, true),
+                of("", Seal::Shut, true),
+                of("three", Seal::Open, true),
+            ]
+        );
+        state.apply(&Frame::parse(&raw).unwrap());
+        let m = &state.log(&two.channel).unwrap().messages[0];
+        assert_eq!(m.content, "three", "older than what is there");
+    }
+
+    /// The same for an ephemeral message: a list of files that is not that
+    /// of what was sealed, or is no list.
+    #[tokio::test]
+    async fn an_ephemeral_message_that_does_not_open_says_nothing() {
+        use schatter_core::ephemeral;
+        let two = Two::new();
+        let talk = two.talk();
+        let mo = two.mo.clone();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let h = "ab".repeat(32);
+        let inner = json!({"files": [{"n": "a", "s": 3, "h": h, "m": "x"}]}).to_string();
+        let eph = |n: usize, inner: &str, outer: Value| {
+            let id = format!("eph{n:017}");
+            let content = talk
+                .seal(Purpose::Ephemeral, mo.id(), &id, inner, "psst")
+                .unwrap();
+            let meta = outer.to_string();
+            let sig = mo.sign(&schatter_proto::ephemeral_payload(
+                two.server.id(),
+                &two.channel,
+                &id,
+                now,
+                60,
+                &meta,
+                &content,
+            ));
+            json!({"t": "eph", "e": {"id": id, "channel": two.channel, "author": mo.id(),
+                "ts": now, "ttl": 60, "content": content, "meta": meta, "sig": sig, "at": now}})
+        };
+        let one = |s: u64| json!({"s": s, "h": h});
+        let bad = vec![
+            // Files outside that are not inside, and the other way round;
+            // of another size; more than can be; and no list at all.
+            eph(1, "", json!({"enc": 1, "files": [one(16_424)]})),
+            eph(2, &inner, json!({"enc": 1})),
+            eph(3, &inner, json!({"enc": 1, "files": [one(3)]})),
+            eph(
+                4,
+                &inner,
+                json!({"enc": 1, "files": [one(16_424), one(16_424)]}),
+            ),
+            eph(5, &inner, json!({"enc": 1, "files": [one(u64::MAX)]})),
+            eph(6, "x", json!({"enc": 1, "files": [one(16_424)]})),
+            eph(
+                7,
+                &inner,
+                json!({"enc": 1, "files": [one(16_424)], "n": "a"}),
+            ),
+            eph(8, "", json!({"enc": 9})),
+        ];
+        let count = bad.len();
+        let good = eph(9, &inner, json!({"enc": 1, "files": [one(16_424)]}));
+        let first = two.ready(json!({"id": mo.id(), "name": "Mo", "role": "member"}));
+        let of = Two {
+            ada: two.ada.clone(),
+            mo: two.mo.clone(),
+            server: two.server.clone(),
+            channel: two.channel.clone(),
+        };
+        let options = server(move |mut ws| async move {
+            login(&mut ws, &of, first).await;
+            for frame in bad {
+                say(&mut ws, frame).await;
+            }
+            say(&mut ws, good).await;
+            park(ws).await;
+        })
+        .await;
+        let (mut session, _) = Session::connect(&two.ada, &options).await.unwrap();
+        for n in 0..count {
+            let Event::Frame(Frame::Eph { e }) = next(&mut session).await else {
+                panic!("{n}")
+            };
+            assert_eq!((e.seal, e.content.as_str()), (Seal::Shut, ""), "{n}");
+            assert!(e.meta.is_none() && e.parts.is_none());
+        }
+        let Event::Frame(Frame::Eph { e }) = next(&mut session).await else {
+            panic!()
+        };
+        assert_eq!((e.seal, e.content.as_str()), (Seal::Open, "psst"));
+        let listed = ephemeral::files(e.meta.as_deref()).unwrap();
+        // Bytes that are not those sealed break the file and nothing else:
+        // too many, too few for its size, and the right number of others.
+        let zeros = vec![0u8; 16_424];
+        let mut incoming = ephemeral::Incoming::of(&e, &listed);
+        let broken = incoming.take(0, 0, &ephemeral::encode(&zeros));
+        assert_eq!(broken, Err((0, ephemeral::Broken::NotSigned)));
+        let mut incoming = ephemeral::Incoming::of(&e, &listed);
+        let long = vec![0u8; 16_425];
+        let broken = incoming.take(0, 0, &ephemeral::encode(&long));
+        assert_eq!(broken, Err((0, ephemeral::Broken::OutOfOrder)));
+    }
+
+    /// Someone writes ephemerally before there is a conversation: a program
+    /// then has one that no server told of. What is answered there is no
+    /// more in the clear than anywhere else.
+    #[tokio::test]
+    async fn an_answer_to_someone_new_is_sealed_too() {
+        let two = Two::new();
+        let mut first = two.ready(two.mo_who_can(&two.mo, two.server.id()));
+        first["dms"] = json!([]);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let of = Two {
+            ada: two.ada.clone(),
+            mo: two.mo.clone(),
+            server: two.server.clone(),
+            channel: two.channel.clone(),
+        };
+        let options = server(move |mut ws| async move {
+            login(&mut ws, &of, first).await;
+            // In the clear, as an older client of his would.
+            let payload = schatter_proto::ephemeral_payload(
+                of.server.id(),
+                &of.channel,
+                MSG,
+                now,
+                60,
+                "",
+                "are you there?",
+            );
+            let e = json!({"id": MSG, "channel": of.channel, "author": of.mo.id(), "ts": now,
+                "ttl": 60, "content": "are you there?", "sig": of.mo.sign(&payload), "at": now});
+            say(&mut ws, json!({"t": "eph", "e": e})).await;
+            let sent = hear(&mut ws).await;
+            assert!(!sent.to_string().contains("a secret"), "{sent}");
+            assert_eq!(sent["meta"], r#"{"enc":1}"#);
+            say(&mut ws, json!({"t": "poked", "id": "x"})).await;
+            park(ws).await;
+        })
+        .await;
+        let (mut session, _) = Session::connect(&two.ada, &options).await.unwrap();
+        let Event::Frame(Frame::Eph { e }) = next(&mut session).await else {
+            panic!()
+        };
+        assert_eq!(
+            (e.seal, e.content.as_str()),
+            (Seal::Plain, "are you there?")
+        );
+        session.say(&two.channel, "a secret", None).await.unwrap();
+        assert!(matches!(
+            next(&mut session).await,
+            Event::Frame(Frame::Poked { .. })
+        ));
+    }
+
+    /// Reads what is sent until `poked` is due: nothing in the clear, and
+    /// everything opens for him.
+    async fn only_sealed(ws: &mut Ws, two: &Two) {
+        for what in [Purpose::Message, Purpose::Edit, Purpose::Ephemeral] {
+            let sent = hear(ws).await;
+            assert!(!sent.to_string().contains("secret"), "{sent}");
+            let (id, content) = (sent["id"].as_str(), sent["content"].as_str());
+            let opened = two
+                .talk()
+                .open(what, two.ada.id(), id.unwrap(), content.unwrap());
+            assert_eq!(opened.expect("it opens").1, "a secret", "{what:?}");
+        }
+        say(ws, json!({"t": "poked", "id": "x"})).await;
+    }
+
+    /// Writes a secret in every way there is.
+    async fn write(session: &Session, channel: &str) -> [schatter_core::Result<()>; 4] {
+        let list = [schatter_core::ephemeral::File {
+            name: "a secret".into(),
+            size: 3,
+            hash: schatter_core::ephemeral::hash(b"abc"),
+            mime: "x".into(),
+            spoiler: false,
+        }];
+        let data = vec![std::sync::Arc::new(b"abc".to_vec())];
+        [
+            session.say(channel, "a secret", None).await.map(|_| ()),
+            session.edit(channel, MSG, "a secret", None).await,
+            session.ephemeral(channel, "a secret", 60).await.map(|_| ()),
+            // What is packed as it is would go out as it is.
+            session
+                .pack(channel, "msg00000000000000001", &list, data)
+                .map(|p| assert_ne!(p.data()[0].len(), 3)),
+        ]
+    }
+
+    /// The request as anyone can make it past [`Session::say`]: it does not
+    /// go out.
+    async fn past_the_seal(session: &Session, channel: &str) {
+        let (channel, id) = (channel.to_owned(), MSG.to_owned());
+        let (content, sig) = ("a secret".to_owned(), String::new());
+        let requests = [
+            Request::Send {
+                channel: channel.clone(),
+                id: id.clone(),
+                ts: 1,
+                content: content.clone(),
+                meta: None,
+                sig: sig.clone(),
+            },
+            Request::Edit {
+                channel: channel.clone(),
+                id: id.clone(),
+                ts: 1,
+                content: content.clone(),
+                meta: Some(r#"{"re":"enc"}"#.into()),
+                sig: sig.clone(),
+            },
+            Request::Eph {
+                channel,
+                id,
+                ts: 1,
+                ttl: 60,
+                content,
+                meta: Some(r#"{"enc":1,"x":"\ud800"}"#.into()),
+                sig,
+            },
+        ];
+        for request in requests {
+            assert!(session.request(request).await.is_err());
+        }
+    }
+
+    /// A program keeps its [`State`] over a lost connection, and with it a
+    /// conversation nobody has written in yet, or in which all that was said
+    /// is not kept. An honest server does not list those. What is written
+    /// there afterwards is as sealed as before, and what is shown says so.
+    #[tokio::test]
+    async fn a_conversation_the_server_does_not_list_stays_sealed() {
+        for ephemeral in [false, true] {
+            let two = Two::new();
+            let pins = Pins::new();
+            let mut state: Option<State> = None;
+            for round in 0..3 {
+                let of = two.clone();
+                let mut first = two.ready(two.mo_who_can(&two.mo, two.server.id()));
+                first["dms"] = json!([]);
+                let mut options = server(move |mut ws| async move {
+                    login(&mut ws, &of, first).await;
+                    if round == 0 && ephemeral {
+                        let now = now_ms();
+                        let (server, channel) = (of.server.id(), &of.channel);
+                        let payload = schatter_proto::ephemeral_payload(
+                            server, channel, MSG, now, 60, "", "hello?",
+                        );
+                        let e = json!({"id": MSG, "channel": channel, "author": of.mo.id(),
+                            "ts": now, "ttl": 60, "content": "hello?",
+                            "sig": of.mo.sign(&payload), "at": now});
+                        say(&mut ws, json!({"t": "eph", "e": e})).await;
+                    } else if round == 0 {
+                        let dm = json!({"channel": of.channel, "peer": of.mo.id(), "last_seq": 0});
+                        say(&mut ws, json!({"t": "dm", "dm": dm})).await;
+                    }
+                    only_sealed(&mut ws, &of).await;
+                    park(ws).await;
+                })
+                .await;
+                options.pins = pins.clone();
+                let (mut session, ready) = Session::connect(&two.ada, &options).await.unwrap();
+                match &mut state {
+                    None => state = Some(State::new(ready)),
+                    Some(state) => drop(state.apply(&Frame::Ready(Box::new(ready)))),
+                }
+                let state = state.as_mut().unwrap();
+                if round == 0 {
+                    match next(&mut session).await {
+                        Event::Frame(Frame::Eph { e }) => state.dms.push(schatter_core::wire::Dm {
+                            channel: e.channel,
+                            peer: e.author,
+                            last_seq: 0,
+                            read_seq: None,
+                            archived: None,
+                        }),
+                        Event::Frame(frame) => drop(state.apply(&frame)),
+                        other => panic!("{other:?}"),
+                    }
+                }
+                assert_eq!(state.dms.len(), 1);
+                assert_eq!(state.seals(&two.channel), Some(true), "round {round}");
+                for done in write(&session, &two.channel).await {
+                    done.unwrap();
+                }
+                past_the_seal(&session, &two.channel).await;
+                assert!(matches!(
+                    next(&mut session).await,
+                    Event::Frame(Frame::Poked { .. })
+                ));
+            }
+        }
+    }
+
+    /// A server calls the conversation a channel, with or without the other
+    /// person, after a lost connection and after the program was started
+    /// again, and to a program that kept its list as an older one wrote it.
+    /// It is taken for no channel, and nothing is written there.
+    #[tokio::test]
+    async fn a_conversation_is_never_a_channel() {
+        for (again, listed, older) in [
+            (false, true, false),
+            (false, false, false),
+            (true, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            let two = Two::new();
+            let mut pins = Pins::new();
+            for round in 0..2 {
+                let of = two.clone();
+                let mo = two.mo_who_can(&two.mo, two.server.id());
+                let mut first = two.ready(mo.clone());
+                if round == 1 {
+                    let bare = json!({"id": two.mo.id(), "name": "Mo", "role": "member"});
+                    first["members"] = if listed { json!([bare]) } else { json!([]) };
+                    first["dms"] = json!([]);
+                    first["channels"] = json!([
+                        {"id": "c", "name": "c", "kind": "text"},
+                        {"id": two.channel, "name": "general", "kind": "text"}]);
+                }
+                let mut options = server(move |mut ws| async move {
+                    login(&mut ws, &of, first).await;
+                    let named = json!({"id": of.channel, "name": "general", "kind": "text"});
+                    say(&mut ws, json!({"t": "channel", "channel": named})).await;
+                    // Whatever comes: nothing of it can be read.
+                    while let sent = hear(&mut ws).await
+                        && !sent.is_null()
+                    {
+                        assert!(!sent.to_string().contains("secret"), "{sent}");
+                        if sent["t"] == "active" {
+                            say(&mut ws, json!({"t": "poked", "id": "x"})).await;
+                        }
+                    }
+                })
+                .await;
+                if round == 1 && again {
+                    let kept = pins.text();
+                    let line = kept.lines().next().unwrap();
+                    pins = Pins::read(if older { line } else { &kept });
+                }
+                options.pins = pins.clone();
+                let (mut session, ready) = Session::connect(&two.ada, &options).await.unwrap();
+                let mut state = State::new(ready);
+                assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+                let what = format!("{again} {listed} {older} {round}");
+                assert!(state.channel(&two.channel).is_none(), "{what}");
+                assert!(state.channel("c").is_some());
+                past_the_seal(&session, &two.channel).await;
+                for done in write(&session, &two.channel).await {
+                    // In the same run it is known whose it is.
+                    assert_eq!(done.is_ok(), round == 0 || !again, "{what}: {done:?}");
+                }
+                session.say("c", "for all", None).await.unwrap();
+                session.request(Request::Active).await.unwrap();
+                assert!(matches!(
+                    next(&mut session).await,
+                    Event::Frame(Frame::Poked { .. })
+                ));
+                // Told of it as what it is, it is one again.
+                state.apply(&Frame::Dm {
+                    dm: serde_json::from_value(two.dm()).unwrap(),
+                });
+                assert_eq!(state.seals(&two.channel), Some(true), "{what}");
+            }
+        }
+    }
+
+    /// With a clock that is far ahead the statement is one from the future,
+    /// which a server refuses. It is made once more, under a time no server
+    /// can call that, and then left.
+    #[tokio::test]
+    async fn a_statement_from_the_future_is_made_again_once() {
+        let two = Two::new();
+        for (there, least) in [
+            (Value::Null, 1),
+            (json!({"enc": 1, "ts": 7, "sig": "00".repeat(64)}), 8),
+        ] {
+            let mut first = two.ready(json!({"id": two.mo.id(), "name": "Mo", "role": "member"}));
+            first["server"]["features"] = json!(["dm_enc"]);
+            first["me"]["dm_key"] = there;
+            let of = two.clone();
+            let options = server(move |mut ws| async move {
+                login(&mut ws, &of, first).await;
+                for round in 0..2 {
+                    let said = hear(&mut ws).await;
+                    assert_eq!(said["t"], "dm_key");
+                    let ts = said["ts"].as_i64().unwrap();
+                    assert_eq!(ts == least, round == 1, "{said}");
+                    let payload = schatter_proto::dm_key_payload(of.server.id(), 1, ts);
+                    let sig = said["sig"].as_str().unwrap();
+                    assert!(schatter_proto::verify(of.ada.id(), &payload, sig));
+                    let no = json!({"t": "error", "code": "bad_request", "message": "x", "ref": "dm_key"});
+                    say(&mut ws, no).await;
+                }
+                say(&mut ws, json!({"t": "poked", "id": "x"})).await;
+                assert_eq!(hear(&mut ws).await["t"], "active");
+                park(ws).await;
+            })
+            .await;
+            let (mut session, _) = Session::connect(&two.ada, &options).await.unwrap();
+            assert!(matches!(
+                next(&mut session).await,
+                Event::Frame(Frame::Poked { .. })
+            ));
+            session.request(Request::Active).await.unwrap();
+        }
+    }
+
+    /// It is said once that this identity can, to a server that lists the
+    /// feature and has no statement of it that holds. A refusal is nobody's
+    /// news.
+    #[tokio::test]
+    async fn a_statement_is_made_once_and_its_refusal_is_not_passed_on() {
+        let two = Two::new();
+        let theirs = {
+            let payload = schatter_proto::dm_key_payload(two.server.id(), 1, CAN);
+            json!({"enc": 1, "ts": CAN, "sig": two.ada.sign(&payload)})
+        };
+        let forged = json!({"enc": 1, "ts": CAN, "sig": "00".repeat(64)});
+        for (features, there, says) in [
+            (json!(["dm_enc"]), Value::Null, true),
+            (json!(["dm_enc"]), forged, true),
+            (json!(["dm_enc"]), theirs, false),
+            (json!([]), Value::Null, false),
+        ] {
+            let mut first = two.ready(json!({"id": two.mo.id(), "name": "Mo", "role": "member"}));
+            first["server"]["features"] = features;
+            first["me"]["dm_key"] = there;
+            let of = Two {
+                ada: two.ada.clone(),
+                mo: two.mo.clone(),
+                server: two.server.clone(),
+                channel: two.channel.clone(),
+            };
+            let (ada, key) = (two.ada.id().to_owned(), two.server.id().to_owned());
+            let options = server(move |mut ws| async move {
+                login(&mut ws, &of, first.clone()).await;
+                if says {
+                    let said = hear(&mut ws).await;
+                    assert_eq!((&said["t"], &said["enc"]), (&json!("dm_key"), &json!(1)));
+                    let ts = said["ts"].as_i64().unwrap();
+                    let payload = schatter_proto::dm_key_payload(&key, 1, ts);
+                    assert!(schatter_proto::verify(
+                        &ada,
+                        &payload,
+                        said["sig"].as_str().unwrap()
+                    ));
+                }
+                let no =
+                    json!({"t": "error", "code": "rate_limited", "message": "x", "ref": "dm_key"});
+                say(&mut ws, no).await;
+                // Still none, or so it says: it is not said again.
+                say(&mut ws, first).await;
+                say(&mut ws, json!({"t": "poked", "id": "x"})).await;
+                assert_eq!(hear(&mut ws).await["t"], "active");
+                park(ws).await;
+            })
+            .await;
+            let (mut session, _) = Session::connect(&two.ada, &options).await.unwrap();
+            assert!(matches!(
+                next(&mut session).await,
+                Event::Frame(Frame::Ready(_))
+            ));
+            assert!(matches!(
+                next(&mut session).await,
+                Event::Frame(Frame::Poked { .. })
+            ));
+            session.request(Request::Active).await.unwrap();
+        }
+    }
 }

@@ -37,7 +37,7 @@ const looks = ids.length
   ? ids.map((id) => ({ name: id, theme: id, colorScheme: 'dark' }))
   : ['dark', 'light'].map((colorScheme) => ({ name: colorScheme, theme: null, colorScheme }));
 
-const port = 20000 + Math.floor(Math.random() * 20000);
+const port = 20000 + Math.floor(Math.random() * 12000);
 const dev = spawn('pnpm', ['--dir', join(root, 'client'), 'exec', 'vite', '--port', String(port), '--strictPort'], {
   stdio: ['ignore', 'pipe', 'pipe'],
 });

@@ -1,5 +1,7 @@
 // Wire protocol v1 — mirrors server/src/proto.rs.
 
+import type { Layer } from './layers';
+
 export type ChannelKind = 'text' | 'voice' | 'dm';
 export type Role = 'member' | 'regular' | 'mod' | 'admin' | 'owner';
 
@@ -53,6 +55,14 @@ export interface Limits {
   upload_chunk?: number;
   files_per_msg?: number;
   screen_mbit?: number;
+  /** kbit/s the server passes on of one camera (feature `camera`). */
+  camera_kbit?: number;
+  /** Bytes of a camera's still, pixels of its longer side, and seconds between two of them. */
+  still?: number;
+  still_side?: number;
+  still_every?: number;
+  /** Screens and cameras one can watch at once. */
+  watched?: number;
   /** Bytes all files of one ephemeral message may have together, and of one piece of them. */
   eph_files?: number;
   eph_piece?: number;
@@ -68,6 +78,8 @@ export interface Limits {
   cases_daily?: number;
   /** Cases the owner gives with one action at most. */
   case_gift?: number;
+  /** Items of one tier that are fused into one of the next (feature `case_craft`): exactly so many. */
+  case_craft?: number;
 }
 
 export interface DesktopPackage {
@@ -153,6 +165,15 @@ export interface Member {
   card?: string;
   /** The item they wear on their card. */
   skin?: WornSkin;
+  /** Their signed statement that they have a client that opens sealed messages (feature `dm_enc`). */
+  dm_key?: DmKey;
+}
+
+/** `sig` is the member's over `dmKeyPayload`. */
+export interface DmKey {
+  enc: number;
+  ts: number;
+  sig: string;
 }
 
 /**
@@ -371,6 +392,8 @@ export interface MetaFields {
   files?: MetaFile[];
   /** Folder the files start in; `/` when missing. */
   dir?: string;
+  /** Seconds after which the server deletes the files (feature `files_ttl`); the message stays. */
+  ttl?: number;
   /** Commands a bot offers as buttons under the message (`commands.ts` reads them). */
   cmds?: string[];
   /** An invitation to a game at a table (`game/invitation.ts` reads it). */
@@ -488,12 +511,20 @@ export interface VoiceState {
    * while `screen`. Their word and the server's that it is theirs; nobody signs it.
    */
   title?: string;
+  /** Whether their camera is on in this channel (feature `camera`), and who chose to watch it. */
+  camera?: boolean;
+  camera_viewers?: string[];
 }
 
 /** Mids of the m-lines in a `voice_offer` that wait for our screen capture. */
 export interface ScreenSlots {
   video: string;
   audio?: string;
+}
+
+/** The same for our camera, which has no sound: that is the microphone's. */
+export interface CameraSlots {
+  video: string;
 }
 
 export type ClientMsg =
@@ -525,6 +556,7 @@ export type ClientMsg =
   | { t: 'block'; user: string; on: boolean }
   | { t: 'dm_policy'; allow: 'everyone' | 'nobody' }
   | { t: 'poke'; to: string; id: string; ts: number; text: string; sig: string }
+  | { t: 'dm_key'; enc: number; ts: number; sig: string }
   | { t: 'dm_archive'; channel: string; on: boolean; seq?: number }
   | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
@@ -540,6 +572,8 @@ export type ClientMsg =
   | { t: 'case_wear'; id?: string }
   /** Throw the item `id` of ours away. */
   | { t: 'case_drop'; id: string }
+  /** Fuse `limits.case_craft` items of ours, all of one tier and none of them worn, into one of the next (feature `case_craft`). The server rolls it. */
+  | { t: 'case_craft'; ids: string[] }
   | { t: 'sound_add'; name: string; color?: string; role: Role; data: string }
   | { t: 'sound_update'; id: string; name: string; color?: string; role: Role }
   | { t: 'sound_delete'; id: string }
@@ -549,16 +583,27 @@ export type ClientMsg =
   | { t: 'server_rename'; name: string }
   | { t: 'invite_create'; max_uses?: number; expires_in?: number }
   | { t: 'set_role'; user: string; role: Role }
-  | { t: 'voice_join'; channel: string; sdp: string }
+  /** `call` (feature `call`): our own name for this join, which comes back with all that is said of it. */
+  | { t: 'voice_join'; channel: string; sdp: string; call?: string }
   | { t: 'voice_sdp'; sdp: string }
   | { t: 'voice_leave' }
   | { t: 'voice_state'; muted: boolean; deafened: boolean }
   /** `title` (feature `screen_title`): what the share shows, taken when a share starts. */
-  | { t: 'screen_start'; audio: boolean; title?: string }
+  /** `layers` (feature `simulcast`): the sizes we can send it in, the high one among them. */
+  | { t: 'screen_start'; audio: boolean; title?: string; layers?: Layer[] }
   | { t: 'screen_stop' }
   /** What the running share shows (feature `screen_title`); empty for nothing any more. */
   | { t: 'screen_title'; title: string }
   | { t: 'screen_watch'; user: string; watch: boolean }
+  /**
+   * Feature `camera`. `watch` takes a screen too; for one `screen_watch` works with every server.
+   * `layer` (feature `simulcast`): the largest size there is use for.
+   */
+  | { t: 'watch'; user: string; kind: 'camera' | 'screen'; on: boolean; layer?: Layer }
+  | { t: 'camera_start'; layers?: Layer[] }
+  | { t: 'camera_stop' }
+  /** A still of our camera for everyone in the call: base64 of a JPEG (`still.ts`). */
+  | { t: 'camera_snap'; data: string }
   /** Sit down at a table (feature `table`), making it if there is none, bound to `channel`. */
   | { t: 'table_join'; id: string; channel: string }
   | { t: 'table_leave'; id: string }
@@ -586,8 +631,10 @@ export type ServerMsg =
       cases?: unknown;
       /** The group whose members earn cases. */
       cases_group?: unknown;
+      /** What the call was called that we are in now, on whichever connection (feature `call`). */
+      call?: string;
     }
-  | { t: 'error'; code: string; message: string; ref?: string }
+  | { t: 'error'; code: string; message: string; ref?: string; call?: string }
   | { t: 'message'; m: Message }
   | { t: 'eph'; e: Ephemeral }
   | { t: 'eph_sent'; id: string; to: number; relay: boolean }
@@ -625,10 +672,20 @@ export type ServerMsg =
   | { t: 'member_info'; info: MemberInfo }
   | { t: 'presence'; presence: Presence }
   | { t: 'voice_state'; state: VoiceState }
-  | { t: 'voice_answer'; sdp: string }
-  | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots }
+  /** `call` here, in the offer, at the end and in a refusal: what the join was called that this is about. */
+  | { t: 'voice_answer'; sdp: string; call?: string }
+  | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots; camera?: CameraSlots; call?: string }
   | { t: 'screen_codecs'; accepts: string[] }
-  | { t: 'voice_closed'; reason: string }
+  | { t: 'camera_codecs'; accepts: string[] }
+  /** Which sizes of our screen or camera anyone looks at (feature `simulcast`). */
+  | { t: 'layers_wanted'; kind: 'camera' | 'screen'; layers: Layer[] }
+  /** We are now sent this size of the picture of `user`, of those it comes in. */
+  | { t: 'layer_shown'; user: string; kind: 'camera' | 'screen'; layer: Layer; layers: Layer[] }
+  /** Of a hundred packets the server sent us in the last second, how many were lost on the way. */
+  | { t: 'line'; lost: number }
+  /** The latest still of the camera of `user`, who is in our call. */
+  | { t: 'camera_snap'; user: string; data: string }
+  | { t: 'voice_closed'; reason: string; call?: string }
   /** Who sits at a table this client asked to sit at, in the order they sat down; none: it is over. */
   | { t: 'table'; id: string; channel: string; users: string[] }
   /** What `from` sent to a table; `from` is the server's word, `data` base64. */
@@ -641,7 +698,9 @@ export type ServerMsg =
    */
   | { t: 'cases'; cases?: unknown; add?: unknown; drop?: unknown; gained?: unknown; by?: unknown }
   /** What was in the case this connection asked to open; the `cases` frame after it puts the item with ours. As the server sent it. */
-  | { t: 'case_opened'; item?: unknown };
+  | { t: 'case_opened'; item?: unknown }
+  /** What the items this connection asked to fuse were made into; the `cases` frames after it change what we hold. As the server sent it. */
+  | { t: 'case_crafted'; item?: unknown };
 
 /** Bytes in one message at a table, and people at one (`core/src/wire.rs`). */
 export const MAX_TABLE_DATA = 4096;
@@ -923,6 +982,9 @@ export const gamePayload = (serverId: string, tableId: string, moduleSha256: str
   `schatter-game-v1\n${serverId}\n${tableId}\n${moduleSha256}\n${n}\n${dataSha256}`;
 
 /** A poke names who it is for, so a server cannot hand it to someone else. */
+/** A member states that they have a client that opens sealed messages up to the form `enc`: `proto::dm_key_payload`. */
+export const dmKeyPayload = (serverId: string, enc: number, ts: number) => `schatter-dmkey-v1\n${serverId}\n${enc}\n${ts}`;
+
 export const pokePayload = (serverId: string, to: string, pokeId: string, ts: number, text: string) =>
   `schatter-poke-v1\n${serverId}\n${to}\n${pokeId}\n${ts}\n${text}`;
 
@@ -976,13 +1038,71 @@ export const signedText = {
 /** The bridge the Electron shell (`desktop/preload.js`) puts on `window`; absent in a browser. */
 export type DesktopKey = 'mute' | 'deafen';
 export type DesktopWord = 'show' | 'mute' | 'deafen' | 'leave' | 'quit' | 'off' | 'live' | 'muted' | 'deaf' | 'tray';
+/** What the desktop app says of the key to talk while another program is in front. */
+export interface TalkKey {
+  /** Said again every quarter of a second while it is held. */
+  held: boolean;
+  /** `asked`: the desktop was asked for the key and has not answered. `refused`: it is not to be had. */
+  state: 'off' | 'asked' | 'on' | 'refused';
+  /** What the desktop calls the key it chose, where it is the desktop that chooses; else empty. */
+  key: string;
+  /** By which name it was asked for, there; absent in an app older than this. */
+  asked?: string;
+}
+
+/**
+ * Why the system's keyring did not seal or open: there is none (`none`), it is locked or was not
+ * unlocked (`locked`), it does not answer (`late`), or it is there and does not fit (`wrong`). `asks`:
+ * it may ask the person first, and whether it would cannot be told, so it is only used on their word.
+ */
+export type KeyringWhy = 'none' | 'locked' | 'late' | 'wrong' | 'asks';
+
 export interface DesktopBridge {
   version: string;
+  /**
+   * Seals the secret of the identity with the system's keyring. The system puts a question to the
+   * person only with `ask`. Absent in an app older than this, as is the next.
+   */
+  seal?(secret: string, ask?: boolean): Promise<{ sealed: string } | { why: KeyringWhy }>;
+  /**
+   * Opens what was sealed, waiting `ms` at most; what is still waited for goes on with the next
+   * call. `quiet`: not if the system would have to ask the person first. `again`: the person asked
+   * for another try, for which the app may start anew. The answer's `again` says that it is to be
+   * sealed anew, and `asked` that the system had to ask the person first.
+   */
+  unseal?(sealed: string, how?: { ms?: number; quiet?: boolean; again?: boolean }): Promise<{ text: string; again: boolean; asked?: boolean } | { why: KeyringWhy }>;
+  /**
+   * What has to be over before a keyring that gives something back is known to have kept it: on
+   * Linux, where some have it in their memory only, this run of the computer (`boot:…`); elsewhere
+   * this run of the app (`run:…`). Null where the system does not say.
+   */
+  keyringSince?: string | null;
+  /**
+   * Empties this page's storage so that nothing written over stays in its file, once `all` of it is
+   * kept aside; the page writes it back. False where there is no new file. `storageLeft` is that
+   * copy at the next start, null where there is none, false where there is one that could not be
+   * read this time, and `storageKept` drops it.
+   */
+  renewStorage?(all: Record<string, string>): Promise<boolean>;
+  storageLeft?: Record<string, string> | false | null;
+  storageKept?(): Promise<void>;
   setVoiceState(s: 'off' | 'live' | 'muted' | 'deaf'): void;
   setUnread(n: number): void;
   /** Resolves to the names of the keys that could not be registered. */
   setKeys(keys: Record<DesktopKey, string | null>): Promise<DesktopKey[]>;
   notify(n: { title: string; body: string; tag: string; server: string; channel: string }): void;
+  /**
+   * How the key to talk can be heard while another program is in front: by looking whether it is
+   * down (`look`), from a Wayland desktop that says so (`portal`), or not at all (`none`). Null on
+   * a system the app has no way for. Absent in an app older than that, as are the next two.
+   */
+  talkWay?(): Promise<'look' | 'portal' | 'none' | null>;
+  /**
+   * The key to hear, null for none: its place, what it types there (for the desktop's own dialog,
+   * as are the `words`), and whether there is a call. It is only heard in one.
+   */
+  setTalkKey?(key: { code: string; types: string | null; call: boolean; words: string } | null): void;
+  onTalk?(fn: (t: TalkKey) => void): void;
   /**
    * Starts (true) or stops (false) the taskbar icon blinking. The app starts it only while the
    * window is not focused and stops it when it is. Absent in an app older than the blinking.
@@ -1008,6 +1128,11 @@ export interface DesktopBridge {
    */
   shareTitle?(): Promise<string | null>;
   /**
+   * Lets the page open the camera once, within the next seconds: main refuses one that was not
+   * asked for in a press. Absent in an app older than cameras, which opens none.
+   */
+  allowCamera?(): Promise<boolean>;
+  /**
    * Linux: whether video is encoded on the graphics card, as asked for (`on`, in effect from the
    * next start) and as the app runs now. Null where the system does that without being asked;
    * absent in an app older than the switch.
@@ -1019,7 +1144,8 @@ export interface DesktopBridge {
   setBackground?(colour: string): void;
   /**
    * The app's own words in the language in use: the tray's menu (`show`, `mute`, `deafen`, `leave`,
-   * `quit`), its tooltip by voice state (`off`, `live`, `muted`, `deaf`) and what it says the first
+   * `quit`), its tooltip by voice state (`off`, `live`, `muted`, `deaf`; with it, whether our camera
+   * is on or our screen is shared, in at most 40 characters) and what it says the first
    * time the window closes to the tray (`tray`). Absent in an app older than the translations,
    * which speaks English.
    */

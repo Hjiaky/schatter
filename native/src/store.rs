@@ -6,9 +6,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use schatter_core::Identity;
+use schatter_core::{Identity, Pins};
 use schatter_gate::{Mode, Settings};
 use serde::{Deserialize, Serialize};
+
+mod seal;
+pub use seal::{Keeping, Shut};
 
 /// A server this client has been to, and the key it had there: a server
 /// is its key, and one that answers at this address with another is
@@ -147,6 +150,9 @@ pub struct Prefs {
     pub push_to_talk: bool,
     /// The key for push to talk, as the window names keys (`settings::key_name`) (`` ` ``, `f8`, …).
     pub ptt_key: String,
+    /// The key talks in a call also while another program is in front
+    /// (`elsewhere.rs`).
+    pub ptt_elsewhere: bool,
     /// Keys that work while other programs have the focus (Linux, X11).
     pub global_mute: Option<String>,
     pub global_deafen: Option<String>,
@@ -164,6 +170,13 @@ pub struct Prefs {
     /// Shares are encoded by the graphics card, where it can (Linux:
     /// VA-API); by the processor otherwise.
     pub screen_gpu: bool,
+    /// The camera's id, empty for the first there is; how many lines and
+    /// pictures a second it gives; and whether its button shows its picture
+    /// first, to its owner alone.
+    pub camera_device: String,
+    pub camera_res: String,
+    pub camera_fps: u32,
+    pub camera_preview: bool,
     /// What to share: `screen`, `monitor:<n>` or `window:<id>`.
     pub share_target: String,
     pub share_pointer: bool,
@@ -286,6 +299,7 @@ impl Default for Prefs {
             screen_volumes: BTreeMap::new(),
             push_to_talk: false,
             ptt_key: "`".into(),
+            ptt_elsewhere: false,
             global_mute: None,
             global_deafen: None,
             input_device: String::new(),
@@ -296,6 +310,10 @@ impl Default for Prefs {
             screen_game_fps: 60,
             screen_mbit: 0,
             screen_gpu: false,
+            camera_device: String::new(),
+            camera_res: "720".into(),
+            camera_fps: 30,
+            camera_preview: true,
             share_target: "screen".into(),
             share_pointer: true,
             share_sound: false,
@@ -400,6 +418,13 @@ impl Prefs {
         if ![15, 30, 60].contains(&self.screen_game_fps) {
             self.screen_game_fps = d.screen_game_fps;
         }
+        self.camera_device = short(&self.camera_device, 1024);
+        if !matches!(self.camera_res.as_str(), "360" | "720" | "1080") {
+            self.camera_res = d.camera_res.clone();
+        }
+        if ![15, 30].contains(&self.camera_fps) {
+            self.camera_fps = d.camera_fps;
+        }
         if ![0, 2, 4, 6, 8, 12, 16].contains(&self.screen_mbit) {
             self.screen_mbit = 0;
         }
@@ -497,6 +522,8 @@ pub struct Store {
     /// One's own sounds as they were last read or written: they are asked
     /// for with every picture of the soundboard.
     own_sounds: std::sync::Mutex<Option<Vec<OwnSound>>>,
+    /// The keys identities are sealed with (`store/seal.rs`).
+    vault: seal::Vault,
 }
 
 /// Largest file read back: they are a few kilobytes.
@@ -532,6 +559,9 @@ impl<V> TruncateTo for BTreeMap<String, V> {
     }
 }
 
+/// Bytes of `sealed-dms`, as long as it can be.
+const MAX_PINS: u64 = Pins::MOST_TEXT as u64;
+
 /// A server's name as it is kept: as much as the window shows.
 pub const MAX_SAVED_NAME: usize = 64;
 /// An address or a key longer than this is none of ours.
@@ -557,9 +587,16 @@ pub fn instance_id(dir: &Path) -> String {
 impl Store {
     /// `$SCHATTER_NATIVE_DIR`, or `schatter-native` in the user's
     /// configuration directory.
+    ///
+    /// Identities there are sealed with the system's keyring, except in a
+    /// folder chosen by hand: that one may be on a stick, and opens on
+    /// another computer only if it is not. (`SCHATTER_KEYRING=on` seals
+    /// there too; tests ask for it.)
     pub fn open() -> Result<Self, String> {
-        let dir = std::env::var_os("SCHATTER_NATIVE_DIR")
-            .filter(|d| !d.is_empty())
+        let by_hand = std::env::var_os("SCHATTER_NATIVE_DIR").filter(|d| !d.is_empty());
+        let seals =
+            by_hand.is_none() || std::env::var_os("SCHATTER_KEYRING").is_some_and(|v| v == "on");
+        let dir = by_hand
             .map(PathBuf::from)
             .or_else(|| {
                 std::env::var_os("XDG_CONFIG_HOME")
@@ -578,7 +615,7 @@ impl Store {
                     .map(|d| PathBuf::from(d).join(".config").join("schatter-native"))
             })
             .ok_or("no home directory to keep the identity in")?;
-        Self::at(&dir)
+        Ok(Self::at(&dir)?.with_ring(crate::keyring::system(), seals))
     }
 
     pub fn at(dir: &Path) -> Result<Self, String> {
@@ -588,6 +625,7 @@ impl Store {
             dir: dir.to_owned(),
             servers_lock: Default::default(),
             own_sounds: Default::default(),
+            vault: Default::default(),
         })
     }
 
@@ -602,10 +640,12 @@ impl Store {
     pub fn identity(&self, name: &str) -> Result<Identity, String> {
         let path = self.dir.join("identity.json");
         match read(&path).map_err(|e| format!("{}: {e}", path.display()))? {
-            Some(text) => Identity::import(&text).map_err(|e| format!("{}: {e}", path.display())),
+            Some(text) => self
+                .open_text(&text)
+                .map_err(|e| format!("{}: {e}", path.display())),
             None => {
                 let identity = Identity::generate(name).map_err(|e| e.to_string())?;
-                write(&path, &identity.export())?;
+                self.write_identity(&path, &identity)?;
                 Ok(identity)
             }
         }
@@ -623,6 +663,10 @@ impl Store {
             Ok(identity) => return Ok((identity, None)),
             Err(why) => why,
         };
+        // Sealed, and not opened: it is whole, and stays where it is.
+        if self.shut().is_some() {
+            return Err(why);
+        }
         log::warn!("{why}");
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -661,11 +705,12 @@ impl Store {
     /// Keeps `identity` where it is kept: in `identities/` if it is one of
     /// those, else as the first.
     pub fn save_identity(&self, identity: &Identity) -> Result<(), String> {
+        let _held = self.identity_files();
         match self.slot(identity.id()) {
             Some(slot) if slot.join("identity.json").is_file() => {
-                write(&slot.join("identity.json"), &identity.export())
+                self.write_identity(&slot.join("identity.json"), identity)
             }
-            _ => write(&self.dir.join("identity.json"), &identity.export()),
+            _ => self.write_identity(&self.dir.join("identity.json"), identity),
         }
     }
 
@@ -675,7 +720,7 @@ impl Store {
         let first = read(&self.dir.join("identity.json"))
             .ok()
             .flatten()
-            .and_then(|text| Identity::import(&text).ok())
+            .and_then(|text| self.open_text(&text).ok())
             .filter(|first| first.id() == id);
         first.or_else(|| self.identities().into_iter().find(|o| o.id() == id))
     }
@@ -683,7 +728,8 @@ impl Store {
     /// Keeps `identity` as the first (`identity.json`), whatever else it
     /// was kept as: beside the first it is no longer.
     pub fn save_identity_first(&self, identity: &Identity) -> Result<(), String> {
-        write(&self.dir.join("identity.json"), &identity.export())?;
+        let _held = self.identity_files();
+        self.write_identity(&self.dir.join("identity.json"), identity)?;
         if let Some(slot) = self.slot(identity.id())
             && slot.join("identity.json").is_file()
         {
@@ -727,7 +773,7 @@ impl Store {
             .filter_map(|n| {
                 let path = self.dir.join(IDENTITIES).join(&n).join("identity.json");
                 let text = read(&path).ok()??;
-                let identity = Identity::import(&text).ok()?;
+                let identity = self.open_text(&text).ok()?;
                 identity.id().starts_with(&n).then_some(identity)
             })
             .take(MAX_IDENTITIES)
@@ -741,7 +787,7 @@ impl Store {
         let first = read(&self.dir.join("identity.json"))
             .ok()
             .flatten()
-            .and_then(|text| Identity::import(&text).ok());
+            .and_then(|text| self.open_text(&text).ok());
         let kept = self.identities();
         if first.is_some_and(|f| f.id() == identity.id())
             || kept.iter().any(|k| k.id() == identity.id())
@@ -757,7 +803,8 @@ impl Store {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             private(dir, 0o700);
         }
-        write(&slot.join("identity.json"), &identity.export())?;
+        let _held = self.identity_files();
+        self.write_identity(&slot.join("identity.json"), identity)?;
         Ok(true)
     }
 
@@ -782,30 +829,30 @@ impl Store {
     /// key is not lost; nothing is replaced if that cannot be written.
     /// The name of the file kept, where one was.
     pub fn replace_identity(&self, identity: &Identity) -> Result<Option<String>, String> {
+        let _held = self.identity_files();
         let path = self.dir.join("identity.json");
-        let text = identity.export();
         let old = match read(&path) {
             Ok(old) => old,
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         let kept = match old {
-            Some(old) if old != text => {
-                let short = match Identity::import(&old) {
+            Some(old) => {
+                let short = match self.open_text(&old) {
                     // The same key, written otherwise (another name):
                     // nothing of it is lost.
                     Ok(was) if was.id() == identity.id() => None,
                     Ok(was) => Some(was.id().chars().take(8).collect::<String>()),
                     // Not a key that reads: kept all the same, as it is.
-                    Err(_) => Some("unreadable".to_owned()),
+                    Err(_) => Some(Self::short_of(&old).unwrap_or("unreadable".to_owned())),
                 };
                 match short {
                     Some(short) => Some(self.keep_previous(&short, &old)?),
                     None => None,
                 }
             }
-            _ => None,
+            None => None,
         };
-        write(&path, &text)?;
+        self.write_identity(&path, identity)?;
         Ok(kept)
     }
 
@@ -1091,6 +1138,33 @@ impl Store {
     pub fn save_prefs(&self, prefs: &Prefs) -> Result<(), String> {
         let text = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
         write(&self.dir.join("settings.json"), &text)
+    }
+
+    /// Whom nothing is written to in the clear any more, by server
+    /// (`sealed-dms`): read once at the start, and written each time
+    /// someone comes to it. Taking a server out of the rail leaves its
+    /// people in it: one that is joined again does not get to begin again.
+    pub fn pins(&self) -> Pins {
+        let path = self.dir.join("sealed-dms");
+        let pins = match read_up_to(&path, MAX_PINS) {
+            Ok(Some(data)) => Pins::read(&String::from_utf8_lossy(&data)),
+            Ok(None) => {
+                log::warn!("{}: larger than it can be", path.display());
+                Pins::new()
+            }
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("{}: {e}", path.display());
+                }
+                Pins::new()
+            }
+        };
+        pins.on_change(move |text| {
+            if let Err(e) = write(&path, text) {
+                log::warn!("who can read sealed messages was not kept: {e}");
+            }
+        });
+        pins
     }
 
     /// The notifications behind the bell, for `user` (`inbox.rs`); none
@@ -1549,10 +1623,24 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     write_bytes(path, text.as_bytes())
 }
 
+fn write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
+    write_over(path, data, |_| true)
+}
+
+/// [`write`], for what must not be lost: the file there before goes only
+/// once the new one was read back and `good` says yes to it.
+fn write_checked(path: &Path, text: &str, good: impl Fn(&str) -> bool) -> Result<(), String> {
+    write_over(
+        path,
+        text.as_bytes(),
+        |tmp| matches!(read(tmp), Ok(Some(back)) if back == text && good(&back)),
+    )
+}
+
 /// Writes beside the file and renames over it, so a crash leaves the old
 /// file or the new one, never half of one. Each write has a temporary
 /// file of its own: two at once do not write into one.
-fn write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
+fn write_over(path: &Path, data: &[u8], good: impl Fn(&Path) -> bool) -> Result<(), String> {
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path
@@ -1563,6 +1651,10 @@ fn write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
     if let Err(e) = write_private(&tmp, data) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
+    }
+    if !good(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: not written as it was to be", path.display()));
     }
     if let Err(e) = rename_over(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);

@@ -139,6 +139,11 @@ const isSide = (x: unknown): x is number => Number.isInteger(x) && (x as number)
  * The files a message's signed `meta` lists, in a shape that is safe to show. Any member can sign
  * anything, so whatever does not fit is dropped: a size goes into CSS, a hash into a keyed list.
  */
+/** How long the files of a message are kept where its author wants them gone again, in seconds; what a server takes. */
+export function parseTtl(raw: unknown): number | undefined {
+  return Number.isSafeInteger(raw) && (raw as number) >= 60 && (raw as number) <= 30 * 86_400 ? (raw as number) : undefined;
+}
+
 export function parseMetaFiles(raw: unknown): MetaFile[] {
   if (!Array.isArray(raw)) return [];
   const out: MetaFile[] = [];
@@ -155,6 +160,29 @@ export function parseMetaFiles(raw: unknown): MetaFile[] {
     out.push(file);
   }
   return out;
+}
+
+/** Bytes of the files of one ephemeral message (`ephemeral::MAX_BYTES` in the core). */
+const EPH_FILES_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The files an ephemeral message's `meta`, read, lists; null when it is anything but
+ * `{"files":[…]}` of valid files with nothing else about them, as `ephemeral::files` in the core has it.
+ */
+export function ephFiles(meta: Record<string, unknown> | null): MetaFile[] | null {
+  const raw = meta?.files;
+  if (!meta || !Array.isArray(raw) || Object.keys(meta).some((k) => k !== 'files')) return null;
+  const sound = (raw as unknown[]).every((f) => {
+    if (typeof f !== 'object' || f === null || Object.keys(f).some((k) => !['n', 's', 'h', 'm', 'sp'].includes(k))) return false;
+    const { n, m, sp } = f as Record<string, unknown>;
+    // Nothing that turns the text around: a name would show another ending than it has.
+    if (typeof n !== 'string' || /[\u202A-\u202E\u2066-\u2069\u2028\u2029]/u.test(n)) return false;
+    const bytes = typeof m === 'string' ? new TextEncoder().encode(m).length : 0;
+    return bytes >= 1 && bytes <= 100 && (sp === undefined || sp === true);
+  });
+  const files = parseMetaFiles(raw);
+  const whole = files.length > 0 && files.length === raw.length && files.reduce((a, f) => a + f.s, 0) <= EPH_FILES_BYTES;
+  return sound && whole ? files : null;
 }
 
 /**

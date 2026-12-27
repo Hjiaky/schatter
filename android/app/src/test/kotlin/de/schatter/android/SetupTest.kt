@@ -28,6 +28,8 @@ import de.schatter.android.ui.setup.linkIn
 import de.schatter.android.ui.setup.readIdentity
 import de.schatter.android.ui.setup.takeIdentity
 import de.schatter.android.ui.t
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -113,6 +115,33 @@ class SetupTest {
         // What is no identity is not read to its end.
         assertNull(readIdentity("x".repeat(70_000).byteInputStream()))
         assertEquals(file, readIdentity(file.byteInputStream()))
+    }
+
+    @Test
+    fun anIdentityFileUnderAPasswordIsOpenedWithItAtTheFirstStart() {
+        val app = nobody()
+        val olivia = app.core.newIdentity("Olivia").getOrThrow()
+        val file = app.core.lockIdentity(olivia, "a password of mine").getOrThrow()
+        show(app)
+        assertNull(app.takeIdentity(file))
+        assertTrue("not without its password", app.identities.value.isEmpty())
+        compose.waitForIdle()
+        fun open(password: String) {
+            compose.onNode(hasSetTextAction() and hasContentDescription(t("settings.identity.password"))).performTextReplacement(password)
+            compose.onNodeWithText(t("settings.identity.unlock")).performClick()
+        }
+        open("not that one")
+        compose.waitUntil(20_000) { compose.onAllNodesWithText(t("core.identity.wrongPassword")).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(app.identities.value.isEmpty())
+        open("a password of mine")
+        compose.waitUntil(20_000) { app.identities.value.isNotEmpty() }
+        assertEquals(olivia, app.identities.value.single())
+        // Sealed by another client for its own computer; of a later version; asking too much work.
+        for ((bad, why) in listOf(
+            Regex("\"kdf\": \\{[^}]*\\}").replace(file, "\"kdf\": {\"alg\":\"keyring\",\"service\":\"dpapi\",\"entry\":\"00\"}") to "core.identity.elsewhere",
+            file.replace("\"v\": 2", "\"v\": 3") to "core.identity.newer",
+            file.replace("65536", "4194304") to "core.identity.damaged",
+        )) assertEquals(t(why), app.takeIdentity(bad))
     }
 
     @Test

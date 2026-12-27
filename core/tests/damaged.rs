@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use schatter_core::state::{self, State};
 use schatter_core::voice::{Output, VideoCodec, Voice, VoiceEvent};
-use schatter_core::wire::{Frame, ScreenSlots};
-use schatter_core::{Address, Identity};
+use schatter_core::wire::{CameraSlots, Frame, ScreenSlots};
+use schatter_core::{Address, Identity, IdentityFile};
 use str0m::change::SdpOffer;
 use str0m::{Candidate, Rtc};
 
@@ -35,11 +35,13 @@ impl Rng {
 fn frames() -> Vec<String> {
     let user = "ab".repeat(32);
     let sig = "cd".repeat(64);
+    // As long as the shortest sealed text, and sealed for nobody here.
+    let sealed = "HyAh".repeat(56);
     let server = format!(
-        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2","guests"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"server_name":48,"reason":200,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8,"card":262144,"card_width":1536,"card_height":512,"cases":200,"items":640,"case_minutes":30,"cases_daily":4,"case_gift":10,"commands":8,"command":48}},"member_invites":false,"guests":true,"icon":"aa","desktop":{{"version":"1.0.0"}},"native":{{"version":"0.2.0","linux":{{"url":"/desktop/schatter-native-0.2.0-x86_64.AppImage","sha256":"ab","size":3}}}}}}"##
+        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2","guests"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"server_name":48,"reason":200,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8,"card":262144,"card_width":1536,"card_height":512,"cases":200,"items":640,"case_minutes":30,"cases_daily":4,"case_gift":10,"case_craft":10,"commands":8,"command":48}},"member_invites":false,"guests":true,"icon":"aa","desktop":{{"version":"1.0.0"}},"native":{{"version":"0.2.0","linux":{{"url":"/desktop/schatter-native-0.2.0-x86_64.AppImage","sha256":"ab","size":3}}}}}}"##
     );
     let member = format!(
-        r##"{{"id":"{user}","name":"Mo","role":"mod","online":true,"bot":true,"muted_until":5,"groups":["g1"],"avatar":"aa","card":"{user}","skin":{{"tier":4,"seed":4294967295,"heat":1000}}}}"##
+        r##"{{"id":"{user}","name":"Mo","role":"mod","online":true,"bot":true,"muted_until":5,"groups":["g1"],"avatar":"aa","card":"{user}","skin":{{"tier":4,"seed":4294967295,"heat":1000}},"dm_key":{{"enc":1,"ts":5,"sig":"{sig}"}}}}"##
     );
     let channel = r##"{"id":"c1","name":"general","kind":"text","position":1,"last_seq":4,"read_seq":2,"mentions":1,"topic":"t","can":["view","send"],"restricted":true,"guests":true}"##;
     let message = format!(
@@ -51,7 +53,7 @@ fn frames() -> Vec<String> {
     vec![
         format!(r##"{{"t":"challenge","v":1,"server":{server},"nonce":"abcd","sig":"{sig}"}}"##),
         format!(
-            r##"{{"t":"ready","me":{member},"server":{server},"channels":[{channel}],"members":[{member}],"voice":[{voice}],"prefs":{{"server":"all"}},"groups":[{{"id":"g1","name":"crew","color":"#112233"}}],"dms":[{{"channel":"d","peer":"{user}","last_seq":1,"read_seq":null}}],"blocked":["{user}"],"dm_open":true,"soundboard":{{"slots":{{"member":4,"mod":8,"admin":16}},"sounds":[{{"id":"s","name":"n","color":"#112233","role":"member","file":"f"}}]}},"file_key":"k","storage":{{"used":1,"quota":2}},"cases":{{"n":2,"today":1,"ms":5,"worn":"00000000000000aa","items":[{{"id":"00000000000000aa","tier":0,"seed":7,"heat":12}}]}},"cases_group":"g1"}}"##
+            r##"{{"t":"ready","me":{member},"server":{server},"channels":[{channel}],"members":[{member}],"voice":[{voice}],"prefs":{{"server":"all"}},"groups":[{{"id":"g1","name":"crew","color":"#112233"}}],"dms":[{{"channel":"d","peer":"{user}","last_seq":1,"read_seq":null}}],"blocked":["{user}"],"dm_open":true,"soundboard":{{"slots":{{"member":4,"mod":8,"admin":16}},"sounds":[{{"id":"s","name":"n","color":"#112233","role":"member","file":"f"}}]}},"file_key":"k","storage":{{"used":1,"quota":2}},"cases":{{"n":2,"today":1,"ms":5,"worn":"00000000000000aa","items":[{{"id":"00000000000000aa","tier":0,"seed":7,"heat":12}}]}},"cases_group":"g1","call":"0123456789abcdef"}}"##
         ),
         r##"{"t":"error","code":"bad_request","message":"no","ref":"msg0000000000000001"}"##.into(),
         format!(r##"{{"t":"message","m":{message}}}"##),
@@ -128,8 +130,22 @@ fn frames() -> Vec<String> {
         ),
         format!(r##"{{"t":"voice_state","state":{voice}}}"##),
         r##"{"t":"voice_answer","sdp":"v=0\r\n"}"##.into(),
+        r##"{"t":"voice_answer","sdp":"v=0\r\na=mid:abc\r\n","call":"0123456789abcdef"}"##.into(),
+        r##"{"t":"voice_offer","sdp":"v=0\r\n","call":"0123456789abcdef"}"##.into(),
+        r##"{"t":"voice_closed","reason":"moved","call":"0123456789abcdef"}"##.into(),
+        r##"{"t":"error","code":"full","message":"m","ref":"voice_join","call":"0123456789abcdef"}"##.into(),
         r##"{"t":"voice_offer","sdp":"v=0\r\n","screen":{"video":"3","audio":"4"}}"##.into(),
         r##"{"t":"screen_codecs","accepts":["VP8","H264 42e01f 1"]}"##.into(),
+        r##"{"t":"voice_offer","sdp":"v=0\r\n","camera":{"video":"3"}}"##.into(),
+        r##"{"t":"camera_codecs","accepts":["VP8","H264 42e01f 1"]}"##.into(),
+        format!(
+            r##"{{"t":"camera_snap","user":"{user}","data":"/9j/4AAEAAD/wAALCAC0AUABAREA"}}"##
+        ),
+        r##"{"t":"layers_wanted","kind":"screen","layers":["l","h"]}"##.into(),
+        format!(
+            r##"{{"t":"layer_shown","user":"{user}","kind":"camera","layer":"m","layers":["l","m","h"]}}"##
+        ),
+        r##"{"t":"line","lost":12}"##.into(),
         r##"{"t":"voice_closed","reason":"renegotiate"}"##.into(),
         format!(r##"{{"t":"table","id":"table000000000001","channel":"c1","users":["{user}"]}}"##),
         format!(
@@ -145,6 +161,20 @@ fn frames() -> Vec<String> {
         r##"{"t":"cases","cases":{"n":3,"today":1,"ms":60000,"worn":"00000000000000aa"},"gained":1,"by":"time"}"##.into(),
         r##"{"t":"cases","cases":{"n":2,"today":1,"ms":60000,"worn":"00000000000000ab"},"add":{"id":"00000000000000ab","tier":2,"seed":4294967295,"heat":1000},"drop":"00000000000000aa"}"##.into(),
         r##"{"t":"case_opened","item":{"id":"00000000000000aa","tier":4,"seed":123456,"heat":999}}"##.into(),
+        r##"{"t":"case_crafted","item":{"id":"00000000000000ab","tier":1,"seed":4294967295,"heat":0}}"##.into(),
+        // Sealed: a message, an edit and an ephemeral message with a file.
+        format!(
+            r##"{{"t":"message","m":{{"seq":3,"id":"msg0000000000000004","channel":"d","author":"{user}","content":"{sealed}","meta":"{{\"re\":\"msg0000000000000001\",\"enc\":1}}","ts":5,"at":6,"sig":"{sig}"}}}}"##
+        ),
+        format!(
+            r##"{{"t":"edited","channel":"d","id":"msg0000000000000004","content":"{sealed}","meta":"{{\"enc\":1}}","edit":{{"ts":7,"sig":"{sig}"}}}}"##
+        ),
+        format!(
+            r##"{{"t":"eph","e":{{"id":"eph0000000000000002","channel":"d","author":"{user}","ts":5,"ttl":60,"content":"{sealed}","meta":"{{\"enc\":1,\"files\":[{{\"s\":16424,\"h\":\"{user}\"}}]}}","sig":"{sig}","at":6}}}}"##
+        ),
+        // A conversation that is called a channel, and a statement refused.
+        r##"{"t":"channel","channel":{"id":"d","name":"general","kind":"text","position":1,"last_seq":4}}"##.into(),
+        r##"{"t":"error","code":"bad_request","message":"Your clock is too far ahead.","ref":"dm_key"}"##.into(),
         // fix-06: what is signed, with fields that would end a line or are
         // not there.
         format!(
@@ -451,6 +481,11 @@ fn every_kind_of_frame_is_read() {
         "member_info",
         "presence",
         "screen_codecs",
+        "camera_codecs",
+        "camera_snap",
+        "layers_wanted",
+        "layer_shown",
+        "line",
     ] {
         assert!(kinds.iter().any(|k| k == kind), "no line for {kind}");
     }
@@ -516,6 +551,24 @@ fn damaged_frames_are_refused_or_read_never_more() {
     );
 }
 
+/// The list of whom nothing goes to in the clear, damaged: what is read of
+/// it is read again as it was, and what is whole of it counts.
+#[test]
+fn a_damaged_list_of_sealed_conversations_is_read_as_far_as_it_goes() {
+    let (server, people) = ("5e".repeat(32), "0123456789abcdef".repeat(3));
+    let whole = format!("{server} {people}\n{server} ={people}\n");
+    let mut rng = Rng(7);
+    for _ in 0..20_000 {
+        let bytes = damage(&mut rng, &whole);
+        let pins = schatter_core::Pins::read(&String::from_utf8_lossy(&bytes));
+        let text = pins.text();
+        assert_eq!(schatter_core::Pins::read(&text).text(), text);
+    }
+    let after = format!("{}\n{whole}", "x".repeat(99));
+    let pins = schatter_core::Pins::read(&after);
+    assert!(pins.has(&server, &people) && pins.has_talk(&server, &people));
+}
+
 #[test]
 fn damaged_identities_and_addresses_are_refused() {
     let mut rng = Rng(0x1d_1d_1d_1d);
@@ -530,6 +583,22 @@ fn damaged_identities_and_addresses_are_refused() {
             let _ = other.id() == id.id();
         }
     }
+    // One in a box: whatever was done to it, it is quickly read or refused,
+    // asks no more work than a file may, and holds the same identity or
+    // none. (Opened with its key: a password would take minutes here.)
+    let key = [7u8; 32];
+    let file = id.sealed("secret-service", "0011", &key).unwrap();
+    let mut opened = 0;
+    for _ in 0..20_000 {
+        if let Ok(text) = String::from_utf8(damage(&mut rng, &file))
+            && let Ok(IdentityFile::Locked(locked)) = IdentityFile::read(&text)
+            && let Ok(other) = locked.open_with(&key)
+        {
+            assert_eq!(other.id(), id.id());
+            opened += 1;
+        }
+    }
+    assert!(opened < 20_000);
     for base in [
         "https://chat.example.org:4747/x",
         "http://[::1]:80",
@@ -617,6 +686,9 @@ fn damaged_session_descriptions_end_the_call_and_nothing_else() {
             video: "é\n".repeat(rng.below(30)),
             audio: Some("1".into()),
         };
+        let lens = CameraSlots {
+            video: "\u{0}1".repeat(rng.below(30)),
+        };
         let result = if n % 2 == 0 {
             match String::from_utf8(damage(&mut rng, &answer)) {
                 Ok(damaged) => voice.answer(&damaged),
@@ -625,7 +697,7 @@ fn damaged_session_descriptions_end_the_call_and_nothing_else() {
         } else {
             voice.answer(&answer).unwrap();
             match String::from_utf8(damage(&mut rng, &next)) {
-                Ok(damaged) => voice.offer(&damaged, Some(&slots)).map(|_| ()),
+                Ok(damaged) => voice.offer(&damaged, Some(&slots), Some(&lens)).map(|_| ()),
                 Err(_) => continue,
             }
         };
@@ -640,7 +712,7 @@ fn damaged_session_descriptions_end_the_call_and_nothing_else() {
                 }
                 // Dead is dead: everything after is refused, quietly.
                 assert!(voice.send_voice(Instant::now(), b"x", 960).is_err());
-                assert!(voice.offer(&next, None).is_err());
+                assert!(voice.offer(&next, None, None).is_err());
                 assert!(!voice.is_connected());
                 assert!(!drain(&mut voice));
             }
@@ -684,7 +756,7 @@ fn an_honest_exchange_still_works() {
         video: mid.unwrap().trim().into(),
         audio: None,
     };
-    let reply = voice.offer(&next, Some(&slots)).unwrap();
+    let reply = voice.offer(&next, Some(&slots), None).unwrap();
     assert!(reply.contains("m=video"));
     let mut events = Vec::new();
     loop {
@@ -730,6 +802,7 @@ fn checking_damaged_frames_ends_in_yes_or_no() {
             content,
             meta,
             edit,
+            ..
         } => {
             verify::edited(server, server, channel, id, content, meta.as_deref(), edit);
         }
@@ -851,8 +924,16 @@ fn ended(voice: &mut Voice) -> Option<String> {
 fn fix07_candidates_have_an_end() {
     // Too many in one offer.
     let (mut voice, _, _, next) = answered();
-    assert!(voice.offer(&with_candidates(&next, 0, 8), None).is_ok());
-    assert!(voice.offer(&with_candidates(&next, 100, 17), None).is_err());
+    assert!(
+        voice
+            .offer(&with_candidates(&next, 0, 8), None, None)
+            .is_ok()
+    );
+    assert!(
+        voice
+            .offer(&with_candidates(&next, 100, 17), None, None)
+            .is_err()
+    );
     assert_eq!(ended(&mut voice).as_deref(), Some("too many candidates"));
 
     // A few fresh ones in every offer, as long as the server likes: the
@@ -864,7 +945,7 @@ fn fix07_candidates_have_an_end() {
     for n in 0..200 {
         let sdp = with_candidates(&next, n * 15, 15);
         let t = Instant::now();
-        let result = voice.offer(&sdp, None);
+        let result = voice.offer(&sdp, None, None);
         slowest = slowest.max(t.elapsed());
         if result.is_err() {
             break;
@@ -906,7 +987,10 @@ fn fix07_m_lines_of_nobody_have_an_end() {
     let (next, _pending) = change.apply().unwrap();
     let sdp = next.to_sdp_string();
     assert!(sdp.len() <= 512 * 1024, "{} bytes", sdp.len());
-    assert!(voice.offer(&sdp, None).is_err(), "516 lines were taken");
+    assert!(
+        voice.offer(&sdp, None, None).is_err(),
+        "516 lines were taken"
+    );
     assert_eq!(ended(&mut voice).as_deref(), Some("too many tracks"));
 }
 
@@ -917,7 +1001,7 @@ fn fix07_offers_have_a_rate() {
     let now = Instant::now();
     let mut taken = 0;
     for _ in 0..100 {
-        if voice.offer_at(now, &next, None).is_err() {
+        if voice.offer_at(now, &next, None, None).is_err() {
             break;
         }
         taken += 1;
@@ -930,7 +1014,7 @@ fn fix07_offers_have_a_rate() {
     let start = Instant::now();
     for n in 0..300u32 {
         let at = start + std::time::Duration::from_millis(250) * n;
-        voice.offer_at(at, &next, None).unwrap();
+        voice.offer_at(at, &next, None, None).unwrap();
     }
     assert_eq!(ended(&mut voice), None);
 }

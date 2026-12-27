@@ -113,6 +113,10 @@ impl TokenBucket {
     }
 }
 
+/// How often a camera's still may be sent over time, in seconds. Clients
+/// send one every half minute.
+pub const STILL_EVERY_SECS: u32 = 20;
+
 /// The budgets of one member.
 pub struct Budgets {
     /// Every frame a client sends, whatever is in it. When exhausted,
@@ -131,7 +135,13 @@ pub struct Budgets {
     /// Saying what a running screen share shows: told to everyone who
     /// sees the voice channel each time.
     pub screen_title: TokenBucket,
+    /// Stills of a camera: each goes to everyone in the call.
+    pub stills: TokenBucket,
     pub profile: TokenBucket,
+    /// Stating that one can open sealed messages: told to everyone. A
+    /// client does it once, by itself and as it joins, so it must not eat
+    /// into what the person then does to their name and picture.
+    pub dm_key: TokenBucket,
     /// Settings that are told to nobody else: notifications, blocks, who
     /// may start a conversation, which conversations are put away. Changing
     /// a handful in a row is ordinary.
@@ -157,8 +167,8 @@ pub struct Budgets {
     /// Bytes passed on at tables, decoded, before they are multiplied by
     /// the people there.
     pub table_bytes: TokenBucket,
-    /// Opening a case, wearing an item, throwing one away: each is a write,
-    /// and what is worn is told to everyone.
+    /// Opening a case, wearing an item, throwing one away, fusing ten: each
+    /// is a write, and what is worn is told to everyone.
     pub cases: TokenBucket,
     /// Connections opened. Each one costs a full `ready`, and the first and
     /// the last tell everyone that the member came or went.
@@ -197,7 +207,11 @@ impl Budgets {
             // typed once and mended once or twice, not run as a ticker
             // through everyone's member list.
             screen_title: TokenBucket::new(5.0, 0.2),
+            // Three in a row: a camera turned off and on again, or turned
+            // around, is shown at once.
+            stills: TokenBucket::new(3.0, 1.0 / f64::from(STILL_EVERY_SECS)),
             profile: TokenBucket::new(3.0, 0.2),
+            dm_key: TokenBucket::new(3.0, 1.0 / 60.0),
             prefs: TokenBucket::new(30.0, 1.0),
             uploads: TokenBucket::new(60.0, 2.0),
             actions: TokenBucket::new(30.0, 1.0),
@@ -223,8 +237,9 @@ impl Budgets {
             // Twenty in a row, then one every two seconds: a case is
             // looked at for longer than that, and whoever holds two
             // hundred opens them over a few minutes. Each is a write and
-            // a small frame to their own devices, whatever they hold;
-            // wearing is told to everyone.
+            // a small frame to their own devices, whatever they hold
+            // (fusing: ten, and ten items fewer); wearing is told to
+            // everyone.
             cases: TokenBucket::new(20.0, 0.5),
             // A browser restoring its tabs, or a bad link: twenty at once,
             // then one every two seconds. The client backs off by itself.
@@ -251,7 +266,9 @@ impl Budgets {
             &self.voice_signal,
             &self.voice_state,
             &self.screen_title,
+            &self.stills,
             &self.profile,
+            &self.dm_key,
             &self.prefs,
             &self.uploads,
             &self.actions,

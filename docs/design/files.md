@@ -197,6 +197,16 @@ for `t`), `s` equal to the blob's size, the thumbnail at most 64 KB and of a pic
 needs `attach` in the channel and refuses a direct message. In the same transaction as the
 message it writes one `files` row per file with `folder = dir` and deletes the `uploads` rows.
 
+`ttl` (feature `files_ttl`) is how many seconds the files are kept: a whole number from 60 to
+2 592 000 (thirty days), only beside `files`; without it they stay. The server counts from when the
+message reached it (`at`) and writes the end into `files.expires`. From that moment it hands the
+file to nobody and names it in no message; a sweep every ten seconds deletes the rows, 200 at most
+at a time, unlinks what no other message still has (§5.3) and sends `file_changed` for each message.
+The message stays, and the clients say that its files expired, not that someone removed them. An
+edit cannot change `ttl`: what the readers were told is what holds. While a file is there a browser
+may keep it in its cache no longer than it lasts. **It is no way to take something back**: whoever
+opened the file may have saved it, and a back-up of the server from before has it still.
+
 `dir` is where the files start. The table is what counts afterwards. A `dir` other than `/`
 needs `manage_messages` in the channel: only those who see the tree put things into it.
 

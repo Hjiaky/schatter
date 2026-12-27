@@ -33,6 +33,10 @@ Renderer to main:
 - `setUnread(n)` — a dot on the tray icon when `n > 0` (mentions and direct messages only).
 - `setKeys({mute, deafen})` — accelerators, or `null` for none; answers with the names whose
   accelerator could not be registered.
+- `talkWay()` — how the key to talk can be heard while another program is in front: `look`,
+  `portal`, `none`, or null on a system there is no way for.
+- `setTalkKey({code, types, call, words} | null)` — the key to hear, by its place; what it types there
+  and what it is for are for the desktop's own dialog. Held to its form in main (`keyOf`).
 - `notify({title, body, tag, server, channel})` — a system notification.
 - `flash(on)` — the taskbar icon blinks (`flashFrame`) or stops. Only `true` starts it, and main
   does not start it on a focused window; focusing the window stops it.
@@ -47,6 +51,9 @@ Renderer to main:
 Main to renderer:
 
 - `onKey(fn)` with `'mute' | 'deafen'` from a global key, or `'leave'` from the tray's menu.
+- `onTalk(fn)` with `{held, state, key}`: what the key to talk does, said again every quarter of a
+  second while it is held; how it stands with it (`off`, `asked`, `on`, `refused`); and what the
+  desktop calls the key, where the desktop chose it.
 - `onOpen(fn)` with `{server, channel}` when a notification is clicked.
 - Not on the bridge: `trim`, to the preload script itself, when the window has been out of sight
   for a while (section 14). The page does not see it.
@@ -75,13 +82,22 @@ with `contextBridge`, and main takes a message only from the main frame of the a
 - Mute and deafen: Electron's `globalShortcut`. On Wayland this goes through the desktop's
   GlobalShortcuts portal (spike: registration succeeds under KDE Wayland). The desktop may ask the
   user to confirm the keys once.
-- Push to talk needs the key's release, which `globalShortcut` does not report.
-  - **Stage 1:** push to talk works as today, while the app's window has the focus. Global: mute
-    and deafen only.
-  - **Stage 2:** talk to the portal over D-Bus directly (its `Activated` and `Deactivated`
-    signals), one dependency (`dbus-next`). Built only if the spike shows that the release
-    arrives on the operator's desktop. Windows and X11 need a keyboard hook instead
-    (`uiohook-napi`, a native module): not designed.
+- Push to talk needs the key's release, which `globalShortcut` does not report, and must leave the
+  key to the game. So it is not registered but looked at (`talk.js`): on X11 `XQueryKeymap`, on
+  Windows `GetAsyncKeyState`, every 12 ms, that one key, only with push to talk, switched on, in a
+  call, and while the window is not in front. Under Wayland the app talks to the GlobalShortcuts
+  portal itself (`dbus.js`), for its `Activated` and `Deactivated`. The rules, and what lets go of
+  the key, are in `docs/ARCHITECTURE.md`, "Desktop shell".
+  - **koffi, not `uiohook-napi`:** a hook sees every key of every program and needs a thread and a
+    message loop of its own; asking for one key's state needs neither. koffi brings its binaries, so
+    a release compiles nothing. One look costs about 7 µs (Xvfb, Electron 44).
+  - **A client for D-Bus of our own, not `dbus-next`:** that has not been touched since 2022, and
+    what succeeds it still brings about a dozen packages. Five messages do not need them.
+  - **The switch** is under Voice at push to talk, off at first, shown only in the app and where the
+    app can say how it stands. It says what is looked at; that a key that writes sends while one
+    types it elsewhere; which key the desktop took (Wayland); and where there is no way, why.
+  - **The shortcut's name holds the key** (`talk-F8`): a desktop remembers what it allowed by that
+    name, and would otherwise hold on to the key before.
 - Keys are set in the settings dialog (Voice → "Keys that work in other programs"), in a section shown only in the app. No defaults: nothing
   is grabbed until the user picks a key.
 
@@ -100,13 +116,15 @@ instead. Whether a taskbar shows the blinking is up to the system.
 ## 7. Permissions and safety
 
 - Microphone and screen: granted to `app://schatter/` only, refused for every other origin. A
-  camera is refused everywhere: the client never asks for one.
+  camera is refused too, except for one request within ten seconds after the person pressed
+  something and the page said that it is the camera's button (`allowCamera`).
 - Navigation away from `app://schatter/` is refused; links open in the system browser
   (`shell.openExternal`, http and https only).
 - The page's Content-Security-Policy is the server's, set as a header by the `app://` handler.
-- Identity keys stay where the client keeps them now (the page's storage, inside the app's
-  profile directory). ponytail: no keyring; add `safeStorage` if the profile directory is ever
-  synced or shared.
+- Identity keys stay where the client keeps them (the page's storage, inside the app's profile
+  directory), sealed with the system's keyring by `safeStorage` where there is one
+  (`keyring.js`). What has to hold, and why the plain key goes only after a restart of the computer, is in
+  [ARCHITECTURE.md](../ARCHITECTURE.md), "Identity files" and "Desktop shell".
 - Screen share picker: on Wayland the portal's dialog picks (`desktopCapturer.getSources` shows
   it, and the one source it gives is taken); elsewhere the app shows its own menu of screens,
   then windows (`setDisplayMediaRequestHandler`).
@@ -124,6 +142,8 @@ instead. Whether a taskbar shows the blinking is up to the system.
 - A script starts the app with `--auto` (as the spike does), and fails unless: the page loaded
   from `app://`, the bridge exists, a voice state sent by the page reached the tray, a key
   event sent by main reached the page, navigation to `https://example.org` was refused.
+- `node desktop/talk.check.mjs`: the key to talk without a window, with a keyboard and a portal of
+  its own. `node e2e/talk.mjs`: the app in a call behind a terminal, on X11 and as on Wayland.
 - By hand, in `docs/testing.md`: tray colours on the real panel, a key pressed while another
   window has the focus, close and reopen from the tray, notification click, screen share picker.
 
@@ -131,12 +151,13 @@ instead. Whether a taskbar shows the blinking is up to the system.
 
 1. Whether KDE shows the tray icon's four states legibly (spike, by eye).
 2. Whether a global key arrives while another window has the focus (spike, by hand).
-3. Whether the portal reports the release (decides stage 2).
+3. Whether KDE's and GNOME's portals report the release (section 5: built, and tried against a
+   stand-in only).
 4. The spike read a microphone level of zero: silent room or no sound, unknown.
 
 ## 11. Not built
 
-Silent update, code signing, a macOS package, autostart at login, a keyring, an overlay in games,
+Silent update, code signing, a macOS package, autostart at login, an overlay in games,
 per-app audio capture on Windows (on Linux the sound of a share is picked by program).
 
 ## 12. Download from the server

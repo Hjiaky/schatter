@@ -4,9 +4,10 @@
 use std::fmt;
 
 use ed25519_dalek::{Signer, SigningKey};
-use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{Error, Result};
+use crate::idfile::Problem;
 
 pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     let mut buf = [0u8; N];
@@ -18,19 +19,6 @@ pub(crate) fn random_hex<const N: usize>() -> Result<String> {
     Ok(hex::encode(random_bytes::<N>()?))
 }
 
-/// Overwrites a copy of the secret that is done with. The key itself wipes
-/// itself when dropped; these are the copies made on the way in and out.
-/// Best effort: `black_box` keeps the compiler from leaving the zeros out.
-fn wipe(bytes: &mut [u8]) {
-    bytes.fill(0);
-    std::hint::black_box(&*bytes);
-}
-
-/// The same for a copy in text.
-fn wipe_text(text: String) {
-    wipe(&mut text.into_bytes());
-}
-
 #[derive(Clone)]
 pub struct Identity {
     key: SigningKey,
@@ -39,35 +27,36 @@ pub struct Identity {
     pub name: String,
 }
 
-/// The file the web client exports and imports.
-#[derive(Serialize, Deserialize)]
-struct IdentityFile {
-    #[serde(rename = "type")]
-    kind: String,
-    v: u32,
-    secret: String,
-    #[serde(default)]
-    name: String,
-}
-
 /// The longest name a server takes (the server's and the web client's
 /// `MAX_NAME_LEN`), in characters.
 const MAX_NAME_LEN: usize = 32;
 
-/// Longest identity file read: far more than one ever has.
-const MAX_FILE_LEN: usize = 4096;
+/// A name as it is kept, or none: one no server would take is left out, as
+/// the web client does.
+pub(crate) fn clean_name(name: &str) -> String {
+    let name = name
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if name.chars().count() > MAX_NAME_LEN {
+        String::new()
+    } else {
+        name
+    }
+}
 
 impl Identity {
     pub fn generate(name: &str) -> Result<Self> {
         let mut secret = random_bytes::<32>()?;
         let identity = Self::from_secret(secret, name);
-        wipe(&mut secret);
+        secret.zeroize();
         Ok(identity)
     }
 
     pub fn from_secret(mut secret: [u8; 32], name: &str) -> Self {
         let key = SigningKey::from_bytes(&secret);
-        wipe(&mut secret);
+        secret.zeroize();
         let id = hex::encode(key.verifying_key().to_bytes());
         Self {
             key,
@@ -79,13 +68,13 @@ impl Identity {
     /// From the 64 hex digits of the secret seed.
     pub fn from_secret_hex(secret: &str, name: &str) -> Result<Self> {
         if !schatter_proto::is_hex(secret, 64) {
-            return Err(Error::Identity("the secret is not 64 hex digits"));
+            return Err(Error::Identity(Problem::Damaged));
         }
         let mut seed = [0u8; 32];
         let read = hex::decode_to_slice(secret, &mut seed);
         let identity = read.is_ok().then(|| Self::from_secret(seed, name));
-        wipe(&mut seed);
-        identity.ok_or(Error::Identity("the secret is not 64 hex digits"))
+        seed.zeroize();
+        identity.ok_or(Error::Identity(Problem::Damaged))
     }
 
     /// The user id: the public key in lowercase hex.
@@ -97,7 +86,7 @@ impl Identity {
     pub fn secret_hex(&self) -> String {
         let mut bytes = self.key.to_bytes();
         let text = hex::encode(bytes);
-        wipe(&mut bytes);
+        bytes.zeroize();
         text
     }
 
@@ -106,46 +95,15 @@ impl Identity {
         hex::encode(self.key.sign(payload.as_bytes()).to_bytes())
     }
 
-    /// The identity as the file the web client exports, so one identity can
-    /// be used from both.
-    pub fn export(&self) -> String {
-        let file = IdentityFile {
-            kind: "schatter-identity".into(),
-            v: 1,
-            secret: self.secret_hex(),
-            name: self.name.clone(),
-        };
-        // A struct of strings and a number always serializes.
-        let text = serde_json::to_string_pretty(&file).unwrap_or_default();
-        wipe_text(file.secret);
-        text
+    /// The scalar behind the key, for X25519 (`dm.rs`), which clamps it:
+    /// the first half of the seed's SHA-512, as Ed25519 has it.
+    pub(crate) fn scalar(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.key.to_scalar_bytes())
     }
 
-    pub fn import(text: &str) -> Result<Self> {
-        if text.len() > MAX_FILE_LEN {
-            return Err(Error::Identity("too long to be an identity file"));
-        }
-        let file: IdentityFile =
-            serde_json::from_str(text).map_err(|_| Error::Identity("not an identity file"))?;
-        if file.kind != "schatter-identity" || file.v != 1 {
-            return Err(Error::Identity("not an identity file of version 1"));
-        }
-        // A name no server would take is left out, as the web client does:
-        // the one in use stays.
-        let name = file
-            .name
-            .split(|c: char| c.is_whitespace() || c.is_control())
-            .filter(|w| !w.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let name = if name.chars().count() > MAX_NAME_LEN {
-            ""
-        } else {
-            &name
-        };
-        let identity = Self::from_secret_hex(&file.secret, name);
-        wipe_text(file.secret);
-        identity
+    /// The secret seed: for the box of a file (`idfile.rs`).
+    pub(crate) fn seed(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.key.to_bytes())
     }
 }
 
@@ -218,14 +176,14 @@ mod tests {
         ] {
             assert!(Identity::import(bad).is_err(), "{bad}");
         }
-        assert!(Identity::import(&" ".repeat(MAX_FILE_LEN + 1)).is_err());
+        assert!(Identity::import(&" ".repeat(crate::idfile::MAX_FILE_LEN + 1)).is_err());
     }
 
     // fix-06: copies of the secret
     #[test]
     fn a_copy_of_the_secret_is_wiped() {
         let mut copy = [7u8; 32];
-        wipe(&mut copy);
+        copy.zeroize();
         assert_eq!(copy, [0; 32]);
         // And the identity made from a secret is still that secret's.
         let id = Identity::from_secret([1; 32], "");

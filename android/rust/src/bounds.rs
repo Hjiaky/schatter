@@ -124,6 +124,11 @@ pub(crate) fn view(state: &State, dirty: Changed, mentions: &BTreeMap<String, u3
             list
         }),
         dms: channels.then(|| fit(state.dms.iter().cloned(), LIST)),
+        sealed: (channels || members).then(|| {
+            let sealed = |id: &&str| state.seals(id) == Some(true);
+            let ids = state.dms.iter().map(|d| d.channel.as_str());
+            fit(ids.filter(sealed).map(str::to_owned), LIST)
+        }),
         dm_mentions: channels.then(|| {
             let counts = mentions.iter().map(|(id, n)| (id.clone(), (*n).min(INT)));
             fit(counts, SHORT).into_iter().collect()
@@ -179,6 +184,8 @@ fn limits(l: Limits) -> Limits {
         upload_chunk: long(l.upload_chunk),
         files_per_msg: long(l.files_per_msg),
         screen_mbit: l.screen_mbit.min(INT),
+        camera_kbit: l.camera_kbit.min(INT),
+        watched: l.watched.min(INT as usize),
         eph_files: l.eph_files,
         eph_piece: long(l.eph_piece),
         card: long(l.card),
@@ -189,6 +196,7 @@ fn limits(l: Limits) -> Limits {
         case_minutes: l.case_minutes.min(INT),
         cases_daily: l.cases_daily.min(INT),
         case_gift: l.case_gift.min(INT),
+        case_craft: long(l.case_craft),
         commands: long(l.commands),
         command: long(l.command),
     }

@@ -501,6 +501,13 @@ impl Bot {
                     }
                     Some(VoiceEvent::ScreenEnded) => self.screen_ready = false,
                     Some(VoiceEvent::KeyframeWanted) => self.keyframe = true,
+                    // Cameras have a test of their own (`camera.rs`).
+                    Some(
+                        VoiceEvent::CameraReady { .. }
+                        | VoiceEvent::CameraEnded
+                        | VoiceEvent::CameraKeyframeWanted
+                        | VoiceEvent::SmallKeyframeWanted { .. },
+                    ) => {}
                     // What the connection carries is the program's to follow.
                     Some(VoiceEvent::Estimate(_) | VoiceEvent::Link(_)) => {}
                     Some(VoiceEvent::Closed(_)) | None => {
@@ -1205,9 +1212,13 @@ async fn the_program_from_the_outside() {
         mime: "application/octet-stream".into(),
         spoiler: false,
     };
-    let eph = bot
+    let eph = schatter_core::new_id().unwrap();
+    let packed = bot
         .session
-        .ephemeral(&general, "the door code is 4711", &[file], 60)
+        .pack(&general, &eph, &[file], vec![data.clone().into()])
+        .unwrap();
+    bot.session
+        .ephemeral_as(&eph, &general, "the door code is 4711", &packed, 60)
         .await
         .unwrap();
     let relay = bot
@@ -1596,12 +1607,13 @@ async fn the_program_from_the_outside() {
     .await;
     std::thread::sleep(Duration::from_millis(500));
     screenshot("4-watching-red");
-    click(1119, 577);
+    // (At the foot of the tile, which is as high as the picture is.)
+    click(1119, 559);
     app.expect(&mut bot, "her screen muted", |l| {
         l == format!("TRACE screen-volume {olivia8} 0.0")
     })
     .await;
-    click(1151, 577);
+    click(1151, 559);
     app.expect(&mut bot, "her screen softer, and heard again", |l| {
         l == format!("TRACE screen-volume {olivia8} 0.9")
     })
@@ -1819,8 +1831,9 @@ async fn the_program_from_the_outside() {
     let (twin_session, _) = Session::connect(&twin, &Options::new(&server.url()))
         .await
         .unwrap();
-    let mut twin_call = Call::join(&twin_session.handle(), &second).await.unwrap();
+    // Before the other joins: it is said as soon as that is done.
     app.forget();
+    let mut twin_call = Call::join(&twin_session.handle(), &second).await.unwrap();
     app.expect(&mut bot, "being moved out", |l| {
         l == "TRACE voice closed moved"
     })
@@ -1920,6 +1933,25 @@ async fn the_program_from_the_outside() {
     })
     .await;
 
+    // ---- a message the server does not take: Mo wrote too much, elsewhere
+    app.forget();
+    let (twin_session, _) = Session::connect(&twin, &Options::new(&server.url()))
+        .await
+        .unwrap();
+    click(800, 887);
+    xdotool(&["type", "--delay", "20", "said into the void"]);
+    for _ in 0..20 {
+        twin_session.say(&second, "too much", None).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    xdotool(&["key", "Return"]);
+    app.expect(&mut bot, "the message refused", |l| {
+        l.starts_with("TRACE error rate_limited")
+    })
+    .await;
+    drop(twin_session);
+    screenshot("7-not-sent");
+
     // ---- the server goes away and comes back
     app.forget();
     drop(bot);
@@ -1930,6 +1962,8 @@ async fn the_program_from_the_outside() {
         l.starts_with("TRACE online")
     })
     .await;
+    // What the server did not take waits to be sent again.
+    app_expect_alone(&mut app, "what was not sent", |l| l == "TRACE unsent 1").await;
     // It is in voice again without being asked, and what it knew is there.
     app_expect_alone(&mut app, "voice again", |l| l == "TRACE voice connected").await;
     let (session, ready) = Session::connect(&olivia, &Options::new(&server.url()))
@@ -1951,6 +1985,14 @@ async fn the_program_from_the_outside() {
     })
     .await;
     screenshot("7-after-restart");
+    click(799, 842);
+    let again: Message = bot
+        .wait("what is sent again", |f| match f {
+            Frame::Message { m } if m.author == mo && m.channel == general => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(again.content, "said into the void");
 
     // ---- the next start goes where the last one went, as the same person
     drop(app);
@@ -2011,7 +2053,7 @@ async fn the_program_from_the_outside() {
     drop(app);
 
     // A server that cannot be reached is tried eight times, each wait
-    // longer (cut here), and then given up on until the person asks.
+    // longer (cut here), and then every few minutes only.
     let nobody = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -2040,11 +2082,16 @@ async fn the_program_from_the_outside() {
     .await;
     screenshot("9-unreachable");
     lost.forget();
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Cut like the others, some three seconds; a quick attempt would have
+    // come within a third of one.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(
         lost.saw(|l| l.starts_with("TRACE status")).is_none(),
-        "tried again after giving up"
+        "tried again at once after giving up"
     );
+    for said in ["TRACE status connecting", "TRACE status unreachable"] {
+        app_expect_alone(&mut lost, "an attempt now and then", |l| l == said).await;
+    }
     drop(lost);
 
     // An invite the server does not take is called invalid; none given is

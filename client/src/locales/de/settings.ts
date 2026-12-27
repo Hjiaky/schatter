@@ -5,6 +5,7 @@ const de: Record<keyof typeof en, string> = {
 
   'settings.tab.profile': 'Profil',
   'settings.tab.voice': 'Sprachchat',
+  'settings.tab.camera': 'Kamera',
   'settings.tab.screen': 'Bildschirm',
   'settings.tab.messages': 'Nachrichten',
   'settings.tab.look': 'Aussehen',
@@ -44,6 +45,50 @@ const de: Record<keyof typeof en, string> = {
   'settings.identity.exportFirst': 'Zuerst exportieren',
   'settings.identity.neverSent': 'Eine Identitätsdatei wird nie gesendet: Sie enthält deinen Schlüssel.',
   'settings.identity.imported': 'Identität importiert. Verbindung wird als {name} neu aufgebaut.',
+  'settings.identity.exportTitle': '„{name}“ exportieren',
+  'settings.identity.exportBody':
+    'Wer diese Datei hat, kann sich auf jedem Server als du ausgeben. Mit einem Passwort nützt ihm die Datei allein nichts.',
+  'settings.identity.protect': 'Datei mit einem Passwort schützen (empfohlen)',
+  'settings.identity.password': 'Passwort',
+  'settings.identity.passwordAgain': 'Passwort wiederholen',
+  'settings.identity.passwordDiffers': 'Die beiden Passwörter sind nicht gleich.',
+  'settings.identity.passwordLost':
+    'Vergisst du dieses Passwort, gibt es keinen Weg zurück: Niemand kann die Datei ohne es öffnen oder ihr ein neues geben.',
+  'settings.identity.unprotected': 'Ohne Passwort ist, wer diese Datei findet, du. Bewahre sie so auf, dass nur du an sie herankommst.',
+  'settings.identity.save': 'Datei speichern',
+  'settings.identity.locking': 'Wird verschlossen…',
+  'settings.identity.unlockTitle': 'Passwort der Datei',
+  'settings.identity.unlockBody': 'Die Datei mit „{name}“ ist mit einem Passwort geschützt: dem, das beim Exportieren gewählt wurde.',
+  'settings.identity.unlockLost': 'Ohne dieses Passwort kann niemand die Datei öffnen.',
+  'settings.identity.unlock': 'Öffnen',
+  'settings.identity.unlocking': 'Wird geöffnet…',
+
+  // Where the desktop programs keep the key
+  'settings.keyring.sealed':
+    'Dein Schlüssel ist mit dem Schlüsselbund dieses Systems versiegelt. Ohne deine Anmeldung hier ist, was auf der Festplatte liegt, für niemanden zu gebrauchen.',
+  'settings.keyring.next':
+    'Dein Schlüssel wird mit dem Schlüsselbund dieses Systems versiegelt. Hat ihn der nächste Start so geöffnet, liegt er nicht mehr offen auf der Festplatte.',
+  'settings.keyring.boot':
+    'Dein Schlüssel wird mit dem Schlüsselbund dieses Systems versiegelt. Er liegt noch offen auf der Festplatte, bis dieser Computer neu gestartet wurde und der Schlüsselbund ihn wieder öffnet.',
+  'settings.keyring.unsure':
+    'Dieses System sagt nicht, ob es neu gestartet wurde, seit dein Schlüssel versiegelt ist. Der Schlüsselbund könnte ihn noch vergessen, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.unwritten': 'Für den versiegelten Schlüssel ist kein Platz im Speicher, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.none': 'Dieses System hat keinen Schlüsselbund, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.locked': 'Der Schlüsselbund dieses Systems ist gesperrt, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.asks':
+    'Dieses System bewahrt Schlüssel in KWallet auf, das nach einem Passwort fragen kann. Von selbst mutet Schatter dir das nicht zu, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.late': 'Der Schlüsselbund dieses Systems antwortet nicht, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.wrong':
+    'Der Schlüsselbund dieses Systems hat nicht zurückgegeben, was er bekommen hat, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.off':
+    'Das Versiegeln ist abgeschaltet, deshalb liegt dein Schlüssel offen auf der Festplatte: Wer an diese Festplatte kommt, kann du sein. Der Schlüsselbund dieses Systems bleibt aus dem Spiel.',
+  'settings.keyring.unseal': 'Versiegeln abschalten',
+  'settings.keyring.unsealTitle': 'Versiegeln abschalten?',
+  'settings.keyring.unsealBody':
+    'Dein Schlüssel liegt dann offen auf der Festplatte, und wer an diese Festplatte kommt, kann du sein. Dafür wartet Schatter nie wieder auf den Schlüsselbund dieses Systems oder sein Passwort. „Jetzt versiegeln“ in den Einstellungen schaltet es wieder ein.',
+  'settings.keyring.backup':
+    'Bewahre eine exportierte Datei woanders auf: Sie ist der einzige Weg zurück, wenn dieser Computer oder sein Schlüsselbund verloren geht.',
+  'settings.keyring.seal': 'Jetzt versiegeln',
 
   'settings.voice.noBrowser': 'Dieser Browser unterstützt keinen Sprachchat.',
   'settings.voice.needsHttps':
@@ -58,7 +103,28 @@ const de: Record<keyof typeof en, string> = {
   'settings.voice.open': 'Immer',
   'settings.voice.ptt': 'Push-to-Talk',
   'settings.voice.pttHint':
-    'Andere hören dich nur, solange du diese Taste gedrückt hältst. Das funktioniert, solange dieses Fenster im Vordergrund ist.',
+    'Andere hören dich nur, solange du diese Taste gedrückt hältst. Das funktioniert, solange dieses Fenster im Vordergrund ist. In einem Textfeld schreibt eine Taste, die schreibt, nur; eine wie F8 geht auch dort.',
+  'settings.voice.pttHintAlso':
+    'Andere hören dich nur, solange du diese Taste gedrückt hältst. In den Textfeldern von Schatter schreibt eine Taste, die schreibt, nur; eine wie F8 geht auch dort.',
+  'settings.voice.pttHintPortal': 'Andere hören dich nur, solange du diese Taste gedrückt hältst, egal welches Programm im Vordergrund ist.',
+  'settings.voice.pttHintPortalOther':
+    'Andere hören dich nur, solange du die Taste gedrückt hältst, die dein Desktop nimmt. Sie steht unten und wirkt, egal welches Programm im Vordergrund ist. Ist es eine andere als diese hier, wirkt diese nur in diesem Fenster.',
+  'settings.voice.elsewhere': 'Auch, während ein anderes Programm im Vordergrund ist, etwa ein Spiel',
+  'settings.voice.elsewhereLook':
+    'Nur im Anruf und nur diese eine Taste: Schatter sieht nach, ob sie gedrückt ist, und merkt sich nichts davon. Das andere Programm bekommt die Taste weiterhin.',
+  'settings.voice.elsewherePortal':
+    'Im Anruf gibt dein Desktop diese eine Taste weiter und fragt dich vielleicht vorher. Andere Programme bekommen die Taste währenddessen nicht.',
+  'settings.voice.elsewhereNone':
+    'Dieser Desktop gibt keine Taste an ein Programm im Hintergrund weiter (unter Wayland braucht er dafür das GlobalShortcuts-Portal). Die Taste wirkt nur in diesem Fenster.',
+  'settings.voice.elsewhereWrites':
+    'Diese Taste schreibt: Tippst du sie im Anruf in einem anderen Programm, hören die anderen dich, solange sie gedrückt ist. Mit einer Taste wie F8 passiert das nicht.',
+  'settings.voice.elsewhereWritesPortal':
+    'Diese Taste schreibt: Im Anruf kannst du sie in keinem Programm mehr tippen. Mit einer Taste wie F8 passiert das nicht.',
+  'settings.voice.elsewhereKey': 'Die Taste, die dein Desktop dafür nimmt: {key}',
+  'settings.voice.elsewhereAsked': 'Dein Desktop wurde nach der Taste gefragt und hat noch nicht geantwortet.',
+  'settings.voice.elsewhereRefused': 'Diese Taste lässt sich in anderen Programmen nicht erkennen. Nimm eine andere.',
+  'settings.voice.elsewhereRefusedPortal':
+    'Dein Desktop hat Schatter die Taste nicht gegeben. Um noch einmal zu fragen, schalte es aus und wieder ein, oder sieh in den Tastenkürzeln deiner Desktop-Einstellungen nach.',
   'settings.voice.openHint': 'Das Mikrofon bleibt offen: Andere hören alles, auch wenn du still bist.',
   'settings.voice.gate': 'Mikrofon öffnen ab',
   'settings.voice.gateTip':
@@ -127,6 +193,19 @@ const de: Record<keyof typeof en, string> = {
   'settings.shortcuts.ctrl': 'Strg',
   'settings.shortcuts.shift': 'Umschalt',
   'settings.shortcuts.pageDown': 'Bild ab',
+
+  // Einstellungen → Kamera.
+  'settings.camera.device': 'Kamera',
+  'settings.camera.deviceN': 'Kamera {n}',
+  'settings.camera.res': 'Auflösung',
+  'settings.camera.resTip': 'Wie viele Punkte das Bild hat. Für ein Gesicht reichen 720p gut; mehr braucht eine schnellere Verbindung.',
+  'settings.camera.fps': 'Bildrate',
+  'settings.camera.fpsTip': 'Bilder pro Sekunde. 30 sind flüssig; 15 brauchen weniger.',
+  'settings.camera.upTo': 'Mit dieser Wahl: bis zu {mbit} Mbit/s für alle, die dir live zusehen.',
+  'settings.camera.look': 'Bild zeigen',
+  'settings.camera.lookAway': 'Bild verbergen',
+  'settings.camera.ask': 'Mir das Bild zeigen, bevor meine Kamera angeht',
+  'settings.camera.askHint': 'Ausgeschaltet sendet der Kamera-Knopf dein Bild sofort.',
 
   'settings.screen.what': 'Was du teilst',
   'settings.screen.detail': 'Text und Code',

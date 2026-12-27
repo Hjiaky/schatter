@@ -4,7 +4,7 @@
 // The connection is the real one, loaded through Vite as the page loads it, against a WebSocket
 // that never gets through and with clocks that run only when told to.
 import assert from 'node:assert/strict';
-import { CONNECT_TIMEOUT_MS, RETRY_FIRST_MS, RETRY_LIMIT, RETRY_MOST_MS, nextRetry } from '../src/lib/retry.ts';
+import { CONNECT_TIMEOUT_MS, RETRY_FIRST_MS, RETRY_LIMIT, RETRY_MOST_MS, RETRY_SLOW_MS, nextRetry, slowRetry } from '../src/lib/retry.ts';
 
 // --- the waits ---------------------------------------------------------------
 
@@ -36,6 +36,12 @@ for (const odd of [0, -3, 0.5, Infinity, NaN]) {
 }
 assert.equal(nextRetry(Infinity, mid), null);
 assert.equal(nextRetry(NaN, mid), null);
+// Given up on coming back soon: minutes apart, never at the same moment for everyone.
+assert.equal(slowRetry(mid), RETRY_SLOW_MS);
+assert.equal(slowRetry(() => 0), RETRY_SLOW_MS * 0.75);
+assert.equal(slowRetry(() => 1), RETRY_SLOW_MS * 1.25);
+for (const odd of [-5, 7, NaN]) assert.ok(slowRetry(() => odd) >= RETRY_SLOW_MS * 0.75 && slowRetry(() => odd) <= RETRY_SLOW_MS * 1.25);
+assert.ok(RETRY_SLOW_MS * 0.75 > RETRY_MOST_MS * 1.25, 'slower than any quick attempt');
 
 // --- a connection to a server out of reach ------------------------------------
 
@@ -106,7 +112,7 @@ try {
   let disconnected = 0;
   const hooks = new Proxy({}, { get: (_, k) => (k === 'onDisconnected' ? () => disconnected++ : () => undefined) });
 
-  // Refused every time: it waits longer each time, says so, and gives up at the limit.
+  // Refused every time: it waits longer each time, says so, and at the limit that it cannot be reached.
   const conn = new ServerConn('https://wrong.example', hooks);
   conn.connect();
   let gaps = [];
@@ -125,10 +131,45 @@ try {
   assert.equal(conn.errorCode, 'unreachable');
   assert.ok(conn.error, 'a reason for the person');
   assert.equal(disconnected, 1, 'told once that it gave up');
-  assert.equal(pending(), null, 'nothing more is tried');
-  advance(10 * 60 * 1000);
+
+  // From then on it is tried every few minutes, one attempt each time, for as long as it takes.
+  for (let i = 1; i <= 3; i++) {
+    const slow = pending();
+    assert.ok(slow >= slowRetry(() => 0) && slow <= slowRetry(() => 1), `slow gap ${i}: ${slow}`);
+    advance(slow - 1);
+    await settle();
+    assert.equal(sockets.length, RETRY_LIMIT + i - 1, 'not before its time');
+    advance(1);
+    assert.equal(sockets.length, RETRY_LIMIT + i, 'one more attempt');
+    await settle();
+    assert.equal(conn.status, 'error');
+    assert.equal(conn.errorCode, 'unreachable');
+    assert.ok(conn.error);
+  }
+
+  // Whoever comes back to the window has it tried at once; not again and again.
+  const realNow = Date.now;
+  const seen = sockets.length;
+  Date.now = () => realNow() + RETRY_MOST_MS - 1000;
+  conn.lookAgain();
+  assert.equal(sockets.length, seen, 'the last attempt was only just made');
+  Date.now = () => realNow() + RETRY_MOST_MS + 1000;
+  conn.lookAgain();
+  conn.lookAgain();
+  assert.equal(sockets.length, seen + 1, 'one attempt for one look');
   await settle();
-  assert.equal(sockets.length, RETRY_LIMIT, 'not even after ten minutes');
+  conn.lookAgain();
+  assert.equal(sockets.length, seen + 1);
+  assert.equal(conn.status, 'error');
+  Date.now = realNow;
+  // A server that refused us is not tried by looking.
+  conn.fatal('kicked', 'Be nice next time.');
+  assert.equal(pending(), null);
+  Date.now = () => realNow() + 60 * 60_000;
+  conn.lookAgain();
+  Date.now = realNow;
+  assert.equal(sockets.length, seen + 1);
+  sockets.length = RETRY_LIMIT;
 
   // Asked to, it tries again from the start.
   conn.reconnect();
@@ -161,7 +202,7 @@ try {
   assert.equal(hang.status, 'error');
   assert.equal(hang.errorCode, 'unreachable');
   assert.equal(sockets.length, RETRY_LIMIT);
-  assert.equal(pending(), null);
+  assert.ok(pending() >= slowRetry(() => 0), 'and now and then from then on');
   // Its clock of cases would otherwise keep this script from ending.
   hang.dispose();
 

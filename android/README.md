@@ -23,7 +23,7 @@ up the same way. An open channel is told whole once and then only as what
 changed in it, and what was said and is not confirmed is kept on the Rust
 side (`chat.rs`). `core.ask` sends any unsigned request of the protocol and
 `core.act` any signed action, so most of moderation, files and settings needs
-no Rust. Sound and pictures of a shared screen have doors of their own. So
+no Rust. Sound and pictures of a watched screen or camera have doors of their own. So
 have the files of ephemeral messages, which are held in memory and written
 nowhere: what draws one also draws `Secret`, which keeps the window out of the
 system's list of recent apps.
@@ -70,6 +70,30 @@ list in `platform/InboxList.kt`) and shown by `platform/Notifier.kt`. One
 thing is the phone's own: connected again after a gap while nobody looks, it
 reads up on what is unread and puts it through the same rules.
 
+## Cameras
+
+The cameras of others are shown as in the web client: a still of everyone
+whose camera is on, for who is in the call (`Cameras` in `ui/voice/Stage.kt`),
+and live on the page a watched screen has too (`ScreenPage`), one at a time.
+A camera goes through the same door as a screen, under `camera:` and the id
+(`voice::camera`, `VoiceState.cameraKey`).
+
+Where a screen or a camera comes in several sizes, the app asks for the one
+it draws, smaller in the small window beside other apps and where the phone's
+line needs it, by the rules of the core (`schatter_core::layers`, which the
+native client goes by too). The button beside the volume chooses otherwise.
+The app sends no picture, so there is none it could send in several sizes.
+
+The phone's own camera is not sent. The app encodes no video at all yet, not
+its screen either, so it would be the first: Camera2, an encoder of the
+phone's (`MediaCodec`, which differs from maker to maker in the H.264 it
+writes, while the core sends constrained baseline and has to switch to VP8 for
+a viewer without it), turning the picture with the phone, a foreground service
+of the type `camera` for when the app is left, and a permission that must not
+be asked before the press. None of that can be tried without phones, and what
+is wrong there is a picture that others see. Until it is built, whoever wants
+to be seen from a phone opens the server in its browser.
+
 ## Building and testing
 
 Needs the Android SDK (platform 37), a JDK 21, Rust 1.95 and, for an APK, the
@@ -86,6 +110,9 @@ The unit tests need no phone: they load the core built for this computer.
 `ServerTest` goes the whole way to a real server; `Screenshots` draws the
 screens into `app/screenshots/`, for a person to look at. `Script.kt` has a
 server with people in it for tests of a screen, and records what the app sends.
+`rust/tests/sealed.rs` writes encrypted messages with a second person over a
+real server and looks for their words in its directory; `SealedTest` draws
+such a conversation.
 
 ## What a server can do to it
 
@@ -119,6 +146,22 @@ Identities are sealed with the Keystore's key `schatter-identity`. One that
 does not open is said, never written over, and tried again at each start:
 `identity.aside` holds those another one took the place of, and a file Android
 cannot read is copied to `schatter.unreadable.<time>.xml` beside it.
+
+An identity goes into a file with a password on it or without
+(`ui/setup/IdentityFile.kt`; the form of it is the core's, `core/src/idfile.rs`),
+and the password is asked for at the first start and in the settings. A file with
+one costs the phone 64 MiB of memory and a moment to open, and never more than
+one is worked out at a time. A password is held as
+long as its sheet is up. It cannot be wiped as in Rust: Java's texts stay in
+memory until the garbage collector takes them.
+
+Direct messages are encrypted and opened by the core
+(`docs/design/dm-encryption.md`): what comes to Kotlin is the text, with
+`seal` beside it, also while the app is in the background and a notification
+is made of it. Whom nothing is written to in the clear any more is in the file
+`sealed-dms` in the app's own folder, written by the core
+(`Config.keep`). It holds the starts of people's ids and of conversations', and names nobody else; it is no
+secret and goes with the app.
 
 There is no link the app opens by itself. A server's address is anyone's, and
 Android hands links of a site only to the app that site names; so an invite is

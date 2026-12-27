@@ -266,6 +266,7 @@ mod tests {
             picture: None,
             failed: false,
             filed: None,
+            ends: None,
             played: None,
         }
     }

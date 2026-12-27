@@ -11,8 +11,9 @@ nightly. The report is `docs/review/22-fuzz-core.md`.
 | `state_seq` | `State::apply` over up to 64 operations, one frame or a bulk of them; every bound of `state.rs` checked after each |
 | `session_seq` | a whole `Session` over a real WebSocket on 127.0.0.1, with a script playing the server |
 | `http_response` | `http::get` against a TCP server that writes the fuzzer's bytes in pieces |
-| `address_identity` | `Address::parse`, `Identity::import`, `Identity::from_secret_hex` |
+| `address_identity` | `Address::parse`, `Identity::import`, `IdentityFile::read`, `Identity::from_secret_hex` |
 | `ephemeral_files` | `ephemeral::files`, `Incoming::take`, `ephemeral::fresh` |
+| `dm_open` | `dm::Conversation::open` and `open_file`, on any bytes and on honestly sealed ones, and `Pins::read` |
 | `verify_sigs` | every function of `verify`, with arbitrary and with honestly signed fields |
 | `voice_sdp` | `Voice` offers, answers, `receive` and `tick` (str0m) |
 

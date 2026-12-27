@@ -4,8 +4,22 @@ export default {
   'chat.members.toggle': 'Toggle member list',
   'chat.members': 'Members',
   'chat.log': 'Messages in {label}',
-  'chat.dm.notice':
-    'Direct messages are private from other members. The person running this server could read them until end-to-end encryption arrives.',
+  // Followed by the reason, `chat.sealed.offWhy` or `chat.sealed.offServer`.
+  'chat.dm.notice': 'Other members do not see this conversation. It is not encrypted: the person running this server could read it.',
+  'chat.dm.sealed':
+    'This conversation is encrypted: what you write is sealed on the one device and opened on the other. The person running this server sees who writes to whom and when, but not what. What was sent in the clear is marked.',
+  'chat.dm.sealedBrowser':
+    'You are in a browser, which gets this page from the server too. The Schatter app brings its own and protects you better from whoever runs the server.',
+  'chat.sealed.on': 'Encrypted',
+  'chat.sealed.off': 'Not encrypted',
+  'chat.sealed.onWhy': 'Only you and {name} can read this. Their card has the key to compare.',
+  'chat.sealed.offWhy': 'As far as this server says, {name} has no Schatter yet that can read encrypted messages.',
+  'chat.sealed.offServer': 'This server does not know encrypted messages yet.',
+  'chat.sealed.clear': '(not encrypted)',
+  'chat.sealed.clearWhy': 'This message was sent in the clear. The server could read it.',
+  'chat.sealed.shut': 'This message cannot be decrypted here.',
+  'chat.sealed.shutWhy': 'It was encrypted with another key, or changed on the way.',
+  'chat.sealed.doubt': 'Not sent: this conversation is encrypted, and the server does not say who it is with.',
   'chat.start': 'This is where #{name} begins.',
   'chat.startVoice': 'This is where what is written in {name} begins.',
   'chat.guest.start': 'You see what was written since you joined. Only members see older messages.',
@@ -74,6 +88,11 @@ export default {
   'chat.delete.other':
     'It is removed for everyone and cannot be brought back. The audit log records that you deleted a message by {name}.',
   'chat.file.removed': 'File removed',
+  'chat.file.keep': 'Keep files',
+  'chat.file.keep.always': 'For good',
+  'chat.file.keep.week': '1 week',
+  'chat.file.until': 'Available until {date}',
+  'chat.file.expired': 'File expired',
   'chat.file.open': 'Open {name}',
   'chat.file.download': 'Download {name}',
   'chat.file.openOriginal': 'Open in browser',
@@ -112,6 +131,8 @@ export default {
   'chat.eph.mode': 'Ephemeral: only people online now get it, and nothing is stored. The server passes it on and could read it.',
   'chat.eph.modeDm':
     'Ephemeral: it arrives only if the other person is online now, and nothing is stored. The server passes it on and could read it.',
+  'chat.eph.modeSealed':
+    'Ephemeral: it arrives only if the other person is online now, and nothing is stored. It is encrypted, files included.',
   'chat.eph.ttl': 'Shown for',
   'chat.eph.ttl.minute': '1 minute',
   'chat.eph.ttl.tenMinutes': '10 minutes',

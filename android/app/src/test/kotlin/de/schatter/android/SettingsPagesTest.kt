@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
+import de.schatter.android.core.InFile
 import de.schatter.android.core.WireJson
 import de.schatter.android.core.text
 import de.schatter.android.ui.Place
@@ -76,14 +78,16 @@ class SettingsPagesTest {
         val file = ByteArrayOutputStream()
         shadowOf(compose.activity.contentResolver).registerOutputStream(place, file)
         press("Export to a file")
-        // Asked first, with what the file means.
-        compose.onNodeWithText("Anyone who has the file can be you on every server.", substring = true).assertExists()
+        // Asked first, with what the file means, and for a password unless none is wanted.
+        compose.onNodeWithText("Whoever has this file can be you on every server.", substring = true).assertExists()
         assertEquals(0, file.size())
+        press("Protect the file with a password (recommended)")
         compose.onNodeWithText("Choose a place").performClick()
+        waitForAsked()
         val own = app.identities.value.first()
         assertEquals("schatter-${own.id.take(8)}.schatter-identity", pick(place).getStringExtra(Intent.EXTRA_TITLE))
         waitFor("Exported.")
-        assertEquals(own, app.core.importIdentity(file.toString()).getOrThrow())
+        assertEquals(own, (app.core.importIdentity(file.toString()).getOrThrow() as InFile.Open).own)
         assertNull(compose.activity.getSystemService(ClipboardManager::class.java).primaryClip)
         assertFalse(ShadowLog.getLogs().any { it.msg.orEmpty().contains(own.secret) })
         // Copied is the half that others may see.
@@ -112,6 +116,70 @@ class SettingsPagesTest {
         compose.waitForIdle()
         assertEquals(1, app.identities.value.size)
         assertEquals(listOf<Place>(Place.Settings("profile")), app.nav.pages)
+    }
+
+    private fun secret(label: String, text: String) = compose.onNode(hasSetTextAction() and hasContentDescription(label)).performTextReplacement(text)
+
+    /** The key of a password is worked out on another thread; then the system is asked for a place. */
+    private fun waitForAsked() = compose.waitUntil(20_000) { app.nav.sheets.isEmpty() }
+
+    @Test
+    fun aFileGoesOutUnderAPasswordAndComesInWithIt() {
+        show("profile")
+        val own = app.identities.value.first()
+        val file = ByteArrayOutputStream()
+        shadowOf(compose.activity.contentResolver).registerOutputStream(place, file)
+        press("Export to a file")
+        fun go(one: String, two: String) {
+            secret("Password", one)
+            secret("Password again", two)
+            compose.onNodeWithText("Choose a place").performClick()
+        }
+        go("short", "short")
+        waitFor("A password needs at least 8 characters.")
+        go("a password of mine", "another one")
+        waitFor("The two passwords are not the same.")
+        // The same letters, typed as another keyboard would.
+        go("Schlüssel für mich", "Schlu\u0308ssel fu\u0308r mich")
+        waitForAsked()
+        pick(place)
+        waitFor("Exported.")
+        assertFalse(file.toString().contains(own.secret))
+        assertFalse(ShadowLog.getLogs().any { it.msg.orEmpty().let { m -> own.secret in m || "Schlüssel für" in m } })
+
+        // In again: here it is known already; the wrong password is said, and tried again.
+        shadowOf(compose.activity.contentResolver).registerInputStream(place, ByteArrayInputStream(file.toByteArray()))
+        press("Import from a file")
+        pick(place)
+        waitFor("The file with “${own.name}” is protected with a password")
+        secret("Password", "not that one")
+        compose.onNodeWithText("Open").performClick()
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("This password does not open the file.").fetchSemanticsNodes().isNotEmpty() }
+        secret("Password", "Schlüssel für mich")
+        compose.onNodeWithText("Open").performClick()
+        waitForAsked()
+        waitFor("“${own.name}” is one of your identities already.")
+        assertEquals(listOf(own), app.identities.value)
+    }
+
+    @Test
+    fun whatWasToGoIntoAFileIsNotKeptWithTheScreen() {
+        val again = StateRestorationTester(compose)
+        app.store.set { it.copy(language = "en") }
+        app.nav.to(Place.Settings("profile"))
+        again.setContent { Root(app) }
+        val file = ByteArrayOutputStream()
+        shadowOf(compose.activity.contentResolver).registerOutputStream(place, file)
+        press("Export to a file")
+        press("Protect the file with a password (recommended)")
+        compose.onNodeWithText("Choose a place").performClick()
+        waitForAsked()
+        // The process ends while the system asks where, and comes back with the answer: what the
+        // file was to be is gone, and nothing goes out in its place.
+        again.emulateSavedInstanceStateRestore()
+        pick(place)
+        waitFor("Your identity could not be exported to that place.")
+        assertEquals(0, file.size())
     }
 
     @Test

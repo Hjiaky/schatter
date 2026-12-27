@@ -17,6 +17,7 @@ use super::i18n::{t, tp};
 use super::icons::icon;
 use super::parts::{self, Named, small};
 use super::screens::{self, STAGE_REST, tile_cursor};
+use super::sizes::CHOICES;
 use super::theme::*;
 use super::{Client, Pressed, cut};
 use crate::stage::Stage;
@@ -37,6 +38,8 @@ pub struct Info {
     volume: Option<f32>,
     muted: bool,
     deafened: bool,
+    /// In which size it comes.
+    size: crate::net::SizeSeen,
     th: Theme,
 }
 
@@ -84,6 +87,7 @@ impl Client {
             volume: sound.then(|| self.prefs.screen_volumes.get(user).copied().unwrap_or(1.0)),
             muted: self.screen_muted.contains(user),
             deafened: self.deafened,
+            size: self.size_seen(user),
             th: self.th.clone(),
         }
     }
@@ -265,7 +269,7 @@ impl Apart {
             | Pressed::Function(_) => {
                 let e = e.clone();
                 self.main.update(move |c, tx| {
-                    c.key(&e, tx);
+                    c.key_left(&e, tx);
                 });
             }
             _ => return false,
@@ -314,10 +318,30 @@ fn view(s: &Apart, cx: &mut Cx<Apart>) -> El {
             .fill(th.media_scrim)
             .named(words)
     };
+    // This window has no menu of its own: the button goes on to the next
+    // choice, and says which it is at.
+    let size = s.info.size;
+    let sizes = size.several.then(|| {
+        let at = CHOICES.iter().position(|(c, _)| *c == size.choice);
+        let at = at.unwrap_or(0);
+        let next = CHOICES[(at + 1) % CHOICES.len()].0;
+        let label = tp("voice.size.label", &[("name", &s.info.name)]);
+        button(
+            "apart-size",
+            "sliders",
+            format!("{label}: {}", t(CHOICES[at].1)),
+        )
+        .on_press(move |s: &mut Apart| {
+            s.info.size.choice = next;
+            let user = s.user.clone();
+            s.main.update(move |c, _| c.choose_size(&user, next));
+        })
+    });
     let buttons = row()
         .pin(None, Some(S3), Some(S3), None)
         .gap(S1)
         .opacity(shown)
+        .children(sizes)
         .child(
             button("apart-back", "popin", t("voice.tile.back")).on_press(|s: &mut Apart| {
                 let user = s.user.clone();
@@ -352,6 +376,7 @@ fn view(s: &Apart, cx: &mut Cx<Apart>) -> El {
             &s.user,
             &s.info.name,
             (volume, s.info.muted, s.info.deafened),
+            false,
             th,
             |s: &mut Apart, volume| {
                 // Drawn here at once; the program's window keeps it.
@@ -419,6 +444,7 @@ fn view(s: &Apart, cx: &mut Cx<Apart>) -> El {
                         .child(small(s.info.viewers.to_string(), th.on_media)),
                 ),
         )
+        .children(super::sizes::note(size, &s.user, &s.info.name, th).map(screens::under_count))
         .child(buttons)
 }
 

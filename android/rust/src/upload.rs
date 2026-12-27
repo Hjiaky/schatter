@@ -195,6 +195,7 @@ impl Uploads {
                 code,
                 message,
                 reference: Some(id),
+                ..
             } => {
                 let said = if message.is_empty() { code } else { message };
                 (id, Err(said.chars().take(MAX_SAID).collect()))

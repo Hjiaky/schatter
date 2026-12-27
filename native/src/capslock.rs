@@ -7,8 +7,8 @@
 //! program can ask what a key is doing, only be told by the compositor
 //! what it chooses to, and Caps Lock is not among that: there it is no key
 //! to talk, and the settings say so. The state is only looked at while the
-//! window is in front (`ui.rs`, `poll`), so the key still works only there,
-//! as the web client's and the other keys to talk do.
+//! window is in front (`ui.rs`, `poll`); while another program is, it is
+//! `elsewhere.rs` that looks, for this key as for every other.
 
 /// The name Caps Lock goes by in `prefs.ptt_key`.
 pub const NAME: &str = "capslock";
@@ -28,7 +28,7 @@ pub fn held() -> Option<bool> {
 /// Whether the key with this X11 keycode is down in what `QueryKeymap`
 /// answers (one bit for each of 256 keys, eight to a byte).
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
-fn down(keys: &[u8; 32], code: u8) -> bool {
+pub fn down(keys: &[u8; 32], code: u8) -> bool {
     keys[usize::from(code / 8)] & (1 << (code % 8)) != 0
 }
 

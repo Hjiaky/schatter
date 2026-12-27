@@ -6,8 +6,10 @@
 // own rules, and every list to an end. A frame that does not read is dropped whole; a list in it
 // keeps what reads and leaves out the rest, so one bad member does not cost the whole member list.
 // Frames whose fields the connection already reads strictly where it uses them (`eph`,
-// `eph_piece`, `poke`, `table`, `table_data`, `cases`, `case_opened`, `reactions`) are only held
-// to their outer form here.
+// `eph_piece`, `poke`, `table`, `table_data`, `cases`, `case_opened`, `case_crafted`, `reactions`)
+// are only held to their outer form here.
+import { isLayer } from './layers';
+import { MAX_STILL_TEXT } from './still';
 import {
   HISTORY_PAGE,
   MAX_CHANNEL_NAME_LEN,
@@ -72,6 +74,9 @@ const LEVELS: NotifyLevel[] = ['all', 'mentions', 'none'];
 
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v.length <= max ? v : undefined);
+/** What a join of ours was called. A name we cannot have given is one all the same: that of another call. */
+const callOf = (f: Obj): string | undefined =>
+  f.call === undefined || f.call === null ? undefined : typeof f.call === 'string' && /^[0-9A-Za-z]{16,40}$/.test(f.call) ? f.call : '';
 /** One line: no line break, as every field of a signed string but its last has to be. */
 const line = (v: unknown, max: number): string | undefined => {
   const s = str(v, max);
@@ -90,6 +95,7 @@ const opt = <T>(v: unknown, read: (v: unknown) => T | undefined): { ok: boolean;
   return value === undefined ? { ok: false } : { ok: true, value };
 };
 /** What of a list reads, the first `max` of it; undefined where it is no list. */
+const layerOf = (v: unknown) => (isLayer(v) ? v : undefined);
 const list = <T>(v: unknown, read: (v: unknown) => T | undefined, max = MAX_LIST): T[] | undefined => {
   if (!Array.isArray(v)) return undefined;
   const out: T[] = [];
@@ -165,6 +171,11 @@ export function readMember(v: unknown, limits: NameLimits = NAME_LIMITS): Member
   // `card` and `skin` are read by `mendMember` (cases.ts), as they come.
   if (v.card !== undefined) m.card = v.card as string;
   if (v.skin !== undefined) m.skin = v.skin as Member['skin'];
+  // Whether they signed it is looked at where it is used.
+  if (isObj(v.dm_key)) {
+    const key = need({ enc: int(v.dm_key.enc, 1, 255)!, ts: time(v.dm_key.ts)!, sig: id(v.dm_key.sig, SIG)! });
+    if (key) m.dm_key = key;
+  }
   return m;
 }
 
@@ -264,6 +275,11 @@ export function readVoiceState(v: unknown): VoiceState | undefined {
   // text, too long, more than a line, turned around), or of someone who shares nothing, is left
   // out: they are then shown as sharing without one.
   if (st.screen && channel !== null && screenTitleOk(v.title)) st.title = v.title;
+  if (v.camera === true && channel !== null) {
+    st.camera = true;
+    const watch = list(v.camera_viewers, userId, 1000);
+    if (watch) st.camera_viewers = watch;
+  }
   return st;
 }
 
@@ -485,6 +501,8 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
       }
       out.cases = f.cases;
       out.cases_group = f.cases_group;
+      const call = callOf(f);
+      if (call !== undefined) out.call = call;
       return out;
     }
     case 'error': {
@@ -493,6 +511,8 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
       const out: Extract<ServerMsg, { t: 'error' }> = { t: 'error', code, message: (str(f.message, 100_000) ?? '').slice(0, 500) };
       const ref = line(f.ref, 128);
       if (ref !== undefined) out.ref = ref;
+      const call = callOf(f);
+      if (call !== undefined) out.call = call;
       return out;
     }
     case 'message': {
@@ -654,28 +674,62 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
       return need({ t: 'table' as const, id: line(f.id, 64)!, channel: channelId(f.channel)!, users: (Array.isArray(f.users) ? f.users : undefined)! });
     case 'table_data':
       return need({ t: 'table_data' as const, id: line(f.id, 64)!, from: userId(f.from)!, data: str(f.data, 8192)! });
-    case 'voice_answer':
-      return need({ t: 'voice_answer' as const, sdp: str(f.sdp, MAX_SDP)! });
+    case 'voice_answer': {
+      const sdp = str(f.sdp, MAX_SDP);
+      const call = callOf(f);
+      return sdp === undefined ? null : call === undefined ? { t: 'voice_answer', sdp } : { t: 'voice_answer', sdp, call };
+    }
     case 'voice_offer': {
       const sdp = str(f.sdp, MAX_SDP);
       if (sdp === undefined) return null;
-      if (f.screen === undefined || f.screen === null) return { t: 'voice_offer', sdp };
-      if (!isObj(f.screen)) return null;
-      const video = line(f.screen.video, 64);
-      const audio = opt(f.screen.audio, (x) => line(x, 64));
-      if (video === undefined || !audio.ok) return null;
-      return { t: 'voice_offer', sdp, screen: audio.value === undefined ? { video } : { video, audio: audio.value } };
+      const out: Extract<ServerMsg, { t: 'voice_offer' }> = { t: 'voice_offer', sdp };
+      if (f.screen !== undefined && f.screen !== null) {
+        if (!isObj(f.screen)) return null;
+        const video = line(f.screen.video, 64);
+        const audio = opt(f.screen.audio, (x) => line(x, 64));
+        if (video === undefined || !audio.ok) return null;
+        out.screen = audio.value === undefined ? { video } : { video, audio: audio.value };
+      }
+      if (f.camera !== undefined && f.camera !== null) {
+        const video = isObj(f.camera) ? line(f.camera.video, 64) : undefined;
+        if (video === undefined) return null;
+        out.camera = { video };
+      }
+      const call = callOf(f);
+      if (call !== undefined) out.call = call;
+      return out;
     }
-    case 'screen_codecs': {
+    case 'screen_codecs':
+    case 'camera_codecs': {
       const accepts = list(f.accepts, (c) => line(c, 64), 64);
-      return accepts ? { t: 'screen_codecs', accepts } : null;
+      return accepts ? { t: f.t, accepts } : null;
     }
-    case 'voice_closed':
-      return { t: 'voice_closed', reason: line(f.reason, 64) ?? '' };
+    case 'layers_wanted': {
+      const layers = list(f.layers, layerOf, 3);
+      return (f.kind === 'screen' || f.kind === 'camera') && layers?.length ? { t: 'layers_wanted', kind: f.kind, layers } : null;
+    }
+    case 'layer_shown': {
+      const [user, layer, layers] = [userId(f.user), layerOf(f.layer), list(f.layers, layerOf, 3)];
+      if (!user || !layer || !layers?.includes(layer) || (f.kind !== 'screen' && f.kind !== 'camera')) return null;
+      return { t: 'layer_shown', user, kind: f.kind, layer, layers };
+    }
+    case 'line': {
+      const lost = int(f.lost, 0, 100);
+      return lost === undefined ? null : { t: 'line', lost };
+    }
+    // What the picture is, is looked at where it is taken (`still.ts`).
+    case 'camera_snap':
+      return need({ t: 'camera_snap' as const, user: userId(f.user)!, data: str(f.data, MAX_STILL_TEXT)! });
+    case 'voice_closed': {
+      const reason = line(f.reason, 64) ?? '';
+      const call = callOf(f);
+      return call === undefined ? { t: 'voice_closed', reason } : { t: 'voice_closed', reason, call };
+    }
     case 'cases':
       return { t: 'cases', cases: f.cases, add: f.add, drop: f.drop, gained: f.gained, by: f.by };
     case 'case_opened':
-      return { t: 'case_opened', item: f.item };
+    case 'case_crafted':
+      return { t: f.t, item: f.item };
     default:
       return null;
   }

@@ -49,7 +49,7 @@ fuzz_target!(|data: &[u8]| {
                         violated("mend_skin", || "skin unsound after mend".into());
                     }
                 }
-                Frame::Cases { add: Some(item), .. } | Frame::CaseOpened { item } => {
+                Frame::Cases { add: Some(item), .. } | Frame::CaseOpened { item } | Frame::CaseCrafted { item } => {
                     let _ = item.sound();
                 }
                 Frame::Eph { e } => {

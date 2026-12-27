@@ -14,10 +14,11 @@ use crate::auth::ServerKey;
 use crate::budget::Budgets;
 use crate::config::Config;
 use crate::db::{self, Db};
+use crate::layers::{Layer, Layers};
 use crate::limits::Limits;
 use crate::proto::{
-    self, Channel, Member, Presence, Role, ScreenSlots, ServerInfo, ServerMsg, VoiceLink,
-    VoiceState,
+    self, CameraSlots, Channel, MAX_WATCHED, Member, Presence, Role, ScreenSlots, ServerInfo,
+    ServerMsg, Video, VoiceLink, VoiceState,
 };
 use crate::tables::{self, Change, Tables};
 use crate::voice::{self, SessionId, VoiceHandle};
@@ -264,6 +265,10 @@ pub const ACTIVE_AT_STEP_MS: i64 = 60_000;
 const ADDRESS_BLOCK: Duration = Duration::from_secs(24 * 3600);
 const JOIN_WINDOW: Duration = Duration::from_secs(3600);
 const JOINS_PER_ADDRESS: usize = 3;
+/// How often files are looked for whose time is over (`meta.ttl`), and how
+/// many go at once.
+pub const EXPIRED_EVERY: Duration = Duration::from_secs(10);
+const EXPIRED_AT_ONCE: usize = 200;
 
 struct VoicePresence {
     /// In the channel since (unix ms).
@@ -273,6 +278,8 @@ struct VoicePresence {
     /// reports: a report about an earlier stay of the same session is not
     /// about this one.
     tag: u64,
+    /// What the client called this join (feature `call`).
+    call: Option<String>,
     channel: String,
     muted: bool,
     deafened: bool,
@@ -286,6 +293,12 @@ struct VoicePresence {
     /// What the sharer says their screen shows. Only while `screen`, and
     /// only here: never written to the database or to the log.
     title: Option<String>,
+    /// Their camera is on, and who chose to watch it.
+    camera: bool,
+    camera_viewers: BTreeSet<String>,
+    /// The latest still of the camera, as the frame that carries it, for
+    /// whoever joins. Only while `camera`, and only here.
+    still: Option<Arc<str>>,
     /// The engine sent an offer that has not been answered: the one answer
     /// that is passed on (fix-03, R04-5).
     asked: bool,
@@ -297,11 +310,42 @@ impl VoicePresence {
         self.gagged || self.listen_only
     }
 
-    /// Ends their screen share. Returns whether one was running.
-    fn end_share(&mut self) -> bool {
-        self.viewers.clear();
-        self.title = None;
-        std::mem::take(&mut self.screen)
+    /// Whether they show `video`.
+    fn shows(&self, video: Video) -> bool {
+        match video {
+            Video::Screen => self.screen,
+            Video::Camera => self.camera,
+        }
+    }
+
+    fn viewers(&mut self, video: Video) -> &mut BTreeSet<String> {
+        match video {
+            Video::Screen => &mut self.viewers,
+            Video::Camera => &mut self.camera_viewers,
+        }
+    }
+
+    /// Ends one of their videos, with what belongs to it. Returns whether
+    /// it was there.
+    fn end_video(&mut self, video: Video) -> bool {
+        self.viewers(video).clear();
+        match video {
+            Video::Screen => {
+                self.title = None;
+                std::mem::take(&mut self.screen)
+            }
+            Video::Camera => {
+                self.still = None;
+                std::mem::take(&mut self.camera)
+            }
+        }
+    }
+
+    /// Ends their screen share and their camera. Returns what was running.
+    fn end_videos(&mut self) -> Vec<Video> {
+        let mut ended = vec![Video::Screen, Video::Camera];
+        ended.retain(|video| self.end_video(*video));
+        ended
     }
 
     fn state(&self, user: &str) -> VoiceState {
@@ -315,8 +359,20 @@ impl VoicePresence {
             listen_only: self.listen_only,
             viewers: self.viewers.iter().cloned().collect(),
             title: self.title.clone(),
+            camera: self.camera,
+            camera_viewers: self.camera_viewers.iter().cloned().collect(),
         }
     }
+}
+
+/// What became of a wish to watch or to show something.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Asked {
+    Done,
+    /// They are in no voice channel, or not in the same one.
+    Nowhere,
+    /// As many as there may be are there already.
+    Full,
 }
 
 impl Hub {
@@ -350,37 +406,58 @@ impl Hub {
 }
 
 impl Hub {
-    /// `user` watches no screen any more. Returns the shares that lost a viewer.
-    /// `session` starts or stops watching `user`'s screen. `None` unless both
-    /// are in the same voice channel; otherwise the session of `user`, and
-    /// their state if who watches changed.
+    /// `session` starts or stops watching `video` of `user`. An error unless
+    /// both are in the same voice channel, or when they watch as much as
+    /// one can; otherwise the session of `user`, and their state if who
+    /// watches changed.
     fn watch(
         &mut self,
         session: SessionId,
         user: &str,
+        video: Video,
         watch: bool,
-    ) -> Option<(SessionId, Option<VoiceState>)> {
+    ) -> Result<(SessionId, Option<VoiceState>), Asked> {
         let (me, channel) = self
             .voice
             .iter()
             .find(|(_, p)| p.session == session)
-            .map(|(u, p)| (u.clone(), p.channel.clone()))?;
+            .map(|(u, p)| (u.clone(), p.channel.clone()))
+            .ok_or(Asked::Nowhere)?;
+        let watched = self
+            .voice
+            .values()
+            .map(|p| {
+                usize::from(p.viewers.contains(&me)) + usize::from(p.camera_viewers.contains(&me))
+            })
+            .sum::<usize>();
         let them = self
             .voice
             .get_mut(user)
-            .filter(|t| t.channel == channel && t.session != session)?;
-        let changed = if watch {
-            them.screen && them.viewers.insert(me)
+            .filter(|t| t.channel == channel && t.session != session)
+            .ok_or(Asked::Nowhere)?;
+        let shown = them.shows(video);
+        let viewers = them.viewers(video);
+        let changed = if !watch {
+            viewers.remove(&me)
+        } else if !shown || viewers.contains(&me) {
+            false
+        } else if watched >= MAX_WATCHED {
+            return Err(Asked::Full);
         } else {
-            them.viewers.remove(&me)
+            viewers.insert(me)
         };
-        Some((them.session, changed.then(|| them.state(user))))
+        Ok((them.session, changed.then(|| them.state(user))))
     }
 
+    /// `user` watches nothing any more. Returns the states of those who lost
+    /// a viewer.
     fn unwatch_all(&mut self, user: &str) -> Vec<VoiceState> {
         self.voice
             .iter_mut()
-            .filter_map(|(u, p)| p.viewers.remove(user).then(|| p.state(u)))
+            .filter_map(|(u, p)| {
+                let lost = p.viewers.remove(user) | p.camera_viewers.remove(user);
+                lost.then(|| p.state(u))
+            })
             .collect()
     }
 }
@@ -438,8 +515,10 @@ pub enum CaseChange {
     Gained(u32, &'static str),
     /// An item came out of a case.
     Add(crate::proto::Item),
-    /// The item of this id was thrown away.
+    /// The item of this id is gone: thrown away, or fused with others.
     Drop(String),
+    /// The last of the items that were fused is gone, and this is new.
+    Fused(String, crate::proto::Item),
 }
 
 pub struct App {
@@ -909,6 +988,36 @@ impl App {
         self.broadcast_to(&Some(viewers), msg);
     }
 
+    /// Tells whoever may read the message `msg` what files it has now.
+    pub fn file_changed(&self, channel: &str, msg: &str) -> anyhow::Result<()> {
+        let files = self.db.live_files(&[msg])?.remove(msg).unwrap_or_default();
+        let seq = self.db.message_ref(msg)?.map_or(0, |m| m.seq);
+        self.broadcast_about(
+            channel,
+            seq,
+            &ServerMsg::FileChanged {
+                channel: channel.to_owned(),
+                msg: msg.to_owned(),
+                files,
+            },
+        );
+        Ok(())
+    }
+
+    /// Deletes the files whose time is over at `now` (`meta.ttl`), and
+    /// tells whoever sees their messages. At most `EXPIRED_AT_ONCE` at a
+    /// time: many may end in the same minute, and each message is a frame
+    /// to a whole channel. The rest goes with the next sweep, and is not
+    /// handed out meanwhile (`Db::attachments_of_blob`).
+    pub fn drop_expired_files(&self, now: i64) -> anyhow::Result<()> {
+        let (messages, gone) = self.db.drop_expired_files(now, EXPIRED_AT_ONCE)?;
+        self.files.remove(&self.db, &gone);
+        for (channel, msg) in &messages {
+            self.file_changed(channel, msg)?;
+        }
+        Ok(())
+    }
+
     /// Who would be sent what belongs to `channel` now; for what has to be
     /// said about it once it is gone.
     pub fn audience(&self, channel: &str) -> Option<HashSet<String>> {
@@ -1211,28 +1320,22 @@ impl App {
     /// channel they may no longer see is taken out, and who may speak and
     /// share is brought up to date. Whoever loses either stops sharing.
     pub fn voice_reconcile(&self) {
-        let present: Vec<(String, SessionId, String, bool, bool)> = self
+        let present: Vec<(String, SessionId, String, bool)> = self
             .hub()
             .voice
             .iter()
-            .map(|(user, p)| {
-                (
-                    user.clone(),
-                    p.session,
-                    p.channel.clone(),
-                    p.listen_only,
-                    p.screen,
-                )
-            })
+            .map(|(user, p)| (user.clone(), p.session, p.channel.clone(), p.listen_only))
             .collect();
-        for (user, session, channel, was_listen_only, sharing) in present {
+        for (user, session, channel, was_listen_only) in present {
             let member = self.db.user(&user).ok().flatten();
             let Some(member) = member.filter(|m| self.allowed(m, Perm::View, &channel)) else {
                 self.voice_kick(&user, "no_access");
                 continue;
             };
-            if sharing && !self.allowed(&member, Perm::Share, &channel) {
-                self.screen_share(session, false, false, None);
+            if !self.allowed(&member, Perm::Share, &channel) {
+                for video in [Video::Screen, Video::Camera] {
+                    self.show(session, video, false, false, None, None);
+                }
             }
             let listen_only = !self.allowed(&member, Perm::Speak, &channel);
             if listen_only == was_listen_only {
@@ -1243,14 +1346,18 @@ impl App {
                 hub.voice.get_mut(&user).map(|p| {
                     p.listen_only = listen_only;
                     // Nothing of theirs is passed on from here, their screen
-                    // included: the share ends for all to see.
-                    let ended = listen_only && p.end_share();
+                    // and camera included: those end for all to see.
+                    let ended = if listen_only {
+                        p.end_videos()
+                    } else {
+                        Vec::new()
+                    };
                     (p.silenced(), ended, p.state(&user))
                 })
             };
             if let Some((gagged, ended, state)) = state {
-                if ended {
-                    self.voice.send(voice::Cmd::ScreenStop { session });
+                for video in ended {
+                    self.voice.send(voice::Cmd::VideoStop { session, video });
                 }
                 self.voice.send(voice::Cmd::SetGagged { session, gagged });
                 self.broadcast_channel(&channel, &ServerMsg::VoiceState { state });
@@ -1265,7 +1372,8 @@ impl App {
         session: SessionId,
         user: &str,
         channel: &str,
-        offer: String,
+        // The offer, and what the client called this join.
+        (offer, call): (String, Option<String>),
         listen_only: bool,
         by_moderator: bool,
     ) {
@@ -1279,6 +1387,7 @@ impl App {
                     since: db::now_ms(),
                     session,
                     tag,
+                    call,
                     channel: channel.to_owned(),
                     muted: false,
                     deafened: false,
@@ -1287,6 +1396,9 @@ impl App {
                     listen_only,
                     viewers: BTreeSet::new(),
                     title: None,
+                    camera: false,
+                    camera_viewers: BTreeSet::new(),
+                    still: None,
                     asked: false,
                 },
             );
@@ -1311,6 +1423,15 @@ impl App {
                     gagged: true,
                 });
             }
+            // The stills of the cameras that are on, for the newcomer.
+            if let Some(s) = hub.sessions.get(&session) {
+                let others = hub.voice.iter().filter(|(u, _)| u.as_str() != user);
+                for (_, p) in others.filter(|(_, p)| p.channel == channel) {
+                    if let Some(still) = &p.still {
+                        s.out.push(still.clone());
+                    }
+                }
+            }
             (previous, hub.unwatch_all(user))
         };
         self.broadcast_states(lost);
@@ -1323,6 +1444,7 @@ impl App {
                     prev.session,
                     &ServerMsg::VoiceClosed {
                         reason: "moved".into(),
+                        call: prev.call,
                     },
                 );
             }
@@ -1338,6 +1460,7 @@ impl App {
                 same = !prev.muted
                     && !prev.deafened
                     && !prev.screen
+                    && !prev.camera
                     && prev.gagged == by_moderator
                     && prev.listen_only == listen_only
                     && prev.viewers.is_empty();
@@ -1359,6 +1482,8 @@ impl App {
                     listen_only,
                     viewers: Vec::new(),
                     title: None,
+                    camera: false,
+                    camera_viewers: Vec::new(),
                 },
             },
         );
@@ -1389,6 +1514,8 @@ impl App {
                     listen_only: false,
                     viewers: Vec::new(),
                     title: None,
+                    camera: false,
+                    camera_viewers: Vec::new(),
                 },
             },
         );
@@ -1402,14 +1529,14 @@ impl App {
             hub.voice.get_mut(user).map(|p| {
                 p.gagged = on;
                 // Nothing of theirs is passed on from here, their screen
-                // included: the share ends for all to see.
-                let ended = on && p.end_share();
+                // and camera included: those end for all to see.
+                let ended = if on { p.end_videos() } else { Vec::new() };
                 (p.session, p.silenced(), ended, p.state(user))
             })
         };
         if let Some((session, gagged, ended, state)) = state {
-            if ended {
-                self.voice.send(voice::Cmd::ScreenStop { session });
+            for video in ended {
+                self.voice.send(voice::Cmd::VideoStop { session, video });
             }
             self.voice.send(voice::Cmd::SetGagged { session, gagged });
             if let Some(channel) = state.channel.clone() {
@@ -1421,16 +1548,30 @@ impl App {
     /// Removes `user` from voice and tells them why.
     pub fn voice_kick(&self, user: &str, reason: &str) {
         let session = self.hub().voice.get(user).map(|p| p.session);
-        if let Some(session) = session
-            && self.voice_leave(session)
-        {
-            self.send_to(
-                session,
-                &ServerMsg::VoiceClosed {
-                    reason: reason.into(),
-                },
-            );
+        if let Some(session) = session {
+            self.voice_end(session, reason);
         }
+    }
+
+    /// Ends the voice connection held by `session`, if any, and says why.
+    fn voice_end(&self, session: SessionId, reason: &str) {
+        let call = self.voice_call_of(session);
+        if self.voice_leave(session) {
+            let reason = reason.into();
+            self.send_to(session, &ServerMsg::VoiceClosed { reason, call });
+        }
+    }
+
+    /// What `session` called the call it is in.
+    fn voice_call_of(&self, session: SessionId) -> Option<String> {
+        let hub = self.hub();
+        let of = hub.voice.values().find(|p| p.session == session)?;
+        of.call.clone()
+    }
+
+    /// What the call was called that `user` is in, on any connection.
+    pub fn voice_call(&self, user: &str) -> Option<String> {
+        self.hub().voice.get(user)?.call.clone()
     }
 
     /// Ends the voice connection held by `session`, if any. Returns whether
@@ -1466,6 +1607,8 @@ impl App {
                     listen_only: false,
                     viewers: Vec::new(),
                     title: None,
+                    camera: false,
+                    camera_viewers: Vec::new(),
                 },
             },
         );
@@ -1510,52 +1653,101 @@ impl App {
         }
     }
 
-    /// Starts or stops this session's screen share. Returns whether the
-    /// session is in a voice channel at all. `title` is what a share that
-    /// starts is called, already held to its form by whoever calls.
-    pub fn screen_share(
+    /// Starts or stops this session's screen share or camera. `title` is
+    /// what a share that starts is called, already held to its form by
+    /// whoever calls.
+    pub fn show(
         &self,
         session: SessionId,
-        share: bool,
+        video: Video,
+        on: bool,
         audio: bool,
         title: Option<String>,
-    ) -> bool {
+        layers: Option<Layers>,
+    ) -> Asked {
         let state = {
             let mut hub = self.hub();
-            let Some((user, p)) = hub.voice.iter_mut().find(|(_, p)| p.session == session) else {
-                return false;
+            let Some(channel) = hub
+                .voice
+                .values()
+                .find(|p| p.session == session)
+                .map(|p| p.channel.clone())
+            else {
+                return Asked::Nowhere;
             };
+            let running = hub
+                .voice
+                .values()
+                .filter(|p| p.channel == channel)
+                .map(|p| usize::from(p.screen) + usize::from(p.camera))
+                .sum::<usize>();
+            let Some((user, p)) = hub.voice.iter_mut().find(|(_, p)| p.session == session) else {
+                return Asked::Nowhere;
+            };
+            let was = p.shows(video);
             // Stopping what is not running changes nothing and tells nobody.
-            if !share && !p.screen {
-                return true;
+            if !on && !was {
+                return Asked::Done;
             }
-            // A share that starts again (another codec) keeps who watches
-            // and what it is called, and looks the same to everyone: they
-            // are not told again.
-            let changed = p.screen != share;
-            p.screen = share;
-            if !share {
-                p.viewers.clear();
-                p.title = None;
-            } else if changed {
-                p.title = title;
+            if on && !was && running >= self.cfg.max_video_publishers.max(1) as usize {
+                return Asked::Full;
             }
-            changed.then(|| p.state(user))
+            // One that starts again (another codec) keeps who watches and
+            // what it is called, and looks the same to everyone: they are
+            // not told again.
+            if !on {
+                p.end_video(video);
+            } else if !was {
+                match video {
+                    Video::Screen => (p.screen, p.title) = (true, title),
+                    Video::Camera => p.camera = true,
+                }
+            }
+            (was != on).then(|| p.state(user))
         };
-        self.voice.send(if share {
-            voice::Cmd::ScreenStart { session, audio }
+        self.voice.send(if on {
+            voice::Cmd::VideoStart {
+                session,
+                video,
+                audio,
+                layers,
+            }
         } else {
-            voice::Cmd::ScreenStop { session }
+            voice::Cmd::VideoStop { session, video }
         });
-        if let Some(state) = &state
-            && let Some(channel) = &state.channel
-        {
-            self.broadcast_channel(
-                channel,
-                &ServerMsg::VoiceState {
-                    state: state.clone(),
-                },
-            );
+        self.broadcast_states(state.into_iter().collect());
+        Asked::Done
+    }
+
+    /// A still of this session's camera, for everyone else in the call and
+    /// for who joins it, until the next one or the end of the camera.
+    /// Returns whether the camera is on.
+    pub fn camera_still(&self, session: SessionId, data: String) -> bool {
+        let mut hub = self.hub();
+        let hub = &mut *hub;
+        let Some((user, p)) = hub
+            .voice
+            .iter_mut()
+            .find(|(_, p)| p.session == session && p.camera)
+        else {
+            return false;
+        };
+        let still = frame(&ServerMsg::CameraSnap {
+            user: user.clone(),
+            data,
+        });
+        // The same picture again is told to nobody.
+        if p.still.replace(still.clone()).as_ref() == Some(&still) {
+            return true;
+        }
+        let channel = p.channel.clone();
+        for p in hub.voice.values() {
+            if p.channel == channel
+                && p.session != session
+                && let Some(s) = hub.sessions.get(&p.session)
+            {
+                s.out.push(still.clone());
+            }
         }
         true
     }
@@ -1585,19 +1777,29 @@ impl App {
         true
     }
 
-    /// Subscribes this session to `user`'s screen (or unsubscribes it).
-    /// Returns whether both are in the same voice channel.
-    pub fn screen_watch(&self, session: SessionId, user: &str, watch: bool) -> bool {
-        let Some((origin, state)) = self.hub().watch(session, user, watch) else {
-            return false;
+    /// Subscribes this session to `video` of `user` (or unsubscribes it),
+    /// in the size it has use for.
+    pub fn watch(
+        &self,
+        session: SessionId,
+        user: &str,
+        video: Video,
+        watch: bool,
+        layer: Layer,
+    ) -> Asked {
+        let (origin, state) = match self.hub().watch(session, user, video, watch) {
+            Ok(done) => done,
+            Err(refused) => return refused,
         };
         self.voice.send(voice::Cmd::Watch {
             session,
             origin,
+            video,
             watch,
+            layer,
         });
         self.broadcast_states(state.into_iter().collect());
-        true
+        Asked::Done
     }
 
     /// The client's answer to the engine's latest offer. Passed on only if
@@ -1624,14 +1826,7 @@ impl App {
             .map(|p| p.session)
             .collect();
         for session in sessions {
-            if self.voice_leave(session) {
-                self.send_to(
-                    session,
-                    &ServerMsg::VoiceClosed {
-                        reason: "channel_deleted".into(),
-                    },
-                );
-            }
+            self.voice_end(session, "channel_deleted");
         }
     }
 
@@ -1643,7 +1838,10 @@ impl App {
         let (session, tag) = match &event {
             voice::Event::Answer { session, tag, .. }
             | voice::Event::Offer { session, tag, .. }
-            | voice::Event::ScreenCodecs { session, tag, .. }
+            | voice::Event::Codecs { session, tag, .. }
+            | voice::Event::Wanted { session, tag, .. }
+            | voice::Event::Shown { session, tag, .. }
+            | voice::Event::Line { session, tag, .. }
             | voice::Event::Closed { session, tag, .. } => (*session, *tag),
         };
         // About a stay in voice that is over: the session has left, or has
@@ -1659,31 +1857,78 @@ impl App {
         }
         match event {
             voice::Event::Answer { session, sdp, .. } => {
-                self.send_to(session, &ServerMsg::VoiceAnswer { sdp });
+                let call = self.voice_call_of(session);
+                self.send_to(session, &ServerMsg::VoiceAnswer { sdp, call });
             }
             voice::Event::Offer {
                 session,
                 sdp,
                 screen,
+                camera,
                 ..
             } => {
+                let mut call = None;
                 if let Some(p) = self.hub().voice.values_mut().find(|p| p.session == session) {
                     p.asked = true;
+                    call = p.call.clone();
                 }
                 let screen = screen.map(|(video, audio)| ScreenSlots { video, audio });
-                self.send_to(session, &ServerMsg::VoiceOffer { sdp, screen });
+                let camera = camera.map(|video| CameraSlots { video });
+                let offer = ServerMsg::VoiceOffer {
+                    sdp,
+                    screen,
+                    camera,
+                    call,
+                };
+                self.send_to(session, &offer);
             }
-            voice::Event::ScreenCodecs {
-                session, accepts, ..
+            voice::Event::Codecs {
+                session,
+                video,
+                accepts,
+                ..
             } => {
-                self.send_to(session, &ServerMsg::ScreenCodecs { accepts });
+                let codecs = match video {
+                    Video::Screen => ServerMsg::ScreenCodecs { accepts },
+                    Video::Camera => ServerMsg::CameraCodecs { accepts },
+                };
+                self.send_to(session, &codecs);
+            }
+            voice::Event::Wanted {
+                session,
+                video,
+                layers,
+                ..
+            } => {
+                let wanted = ServerMsg::LayersWanted {
+                    kind: video,
+                    layers: layers.list(),
+                };
+                self.send_to(session, &wanted);
+            }
+            voice::Event::Shown {
+                session,
+                of,
+                video,
+                layer,
+                layers,
+                ..
+            } => {
+                let shown = ServerMsg::LayerShown {
+                    user: of,
+                    kind: video,
+                    layer,
+                    layers: layers.list(),
+                };
+                self.send_to(session, &shown);
+            }
+            voice::Event::Line { session, lost, .. } => {
+                self.send_to(session, &ServerMsg::Line { lost });
             }
             voice::Event::Closed {
                 session, reason, ..
             } => {
-                if self.voice_leave(session) {
-                    self.send_to(session, &ServerMsg::VoiceClosed { reason });
-                }
+                self.voice_end(session, &reason);
             }
         }
     }
@@ -1972,6 +2217,7 @@ impl App {
             CaseChange::Gained(n, from) => (gained, by) = (Some(n), Some(from)),
             CaseChange::Add(item) => add = Some(item),
             CaseChange::Drop(id) => drop = Some(id),
+            CaseChange::Fused(id, item) => (drop, add) = (Some(id), Some(item)),
         }
         self.send_to_user(
             user,
@@ -1999,6 +2245,7 @@ impl App {
             since: 0,
             session,
             tag: 0,
+            call: None,
             channel: channel.to_owned(),
             muted: false,
             deafened: false,
@@ -2006,6 +2253,9 @@ impl App {
             gagged: false,
             listen_only: false,
             viewers: BTreeSet::new(),
+            camera: false,
+            camera_viewers: BTreeSet::new(),
+            still: None,
             asked: false,
             title: None,
         };
@@ -2035,6 +2285,7 @@ mod tests {
                 VoicePresence {
                     since: 0,
                     tag: 0,
+                    call: None,
                     session: 1,
                     channel: "x".into(),
                     muted: false,
@@ -2044,6 +2295,9 @@ mod tests {
                     listen_only: false,
                     viewers: BTreeSet::new(),
                     title: None,
+                    camera: false,
+                    camera_viewers: BTreeSet::new(),
+                    still: None,
                     asked: false,
                 },
             )]),
@@ -2064,6 +2318,7 @@ mod tests {
         let presence = |session, channel: &str, screen| VoicePresence {
             since: 0,
             tag: 0,
+            call: None,
             session,
             channel: channel.into(),
             muted: false,
@@ -2073,6 +2328,9 @@ mod tests {
             listen_only: false,
             viewers: BTreeSet::new(),
             title: None,
+            camera: false,
+            camera_viewers: BTreeSet::new(),
+            still: None,
             asked: false,
         };
         let mut hub = Hub {
@@ -2087,21 +2345,82 @@ mod tests {
             icon: None,
             keys: HashMap::new(),
         };
-        let (origin, state) = hub.watch(2, "a", true).unwrap();
+        let screen = Video::Screen;
+        let (origin, state) = hub.watch(2, "a", screen, true).unwrap();
         assert_eq!(origin, 1);
         assert_eq!(state.unwrap().viewers, ["b"]);
         // Asking twice changes nothing; a screen nobody shares has no viewers.
-        assert!(hub.watch(2, "a", true).unwrap().1.is_none());
-        assert!(hub.watch(1, "b", true).unwrap().1.is_none());
+        assert!(hub.watch(2, "a", screen, true).unwrap().1.is_none());
+        assert!(hub.watch(1, "b", screen, true).unwrap().1.is_none());
+        // Nor has a camera that is off, whoever watches the screen.
+        assert!(hub.watch(2, "a", Video::Camera, true).unwrap().1.is_none());
         // Another channel, oneself, or someone outside voice: no.
-        assert!(hub.watch(3, "a", true).is_none());
-        assert!(hub.watch(1, "a", true).is_none());
-        assert!(hub.watch(9, "a", true).is_none());
-        // Leaving takes the viewer away.
+        let nowhere = Err(Asked::Nowhere);
+        assert_eq!(hub.watch(3, "a", screen, true).map(|w| w.0), nowhere);
+        assert_eq!(hub.watch(1, "a", screen, true).map(|w| w.0), nowhere);
+        assert_eq!(hub.watch(9, "a", screen, true).map(|w| w.0), nowhere);
+        // Leaving takes the viewer away, of the screen and of the camera,
+        // and says so once.
+        hub.voice.get_mut("a").unwrap().camera = true;
+        let (_, state) = hub.watch(2, "a", Video::Camera, true).unwrap();
+        assert_eq!(state.unwrap().camera_viewers, ["b"]);
         let lost = hub.unwatch_all("b");
         assert_eq!(lost.len(), 1);
-        assert!(lost[0].viewers.is_empty());
+        assert!(lost[0].viewers.is_empty() && lost[0].camera_viewers.is_empty());
         assert!(hub.unwatch_all("b").is_empty());
+    }
+
+    #[test]
+    fn one_person_watches_so_much_and_no_more() {
+        let presence = |session| VoicePresence {
+            since: 0,
+            tag: 0,
+            call: None,
+            session,
+            channel: "x".into(),
+            muted: false,
+            deafened: false,
+            screen: true,
+            gagged: false,
+            listen_only: false,
+            viewers: BTreeSet::new(),
+            title: None,
+            camera: true,
+            camera_viewers: BTreeSet::new(),
+            still: None,
+            asked: false,
+        };
+        let mut hub = Hub {
+            name: String::new(),
+            sessions: HashMap::new(),
+            voice: (0..10).map(|n| (format!("u{n}"), presence(n))).collect(),
+            member_invites: false,
+            icon: None,
+            keys: HashMap::new(),
+        };
+        let all: Vec<(String, Video)> = (1..10)
+            .flat_map(|n| [Video::Screen, Video::Camera].map(|v| (format!("u{n}"), v)))
+            .collect();
+        for (n, (user, video)) in all.iter().enumerate() {
+            let asked = hub.watch(0, user, *video, true);
+            if n < MAX_WATCHED {
+                assert!(asked.unwrap().1.is_some());
+            } else {
+                assert_eq!(asked.map(|w| w.0), Err(Asked::Full));
+            }
+        }
+        // What is watched already stays, and another's is their own affair.
+        assert!(hub.watch(0, "u1", Video::Screen, true).is_ok());
+        assert!(hub.watch(1, "u9", Video::Camera, true).is_ok());
+        // One closed makes room for one.
+        assert!(
+            hub.watch(0, "u1", Video::Screen, false)
+                .unwrap()
+                .1
+                .is_some()
+        );
+        assert!(hub.watch(0, "u9", Video::Camera, true).unwrap().1.is_some());
+        assert!(hub.watch(0, "u9", Video::Screen, true).is_err());
     }
 
     /// Someone who left or was removed keeps their connections for as long

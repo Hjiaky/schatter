@@ -1,6 +1,6 @@
 // Self-check for src/lib/files.ts: `node scripts/files.check.mjs`.
 import assert from 'node:assert/strict';
-import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree, parseMetaFiles, pictureType, filesLabel, bodyUpTo, mediaType, filedAs, CHECKED_MAX } from '../src/lib/files.ts';
+import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree, parseMetaFiles, parseTtl, pictureType, filesLabel, bodyUpTo, mediaType, filedAs, CHECKED_MAX } from '../src/lib/files.ts';
 
 const u8 = (...a) => Uint8Array.from(a.flatMap((x) => (typeof x === 'number' ? [x] : [...x])));
 const seg = (marker, body) => u8(0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255, body);
@@ -111,6 +111,9 @@ assert.deepEqual(parseMetaFiles([file({ w: 40, ht: 30, t: T, sp: true })]), [
   { h: H, n: 'a.png', s: 10, m: 'image/png', w: 40, ht: 30, t: T, sp: true },
 ]);
 for (const raw of [undefined, null, 'x', 5, { 0: file() }]) assert.deepEqual(parseMetaFiles(raw), [], String(raw));
+// How long files are kept: whole seconds, a minute to thirty days, as the server takes it. A date is made of it.
+for (const ok of [60, 3600, 86_400, 30 * 86_400]) assert.equal(parseTtl(ok), ok);
+for (const bad of [undefined, null, 59, 0, -3600, 30 * 86_400 + 1, 3600.5, 1e300, NaN, Infinity, '3600', true, [3600], {}]) assert.equal(parseTtl(bad), undefined, String(bad));
 // Entries without a usable hash, name or size are dropped, the rest kept.
 for (const bad of [
   null,

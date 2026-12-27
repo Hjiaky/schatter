@@ -19,7 +19,9 @@ use crate::net::{Cmd, ConnStatus};
 /// A few words of a message, for a list: what it says, or the files it
 /// carries (`ServerConn.wordsOf`).
 pub fn words_of(state: &State, m: &Message) -> String {
-    let words = if m.content.is_empty() {
+    let words = if m.seal == schatter_core::Seal::Shut {
+        t("chat.sealed.shut")
+    } else if m.content.is_empty() {
         files_of(m.meta.as_deref())
     } else {
         super::markup::plain(&m.content, &|id| state.name_of(id))

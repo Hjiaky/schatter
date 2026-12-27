@@ -134,6 +134,23 @@ class AttachmentsTest {
         Themed { for (m in messages) Attachments(servers.first(), m) }
     }
 
+    /** Sent for an hour: said while it lasts, and after it another word than for a file taken away. */
+    @Test
+    fun filesSayWhenTheyGoByThemselves() {
+        val now = System.currentTimeMillis()
+        fun hour(id: String, at: Long, held: String) = message(id, file('5', "tides.pdf", "application/pdf"), held = held).let {
+            it.copy(at = at, meta = it.meta!!.dropLast(1) + ",\"ttl\":3600}")
+        }
+        show(hour("m1", now, "5"), hour("m2", now - 3_700_000, ""), hour("m3", now, ""))
+        compose.onNodeWithText("Available until ", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("File expired").assertIsDisplayed()
+        compose.onNodeWithText("File removed").assertIsDisplayed()
+        // What no server takes says nothing.
+        for (bad in listOf("59", "-1", "2592001", "1.5", "\"3600\"", "null", "18446744073709551615"))
+            assertEquals(null, de.schatter.android.ui.files.filesEnd(hour("m", now, "5").let { it.copy(meta = it.meta!!.replace("3600}", "$bad}")) }))
+        assertEquals(null, de.schatter.android.ui.files.filesEnd(hour("m", Long.MAX_VALUE, "5")))
+    }
+
     @Test
     fun picturesAndFilesOfMessages() {
         show(

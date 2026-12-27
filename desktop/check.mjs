@@ -19,7 +19,7 @@ if (process.argv.includes('--packaged')) {
 const rs = readFileSync(new URL('../server/src/web.rs', import.meta.url), 'utf8');
 const csp = rs.match(/const CSP: &str = "((?:[^"\\]|\\.|\\\n)*)"/)[1].replace(/\\\n\s*/g, '');
 
-const names = ['origin', 'bridge', 'ipc-sender', 'permission', 'booted', 'gpu-encoding', 'fullscreen', 'sources', 'share-title', 'share-audio', 'navigation', 'screen-window', 'camera', 'notify-kept', 'csp', 'single', 'tray', 'words', 'keys', 'keys-refused', 'key-event', 'keys-rule', 'notify', 'flash', 'trim', 'update', 'close'];
+const names = ['origin', 'bridge', 'keyring', 'ipc-sender', 'permission', 'booted', 'gpu-encoding', 'fullscreen', 'sources', 'share-title', 'share-audio', 'navigation', 'screen-window', 'camera', 'notify-kept', 'csp', 'single', 'tray', 'words', 'keys', 'keys-refused', 'key-event', 'keys-rule', 'talk', 'notify', 'flash', 'trim', 'update', 'close'];
 // The window needs a display: CI gives it one with xvfb-run, locally it opens briefly.
 // (Not --ozone-platform=headless: GTK ends the app there for want of a display.)
 // --no-sandbox: ubuntu-latest forbids the unprivileged user namespaces Electron's sandbox needs.
@@ -89,7 +89,7 @@ async function packaged() {
   say('run-as-node', node.out.includes('RAN AS NODE') ? 'the binary ran a script as Node' : '');
 
   // Remote debugging: refused at start, since no fuse covers it.
-  const port = 20000 + Math.floor(Math.random() * 20000);
+  const port = 20000 + Math.floor(Math.random() * 12000);
   const debug = await run([...sandbox, `--remote-debugging-port=${port}`], {}, 15_000);
   const answered = await fetch(`http://127.0.0.1:${port}/json/version`).then(() => true, () => false);
   say('remote-debugging', debug.running || debug.code !== 1 || answered ? `running ${debug.running}, ended ${debug.code}, port answered ${answered}` : '');
@@ -110,6 +110,38 @@ async function packaged() {
   rmSync(page, { recursive: true, force: true });
   const why = [heard && 'loaded a page from SCHATTER_CLIENT', /^CHECK /m.test(foreign.out) && 'ran its self-checks', !foreign.running && `ended (${foreign.code}) instead of running`];
   say('switches', why.filter(Boolean).join(', '));
+
+  // The library the key to talk is looked at with (talk.js) loads in the app as it ships: beside
+  // its asar, with every fuse set. The page asks for it once push to talk is chosen, so a run in
+  // development chooses that in a profile, and the packaged app starts on it. Linux: what a
+  // process has loaded is read there.
+  if (process.platform === 'linux') {
+    const profile = mkdtempSync(join(tmpdir(), 'schatter-profile-'));
+    const chooser = join(profile, 'choose.cjs');
+    writeFileSync(
+      chooser,
+      `const { app, BrowserWindow, protocol, session } = require('electron');
+      protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true } }]);
+      app.setPath('userData', ${JSON.stringify(join(profile, 'data'))});
+      app.whenReady().then(async () => {
+        session.defaultSession.setSpellCheckerLanguages([]); // or it fetches dictionaries
+        protocol.handle('app', () => new Response('<p>', { headers: { 'content-type': 'text/html' } }));
+        const win = new BrowserWindow({ show: false });
+        await win.loadURL('app://schatter/');
+        await win.webContents.executeJavaScript("localStorage.setItem('schatter.settings', JSON.stringify({ mode: 'ptt' }))");
+        win.webContents.session.flushStorageData();
+        setTimeout(() => app.quit(), 500);
+      });`,
+    );
+    await new Promise((r) => spawn('node_modules/.bin/electron', [...sandbox, chooser], { cwd: import.meta.dirname, stdio: 'ignore' }).on('close', r));
+    const app = spawn(bin, [...sandbox, `--user-data-dir=${join(profile, 'data')}`], { stdio: 'ignore', env: { ...process.env, XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: '' } });
+    let loaded = false;
+    for (const end = Date.now() + 15_000; !loaded && Date.now() < end; await new Promise((r) => setTimeout(r, 200)))
+      loaded = /app\.asar\.unpacked\/.*koffi\.node/.test(readFileSync(`/proc/${app.pid}/maps`, 'utf8'));
+    await new Promise((r) => (app.once('exit', r), app.kill()));
+    rmSync(profile, { recursive: true, force: true });
+    say('talk', loaded ? '' : 'koffi was not loaded from beside the asar');
+  }
 
   if (bad.length) {
     console.error(`failed: ${bad.join(', ')}`);

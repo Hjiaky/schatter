@@ -20,7 +20,7 @@ import kotlinx.serialization.json.putJsonArray
 
 /** What is known of the message another one answers. */
 sealed interface Original {
-    data class Said(val author: String, val blocks: List<Node>, val meta: String?) : Original
+    data class Said(val author: String, val blocks: List<Node>, val meta: String?, val shut: Boolean = false) : Original
     /** The server sent something its author did not sign. */
     data object Unsigned : Original
     data object Gone : Original
@@ -119,7 +119,7 @@ class Lookups(private val core: Core, private val scope: CoroutineScope) {
         val read = withContext(Dispatchers.Default) {
             wanted.mapNotNull { m ->
                 runCatching { WireJson.decodeFromJsonElement<Message>(m) }.getOrNull()?.let {
-                    it.id to if (it.verified) Original.Said(it.author, core.markup(it.content), it.meta) else Original.Unsigned
+                    it.id to if (it.verified) Original.Said(it.author, core.markup(it.content), it.meta, it.seal == Seal.SHUT) else Original.Unsigned
                 }
             }
         }

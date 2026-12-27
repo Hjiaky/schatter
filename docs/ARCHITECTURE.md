@@ -175,11 +175,30 @@ message with the signature attached. Clients verify signatures again on
 receipt, so a compromised or malicious server can withhold or reorder messages
 but not put words in anyone's mouth.
 
+A message that was not confirmed (the connection went, the server refused it
+or said nothing for fifteen seconds) stays where it was written, marked, with
+its text, to be sent again or let go of, until the program or the page is
+closed. That holds over a lost connection too, and its conversation stays in
+the list although the server names none that has no messages. It may have got
+through and only the confirmation not: it is known by its id. As the
+connection is back the client asks for such ids (`messages_get`), and takes
+one of its own that comes, by whichever way, for the one that waited, so that
+it does not stand there twice. Sent again it is a new message under a new id,
+sealed as any other: never in the clear where the first one was not. A client
+keeps 100 such messages a server; the oldest that failed makes room
+(`unsent.rs` in the native client, `makeRoom` in the web client's
+`server.svelte.ts`, `chat.rs` in the Android app).
+
 A message may carry `meta`: a compact JSON string with structured data next to
 the text (what it replies to, whom it pings, which files it carries). It is then
 signed as `schatter-msg-v2\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{meta}\n{content}`
 and stored and passed on byte for byte, so no rules for canonical JSON are
 needed.
+
+Its files can go by themselves: `ttl` in `meta` says after how many seconds
+(feature `files_ttl`, a minute to thirty days). The server deletes them then,
+the message stays and says that they expired
+([design/files.md](design/files.md), 6.2). Whoever opened one may have kept it.
 
 Every signed string is lines, and only the field that comes last, the text,
 may hold a line break. That holds on both sides. Whoever signs refuses a line
@@ -261,7 +280,8 @@ all as read" also reads the channels with unread mentions in the list, with
 `read` as opening them would. A system notification for a reaction is a
 setting of its own, off until chosen. What happened while no client was open
 is not on the list (Known gaps). Removing a server forgets what the browser
-kept for it.
+kept for it, but for whom direct messages go to encrypted
+([Direct messages, encrypted](#direct-messages-encrypted)).
 
 Formatting (bold, italic, code, quotes, spoilers) is a matter of display only:
 the client parses the text into a tree and renders elements, never HTML.
@@ -338,7 +358,8 @@ sender                     server                          everyone here now
   its first minute when it moves less than 4 kB a second (`stalled`), when
   a piece costs more of the sender's budget than is left (`stalled`), when
   the bytes are not those signed, and when nobody is left to receive it. In
-  a conversation files can be sent this way, which they cannot be as
+  a conversation all of it is sealed where the other person can open it
+  ([Direct messages, encrypted](#direct-messages-encrypted)), and files can be sent this way, which they cannot be as
   messages, because nothing is stored. A guest sends text this way and no
   files, in a conversation neither ([Guests](#guests)).
 - The web client checks the signature, the time (an `eph` signed more than
@@ -366,6 +387,58 @@ sender                     server                          everyone here now
   it, shows each once while it runs even if a server passes it on again,
   writes a file only where the person saves it, and is written in with
   Ctrl+E.
+
+### Direct messages, encrypted
+
+What two people write to each other is sealed on the one's device and
+opened on the other's (feature `dm_enc`). The server passes it on and keeps
+it, and cannot read it. How it is made, against whom, and everything it does
+not do is in [design/dm-encryption.md](design/dm-encryption.md); in short:
+
+- **The key** follows from the two identities: X25519 of the Ed25519 keys,
+  then HKDF-SHA256 with the server, the conversation and both ids in it.
+  There is no key to hand out, and so none a server could swap for its own.
+- **On the wire** `content` is the base64 of a nonce of 24 random bytes and
+  the text under XChaCha20-Poly1305, and `meta` is `{"enc":1}`, with `re`
+  where it answers something. The text is filled up to one of nine sizes
+  first (128 bytes to 24 KiB). What it is (message, edit, ephemeral
+  message), the server, the conversation, the author and the id are bound
+  to it, so it opens as nothing else. What else a `meta` can say that is
+  content (a bot's commands, an invitation to a game) goes inside. The
+  author signs what is on the wire, as with every message.
+- **Who can open it** says so once per server: `dm_key {enc, ts, sig}`,
+  signed as `schatter-dmkey-v1\n{server_id}\n{enc}\n{ts}`, kept by the
+  server and passed on with the member (`dm_key`). From the moment one of
+  the other person holds, or a sealed message of the two opened, a client
+  seals everything it writes to them, edits of older messages included, and
+  **never goes back**: it remembers them on the device, and the conversation
+  by its own id, and neither a member listed without the statement nor a
+  server that no longer lists the feature changes that, nor one that leaves
+  the person out and calls the conversation a channel. If the server then
+  takes no sealed message, none is sent, and where it does not say with whom
+  a remembered conversation is, nothing goes out at all. A device remembers
+  4096 people a server, and past that everyone counts as remembered.
+- **Ephemeral messages** in a conversation go the same way, and so do their
+  files: the server is told the size and the SHA-256 of what it passes on,
+  and the names, types and sizes of the files are inside.
+- **What is shown.** The head of a conversation says "Encrypted" or "Not
+  encrypted", and leads to the card of the other person, whose key is what
+  there is to compare. In a conversation that is encrypted a message that
+  came in the clear says so. One that does not open says that, and never
+  shows what came instead. In a browser the start of the conversation says
+  that the page itself comes from the server.
+- **The server** takes `enc` in conversations only, with nothing beside it
+  but `re`, and `content` only as base64 in its one spelling that decodes to
+  one of the nine sizes. It counts the bytes as they are. A statement has to
+  be signed for this server, newer than the one there is and not from more
+  than ten minutes ahead, and has a budget of its own (three, then one a
+  minute), since everyone is told. What is inside it cannot check; whoever opens it does (its form, no
+  NUL, not empty, no file and no mention from inside).
+
+It has no forward secrecy: whoever gets one of the two identity keys, at any
+time, can read everything the two wrote that they have a copy of. And who
+writes to whom, when, which of nine sizes, what answers what, reactions and
+how far each has read stay visible to the server.
 
 ### Actions
 
@@ -424,9 +497,10 @@ changes, the server sends them `ready` again and the client rebuilds from it.
 A direct message is a channel with exactly two members and an id derived from
 the server's and their keys. It is the one place where owner and admins do not
 get in: no frame carries its content to anyone else, and moderation tools do
-not reach into it. It is still stored in plain text on the server, and the
-client says so where the conversation starts; that changes with end-to-end
-encryption (step 4).
+not reach into it. What is written there is encrypted between the two where
+both have a client that can, and lies in plain text on the server where one
+has not; the head of the conversation says which
+([Direct messages, encrypted](#direct-messages-encrypted)).
 
 Either of the two can put the conversation away for themselves (`dm_archive`,
 feature `archive`). The server keeps it with their membership of the
@@ -537,7 +611,10 @@ of this alike.
 A program that is a bot is built on the Rust core: `commands_meta` makes
 the `meta` for `Session::say` (and nothing a server would refuse),
 `State::is_bot` and `State::commands_of` say who is a bot and which
-commands may be offered under a message, by the rules above.
+commands may be offered under a message, by the rules above. Its direct
+messages are sealed and opened by the core like anyone's; a program that is
+started again and again keeps `Pins` in a file, as the clients do
+([The Rust core](#the-rust-core)).
 
 ### Versions
 
@@ -554,7 +631,9 @@ comes with a new schema version, even if no table changes, so that the older
 binary refuses the database: version 16 marks that the role `regular` may be
 stored. Version 17 brings `users.join_seq` (see [Guests](#guests)); for
 people who were there already it is worked out from when they joined.
-Version 18 brings `users.bot` (see [Bots](#bots)).
+Version 18 brings `users.bot` (see [Bots](#bots)), version 19 when a file
+goes by itself (`files.expires`), and version 20 who stated that they can open
+sealed messages (`users.dm_enc`, `dm_ts`, `dm_sig`).
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -572,7 +651,9 @@ client kept to the list. Next to them, `limits` says what the server holds every
 that no client has to have it compiled in: the characters of a message and
 the bytes of its `meta`, of the names of people, channels and the server,
 of a topic and of a reason, the sizes of pictures, uploads and their
-pieces, the files a message carries, the bit rate of a screen share, the
+pieces, the files a message carries, the bit rate of a screen share and of
+a camera, the bytes, the side and the rate of a camera's stills, how many
+screens and cameras one may watch at once, the
 files of an ephemeral message and their pieces, and what holds for cards
 and cases.
 
@@ -707,17 +788,20 @@ when nobody uses it, paid for from the budget for the profile, and
 announced with a `member` frame only when it changed. Whoever leaves
 takes it along.
 
-**Cases** (features `cases` and `cases_switch`). Members earn cases by
-being in a voice channel, open them, and get an item; they may wear one
-item on their card.
+**Cases** (features `cases`, `cases_switch` and `case_craft`). Members
+earn cases by being in a voice channel, open them, and get an item; they
+may wear one item on their card, and fuse ten of one tier into one of the
+next.
 
 ```
 client → case_open                   no fields; the server rolls
 client → case_wear {id?}             an item of one's own, or none
 client → case_drop {id}              throws an item of one's own away
+client → case_craft {ids}            ten items of one's own, of one tier, into one of the next
 client → act {"k":"cases","on"?,"group"?}        the owner: on or off, and who earns
 client → act {"k":"case_gift","user","n"}        the owner: n cases to a member
 server → case_opened {item}          to the connection that asked, and to no other
+server → case_crafted {item}         likewise, what the ten were fused into
 server → cases {cases, add?, drop?, gained?, by?}
                                      to the member's devices, and to nobody else
 ```
@@ -774,6 +858,27 @@ server → cases {cases, add?, drop?, gained?, by?}
   with a `member` frame when what is worn changed, and only then. An item
   thrown away while worn is worn no longer. Throwing away is told to the
   member's devices as `cases` with `drop`, the id.
+- **Fusing** (`case_craft`; the interface says "fuse", "verschmelzen").
+  Exactly ten items (`limits.case_craft`, `cases::CRAFT`), each named
+  once, all of the member's own, all of one tier and that not the
+  highest, none of them worn, while cases are on, become one item of the
+  next tier. The tier follows from theirs; seed and heat are drawn as for
+  one out of a case, and nothing else in the request is read. All of it
+  is one transaction (`Db::fuse_items`): the ten go and the one comes, or
+  nothing happens. So the same request twice, or from two devices at the
+  same moment, or two that share an item, never make two: the second
+  finds an item that is not there. An item that is worn is refused
+  (`worn`), not quietly taken off the card; someone else's, one that is
+  not there and what is no id are refused in the same words (`not_found`)
+  before anything is said of tiers; every refusal names the request
+  (`ref: "case_craft"`). Like opening it is nobody else's business and
+  not in the audit log. The one that asked is sent `case_crafted`, which
+  changes nothing held; then the member's devices get **ten `cases`
+  frames, one `drop` each, the last with the new item as `add`**. That is
+  what a frame could say before there was fusing, so a client from
+  before it, on a second device, ends up with the right shelf, and so
+  does the core's `Shelf`. The feature is listed while cases are off too:
+  a client then says why it cannot be done, rather than not offer it.
 - **Gifts.** The owner gives 1 to 10 cases a time to a member, as a
   signed action. What would pass 200 held is refused (`full`), not cut
   down. The receiver is told (`cases` with `gained` and `by: "gift"`);
@@ -791,7 +896,8 @@ server → cases {cases, add?, drop?, gained?, by?}
   `cases {cases: {n, today, ms, worn?}, add?, drop?, gained?, by?}` to
   all of the member's connections and to nobody else: the counts and
   what is worn as they are now, never the items; `add`, the item that
-  came out of a case; `drop`, the id of the one thrown away; `gained`
+  came out of a case or was fused; `drop`, the id of one thrown away or
+  given to be fused; `gained`
   with `by: "gift"` or `by: "time"` for cases that are new. It is a few
   hundred bytes whatever the member holds, and every device of theirs
   that applies the frames in order holds what a new `ready` would list.
@@ -807,10 +913,113 @@ server → cases {cases, add?, drop?, gained?, by?}
 
 Nothing new is signed apart from the two actions, which are signed as
 every action is (`schatter-act-v1`), so `proto/` is unchanged. A picture,
-what one wears and opening a case are a member's own matters like the
+what one wears, opening a case and fusing items are a member's own matters like the
 avatar and the name, which are not signed either; and an item is the
 server's word from the start (it rolled it), so no signature of a member
 could vouch for it.
+
+### Identity files
+
+An identity leaves a client as a file (`schatter-<first 8 of its key>.schatter-identity`,
+JSON, 4 KiB at most), which every client reads and writes alike: `core/src/idfile.rs`
+for the native client and Android, `client/src/lib/idfile.ts` for the web client and the
+desktop app. `core/tests/identity-files.json` holds both to the same bytes: files each has
+to open and to write again byte for byte, and files each has to refuse for the same reason.
+What a file is, is told by what is in it and never by its name.
+
+**Version 1** is the key as it is: `{"type":"schatter-identity","v":1,"secret","name"}`, the
+seed as 64 lowercase hex digits. Whoever has the file is that person.
+
+**Version 2** has the seed in a box:
+
+```json
+{"type":"schatter-identity","v":2,"name":"Mo","pub":"<64 hex>",
+ "kdf":{"alg":"argon2id","m":65536,"t":3,"p":1,"salt":"<32 hex>"},
+ "nonce":"<48 hex>","box":"<96 hex>"}
+```
+
+- `box` is XChaCha20-Poly1305 over the 32 bytes of the seed, with a random nonce of 24 bytes.
+- Its key, 32 bytes, is Argon2id (version 1.3) over the password in UTF-8 after NFKC, with a
+  random salt of 16 bytes. A new file costs 64 MiB, three passes, one lane: a tenth of a second
+  in Rust, 0.9 to 1 s in Chromium here, where it is JavaScript.
+- Everything beside the box is bound to it as associated data, in one form of its own and not
+  as the JSON happens to be written. It is these lines, joined by a line feed, in UTF-8:
+  `schatter-identity-v2`, `argon2id`, `m`, `t`, `p` (decimal), `salt`, `pub` (empty where the file
+  has none), `name`. The name is last and nothing before it can hold a line feed, so no two files
+  give the same bytes. A file with any of it changed does not open.
+- `pub` says whose file it is before it is opened. Once open, it has to be the key's own.
+- A password has 8 to 256 characters after NFKC, counted as code points. A longer one is refused
+  and never cut: cut on the way in, it would open nothing on another client.
+
+A file is input from anywhere. What it says of its cost is held to 19 to 256 MiB, 2 to 10
+passes and 1 to 4 lanes before anything is worked out. That is what keeps a file from taking a
+program's memory. The core also reserves it first and says so where there is none, but Linux and
+Android promise memory they do not have and end a program that uses it, so little can be made of
+that. The work is done beside the window: in a worker of the page, which leaving the dialog
+ends, or on a thread, which works to its end. In the core one is worked out at a time, however
+many are opened and left, so together they take the memory of one. A wrong
+password and a changed file cannot be told apart, and the words say so much and no more. There
+is no way back from a forgotten password, which the dialog says before one is chosen. A
+password is never logged or kept, and wiped after use where the language lets a program do that:
+in Rust, not in a page or in Kotlin. A version this client does not know is said to be later.
+
+**Sealed with a keyring.** The desktop programs do not leave the key on the disk as it is where the
+system has a keyring. The native client's own files are version 2 with
+`"kdf":{"alg":"keyring","service","entry"}`: the box's key is a random one that the keyring keeps
+as `entry`, and the associated data has the lines `keyring`, `service`, `entry` in place of the five
+of Argon2id. Such a file opens on the computer it was made on and nowhere else, and every other client
+says so. The desktop app seals with Electron's `safeStorage` and keeps the result in the page's
+storage ([Desktop shell](#desktop-shell)). Android seals with its Keystore as before.
+
+What that protects is a disk, a backup, a folder that is synced or copied. It does not protect
+from a program that runs as the same person: that one can ask the keyring as Schatter does.
+And it makes the keyring part of who one is, so the rule before all others is that nobody loses
+their identity to it. The second is that nobody has to enter a password to use Schatter, that of
+the keyring included:
+
+- By itself a program seals only with a keyring that asks for nothing. The plain key goes when what
+  was sealed opened without a question to the person, and the keyring was not found locked at a
+  start since the computer was started: opened for something else meanwhile, it does not count.
+  "Seal it now" does it on the person's word, and only then may the system ask them.
+- A keyring may be locked later all the same (a login without a password, or one that was
+  changed), and then the sealed key is not to be had without it. Whoever had to open the keyring
+  at a start is offered once to switch the sealing off, and the settings offer it always. The choice
+  is stored first. Then every identity here is stored as it is, and each seal goes only once the plain key
+  was read back; a start that ends in between goes on with it. Off, nothing is sealed and the
+  keyring is not asked for, until "Seal it now" has sealed something: a question that was closed,
+  or no keyring, leaves it off. The settings say what that means: whoever gets at
+  the disk can be that person.
+- The plain key goes only once what was sealed was opened again after everything a keyring may
+  have had in its memory only was gone. On Linux that is a start of the program after the
+  computer's own: the kernel's `boot_id` is written down beside what is sealed, and has to be
+  another one. The program started again proves nothing, since the keyring still runs. Nor does
+  another login: a login that is let linger keeps its services, the keyring among them, so the
+  session's number may change while its memory does not. On Windows a later start of the program is
+  enough, since DPAPI keeps nothing it could forget. Where `boot_id` cannot be read, the key stays
+  as it is, and the settings say so.
+- The desktop app keeps the plain key beside the sealed one until then, for every key that comes
+  in: made new, imported or put aside. The native client has one key for all its files, so it
+  tries that one: at first it seals an identity that is nobody's (`identity.keyring.json`), and only
+  once that has passed seals one's own. From then on a new or imported identity is sealed at
+  once, with a key known to be kept. Until then the settings say that the key still lies there as
+  it is. What an earlier version sealed for good stays sealed.
+- A seal that opens is not given up for a new one either. Where the system wants a key sealed
+  anew, the desktop app keeps the old one beside it until the new one has passed in the same way.
+- Another identity takes the place of the one in use only once that one is put aside and the new
+  one is stored. Without room for both nothing changes, the picture included, and it is said. A
+  browser that lets nothing be stored at all takes it for the session, and says that. One that
+  does not read stays where it is until there is room to put it aside: until then whoever one
+  is instead is not stored.
+- A sealed key that does not open is never written over and nobody new is made in its place. The
+  window says which it is: locked, not answering (after 3 seconds; the system may be asking the
+  person meanwhile, which is waited for), no keyring, or one without the key. It tries again when
+  asked, takes an exported file, or starts as someone new after a question. Either way the
+  sealed one is put aside as it is.
+- Someone else in their place does not get the picture of the one who did not open. Worn by both,
+  it would tell every server that they are one person.
+- Without a keyring all stays as it was before there was one. The settings say which it is, that an
+  exported file is the only way back, and offer to seal where that may work now. Only then may the
+  system ask the person something for it.
 
 ### Desktop app download
 
@@ -903,13 +1112,19 @@ files from `app://schatter/` (with the server's CSP) and runs the page with
 `nodeIntegration` off, `contextIsolation` on and the sandbox on. The page's
 only way out is `window.schatterDesktop`: `version`, `setVoiceState`,
 `setUnread`, `setBackground`, `setKeys`, `setWords`, `notify`, `flash`, `onKey`, `onOpen`,
-`gpuEncoding` and `setGpuEncoding`, the share's sound and title below, and for the app updating
+`gpuEncoding`, `setGpuEncoding` and `allowCamera`, the key to talk (`talkWay`, `setTalkKey`, `onTalk`), the share's sound and title below, and for the app updating
 itself `canUpdate`, `offerSigned`, `update`, `restartToUpdate`, `onUpdateProgress` (`desktop/preload.js`).
 Main takes a message only from the main frame of its window at `app://schatter`, and
 treats every argument as untrusted: states and keys are checked against fixed sets, text is
 cut short, and only `app://schatter` gets the microphone, screen capture,
-notification, full screen and clipboard-write permissions. The microphone
-permission is never a camera: a request that names video is refused. Other links open
+notification, full screen and clipboard-write permissions. The camera is not
+among them: a request that names video is refused, unless the page has just
+said that the camera is about to be turned on (`allowCamera`), which the
+preload passes on only while the page has a press of the person to show for
+it (`navigator.userActivation`). Main then lets one request for video alone
+through, within ten seconds; one that names the microphone as well is refused
+like any other. So nothing in the page opens the camera while nobody touches
+the window. Other links open
 in the system browser. Details: `docs/design/desktop.md`.
 
 The packaged app is built with Electron's fuses set (`build.electronFuses` in
@@ -927,6 +1142,78 @@ debugging, so a packaged app started with `--remote-debugging-port` or
 checks all of this on the package; the release workflow does not run it.
 Pictures and media come from any http(s) host, as in the browser: each one
 tells its host the user's address.
+
+**The key in the system's keyring** (`desktop/keyring.js`,
+`client/src/lib/keyring.svelte.ts`; the rules are under
+[Identity files](#identity-files)). The page holds the identity and keeps it
+in its storage; main seals the secret with Electron's `safeStorage` and hands
+it back. Three things decide how. On Linux without a keyring `safeStorage`
+seals all the same, with a password that is in Chromium's source: what it made
+then starts with `v10` instead of `v11` and is refused, whatever it says of
+being available. It asks the keyring once a run and stays with what it got, so
+main asks the Secret Service first, over `desktop/dbus.js`, whether there is a
+default collection and whether it is open: one that is not there yet is not
+asked, and one that is locked is asked only for a key that is needed or when the
+person pressed for it. On KDE `safeStorage` does not use the Secret Service but
+KWallet itself (`org.kde.kwalletd5` and `6`), whatever the Secret Service says:
+measured with Electron 44 on a bus that was listened to, and named by
+`getSelectedStorageBackend`. Whether KWallet would ask the person cannot be told
+beforehand, so there the app seals only on "Seal it now". What was asked for once and refused can only be asked
+again by a new start, which "Try again" makes. And its calls wait for a person
+without an end, so each has one here. A new key is therefore stored plain and
+sealed at first, with the run of the computer it was sealed in (`keyringSince`); a
+start in a later one opens the sealed key before the app is loaded, and drops the plain one. Chromium only adds to the file its storage is in, so what
+was written over could still be read there months later. What takes the place of a
+plain key therefore says so in its own entry (`renew`), which needs no room the
+key did not have, and once no plain key is left the page hands all of its storage to main, which keeps it in `storage.json`,
+empties the storage (that makes a new file), and the page writes it again. Only
+then does the mark go; where anything of it failed, every start tries again, and
+the settings do not say "sealed" before. That is only done before the app is loaded,
+when nothing else writes to the storage. The storage may be full at any point of this:
+then what was there stays, the start goes on, and the settings say that the sealed key
+found no room. The copy goes when a later start has found
+everything in its place, and makes good a start that ended in between: with what is
+missing, never over what is there. A copy that is there and cannot be read this time is
+not taken for none: nothing is written back or made anew then, and a start that finds
+nobody without it ends and says so. An answer
+of the keyring that comes after another identity took the place counts for nothing.
+
+**The key to talk while another program is in front** (`desktop/talk.js`;
+the native client does the same, `native/src/elsewhere.rs`). It is off until
+it is switched on, and the key is looked at, not taken: the program in front
+goes on getting it, so nothing is grabbed and nothing hooks the keyboard. On
+X11 and on Windows main asks every 12 ms whether that one key is down
+(`XQueryKeymap`, `GetAsyncKeyState`). X11 answers with all keys at once, and
+the one bit is read; what other keys do is not looked at, nothing is written
+down, and nothing of it leaves the machine but the sound. It runs only with
+push to talk, in a call, while the window is not in front. Which key it is
+follows its place (`KeyboardEvent.code`), on Windows through the layout of
+the program in front, whose numbers move with the letters. Under Wayland no
+program may ask what a key does. There the desktop's GlobalShortcuts portal
+is asked to say when the key goes down and up, for as long as a call lasts;
+the desktop asks the person, chooses the key (the settings show which it
+took) and keeps it from every other program meanwhile. A desktop without the
+portal has no way, and the settings say so in place of a switch that does
+nothing.
+
+The microphone must not stay open because something here fails. Whatever
+ends the listening lets go of the key: the window in front, the call over,
+another key or way of talking, the screen locked, the page reloaded, the
+portal or the bus gone, an answer that does not come. A key found down counts
+only once it was seen up, so one held through any of these has to be pressed
+anew. While the key is held main says so every quarter of a second, and the
+page shuts the microphone once it has not heard that for a second.
+
+What main calls the system with is koffi (MIT), the app's only package that
+ships: a foreign function interface with its binaries ready made, so nothing
+is compiled at a release. Its `koffi.node` lies beside the asar
+(`app.asar.unpacked`), where the integrity check does not reach (Known gaps
+31). D-Bus is spoken by `desktop/dbus.js`, some two hundred lines of our own:
+the packages for it bring a dozen others into the process that may do
+everything. Everyone who is logged in can write to that connection; a message
+is held to 1 MiB, to its own lengths and to 16 levels before it is read, one
+that is wrong ends the connection, and only the owner of the portal's name is
+heard on the key, for this session and this shortcut.
 
 The app spends most of a day in the tray, so what it holds there counts. When
 the window has been out of sight for thirty seconds (hidden or minimised)
@@ -978,6 +1265,49 @@ track up, one track down per other participant. Signalling rides the same
 WebSocket (`voice_join` → `voice_answer`, then server-initiated
 `voice_offer` / `voice_sdp` whenever participants come and go).
 
+A client may give its join a name (feature `call`): `voice_join {channel,
+sdp, call}`, 16 to 40 letters and digits, made up anew for each. The server
+says it back as `call` in the `voice_answer`, every `voice_offer`, the
+`voice_closed` and the `error` that refuses the join, to that session alone.
+Someone who goes from channel to channel, or whose call is made anew, has two
+of them on one connection for a moment, and what the server still says of
+the first is not about the second: the client passes over what bears another
+name. `ready` carries `call` as well, the name of the call the member is in
+on whichever connection. A server without the feature says none of this.
+There the core and what is built on it still tell an answer by the line of
+the microphone it names (the client makes that name up, and passes over at
+most 64 answers that name another), and a browser cannot, since it calls
+that line `0` every time (Known gaps).
+
+**Joining again without being asked.** A client joins again when the
+connection to the server comes back, and once or a few times when only the
+voice connection broke. That turns a microphone on, so it has two bounds, the
+same in every client:
+
+- Two minutes after the call was last known to be up, by the clock on the
+  wall, it is over, and the client says so. The clocks that programs wait by
+  stand still while a computer sleeps, so a laptop closed in a call would
+  otherwise go on talking the next morning. Awake again, the old connection
+  still looks up for a moment: a client that has not looked at the clock for
+  longer than 75 seconds does not take that for a sign of life (`core/src/lifeline.rs`,
+  `client/src/lib/lifeline.ts`).
+- Where `ready` says that the member is in a call on another device, that one
+  keeps it: `call` is none of the names this client gave. Its own old call,
+  which the server holds until it notices the loss, is one of them. So the
+  last eight names are kept over every join, those by hand too: whoever
+  changes the channel while the way is gone and nobody knows yet has left a
+  call the server never heard the end of. A server without the feature is
+  taken by its word on the channel: in one this client was in since the last
+  join that was answered, the client joins, as before; in another one it is
+  another device. Joining by hand takes the call over either way (`moved`),
+  also where the join could not be sent before the connection was back
+  (`OwnCalls`, in both files).
+
+Nor is a call made anew that someone ended while that was under way
+(`kicked`, `moved` and what else is somebody's decision): it bears the name of
+the call that broke, and counts for the one that is to follow it, as long as
+the person has not joined another since.
+
 Before the microphone is sent it passes a voice gate in the client
 (`client/public/gate-worklet.js`, on the audio thread). In the mode "When I
 speak" the gate passes sound only while it hears a voice louder than the
@@ -998,8 +1328,8 @@ Loss concealment, jitter buffering, echo cancellation and noise suppression
 happen in the clients (Opus in-band FEC and DTX are enabled).
 
 The web client takes from a server only what a call can be: an offer or
-answer is a string of at most 512 KiB (`frames.ts`, as the core), the screen slots of an
-offer are short strings, and a remote voice or screen stream is kept only
+answer is a string of at most 512 KiB (`frames.ts`, as the core), the screen and camera slots of an
+offer are short strings, and a remote voice, screen or camera stream is kept only
 for a member of that server, at most 64 of each. A microphone that goes away
 mid-call is fetched again and the person told, and the chosen one is taken
 up again when it is plugged in again (`devicechange`, only while a
@@ -1031,7 +1361,8 @@ Two things silence someone in a channel, and `voice_state` says which:
 `listen_only`, when the channel does not let them speak, and `gagged`, when a
 moderator muted them. They are told apart because a moderator can lift only
 the second. Either way the server passes on nothing that person sends, a
-screen included: `screen_start` is refused, and a share that is running ends.
+screen and a camera included: `screen_start` and `camera_start` are refused,
+and a share or a camera that is running ends.
 A moderator's mute is kept in the database (`users.voice_muted`), like a
 timeout: it outlasts leaving voice, a restart and leaving the server. A
 member's own mute (`voice_state` with `muted`) is held to as well: their
@@ -1043,8 +1374,8 @@ Moving to another voice channel is a leave for those who see only the old
 one; joining the same channel again as one was, or starting a running share
 again, tells nobody. Leaving the server ends voice at once (`voice_closed` with
 `left`). A `voice_sdp` that answers no offer the server is waiting on, and
-a `screen_watch` of someone in the same channel who shares nothing, change
-nothing and get no reply (rule 5); a client must not wait for one.
+a `screen_watch` or `watch` of someone in the same channel who shows nothing,
+change nothing and get no reply (rule 5); a client must not wait for one.
 
 ### Screen sharing
 
@@ -1086,6 +1417,9 @@ these differences:
   nobody else watches, or where another viewer asked within two seconds:
   then the loss is on the sharer's side and all would wait. That happens at
   most once in two seconds.
+  Whoever looks away from a camera and back has their track
+  kept, and gets a new keyframe for it from the ration of those who are moved to
+  another size.
 - **Retransmission.** Lost video packets are resent on request; lost audio
   is not, because late audio is worthless.
 - **Codec.** The server never transcodes, so a viewer must be able to decode
@@ -1149,8 +1483,8 @@ whether it stays up. The
 bitrate ceiling follows from resolution and frame rate, or is one of a few
 coarse steps; either way it stays below what the server passes on
 (`limits.screen_mbit`). The sharer's browser adapts its bitrate to its own
-uplink. A viewer on a weak downlink gets the same stream as everyone else:
-the remedy today is a lower step for all; simulcast layers are **planned**.
+uplink. A viewer on a weak downlink gets a smaller picture, and nobody else
+does ([Several sizes](#several-sizes-of-one-picture)).
 
 Where a title comes from: the desktop app offers the title of the window
 that was picked, read once when the share starts; it does not follow the
@@ -1181,16 +1515,218 @@ it works through the one UDP port that is already open. The price is server
 bandwidth and that the server could see the stream until end-to-end
 encryption exists. A direct mode for small audiences is **planned**.
 
+### Cameras
+
+A camera (feature `camera`) is a second video track of the same kind, which
+one may have on beside a screen. It has no sound: that is the microphone's
+track. It is forwarded, budgeted and answered with keyframe requests like a
+screen, in a slot of its own (`voice_offer` with `camera: { video }`), and
+its codec is chosen by those who watch it (`camera_codecs`).
+
+- **Nobody gets a moving picture unasked.** Whose camera is on stands in
+  `voice_state` (`camera`). Everyone in the call sees a still of them, and a
+  press on it asks for the picture itself (`watch { user, kind: "camera",
+  on }`); a second press goes back to the still. `watch` with `kind:
+  "screen"` does what `screen_watch` does, which every server knows and the
+  clients go on using.
+- **Stills.** Every half minute the client makes one of what the camera
+  shows and sends it as `camera_snap { data }`: a JPEG of at most 320 points
+  a side and 32 KiB (`limits.still`, `still_side`), base64. The server
+  checks its length, its first bytes and the size its header names
+  (`schatter_proto::still_ok`, which the core uses too), never decodes it,
+  keeps the last one of each camera in memory only, and passes it on to the
+  others in the call. Who joins gets those there are. One that is the last
+  one again is told nobody. There is no frame that says a still is gone:
+  `voice_state` without `camera` says so, and with it the server and every
+  client let go of it. So with `camera_stop`, leaving the call, losing the
+  connection or being silenced, the still ends as well.
+- **Being told first.** That stills go out whether anyone watches or not is
+  said before the camera goes on: its button opens a question with the
+  picture, which nobody else sees yet, the choice of camera, and that
+  sentence. The question can be switched off in the settings, which say it
+  too. There is no key for the camera, since a key turns on what one may not
+  be looking at. A camera is never turned on by a client itself: not after
+  joining, and not at the next start.
+- **The end of the call is the end of the camera**, whoever ended it and
+  why: left, thrown out, the channel deleted, the right taken away, another
+  channel, another server. In each client one place decides it, which every
+  end goes through (`release` in `voice.svelte.ts`, `camera_settles` in
+  `native/src/net/camera.rs`), and it knows one exception: a connection of
+  the call that broke while the server is there is made again at once, and
+  into that same call the camera goes along. It waits 20 seconds for it at
+  most, runs meanwhile, and says so: the button is red and turns it off. Is
+  the way to the server itself gone, nobody knows for how long. Then the
+  camera goes off, both clients say why, and it stays off once the call is
+  back. A question that is open closes with its call, and with the window
+  going out of sight (hidden to the tray, in a browser also another tab in
+  front): a picture that only its owner looks at stops there, in the
+  settings too. A camera that is on goes on, and so does a screen, and the
+  tray says so behind how one is in voice.
+- **Being seen.** While the camera is on its button is filled with red, the
+  voice panel says so, and one's own picture stands on the stage, a mirror
+  for oneself alone, with who is watching and a button to end it. The
+  capture ends with the last use of it, so the lamp of the camera goes out.
+- **Right and silence.** The right is `share`, the one for screens; a guest,
+  someone timed out and someone a moderator muted cannot turn one on, and
+  one that is on ends.
+- **Bounds.** What is passed on of one camera is capped by
+  `--camera-max-mbit` (2.5; `limits.camera_kbit`). A channel shows at most
+  `--max-video-publishers` screens and cameras at a time, together (16; the
+  one beyond is refused with `full`). One person watches at most nine,
+  together (`limits.watched`), so that a connection made afresh always has
+  room for all of them.
+- **What stays from the last time.** The line of the watched camera stays in
+  the viewer's connection while the camera is on, and sends nothing when it
+  is not watched. Looking at the same people again and again adds no line.
+
+On the stage everyone with a camera has a tile: under a watched screen in one
+row that scrolls, and where no screen is watched the live ones take its place
+in a grid (1, 2, 2 × 2, 3 × 2, 3 × 3; on a phone one above the other, from
+five on two beside each other) with the stills below. Who has no camera on
+has no tile; the voice stage and the list of the channel show them.
+
+A camera is sent in up to three sizes, and each viewer gets the one their
+tile has use for: see the next section.
+
+### Several sizes of one picture
+
+Whoever shares a screen or shows a camera can send it in several sizes at
+once (simulcast, feature `simulcast`), and the server passes on one of them
+to each viewer. Without the feature on either side all of it is as it was:
+one encoding, for everyone.
+
+**The words.** `l`, `m` and `h` are the small, the middle and the large
+size; what they measure is the sender's to say.
+
+- `screen_start` and `camera_start` take `layers`, the sizes this client can
+  send: each once, `h` among them; a screen has no `m`. Only then does the
+  slot in the offer ask for them (`a=simulcast:recv`): a browser takes such
+  an offer as asked to, so a client that did not say so is never given one.
+- `watch { user, kind, on, layer }`: the largest size this viewer has use
+  for; without it that is `h`, as with `screen_watch`. Watching again in
+  another size changes that and nothing else, costs from the budget for
+  `watch`, and is told to nobody.
+- `layers_wanted { kind, layers }`, to the sender alone: which sizes anyone
+  looks at. The others need not be made. Told as a share or a camera begins
+  and when it changes; a size nobody looks at any more is asked for ten
+  seconds longer, and where nobody watches it is `h`, so that who comes next
+  finds a picture.
+- `layer_shown { user, kind, layer, layers }`, to the viewer alone: the size
+  they are sent from here on, and those there are. Not told of a picture
+  that comes in one, unless it came in several before (a share that starts
+  again): then `h`, of `h` alone.
+- `line { lost }`, to who watches something, alone: of a hundred packets the
+  server sent them in the last second, how many were lost on the way. Said
+  when it changes, once a second at most.
+
+**Who gets which is the server's to say** (`server/src/layers.rs`,
+`TrackOut::takes_layer`). The viewer names a wish; the engine takes, of the
+sizes that arrive, the one they wished for, else the next larger, else the
+next smaller. A size counts as missing once another of the same picture has
+gone on without it for two seconds, so a sender whose line carries only the
+small one is seen in that by everyone. A time in which nothing comes of any
+counts for half a second at most: neither a screen on which nothing happens
+nor a line that was gone for a moment says which size comes next. Who has
+not been sent anything yet waits up to three seconds for the size they
+wished for (who looks at a text large is not shown it small because that
+came first), and 0.7 seconds where a larger one is there.
+
+A change happens only where the other size begins a whole picture, which is
+asked for; until it comes, the size they have goes on. Whether a packet
+begins one is read from its first bytes (VP8's descriptor and frame header,
+H.264's parameter set), with no decoder. From there on the packets go out as
+one stream: the sequence numbers go on by one, the time by as much as
+passed, and VP8's own picture number and `TL0PICIDX`, which are rewritten,
+since a decoder that sees them jump waits for pictures that never were. (A
+picture number may have 7 bits, which start over every few seconds; from the
+first change on it goes out in 15, so that it can go on from any other.)
+
+Whether a capture comes in sizes or as one without a name is said by its
+first packet, and what comes the other way after it is dropped: where an
+answer names no sizes the library takes both on one line, and packets of
+either kind in turn would move every viewer with each.
+
+**Bounds.** A viewer is moved once a second at most, and told so once a second
+at most for each picture (three times at once, as where a share starts again);
+what was held back is said when its time has come, and only the newest of it.
+The whole pictures asked for to move them are rationed as their own requests are, with a longest
+wait of eight seconds, since everyone else who watches pays for them. A size
+has a budget of its own, a quarter (`l`) and a half (`m`) of what the
+operator lets through of one picture and never less than 64 kB/s; all of
+them together have the one budget they always had (`--screen-max-mbit`,
+`--camera-max-mbit`), so senders make the large one smaller by what the
+others take. A description that names more sizes than a connection full of
+pictures has is refused by the server, and one that asks a client for more
+than four on a line ends the call in the core, because the library sets a
+stream up for each.
+
+**What a viewer asks for** (`client/src/lib/layers.ts` and
+`core/src/layers.rs`, by the same numbers): the size their tile has use for,
+from its height in pixels of the screen (a camera: up to 200 `l`, up to 400
+`m`; a screen: up to 360 `l`), or less when their line is short. That is
+measured over the whole connection: 8 % of the packets lost, or 400 ms more
+there and back than at best in the last minute or two, for a second and a
+half, takes one step down; ten seconds with less than 2 % and 150 ms take one
+up, and twice as long each time that was too early, up to four minutes.
+Either has to hold for all of that time: a line that loses packets every other
+second stays where it is.
+Between two steps down lie four seconds. Which packets were lost the core
+knows from the numbers every packet of a connection has; a browser keeps
+those to itself and says only what is missing of each stream, which is also
+what never reached the server. So the server says it (`line`), from what the
+browser acknowledges. A picture that is small because of the line says so,
+and so does one whose large size does not arrive from its sender, and one
+that comes large although the small one was chosen or is all the line
+carries.
+A size the server refuses for the moment (`rate_limited`) is asked for again
+after two seconds, and twice as long after each further refusal, up to thirty;
+until then nobody is said to be at fault.
+At the tile one can choose "always large", which the line has no say in, or
+"always small". The choice is kept until the program or the page is closed.
+
+**What is sent.** The web client and the desktop app: a camera in 180, 360
+and all its lines (`l` 150, `m` 400 kbit/s), a screen in half its width and
+height at 15 pictures a second at most and 500 kbit/s beside itself. Where
+the operator lets little through, the small ones take a part of it (15 and
+30 %, a screen's 30 %), so that all of them together stay within it. Chromium
+makes each of several sizes in three layers of time unless told otherwise,
+which took a screen of text from 1.1 to 2 Mbit/s; it is told otherwise
+(`L1T1`). It also makes the large one smaller as it begins, on a guess of
+what the line carries, and with several sizes at hand does not undo that for
+half a minute and more; so the large one holds its size for the first
+seconds, each time it begins. The native client sends two, `l` and `h`: the
+small one by an encoder of its own on the processor, from the same look at
+the screen, while someone looks at it, and no large one while nobody does.
+The Android app sends no pictures, and asks for the size it draws.
+
+**On a sender's line that is too short for several, the small ones make
+way** (`uplink.ts`; `has_room` in the native client's `net/sizes.rs`).
+Chromium serves the smallest first and leaves the large one out where less
+than a least bitrate is left for it, so that one thumbnail somewhere would
+take the sharp picture from everyone. So a small size is sent beside the
+large one only where the estimate of the line leaves that enough (1.5 Mbit/s
+for a screen of 1080 lines); below, whoever asked for it gets the large one,
+as without sizes, and is told. Nothing makes way where nobody looks at the
+large one. A screen on which nothing moves sends little, and what
+sends little is estimated low: there it can take half a minute until a
+small size is made.
+
+What came of it, in numbers, is in
+[design/everyday-completeness.md](design/everyday-completeness.md#105-as-built).
+
 ## The Rust core
 
 `core/` is what a client needs below its interface, for a desktop app, a
 bot or a command line: no window, no microphone, no codec.
 
-- **Identity.** The key, made on the device, and the file the web client
-  exports and imports, so one identity serves both. The copies of the
-  secret made on the way in and out are overwritten when done, as far as
-  that can be done; what `Identity::secret_hex` and `Identity::export`
-  return is the caller's to wipe.
+- **Identity.** The key, made on the device, and the file every client
+  exports and imports, with a password or without
+  ([Identity files](#identity-files)), so one identity serves all of them.
+  The copies of the secret, of a password and of what a key is made from
+  are overwritten when done (`zeroize`), as far as that can be done; what
+  `Identity::secret_hex` and `Identity::export` return is the caller's to
+  wipe. Opening a file under a password takes as long as the file costs,
+  up to some seconds: `Locked::open` is not for a thread that draws.
 - **Session.** One connection to one server. It makes the server prove its
   key over a number the server could not know, refuses a server whose key
   is not the one that was at this address before (the caller keeps the id
@@ -1223,7 +1759,10 @@ bot or a command line: no window, no microphone, no codec.
   native client shows the offer of a newer version by the same rule.
 - **Voice.** The WebRTC connection (str0m, the library the server uses),
   as a state machine without a socket, and a task that runs it on one:
-  microphone up, voices and watched screens down, as encoded frames.
+  microphone up, voices, watched screens and watched cameras down, as
+  encoded frames, a screen and a camera up, each in the sizes the server
+  asks for ([Several sizes](#several-sizes-of-one-picture); which to ask
+  for of others is `layers.rs`).
   It measures what the way to the server carries (the engine's estimate
   from what the server acknowledges, transport-wide) and says so
   (`VoiceEvent::Estimate`), and once a second how the connection does
@@ -1268,7 +1807,9 @@ It holds the server to what the server holds clients to:
    to (`proto::screen_title_ok`): a title that is too long, more than a
    line, turned around or padded, or that comes with someone who shares
    nothing, is taken out (`VoiceState::mend`), in `ready` and in
-   `voice_state`, and the state is passed on without it. Only a
+   `voice_state`, as is who watches a camera that is not on, and the state
+   is passed on without it. A still has to be a JPEG of the size a camera's
+   may have, by its own header. Only a
    server that describes itself larger than any server does (in
    `challenge`, `ready` or `server`) is not read at all, since a client
    keeps that description. The frames that are only passed on (files,
@@ -1290,7 +1831,10 @@ It holds the server to what the server holds clients to:
    three, it is stopped and the server is told from here. A call's answer
    to an offer waits for room in a connection the server does not read,
    the call does not: its media and signalling go on, and a second offer
-   before the answer could be read ends it (`overrun`).
+   before the answer could be read ends it (`overrun`). An offer that comes
+   before the server has answered the join is of the call before, on its way
+   when that was left, and is passed over; a join that is not answered ends
+   after 20 seconds all the same.
 4. **What would break a signature is not sent, and not believed.** A line
    break in a field that is signed as one line is refused here before it
    is signed. Before a signature that comes back counts, each field of the
@@ -1322,6 +1866,30 @@ It holds the server to what the server holds clients to:
    (`core/tests/damaged.rs`), and against the real server for every request
    and every answer there is (`core/tests/session.rs`, `voice.rs`).
 
+- **Sealed conversations** (`dm`). A session does all of it, so that a
+  program sees texts: what is written into a conversation goes out sealed
+  as soon as the other person is known to be able to open it
+  (`Handle::say`, `edit`, `ephemeral`; the files of an ephemeral message by
+  way of `Handle::pack`), and what comes sealed is opened after its
+  signature was checked, with how it came beside it (`Seal`: `Plain`,
+  `Open`, `Shut`). One that does not open is passed on with an empty text.
+  An `edited` frame does not name its author, so it carries what it opens as
+  and as whose, and `State` takes that for a message of that author only.
+  The statement of this identity is made by the session, once, and a refusal
+  of it is not passed on. Whom nothing is written to in the clear any more
+  is in `Pins`, people and conversations: one for a whole program, given to
+  every session and kept by the program between its runs. It ends at 4096
+  people a server and 1024 servers, and past that everyone there counts as
+  remembered. It also knows whose each conversation is that a session was
+  told of, for as long as the program runs: a `State` keeps one that nobody
+  has written in over a lost connection, and the server does not list it. So
+  whether something is a channel, someone's conversation or in doubt has one
+  answer (`Vault::peer_of`), by which it is sealed, shown (`State::seals`)
+  and taken from a server; in doubt nothing goes out
+  (`Error::InDoubt`). `Handle::request` looks at what leaves once more, for
+  whatever was made past `say`. A conversation beyond the 10 000 a client
+  keeps is not passed on, since what was written into it would go out as into
+  a channel.
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
   log of at most 2000 messages per channel, of at most 24 channels as the
@@ -1387,8 +1955,8 @@ It holds the server to what the server holds clients to:
   passes is taken into the ids. So what is passed on always adds up to a
   shelf that can be, and a server that adds items for ever adds none
   past the bound. A list of items inside such a frame is not read.
-  `case_opened` with an item that cannot be is unreadable; it changes
-  nothing held. See [Cards and cases](#cards-and-cases).
+  `case_opened` or `case_crafted` with an item that cannot be is
+  unreadable; neither changes anything held. See [Cards and cases](#cards-and-cases).
 
 Not in it: reconnecting, checking a file against its signed hash, and
 everything that makes or plays media.
@@ -1475,13 +2043,17 @@ draw the pictures out of cases as Chromium does
   has no words for is in `native/locales`. The same server state gives the
   same screen.
 - **Connecting is the web client's** (`net.rs`, `retry.rs`): a server that
-  cannot be reached is tried after 1, 2, 4 … 30 seconds and given up on
-  after eight tries in a row, on the same timer as every connection and no
-  thread of its own; one that kicked or banned someone is not tried again
-  by itself. One given up on for not being reached is tried again, with
-  the count started over, when the network comes back (`online.rs`: a
-  route out that was gone is there again, looked at every two seconds,
-  as the web client acts on the browser's `online`). What a failure says to the person is the web client's words
+  cannot be reached is tried after 1, 2, 4 … 30 seconds. After eight tries
+  in a row the person is told, a call in it ends, and from then on it is
+  tried every five minutes or so (a quarter more or less at random, so
+  that an update of a server does not bring everyone back in the same
+  moment) for as long as it is on the list, on the same timer as every
+  connection and no thread of its own; one that kicked or banned someone is
+  not tried again by itself. One that stays away is also tried when the
+  window is looked at, once and not within 30 seconds of the last attempt,
+  and, with the count started over, when the network comes back
+  (`online.rs`: a route out that was gone is there again, looked at every
+  two seconds, as the web client acts on the browser's `online`). What a failure says to the person is the web client's words
   for it. Where reading stopped, for a server without `read`, is kept in
   `read.json` (at most 64 servers of 2048 channels each, 4 MB). Names are
   checked before they are sent by the web client's rule and the server's
@@ -1567,6 +2139,17 @@ draw the pictures out of cases as Chromium does
   one X11 connection kept for it, or `GetAsyncKeyState`; no thread, no
   queue, nothing a server can change). A Wayland desktop cannot be asked,
   and there Caps Lock cannot be chosen.
+  **While another program is in front** (`elsewhere.rs`) it is as in the
+  [desktop app](#desktop-shell), by the same rules: off until switched on,
+  the key looked at every 12 ms and not taken, in a call and with the window
+  not in front, or under Wayland asked of the desktop's portal for the
+  call. The key is kept by what it types, so the layout in use says which
+  one that is, and is read again when it changes: on X11 the keysyms of
+  each key and the group of layouts switched to, on Windows
+  `MapVirtualKeyEx` with the layout of the program in front. What it does
+  goes to `net` and not by way of the window, which may be busy or not
+  drawn; `net` shuts the microphone when a held key was not said to be held
+  for a second.
 - **Sound devices in a call** (`crates/audio`: `recover.rs` the rules,
   `Devices::tend` what does them, five times a second from `net`). The
   card's thread opens the microphone or the output again in place, each
@@ -1646,8 +2229,8 @@ draw the pictures out of cases as Chromium does
   in the first codec of the server's offer for its slot that this client
   sends (the core reads it from the offer, `ScreenReady::first`), as a
   browser sends the first of the offer when the web client leaves the
-  order to it. Up to six screens are watched at
-  once, and a seventh is refused with a word why; each has a decoder thread of its own, counted for as long as it
+  order to it. Up to nine screens and cameras, together, are watched at
+  once, and a tenth is refused with a word why; each has a decoder thread of its own, counted for as long as it
   runs and gone with its track, so that screens which come and go start
   no more of them (what was still queued for a track that ended is
   dropped, not decoded); the thread holds an H.264 decoder and, from a
@@ -2148,7 +2731,10 @@ draw the pictures out of cases as Chromium does
   own results in the tests). What a server says of cases is taken whole
   or not at all, as `applyCases` does, on top of the core's `Shelf`: a
   `case_opened` only while one is asked for, a refusal only by the error
-  that names `case_open`, ten seconds of patience. A picture is the web's
+  that names `case_open`, ten seconds of patience; and the same for
+  items that are fused (`ui/fuse.rs`: `case_crafted`, `case_craft`). The
+  crucible has places for as many as the server says it takes, two to
+  twenty; another number is as if the server fused none. A picture is the web's
   SVG, the same to the byte, drawn by resvg (liquid metal painted
   directly), which is built from a copy in `third_party/resvg/` that takes
   its noise, blur, colours, gradients and edges from Chromium's drawing
@@ -2269,6 +2855,29 @@ draw the pictures out of cases as Chromium does
   strength from 0 to 0.3, worn by the rule of the web client's `theme.js`
   (`theme::own_accent`: a search of at most 240 steps, whatever the
   numbers).
+- **The camera is the person's.** Slots for a camera that nobody asked for
+  are handed back, and no camera is opened for them. It is opened for the
+  question, for a look at it in the settings and for the call, by the person
+  each time, and closed when the last of these ends; the call's end is an
+  end, and a window that is hidden looks at nothing. Whether it may run is
+  decided in `camera_settles` alone, which every change of what is wanted and
+  every end of a call goes through; without a slot from the server it runs
+  20 seconds at most. One camera is read at a time, and the next is opened
+  once the one before is really closed, on its own thread (`Turn` in
+  `crates/video/src/camera.rs`): a camera is one's at a time, and this
+  program would tell itself that it is in use. It is read by the same machinery as a screen
+  (`native/crates/share` with a target `camera:…`): on Linux through V4L2
+  (`crates/video/src/camera_linux.rs`, YUYV and MJPEG, four buffers of the
+  kernel's), on Windows through Media Foundation's source reader
+  (`camera_windows.rs`). What a camera hands over is a machine's word, not a
+  server's, but a USB plug can be anyone's: sizes are held to 4096 points a
+  side, a picture to the bytes its form needs, and a JPEG is decoded by
+  `zune-jpeg`, in safe Rust and held to the size it was agreed on.
+  `SCHATTER_CAMERA=test` puts a drawn picture in the camera's place, for
+  tests.
+- **The stills of others** are read twice: their form by the core, then
+  decoded once here (`still.rs`), at most one of a person a second, 64 kept, and only
+  while their camera is on in this call.
 - **The screen is the person's.** Slots for a screen share that the server
   offers without having been asked are handed back, and nothing is
   captured. One share runs at a time, and one the server ends is started
@@ -2363,7 +2972,8 @@ draw the pictures out of cases as Chromium does
   offering a game there, and a game under way there ends saying why. A
   lost connection ends a game at a table on that server: what was missed
   meanwhile cannot be caught up yet.
-- **Coming back.** The voice channel is joined again with the connection.
+- **Coming back.** The voice channel is joined again with the connection,
+  within the bounds every client has ([Voice](#voice)).
   A voice connection that worked and then broke, or that the server starts
   over (`renegotiate`), is made again, at most five times in a row with
   growing waits. One that the server refused (an `error` that refers to
@@ -2375,7 +2985,10 @@ draw the pictures out of cases as Chromium does
   meanwhile, and goes on from a whole picture when the next call has its
   slots, so that under Wayland nobody is asked for the screen a second
   time. One share is kept at most, for 45 seconds, and not past leaving,
-  stopping the share or choosing something else to show.
+  stopping the share or choosing something else to show. After them the
+  screen is wanted no more, which is said: a call that comes back in an hour
+  does not find it shared. Meanwhile its button says that it is on, and ends
+  it.
 - **A share that runs is told.** Size, pictures a second, bit rate and
   kind (text or a game) are taken by the share's thread from the next
   picture on; another thing to show or the pointer switched makes a new
@@ -2398,8 +3011,12 @@ draw the pictures out of cases as Chromium does
   with `dm_archive` on the first `ready` of their server that offers it,
   what is unread left out (`migrate.rs`, `archived.json`). The desktop
   app keeps them in the page's `localStorage` (origin `app://schatter`),
-  which Chromium writes to `Local Storage/leveldb`; the key is not sealed
-  with `safeStorage`, so it can be read from outside. The directory is
+  which Chromium writes to `Local Storage/leveldb`. Where the desktop app
+  sealed its key with the system's keyring, only that app opens it: the
+  first start then says whose identity it is and that it moves as a file,
+  and once that file was chosen there, the servers and the picture come
+  along (`migrate::servers_after`). As long as nobody has a name here and
+  no server is in the rail, every start says so again. The directory is
   read and never written (`leveldb.rs`): `CURRENT` names the manifest,
   which names the tables and from which log on the logs count; every
   record and block is checked against its CRC-32C, Snappy blocks unpack
@@ -2442,7 +3059,8 @@ draw the pictures out of cases as Chromium does
   program on Windows, `share/doc/schatter-native` of its prefix on Linux,
   looked for once; where it is not found, as under `cargo run`, that the
   packages bring it).
-- **What is kept.** `identity.json` (the web client's format, readable by
+- **What is kept.** `identity.json` (an [identity file](#identity-files),
+  sealed with the system's keyring where there is one, and readable by
   its owner only on Unix; on Windows the profile's own permissions; one
   that cannot be read is moved as it is to `identity.unreadable.<ms>.json`,
   never over another, and a new identity is made, as the web client does,
@@ -2459,10 +3077,34 @@ draw the pictures out of cases as Chromium does
   is mended with its keys; which identity goes to each server of the rail
   (`who`, a key and nothing else, else the first); `settings.json`, held to its ranges when read;
   `voice.json`; `inbox.json` (written at most once a second, when it
-  changed, and read up to 8 MB); one's own sounds and picture. Every file is written
+  changed, and read up to 8 MB); `sealed-dms`, whom nothing is written to in
+  the clear any more, by server and for all identities, which stays when a server is
+  taken out of the rail; one's own sounds and picture. Every file is written
   through a temporary file of that write's own and renamed into place,
   and a server reached again with nothing changed is not written.
 
+- **The keyring.** `keyring.rs` keeps one random key per installation: on
+  Linux in the Secret Service (`keyring/linux.rs`, over zbus; the key
+  travels encrypted, by the specification's
+  `dh-ietf1024-sha256-aes128-cbc-pkcs7`, and plain only to a service
+  without that), on Windows with DPAPI, which keeps nothing: there the
+  `entry` in the file is the key, sealed for this user. `store/seal.rs`
+  seals with it `identity.json`, those of `identities/` and the ones put
+  aside (`identity.previous-…`), and holds the rules under
+  [Identity files](#identity-files). A file that cannot be written does not
+  keep the others open; those that still are, are counted in the
+  settings. What an end in the middle of a write left beside an identity's
+  file (`….tmp`) may hold a key as it is, and goes at the next start, if the
+  file itself is there and reads. A collection is made only for a key that is
+  to be kept, on the person's word, never to look for one. The session's own collection, which
+  ends with the session, counts as no keyring. The keyring is asked on
+  threads of its own; the window waits 3.5 seconds for it at the start and
+  then shows what it waits for (`ui/identity.rs`), and nothing goes to a
+  server until there is somebody to be (`net::ends`, `net::start`). One of
+  `identities/` whose key is not found stays where it is, is counted in
+  the settings, and its servers are gone to as the first, as with one that
+  is damaged. A folder named by `$SCHATTER_NATIVE_DIR` is not sealed: it
+  may be on a stick (`SCHATTER_KEYRING=on` seals there too, for the tests).
 - **Identities.** One per server: the first start asks for a name (a
   new identity) or takes a file; adding a server asks which identity goes
   there, or makes a new one for it alone. The worker connects each server
@@ -2483,14 +3125,16 @@ draw the pictures out of cases as Chromium does
 It holds to the rules of the core, with these ends of its own:
 
 - **Threads:** the window's; `net` (tokio on that one thread); a `decode`
-  thread per watched screen (6 at most, counted until they have ended,
+  thread per watched screen or camera (9 at most, counted until they have ended,
   also after their track did), which cuts a large picture into bands and
   turns them into pixels on itself and up to 3 threads that end with the
   picture; OpenH264 decodes on the `decode` thread alone (its own threads
   are not used);
-  `share` while sharing (in `native/crates/share`, as those of the next
-  lines), which does the same the other way and has
-  OpenH264's own threads under it (4 at most, one per slice), and, where a
+  `share` while sharing, and another while the camera is on (in
+  `native/crates/share`, as those of the next lines; on Windows one more
+  beside it that reads the camera, and one for a moment to list them), which does the same the other way and has
+  OpenH264's own threads under it (4 at most, one per slice; 2 more for
+  the small picture beside a screen), and, where a
   graphics card encodes, `share-card`, on which the card's encoder is made,
   called and let go, with the driver's own threads under it (it ends when
   its encoder is let go, which nobody waits for; four at once at most, that
@@ -2513,7 +3157,11 @@ It holds to the rules of the core, with these ends of its own:
   one at a time (and `schatter-audio-tone` in place of the card under
   `SCHATTER_AUDIO=tone`, for tests); `notify`, `notify-clicks` and
   `keys`, and the tray's (ksni; on Windows Rune's, and Windows' own for
-  toasts); `attention`, one at a time and gone
+  toasts); while the key to talk is listened for in other programs
+  `talk-key`, with `talk-lock` beside it on Linux, which hears that the
+  screen was locked, or `talk-beat` where the desktop's portal says what
+  the key does (with one more of zbus' own for each connection), and
+  `talk-way` for a moment to find out how it can be heard; `attention`, one at a time and gone
   once the window is marked; `rune-instance`, Rune's, which hears a
   second start; `schatter-roots`, the core's, once, for the system's
   certificates; `skins` once a picture out of a case is drawn, and
@@ -2565,7 +3213,8 @@ It holds to the rules of the core, with these ends of its own:
   the same and the copies its loop filters make, some 450 MB, estimated
   from 97 MB measured for 1080p); two seconds
   of its sound in the mixer, and one packet decoded beside it.
-- **Pictures and media:** 8 screens on the stage, 400 pictures and 256 MB
+- **Pictures and media:** 11 pictures that move on the stage (nine watched,
+  one's own screen and camera) and 64 stills, 400 pictures and 256 MB
   of them in the window (an ephemeral message's among them), 128
   pictures out of cases and 32 waiting to be made (8 of them moving at
   once, with 21 live values each), 100 people on a voice
@@ -2603,7 +3252,7 @@ the whole is here.
 - **One door.** `android/rust` runs a connection per server and keeps the
   state (`core::State`). Kotlin sends commands and is told updates, both as
   JSON, through a handful of JNI functions; voice samples, the pictures of
-  a watched screen and the files of ephemeral messages have doors of their
+  a watched screen or camera and the files of ephemeral messages have doors of their
   own. The core's frames can be written out for this
   (`core/src/wire.rs`): what was found out about a signature (`verified`)
   goes out with them and is never read from a server.
@@ -2619,14 +3268,17 @@ the whole is here.
   mixer and the call are the crates of `native/` and the core.
 - **The identity** is sealed with a key in the Android Keystore that never
   leaves the phone, and is left out of backups. It is exported and imported
-  as the same file as everywhere.
+  as the same file as everywhere, with a password or without. What is to
+  go into a file is held only until the system has asked where: an app that
+  was ended meanwhile writes nothing and says so.
 - **While the app is not in front** a call goes on by a foreground service.
   Messages reach a phone only while the app runs: there is no push server,
   since nothing here goes through a third party. Whoever wants to be
   notified all the time can have the app stay connected, which costs
   battery and shows a notification.
 - **Not there:** games (an announcement says that they are played on a
-  computer), sharing the phone's own screen, tapping an invite link to open
+  computer), sharing the phone's own screen or its camera (those of others
+  are watched; why: `android/README.md`), tapping an invite link to open
   the app (a server's address is anyone's, and Android hands an app only
   links to addresses it was built for; links can be shared to the app,
   pasted or scanned).
@@ -2673,8 +3325,8 @@ them.
 
 Who creates invites is a setting of the server: moderators and above, or
 every member (guests excepted while guest mode is on). Members who may invite see and revoke the invites they made
-themselves; someone else's is to them like one that is not there. (The web
-client has no page for that yet: it lists invites to moderators only.) An
+themselves, under the dialog that makes them in both clients and on the page for it on Android; someone
+else's is to them like one that is not there. An
 invite that brought someone in is not deleted when it is revoked, but ends
 there and then and is no longer listed, so that `member_info` can still say
 who let them in. What a member may do in one channel is not a role but a list
@@ -2697,8 +3349,10 @@ authority.
   where browsers ignore it). An address under `/api/` or `/f/` that is no
   route answers a bare 404, not the app.
 - Voice is encrypted hop by hop (DTLS-SRTP). The server can technically hear
-  it, like every SFU without end-to-end encryption. Messages are stored in
-  plain text on the server.
+  it, like every SFU without end-to-end encryption. Messages in channels are
+  stored in plain text on the server; those between two people are not where
+  both have a client that seals them
+  ([Direct messages, encrypted](#direct-messages-encrypted)).
 - The web client keeps the private key in browser storage, guarded by a
   strict content security policy (scripts only from the server binary; the
   one addition is `wasm-unsafe-eval`, which lets the page compile the
@@ -2712,7 +3366,9 @@ authority.
   a key (`lib/idfile.ts`: JSON that says it is one or carries a secret),
   held back and offered to be taken instead, after asking. An identity it
   replaces is kept in the browser beside it
-  (`schatter.identity.previous.<first 8 of its key>`).
+  (`schatter.identity.previous.<first 8 of its key>`). In a browser the key
+  lies in the site's storage as it is: a page has no keyring to ask. A file
+  with a password on it is the way to carry it around.
 - No cookies and no ambient credentials exist, so the WebSocket endpoint
   needs no origin checks: a connection is worth exactly the key that signed
   its handshake.
@@ -2785,6 +3441,15 @@ The web client holds a server to what the Rust core does (see
 - It keeps at most 2000 channels, 10 000 conversations, the names of
   10 000 people who are not members, and 1000 ids of ephemeral messages
   that went; 256 inputs and messages wait for a game.
+- What came sealed is opened as the core opens it (`client/src/lib/dm.ts`),
+  and shown as a text only if it does. Whom nothing is written to in the
+  clear any more, and in which conversation, is kept in the browser's storage
+  (`schatter.sealed.<server id>`, `schatter.sealed-talks.<server id>`), 4096
+  people a server, and past that everyone counts. Another window is asked
+  before somebody counts as not among them. It stays when the server is taken
+  off the list. Whose a conversation is stays known for as long as the page is
+  open. As in the core one answer decides what goes out, what the head says
+  and what is taken for a channel (`peerOf`), and in doubt nothing goes out.
 - A server that lets the client in and drops it within 30 s is tried
   again with growing waits, and given up on after 8 rounds, like one that
   cannot be reached.
@@ -2833,8 +3498,10 @@ What the rules above amount to today:
   the server stops reading from them, so a flood backs up into the sender's
   own buffers. Stricter budgets apply to what is stored or fans out to
   everyone: messages, reactions, renames, voice joins, muting, actions, new
-  conversations, pokes (three, then one every twenty seconds), what a screen share is called
-  (five changes, then one every five seconds); and to what is large to put together: pages of history,
+  conversations, pokes (three, then one every twenty seconds), saying that one
+  can open sealed messages (three, then one a minute), what a screen share is called
+  (five changes, then one every five seconds), the stills of a camera
+  (three, then one every twenty seconds); and to what is large to put together: pages of history,
   messages by id, lists, the audit log, the files of a channel, who
   reacted, who is who (`members_get`), presence, member details, access
   lists, read marks. The budgets are the member's (`budget.rs`): their
@@ -2917,8 +3584,9 @@ What the rules above amount to today:
   tables to what they are tell nobody and write nothing.
 - **Cards and cases.** Every field is checked here: a card's picture by
   its format, bytes, claimed size and shape; an item's id by its form
-  before the database is asked; a gift's number and receiver; the group
-  by whether it exists. What a member holds has an end (200 cases, 640
+  before the database is asked; the ids to be fused by their number (ten,
+  counted before anything is looked at) and that none is there twice; a
+  gift's number and receiver; the group by whether it exists. What a member holds has an end (200 cases, 640
   items; the items are listed whole in `ready`, about 42 kB at most, and
   nowhere else), a gift is at most 10, a day earns at most 4. What a
   request about cases costs does not grow with what the member holds
@@ -2926,7 +3594,8 @@ What the rules above amount to today:
   the frames it causes carry the change and never the list, and the
   server reads the list only to write a `ready`. Authority is asked of the database at each request: the
   owner's for the settings and gifts, each member's role at every look at
-  who is in voice. Opening, wearing and throwing away draw on a budget of
+  who is in voice. Opening, wearing, throwing away and fusing (ten small
+  frames to the member's own devices) draw on a budget of
   their own (`cases`: 20 at once, one every two seconds), the picture on
   `profile`, the two actions on `actions`. Asking for what already holds
   (the same picture, the item already worn, none while wearing none, a
@@ -2977,7 +3646,7 @@ What the rules above amount to today:
   whose sample entry claims more than 2^18 frames a packet (what a decoder
   makes room for before it reads), is refused.
 - **Voice.** Upstream media is capped per track (voice 640 kbit/s, screen
-  video `--screen-max-mbit`), because everything a participant sends is
+  video `--screen-max-mbit`, a camera `--camera-max-mbit`), because everything a participant sends is
   multiplied by the number of listeners; every packet counts as its
   payload and 64 bytes, so empty ones are not free. Media is passed on
   only within the sender's channel, whatever tracks a receiver still
@@ -3027,7 +3696,12 @@ What the rules above amount to today:
   told to everyone who sees the channel; a title that is the one already
   shown tells nobody, and neither does a request from someone who shares
   nothing, which is refused. It is the sharer's only, decided from who
-  shares now, never from what the frame says.
+  shares now, never from what the frame says. How many screens and cameras a
+  channel shows and one person watches has an end (see
+  [Cameras](#cameras)). A still is taken only from someone whose camera is
+  on, is held to its form without being decoded, costs from a budget of its
+  own, and is sent to nobody outside the call; at most one of each camera is
+  kept, in memory.
 - **Ephemeral messages.** They cost what a message costs from the budget
   for messages. What they send out is paid for besides, from a budget of
   the bytes that go out, base64 and frame included, counted once for each
@@ -3364,7 +4038,10 @@ numbers:
     change of a few bytes would do. The budget for opening, wearing and
     throwing away is twenty at once and then one every two seconds, and
     there is no request for several at once: opening 200 cases takes six
-    minutes and throwing 640 items away twenty-one. A client that
+    minutes and throwing 640 items away twenty-one. What is fused is
+    gone for good and nothing keeps what it was made of; an answer that
+    is lost with the connection is not sent again, and the new item is
+    then found in the next `ready`. A client that
     refuses a `cases` frame (which an honest server gives it no reason
     to) keeps what it had until the next `ready`; it does not ask for
     one. A client from the first version of the feature, where every
@@ -3473,7 +4150,30 @@ numbers:
     tools carry six advisories of moderate weight, none in what is
     shipped (`minimatch` under `electron-builder`, for which no compatible
     fix exists); `tar` is held to 8.0.5 by an override in
-    `desktop/package.json`, since `electron-builder` asks for 7.
+    `desktop/package.json`, since `electron-builder` asks for 7. The
+    library main calls the system with (`koffi.node`) and its loader lie
+    beside the asar, because a library has to be a file: on Windows the
+    asar is checked and they are not. Who can write there can also replace
+    the program itself.
+
+    The key to talk while another program is in front, in both clients: on
+    Windows a program that runs as an administrator hides its keys from one
+    that does not, so in a game started that way the key is not heard. On
+    X11 the lock of the screen is known where the desktop says it over
+    D-Bus (GNOME, KDE, Cinnamon, MATE, Xfce; as a signal, and asked once
+    when listening begins, tried with xfce4-screensaver); under a locker that says
+    nothing (i3lock) the key talks on the locked screen for as long as it
+    is really held. A pad key on Windows is heard with Num Lock on only, and
+    the pad's Enter cannot be told from the large one there: the desktop app
+    refuses it, the native client knows one Enter only.
+    Under Wayland a key the desktop chose is taken from every other program
+    during a call, and whether a desktop reports the release is its own
+    matter: tried here against a stand-in, not against KDE or GNOME. One
+    that says `Activated` and never `Deactivated` leaves the microphone open
+    after the key was let go, until Schatter's window is left or come back
+    to, the screen is locked, the switch is turned off or the call ends:
+    nothing else on such a desktop says whether a key is down. The voice
+    panel shows meanwhile that one is heard.
 
     In the native client: once 64 sends wait for a server that stops
     reading, what else goes to it is refused, a game's move among it (the
@@ -3928,6 +4628,157 @@ numbers:
     author did not sign. A command names no bot: where two in a channel
     know `/help`, both are asked. A bot can still have a picture of its
     choosing behind its card.
+39. Cameras (see [Cameras](#cameras)) leave these open.
+    - A still is a JPEG as its sender made it. This client's holds nothing
+      but the picture (it is made from the picture's points), but the server
+      does not look whether another client's names a place or a device, and
+      passes it on.
+    - Who watches a camera is told to everyone who sees the channel, in
+      `voice_state`, as with screens. The clients show it to the person
+      watched only.
+    - In the desktop app any press in the window lets the page ask for the
+      camera within ten seconds. A page that was taken over could use a
+      press meant for something else; the camera's own lamp is then the only
+      sign.
+    - The native client reads cameras through V4L2. Laptops whose camera is
+      only reachable through libcamera (Intel's IPU6 and the like) show none,
+      and the desktop's camera portal is not asked, so the program does not
+      run in a sandbox that hides `/dev/video*`. Under Linux it was run
+      against a stand-in for the kernel's interface
+      (`crates/video/tests/v4l2_stand_in.c`), not a camera.
+    - Reading a camera on Windows was compiled and never run.
+    - The Android app shows others' cameras and sends none. No version of
+      any client was tried with a camera on a phone, in Firefox or in
+      Safari.
+40. The key in a keyring (see [Identity files](#identity-files)) leaves these
+    open. Any program that runs as the same person can ask the keyring for
+    it, or read it from the running program. Files that lay open before are
+    replaced and not wiped, so their blocks can be read from a disk until
+    something is written over them; so can files put aside as unreadable
+    (`identity.unreadable.…`), which are kept as they were. Copies in
+    backups made before stay what they were. An older version of a program
+    does not know a sealed key: started once more, it puts it aside as
+    unreadable and makes a new identity (nothing is lost, but one is someone
+    else until the file is put back). A second local account on Windows whose
+    password an administrator resets loses what DPAPI sealed, as it loses
+    every password Windows kept: the exported file is the way back. In the
+    desktop app an identity an import put aside, or a sealed one the person
+    began anew instead of, has no button that brings it back. The native
+    client does take its own `identity.previous-….json` as a file, where the
+    keyring still has its key. On Linux the plain key stays on the disk
+    until the computer was started anew, however long that takes; with a
+    keyring that forgets at every login what it was given, it stays for
+    good, and the settings say each time that it waits for a restart. That a
+    keyring was opened with a password before Schatter's first start since
+    the computer's is not seen: it counts as one that asks for nothing, and
+    the next time it is locked the person is asked, and offered to switch
+    the sealing off. One put aside that no longer opens stays sealed when it
+    is switched off. On KDE the
+    desktop app does not seal by itself, so a key lies on the disk as it is
+    until "Seal it now"; after that, whether KWallet asked for a password at a
+    start is only guessed from how long it took. The native client talks to
+    the Secret Service there too, and goes by whether that says it is locked. KWallet,
+    KeePassXC and Windows itself were
+    not tried (DPAPI ran under Wine), nor was a Mac, where nothing seals.
+    A password's work in a phone's browser was not measured; the
+    64 MiB may take several seconds there.
+41. Several sizes of one picture (see
+    [Several sizes](#several-sizes-of-one-picture)) leave these open.
+    - What a viewer's line carries is judged by their client alone, in a
+      browser with the server's word on what was lost. A client that asks for the large size on a line too short for it is sent that
+      all the same, and loses it: the server has no estimate of its own of
+      the way to a viewer and slows nothing down. That costs the viewer and
+      the operator's line, no other viewer.
+    - A client that says the wrong size is large, or sends one picture as
+      `l` and another as `h`, is believed: the server decodes nothing. Who
+      watches sees what they would see of any client that shows something
+      else than it says.
+    - Which sizes are looked at is told to the sender. In a channel with one
+      viewer that says how large they look.
+    - A keyframe asked for one size makes Chromium send one of every size it
+      sends at that moment.
+    - On a sender's line too short for two sizes a viewer whose own line is
+      short as well is sent the large one, as before there were sizes.
+    - A browser that does not acknowledge what it gets (transport-wide
+      feedback, which Chromium sends) has no loss the server could tell it
+      of, and goes by the way there and back only.
+    - A native client has no middle size: a tile of 200 to 400 pixels gets
+      its large one.
+    - Only Chromium was tried as a browser. Firefox and Safari get the same
+      offer; one that answers it without sizes sends its picture as it is,
+      to everyone.
+42. Encrypted direct messages (see
+    [Direct messages, encrypted](#direct-messages-encrypted)) leave these
+    open.
+    - There is no forward secrecy and no way out after a theft: whoever has
+      one of the two identity keys reads all of it, what was recorded
+      earlier included. X25519 does not hold against a future quantum
+      computer either.
+    - A server can keep someone's statement to itself from the beginning.
+      Two people who never saw a sealed message of each other then write in
+      the clear, and are told that they do, with the server's word for why.
+      The same holds for a new device, or one whose storage was cleared,
+      until it reads the history.
+    - The server sees who writes to whom and when, which of nine sizes a
+      text has and how large a file is to 16 kB, what answers what, which
+      message was edited, reactions with their emoji, and how far each has
+      read.
+    - A poke's line of text and what is played at a table that belongs to a
+      conversation are not sealed.
+    - In a browser the page comes from the server, which can serve another
+      one. The page says so, and cannot do more.
+    - What was opened is on the device in the clear: the first words of
+      messages in the list behind the bell, the system's notifications, and
+      what a person copies.
+    - Whoever uses an older client next to a new one, or goes back to one,
+      sees base64 there instead of texts, and nobody is told. An older web
+      client leaves out the longest of them.
+    - Past 4096 people a server nobody more is remembered; everyone there
+      counts as if, but the conversations of the others are not known by
+      their id. A server that brings a device to that could, after the
+      program was started again, call such a conversation a channel. (The
+      Rust programs remember 16 384 conversations.) So could one towards a
+      device whose list an older version wrote, until it lists the person
+      once.
+    - Whose each conversation is, is known of 10 000 on a server in the Rust
+      programs and of 20 000 in the web client, and until the program is
+      started again (the page loaded again): what is known is not let go of
+      in between, or a server could have it forgotten. Past that no other
+      conversation opens, which is said, and what someone new writes in one
+      is not shown.
+    - A damaged list of whom nothing goes to in the clear (`sealed-dms`, or
+      the browser's) is as good as an empty one: whom it named is learnt
+      again from their statement or the history.
+    - It was not tried on a phone, in Firefox or Safari, or with the native
+      client on Windows or a Wayland desktop.
+43. Joining again and the names of calls (see [Voice](#voice)) leave these
+    open.
+    - On a server without the feature `call`, a browser still takes a late
+      answer to the join before for the answer to this one, and every client
+      a late `voice_closed`, which ends the new call. The Android app waits
+      up to a second there before it joins the next channel, for the refusal
+      of the one before.
+    - Such a server cannot say whether the call in the channel this client
+      was in, or had just left, is its own old one or that of another
+      device: the client joins, and the other device is out.
+    - Whoever joins by hand while the way is gone unnoticed, and went on on
+      another device before the connection was back, is told of that one and
+      joins again by another press: the join that was lost had been sent, as
+      far as this client knows.
+    - Who went on on another device and had left the call there before this
+      one came back, within the two minutes, is joined again here.
+    - Whoever is put out of a call (`kicked`) while their connection is gone
+      altogether is not told: the server forgets the call, `ready` names
+      none, and the client joins again within the two minutes. A timeout, a
+      ban or a channel taken away hold all the same, as the join is checked.
+    - Where the call is taken up on another device in the very moment this
+      one makes it anew, the word that it moved can arrive after the new
+      join was sent: that join has put the other device out, and this one
+      leaves too. Nobody is heard without meaning to be; one press joins.
+    - The two minutes are by the computer's clock. One that is set forward by
+      more than that ends a call whose connection breaks in the two minutes
+      after it; one that is set back while the connection is away begins them
+      anew.
 
 ## Encryption
 
@@ -3935,9 +4786,11 @@ What protects what today, and against whom:
 
 | | In transit | From the server operator | From a future quantum computer |
 |---|---|---|---|
-| Text, login, presence | TLS 1.3 | no — stored in plain text | yes, for recorded traffic: hybrid X25519MLKEM768 key exchange |
+| Text in channels, login, presence | TLS 1.3 | no — stored in plain text | yes, for recorded traffic: hybrid X25519MLKEM768 key exchange |
+| Direct messages, both clients of today | TLS 1.3 | yes, what is said; not who, when and roughly how much | in transit as text; what the server keeps, no — X25519 |
+| Direct messages, one client older than that | TLS 1.3 | no — stored in plain text, and the client says so | as text |
 | Voice and screen shares | DTLS-SRTP, always | no — the SFU could decrypt | no — classical key exchange |
-| Ephemeral messages | TLS 1.3 | no — passed on in plain text, though not stored | as text |
+| Ephemeral messages | TLS 1.3 | in a channel no — passed on in plain text, though not stored; between two people as direct messages, files too | as text |
 | Who said what | Ed25519 signatures | yes — cannot be forged | no — signatures could be forged once such a computer exists |
 
 Notes:
@@ -3956,7 +4809,12 @@ Notes:
   can be introduced without breaking existing identities. The cost is size:
   post-quantum signatures are 2–3 kB instead of 64 bytes, which matters on
   the low-bandwidth links scatter mode targets.
-- End-to-end encryption (roadmap step 4) is where voice and stored messages
+- Direct messages have no forward secrecy: one key for as long as the two
+  identities last. Whoever gets one of them reads everything they have a copy
+  of, also from before. That, what the server still sees, and what a browser
+  that gets its page from the server is worth against that server's operator,
+  is in [design/dm-encryption.md](design/dm-encryption.md) §8.
+- End-to-end encryption for channels (roadmap step 4) is where voice and stored messages
   get protected from both the operator and quantum attackers, by choosing a
   hybrid post-quantum ciphersuite from the start.
 
@@ -3967,33 +4825,36 @@ Roughly in order. Each step is usable on its own.
 1. **The vertical slice — built.** Identity, multi-server client, invites,
    text channels with history, drop-in voice, screen sharing, roles,
    built-in HTTPS.
-2. **Everyday completeness — built, except cameras.** There is: editing and
+2. **Everyday completeness — built.** There is: editing and
    deleting messages, replies and reactions; mentions, read state kept on
    the server and notifications while a client is open; files in messages
    and a file browser; direct messages; per-channel permissions and groups;
    moderation (timeout, kick, ban) with a signed audit log. Also built,
    though this step did not name them: pictures of members and of the
-   server, the soundboard, and who is connected and for how long. Not
-   built: camera video, simulcast for screen shares, notifications while no
-   client is open. What was built of which phase is in
+   server, the soundboard, and who is connected and for how long. Cameras
+   are there, each a still until one asks to watch it, and screens and
+   cameras come in the size a viewer has use for. Not built:
+   notifications while no client is open. What was built of which phase is in
    [design/everyday-completeness.md](design/everyday-completeness.md).
 3. **Desktop and mobile apps.** A desktop app for Linux and Windows exists
    (`desktop/`, an Electron shell around the same client): a tray icon,
-   keys for mute and deafen that work in other programs, system
-   notifications, no code loaded from servers. Not built: push to talk
-   while another window has the focus, the OS keychain for the identity
-   key, server keys verified directly instead of via certificate
+   keys for mute, deafen and push to talk that work in other programs, system
+   notifications, the identity key sealed with the system's keyring, no code loaded from
+   servers. Not built: server keys verified directly instead of via certificate
    authorities, a macOS package, an app for iPhones. An app for Android
    exists (`android/`; [The Android app](#the-android-app)). A program that loads no
    code from servers and has no browser inside is begun as `native/` (Rust,
    Rune; 0.1.0 does what the web client does, in its design, on Linux
-   and built for Windows); still to come there: push to talk while another
-   program is in front, the OS keychain, server keys verified directly
+   and built for Windows); still to come there: server keys verified directly
    (Known gap 17), and macOS.
 4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel with a
    hybrid post-quantum ciphersuite; SFrame for voice so the SFU forwards
    ciphertext. Opt-in per channel, because it
-   trades away server-side search and history for newcomers.
+   trades away server-side search and history for newcomers. **Built before
+   it:** direct messages sealed between their two people
+   ([Direct messages, encrypted](#direct-messages-encrypted)), with a fixed
+   key and so without forward secrecy; they carry the number of their form
+   (`enc`), so that they can move to these keys.
 5. **Federation.** Built on the fact that identities and messages are already
    server-independent:
    - cross-server direct messages and friends, addressed by key and delivered

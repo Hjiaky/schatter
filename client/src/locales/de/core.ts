@@ -5,7 +5,7 @@ const de: Record<keyof typeof en, string> = {
   'core.conn.httpsOnly': 'Diese Seite wird über HTTPS ausgeliefert und kann sich ohne HTTPS nicht mit einem Server verbinden.',
   'core.conn.httpsOnlyApp': 'Die App verbindet sich ohne HTTPS nur mit diesem Computer oder einem eigenen Netz. Dieser Server braucht eine Adresse, die mit https:// beginnt.',
   'core.conn.badAddress': 'Die Serveradresse ist ungültig.',
-  'core.conn.unreachable': '{name} ist nicht erreichbar. Prüfe die Adresse oder versuche es später erneut.',
+  'core.conn.unreachable': '{name} ist nicht erreichbar. Alle paar Minuten wird es erneut versucht. Wenn es so bleibt, prüfe die Adresse.',
   'core.conn.lostMessage': 'Die Verbindung ist abgebrochen, bevor der Server diese Nachricht bestätigt hat.',
   'core.conn.inviteInvalid': 'Diese Einladung ist nicht (mehr) gültig.',
   'core.conn.inviteOnly': 'Dieser Server ist nur mit Einladung zugänglich.',
@@ -53,9 +53,44 @@ const de: Record<keyof typeof en, string> = {
   // Identity files
   'core.identity.notFile': 'Das ist keine Schatter-Identitätsdatei.',
   'core.identity.damaged': 'Die Identitätsdatei ist beschädigt.',
+  'core.identity.newer': 'Diese Identitätsdatei stammt aus einer neueren Version von Schatter. Aktualisiere diese hier, um sie zu lesen.',
+  'core.identity.elsewhere':
+    'Diese Datei lässt sich nur auf dem Computer öffnen, auf dem sie entstanden ist: Ihr Schlüssel liegt im Schlüsselbund dort. Exportiere die Identität dort und importiere die neue Datei hier.',
+  'core.identity.wrongPassword': 'Dieses Passwort öffnet die Datei nicht.',
+  'core.identity.passwordShort': 'Ein Passwort braucht mindestens 8 Zeichen.',
+  'core.identity.passwordLong': 'Ein Passwort darf höchstens 256 Zeichen haben.',
+  'core.identity.memory': 'Hier ist nicht genug Speicher frei, um die Datei zu öffnen.',
+
+  // The identity is sealed with the system's keyring, and that does not open it
+  'core.keyring.title': 'Deine Identität ist verschlossen',
+  'core.keyring.whose': '„{name}“, Schlüssel {key}',
+  'core.keyring.locked':
+    'Ihr Schlüssel ist mit dem Schlüsselbund dieses Systems versiegelt, und der ist gesperrt. Fragt das System nach seinem Passwort, gib es dort ein.',
+  'core.keyring.late':
+    'Ihr Schlüssel ist mit dem Schlüsselbund dieses Systems versiegelt, und der hat noch nicht geantwortet. Fragt das System nach einem Passwort, gib es dort ein.',
+  'core.keyring.none':
+    'Ihr Schlüssel ist mit dem Schlüsselbund dieses Systems versiegelt, und es antwortet keiner. Vielleicht läuft er noch nicht, oder du bist als jemand anderes angemeldet als beim Versiegeln.',
+  'core.keyring.wrong':
+    'Ihr Schlüssel ist mit dem Schlüsselbund dieses Systems versiegelt, und darin fehlt, was ihn öffnet. Das kommt vor, wenn der Schlüsselbund zurückgesetzt wurde oder die Dateien von einem anderen Computer stammen.',
+  'core.keyring.kept': 'Es wurde nichts verändert: Die versiegelte Identität ist noch da.',
+  'core.keyring.file': 'Eine exportierte Datei verwenden…',
+  'core.keyring.fresh': 'Als jemand Neues beginnen…',
+  'core.keyring.freshAsk':
+    'Für jeden Server ist die neue Identität eine andere Person: Du bist dort kein Mitglied, und manche verlangen eine Einladung. Die versiegelte Identität wird beiseitegelegt, nicht gelöscht.',
+  'core.keyring.notKept': 'Das ließ sich hier nicht speichern, deshalb wurde nichts verändert.',
+  'core.keyring.offerTitle': 'Künftig ohne dieses Passwort starten?',
+  'core.keyring.offer': 'Der Schlüsselbund dieses Systems wollte ein Passwort, bevor Schatter deine Identität öffnen konnte. Das muss nicht sein.',
+  'core.keyring.freshGo': 'Als jemand Neues beginnen',
   'core.view.failed': 'Dieser Teil konnte nicht angezeigt werden: Der Server hat etwas geschickt, aus dem er sich nicht zeichnen lässt.',
   'core.view.again': 'Erneut versuchen',
   'core.identity.setAsideTitle': 'Deine gespeicherte Identität konnte nicht gelesen werden',
+  'core.identity.held':
+    'Hier liegt eine Identität, die nicht gelesen werden konnte, und es ist kein Platz, sie beiseitezulegen. Deshalb bleibt sie, wie sie ist, und du bist nur jemand Neues, bis du Schatter schließt: Davon wird nichts gespeichert. Wenn du deine Identität exportiert hast, schaffe Platz und importiere die Datei in den Einstellungen.',
+  'core.identity.unkeptTitle': 'Nur bis du Schatter schließt',
+  'core.identity.session':
+    'Dieser Browser lässt Schatter nichts speichern. Wer du hier bist, ist weg, sobald du diese Seite schließt oder neu lädst, außer du exportierst deine Identität in den Einstellungen.',
+  'core.identity.nameUnkept': 'Für deinen neuen Namen ist kein Platz mehr im Speicher. Nach dem nächsten Start hast du wieder den alten.',
+  'core.start.failed': 'Schatter konnte nicht starten. Deine Identität ist noch gespeichert, wie sie war.',
   'core.identity.setAside':
     'Dieser Browser hatte eine Identität gespeichert, die sich nicht lesen ließ. Sie wurde unverändert unter „{key}“ im Speicher dieser Seite aufbewahrt, und an ihrer Stelle wurde eine neue erzeugt. Wenn du deine Identität exportiert hast, importiere die Datei in den Einstellungen.',
 
@@ -104,6 +139,9 @@ const de: Record<keyof typeof en, string> = {
   'core.desktop.live': 'im Sprachkanal',
   'core.desktop.muted': 'stumm',
   'core.desktop.deaf': 'Ton aus',
+  'core.desktop.camera': 'Kamera an',
+  'core.desktop.screen': 'Bildschirm geteilt',
+  'core.desktop.both': 'Kamera und Bildschirm an',
   'core.desktop.tray': 'Schatter läuft im Infobereich weiter. Beenden kannst du es über das Menü dort.',
 };
 
