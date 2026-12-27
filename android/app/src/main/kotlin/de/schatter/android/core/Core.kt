@@ -66,6 +66,10 @@ class Core(private val door: Door = NativeDoor) {
     private val _speaking = MutableStateFlow<Set<String>>(emptySet())
     val speaking: StateFlow<Set<String>> = _speaking.asStateFlow()
 
+    /** The newest still of everyone in the call whose camera is on: a JPEG in base64, whose size and form the core checked. */
+    private val _stills = MutableStateFlow<Map<String, String>>(emptyMap())
+    val stills: StateFlow<Map<String, String>> = _stills.asStateFlow()
+
     private val _link = MutableStateFlow(LinkState())
     val link: StateFlow<LinkState> = _link.asStateFlow()
 
@@ -184,7 +188,7 @@ class Core(private val door: Door = NativeDoor) {
                     former = u.read("former") ?: it.former,
                     voice = u.read<List<VoiceState>>("voice")?.associateBy(VoiceState::user) ?: it.voice,
                 )
-            }
+            }.also { if (u["voice"] != null && server == _call.value.server) dropStills() }
             "server.removed" -> {
                 _servers.update { all -> all.filter { it.address != server } }
                 ephemeral.forget(server ?: return)
@@ -221,7 +225,17 @@ class Core(private val door: Door = NativeDoor) {
                 _came.tryEmit(Came(server ?: return, message))
             }
             "upload.progress", "upload.done", "upload.failed" -> uploads.take(u)
-            "voice.call" -> _call.value = WireJson.decodeFromJsonElement(u)
+            "voice.call" -> {
+                val before = _call.value
+                val call: CallState = WireJson.decodeFromJsonElement(u)
+                _call.value = call
+                if (!call.on || call.server != before.server || call.channel != before.channel) _stills.value = emptyMap()
+            }
+            "voice.still" -> {
+                val user = u.text("user") ?: return
+                val data = u.text("data") ?: return
+                _stills.update { if (it.size < STILLS || user in it) it + (user to data) else it }
+            }
             "voice.speaking" -> _speaking.value = u.read<List<String>>("users").orEmpty().toSet()
             "voice.link" -> _link.value = WireJson.decodeFromJsonElement(u)
             else -> when (u.text("area")) {
@@ -230,6 +244,13 @@ class Core(private val door: Door = NativeDoor) {
                 "sounds" -> sounds.take(u)
             }
         }
+    }
+
+    /** A still goes with the camera it is of. */
+    private fun dropStills() {
+        val call = _call.value
+        val voice = server(call.server)?.voice.orEmpty()
+        _stills.update { all -> all.filterKeys { voice[it]?.let { v -> v.camera && v.channel == call.channel } == true } }
     }
 
     /** With [log] for [channel]. Of the logs of channels that were on the screen the last few are held. */
@@ -395,6 +416,8 @@ class Core(private val door: Door = NativeDoor) {
 
 /** Logs held of a server: more than can be open at once (`MAX_OPEN` in android/rust/src/chat.rs). */
 private const val HELD_LOGS = 7
+/** Stills held at once: as many as the core hands over before it leaves one out. */
+private const val STILLS = 64
 
 /** What went wrong, as a key of the words (`t(key)`). */
 class Said(val key: String) : Exception(key)

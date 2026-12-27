@@ -248,7 +248,7 @@ private fun Occupant(server: Server, v: VoiceState, call: CallState) {
     Row(Modifier.fillMaxWidth().padding(start = S5), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).press({ nav.up(Place.Person(server.address, v.user)) }).heightIn(min = Touch).padding(start = S2, end = S3)
-                .semantics { listOfNotNull(quiet?.second, if (v.screen) "sidebar.occupant.sharing" else null).takeIf { it.isNotEmpty() }?.let { s -> stateDescription = s.joinToString(", ") { t(it) } } },
+                .semantics { listOfNotNull(quiet?.second, if (v.screen) "sidebar.occupant.sharing" else null, if (v.camera) "sidebar.occupant.camera" else null).takeIf { it.isNotEmpty() }?.let { s -> stateDescription = s.joinToString(", ") { t(it) } } },
             Arrangement.spacedBy(S2), Alignment.CenterVertically,
         ) {
             Avatar(server, v.user, 24.dp, speaking = here && v.user in speaking, faces = settings.faces)
@@ -259,6 +259,7 @@ private fun Occupant(server: Server, v: VoiceState, call: CallState) {
             }
             if (quiet != null) Icon(quiet.first, size = 14.dp, color = look.text3)
             if (v.screen && !(here && v.user != server.me?.id)) Icon("screen", size = 16.dp, color = look.text3)
+            if (v.camera && !(here && v.user != server.me?.id)) Icon("camera", size = 16.dp, color = look.text3)
         }
         if (v.screen && here && v.user != server.me?.id) {
             val watching = v.user in call.watching
@@ -268,6 +269,16 @@ private fun Occupant(server: Server, v: VoiceState, call: CallState) {
                 else {
                     nav.drawer = Drawer.NONE
                     nav.to(Place.Screen(v.user))
+                }
+            }, color = if (watching) look.accent else look.text2, size = 18.dp)
+        }
+        if (v.camera && here && v.user != server.me?.id) {
+            val watching = v.cameraKey in call.watching
+            IconButton("camera", t(if (watching) "voice.camera.stop" else "voice.camera.watch", "name" to name), {
+                if (watching) app.core.voice.watch(v.cameraKey, false)
+                else {
+                    nav.drawer = Drawer.NONE
+                    nav.to(Place.Screen(v.cameraKey))
                 }
             }, color = if (watching) look.accent else look.text2, size = 18.dp)
         }

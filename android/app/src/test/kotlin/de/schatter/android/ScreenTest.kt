@@ -188,6 +188,27 @@ class ScreenTest {
         compose.onNodeWithContentDescription("Stop watching the screen of Mei").assertExists()
     }
 
+    @Test fun aCameraIsWatchedInItsPlace() {
+        val camera = "camera:${Water.mei}"
+        open(sharing(Water.olivia to title, Water.mei to ""","camera":true""").replace(""""channel":"${Water.LOUNGE}","screen":true,"viewers":["${Water.gus}"],"camera"""", """"channel":"${Water.LOUNGE}","camera""""))
+        picture()
+        compose.onNodeWithContentDescription("Watch the camera of Mei").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(Water.olivia to false, camera to true), sent("watch").map { (if (camera in it) camera else Water.olivia) to (""""on":true""" in it) })
+        door.tell(call(listOf(camera)))
+        val volumes = sent("volume").size
+        picture(1280, 720, camera)
+        compose.onNodeWithContentDescription("Stop watching the camera of Mei").assertExists()
+        shot("camera")
+        // It has no sound of its own to be set, and who watches is for Mei.
+        compose.onNodeWithContentDescription("Mute the screen of Mei").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Watching", substring = true).assertDoesNotExist()
+        assertEquals(volumes, sent("volume").size)
+        // Off, it is over.
+        door.tell(Water.state(sharing(Water.olivia to "")))
+        compose.waitUntil(5000) { !open }
+    }
+
     @Test fun itsSoundIsAsLoudAsItWasSet() {
         open()
         assertTrue(""""screen":true,"gain":1.0""" in sent("volume").last())

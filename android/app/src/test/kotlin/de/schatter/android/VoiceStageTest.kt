@@ -33,6 +33,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.AudioDeviceInfoBuilder
 import org.robolectric.util.ReflectionHelpers
 
@@ -65,6 +66,30 @@ object Voices {
     fun call(status: String = "connected", channel: String = Water.LOUNGE, muted: Boolean = false, deafened: Boolean = false, why: String? = null) =
         """{"area":"voice","t":"call","status":"$status","server":"${Water.URL}","channel":"$channel","muted":$muted,"deafened":$deafened,"watching":[]${if (why == null) "" else ""","why":"$why""""}}"""
 
+    /** A still of someone in front of their camera, as a phone could have made it. */
+    fun still(user: String, hue: Float, width: Int = 320, height: Int = 180): String {
+        val picture = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        fun colour(h: Float, s: Float, v: Float) = android.graphics.Color.HSVToColor(floatArrayOf((h + 360) % 360, s, v))
+        android.graphics.Canvas(picture).run {
+            drawColor(colour(hue, 0.35f, 0.7f))
+            val w = width.toFloat()
+            val h = height.toFloat()
+            paint.color = colour(hue + 160, 0.5f, 0.35f)
+            drawOval(w * 0.28f, h * 0.7f, w * 0.72f, h * 1.5f, paint)
+            paint.color = colour(25f, 0.4f, 0.8f)
+            drawOval(w * 0.41f, h * 0.22f, w * 0.59f, h * 0.68f, paint)
+            paint.color = colour(20f, 0.4f, 0.2f)
+            drawArc(w * 0.4f, h * 0.17f, w * 0.6f, h * 0.6f, 180f, 180f, true, paint)
+            drawCircle(w * 0.47f, h * 0.45f, w * 0.008f, paint)
+            drawCircle(w * 0.53f, h * 0.45f, w * 0.008f, paint)
+        }
+        val out = java.io.ByteArrayOutputStream()
+        picture.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
+        val data = android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+        return """{"area":"voice","t":"still","user":"$user","data":"$data"}"""
+    }
+
     fun speaking(vararg users: String) = """{"area":"voice","t":"speaking","users":[${users.joinToString { "\"$it\"" }}]}"""
 
     fun link(rtt: Float, loss: Float) = """{"area":"voice","t":"link","rtt":$rtt,"loss_up":$loss,"loss_down":0.0}"""
@@ -72,6 +97,7 @@ object Voices {
 
 /** What the voice stage, the bar, the panel and the page of the call show and send. */
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w411dp-h891dp-xhdpi", application = android.app.Application::class)
 class VoiceStageTest {
     @get:Rule(order = Apps.FIRST) val apps = Apps()
@@ -319,6 +345,42 @@ class VoiceStageTest {
         tell(Voices.call())
         compose.onNode(watch).performClick()
         compose.runOnIdle { assertEquals(listOf<Place>(Place.Screen(Water.mei)), app.nav.pages) }
+    }
+
+    @Test
+    fun aCameraIsOpenedByWhoIsInTheCall() {
+        val filming = Voices.state(listOf(Voices.one(Water.gus), Voices.one(Water.mei, more = ""","camera":true""")))
+        start(filming)
+        compose.runOnUiThread { app.open(Water.URL, Water.LOUNGE) }
+        val watch = hasContentDescription("Watch the camera of Mei")
+        compose.onNode(watch).assertDoesNotExist()
+        tell(Voices.call())
+        compose.onNode(watch).performClick()
+        compose.runOnIdle { assertEquals(listOf<Place>(Place.Screen("camera:${Water.mei}")), app.nav.pages) }
+        assertEquals(json("""{"t":"watch","user":"camera:${Water.mei}","on":true}"""), sent().last())
+    }
+
+    @Test
+    fun aStillGoesWithItsCameraAndWithTheCall() {
+        val filming = Voices.state(listOf(Voices.one(Water.gus), Voices.one(Water.mei, more = ""","camera":true"""), Voices.one(Water.olivia, more = ""","camera":true""")))
+        val stills = arrayOf(Voices.still(Water.mei, 120f), Voices.still(Water.olivia, 200f))
+        start(filming, Voices.call(), *stills)
+        assertEquals(setOf(Water.mei, Water.olivia), app.core.stills.value.keys)
+        tell(Voices.state(listOf(Voices.one(Water.gus), Voices.one(Water.mei, more = ""","camera":true"""), Voices.one(Water.olivia))))
+        assertEquals(setOf(Water.mei), app.core.stills.value.keys)
+        tell(Voices.call("idle"))
+        assertEquals(emptySet<String>(), app.core.stills.value.keys)
+        // Of a server that says more than there are: no more than the bound.
+        tell(Voices.call(), *(1..200).map { """{"area":"voice","t":"still","user":"${"%064x".format(it)}","data":"AAAA"}""" }.toTypedArray())
+        assertEquals(64, app.core.stills.value.size)
+    }
+
+    @Test
+    fun aStillIsReadAgainBeforeItIsDrawn() {
+        fun read(update: String) = de.schatter.android.ui.voice.stillOf(json(update)["data"]!!.jsonPrimitive.content)
+        assertEquals(320, read(Voices.still(Water.mei, 0f))?.width)
+        assertEquals(null, read(Voices.still(Water.mei, 0f, 400, 300)))
+        for (junk in listOf("", "AAAA", "no base64 at all!", "/9j/4AAQSkZJRgABAQAAAQABAAD/")) assertEquals(null, de.schatter.android.ui.voice.stillOf(junk))
     }
 
     @Test

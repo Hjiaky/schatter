@@ -23,7 +23,7 @@ up the same way. An open channel is told whole once and then only as what
 changed in it, and what was said and is not confirmed is kept on the Rust
 side (`chat.rs`). `core.ask` sends any unsigned request of the protocol and
 `core.act` any signed action, so most of moderation, files and settings needs
-no Rust. Sound and pictures of a shared screen have doors of their own. So
+no Rust. Sound and pictures of a watched screen or camera have doors of their own. So
 have the files of ephemeral messages, which are held in memory and written
 nowhere: what draws one also draws `Secret`, which keeps the window out of the
 system's list of recent apps.
@@ -69,6 +69,24 @@ What is told is decided as in the web client (`platform/Attention.kt`, the
 list in `platform/InboxList.kt`) and shown by `platform/Notifier.kt`. One
 thing is the phone's own: connected again after a gap while nobody looks, it
 reads up on what is unread and puts it through the same rules.
+
+## Cameras
+
+The cameras of others are shown as in the web client: a still of everyone
+whose camera is on, for who is in the call (`Cameras` in `ui/voice/Stage.kt`),
+and live on the page a watched screen has too (`ScreenPage`), one at a time.
+A camera goes through the same door as a screen, under `camera:` and the id
+(`voice::camera`, `VoiceState.cameraKey`).
+
+The phone's own camera is not sent. The app encodes no video at all yet, not
+its screen either, so it would be the first: Camera2, an encoder of the
+phone's (`MediaCodec`, which differs from maker to maker in the H.264 it
+writes, while the core sends constrained baseline and has to switch to VP8 for
+a viewer without it), turning the picture with the phone, a foreground service
+of the type `camera` for when the app is left, and a permission that must not
+be asked before the press. None of that can be tried without phones, and what
+is wrong there is a picture that others see. Until it is built, whoever wants
+to be seen from a phone opens the server in its browser.
 
 ## Building and testing
 

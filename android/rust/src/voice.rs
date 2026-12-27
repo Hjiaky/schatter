@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use schatter_core::voice::{Call, VideoCodec};
-use schatter_core::wire::{Frame, Request};
+use schatter_core::wire::{Frame, Request, Video};
 use schatter_core::{Error, Handle};
 use schatter_gate::{MAX_THRESHOLD_DB, MIN_THRESHOLD_DB, Mode, Settings};
 use serde::{Deserialize, Serialize};
@@ -60,7 +60,8 @@ pub enum Cmd {
     Deafen {
         on: bool,
     },
-    /// Watches someone's screen, or stops.
+    /// Watches someone's screen, or stops; or, if the name begins with
+    /// `camera:` ([`camera`]), their camera.
     Watch {
         user: String,
         on: bool,
@@ -119,7 +120,7 @@ pub enum Update {
         channel: String,
         muted: bool,
         deafened: bool,
-        /// Whose screens are watched.
+        /// Whose screens are watched, and whose cameras ([`camera`]).
         watching: Vec<String>,
         /// Why it ended, a key of `client/src/locales`; `voice.closed.gaveUp`
         /// takes the server's name as `server`.
@@ -130,6 +131,9 @@ pub enum Update {
         #[serde(skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
+    /// A picture of someone whose camera is on, sent to everyone in the call
+    /// every half minute: a JPEG in base64, of a size the core checked.
+    Still { user: String, data: String },
     /// Who is speaking, one's own id included; five times a second at most
     /// and only when it changed.
     Speaking { users: Vec<String> },
@@ -159,10 +163,20 @@ const SIGNALS: usize = 64;
 const EARLY: usize = 8;
 /// The longest description of a session passed on, as the core takes it.
 const MAX_SDP: usize = 512 * 1024;
-/// The most screens watched at once.
+/// The most screens and cameras watched at once.
 const MAX_WATCHED: usize = 16;
+/// Stills that wait to be handed over: one for each person at most.
+const STILLS: usize = 64;
 /// How much is shown of what a server says, in characters.
 const MAX_DETAIL: usize = 200;
+
+/// What someone's camera is known by among what is watched, beside their
+/// screen, which goes by their id alone.
+pub(crate) fn camera(user: &str) -> String {
+    format!("{CAMERA}{user}")
+}
+
+const CAMERA: &str = "camera:";
 
 /// The call's side of the worker: what is wanted, and what there is of it.
 pub(crate) struct Voice {
@@ -203,6 +217,8 @@ pub(crate) struct Voice {
     look: bool,
     /// The server refused the join, in these words.
     refused: Option<String>,
+    /// The newest stills of the call's server that were not looked at yet.
+    stills: BTreeMap<String, String>,
 
     told_tx: mpsc::Sender<(u64, Told)>,
     told_rx: mpsc::Receiver<(u64, Told)>,
@@ -265,6 +281,8 @@ pub(crate) enum Event {
     Join,
     Look,
     Refused(String),
+    /// A still of someone.
+    Still(String, String),
 }
 
 /// Sends what is asked of one server.
@@ -331,6 +349,7 @@ impl Voice {
             spoke: false,
             look: false,
             refused: None,
+            stills: BTreeMap::new(),
             told_tx,
             told_rx,
             joined_tx,
@@ -380,6 +399,13 @@ impl Voice {
                 }
                 true
             }
+            Frame::CameraSnap { user, data } => {
+                let room = self.stills.len() < STILLS || self.stills.contains_key(user);
+                if here && room {
+                    self.stills.insert(user.clone(), data.clone());
+                }
+                true
+            }
             Frame::VoiceState { .. } | Frame::Ready(_) => {
                 self.look |= here;
                 false
@@ -410,6 +436,9 @@ impl Voice {
         }
         if std::mem::take(&mut self.look) {
             return Event::Look;
+        }
+        if let Some((user, data)) = self.stills.pop_first() {
+            return Event::Still(user, data);
         }
         tokio::select! {
             Some((number, told)) = self.told_rx.recv() => Event::Told(number, told),
@@ -463,6 +492,7 @@ impl Voice {
         self.join_at = None;
         self.early.clear();
         self.refused = None;
+        self.stills.clear();
         self.shared.set_line(None);
         self.shared.stage.clear();
         self.watching.clear();
@@ -630,6 +660,16 @@ impl Worker {
                 }
             }
             Event::Look => self.voice_look().await,
+            Event::Still(user, data) => {
+                // Of someone else in the call whose camera is on, and a
+                // picture: anything else is not looked at.
+                if self.voice_shares(&camera(&user))
+                    && schatter_core::wire::read_still(&data).is_some()
+                {
+                    let still = Update::Still { user, data };
+                    self.voice.out.tell(engine::Update::Voice(still)).await;
+                }
+            }
             // In the server's words, said in place of ours.
             Event::Refused(words) => {
                 let words = Some(words).filter(|w| !w.is_empty());
@@ -863,8 +903,11 @@ impl Worker {
         self.voice.tell(None, None).await;
     }
 
-    /// Whether `user` shares a screen in the channel of the call.
-    fn voice_shares(&self, user: &str) -> bool {
+    /// Whether `what`, someone's screen or camera, is on in the channel of
+    /// the call.
+    fn voice_shares(&self, what: &str) -> bool {
+        let filmed = what.strip_prefix(CAMERA);
+        let user = filmed.unwrap_or(what);
         let Some((server, channel)) = &self.voice.wanted else {
             return false;
         };
@@ -873,10 +916,14 @@ impl Worker {
             .and_then(|c| c.state.as_ref())
             .filter(|state| state.me.id != user)
             .and_then(|state| state.voice.get(user))
-            .is_some_and(|v| v.screen && v.channel.as_ref() == Some(channel))
+            .is_some_and(|v| {
+                let on = if filmed.is_some() { v.camera } else { v.screen };
+                on && v.channel.as_ref() == Some(channel)
+            })
     }
 
-    /// Watches a screen, or stops; says whether that changed anything.
+    /// Watches a screen or a camera, or stops; says whether that changed
+    /// anything.
     fn voice_watch(&mut self, user: &str, on: bool) -> bool {
         let shares = self.voice_shares(user);
         let Some(call) = self.voice.call.as_ref().filter(|c| c.connected.is_some()) else {
@@ -901,9 +948,16 @@ impl Worker {
         } else {
             voice.shared.stage.unwatch(user);
         }
-        let request = Request::ScreenWatch {
-            user: user.to_owned(),
-            watch: on,
+        let request = match user.strip_prefix(CAMERA) {
+            Some(user) => Request::Watch {
+                user: user.to_owned(),
+                kind: Video::Camera,
+                on,
+            },
+            None => Request::ScreenWatch {
+                user: user.to_owned(),
+                watch: on,
+            },
         };
         voice.ask(handle, request);
         true
