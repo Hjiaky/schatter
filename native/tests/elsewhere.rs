@@ -301,6 +301,16 @@ impl Drop for Room {
     }
 }
 
+/// A desktop's locker whose screen is locked, and which has said so already.
+struct Locker;
+
+#[zbus::interface(name = "org.mate.ScreenSaver")]
+impl Locker {
+    fn get_active(&self) -> bool {
+        true
+    }
+}
+
 const HELD: &str = "TRACE talk elsewhere true";
 const LET_GO: &str = "TRACE talk elsewhere false";
 
@@ -375,6 +385,32 @@ async fn the_key_talks_while_a_terminal_is_in_front_and_the_terminal_gets_it() {
         .await;
     xdotool(&["keyup", "z"]);
     room.run(SECOND / 5).await;
+
+    // Locked before anyone looked at the key: the desktop's locker is asked.
+    let locker = zbus::blocking::connection::Builder::session()
+        .unwrap()
+        .serve_at("/org/mate/ScreenSaver", Locker)
+        .unwrap()
+        .name("org.mate.ScreenSaver")
+        .unwrap()
+        .build()
+        .unwrap();
+    room.app.to_front();
+    room.expect("TRACE elsewhere None").await;
+    game.to_front();
+    room.expect("TRACE elsewhere Some(Look)").await;
+    room.run(SECOND / 2).await;
+    xdotool(&["keydown", "z"]);
+    room.is_silent("the screen was locked before anyone listened")
+        .await;
+    xdotool(&["keyup", "z"]);
+    drop(locker);
+    lock(false);
+    room.run(SECOND / 5).await;
+    xdotool(&["keydown", "z"]);
+    room.expect(HELD).await;
+    xdotool(&["keyup", "z"]);
+    room.expect(LET_GO).await;
 
     // Another layout: the key is the one that types a z there, between T
     // and U on a German keyboard (its number is 29; 52 is what was z).

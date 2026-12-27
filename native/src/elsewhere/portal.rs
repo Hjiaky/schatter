@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
 use zbus::blocking::{Connection, MessageIterator};
-use zbus::message::Type;
+use zbus::message::{Flags, Type};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use super::{AGAIN, BEAT, Shared, Standing};
@@ -108,10 +108,10 @@ fn listen(key: &str, shared: &Shared) -> zbus::Result<End> {
         format!(
             "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='{PORTAL}'"
         ),
-        LOCK_RULE.to_owned(),
     ] {
         add_match(&bus, &rule)?;
     }
+    let mut lock = Lock::ask(&bus)?;
     let owner: String = bus
         .call_method(
             Some("org.freedesktop.DBus"),
@@ -127,7 +127,15 @@ fn listen(key: &str, shared: &Shared) -> zbus::Result<End> {
         ("handle_token", Value::from("schatter_session")),
         ("session_handle_token", Value::from("schatter_talk")),
     ]);
-    let Some(made) = ask(&bus, &mut said, &owner, "CreateSession", &(options,))? else {
+    let Some(made) = ask(
+        &bus,
+        &mut said,
+        (&mut lock, shared),
+        &owner,
+        "CreateSession",
+        &(options,),
+    )?
+    else {
         return Ok(End::Refused);
     };
     // The portal says it as text; an object's path is what it means.
@@ -155,6 +163,7 @@ fn listen(key: &str, shared: &Shared) -> zbus::Result<End> {
     let Some(bound) = ask(
         &bus,
         &mut said,
+        (&mut lock, shared),
         &owner,
         "BindShortcuts",
         &(&session, vec![(id.as_str(), shortcut)], "", options),
@@ -172,7 +181,7 @@ fn listen(key: &str, shared: &Shared) -> zbus::Result<End> {
     for message in said {
         let message = message?;
         let from = |who: &str| message.header().sender().is_some_and(|s| s.as_str() == who);
-        if locked(&message, shared) {
+        if lock.heard(&message, shared) {
             continue;
         }
         let header = message.header();
@@ -258,6 +267,7 @@ fn add_match(bus: &Connection, rule: &str) -> zbus::Result<()> {
 fn ask<B: serde::Serialize + zbus::zvariant::DynamicType>(
     bus: &Connection,
     said: &mut MessageIterator,
+    (lock, shared): (&mut Lock, &Shared),
     owner: &str,
     method: &str,
     body: &B,
@@ -270,6 +280,10 @@ fn ask<B: serde::Serialize + zbus::zvariant::DynamicType>(
     // queue, which holds everything said since the connection was made.
     for message in said {
         let message = message?;
+        // The person may take their time over it, and lock the screen.
+        if lock.heard(&message, shared) {
+            continue;
+        }
         let header = message.header();
         if message.message_type() == Type::Signal
             && header.interface().is_some_and(|i| i == REQUEST)
@@ -357,19 +371,69 @@ fn trigger(key: &str) -> String {
 /// `org.gnome.`, `org.cinnamon.ScreenSaver`, …), and by the same signal.
 const LOCK_RULE: &str = "type='signal',member='ActiveChanged'";
 
-/// Whether a message says that the screen was locked or unlocked; if so it
-/// is noted.
-fn locked(message: &zbus::Message, shared: &Shared) -> bool {
-    let header = message.header();
-    let is = message.message_type() == Type::Signal
-        && header.member().is_some_and(|m| m == "ActiveChanged")
-        && header
-            .interface()
-            .is_some_and(|i| i.as_str().ends_with(".ScreenSaver"));
-    if is && let Ok(active) = message.body().deserialize::<bool>() {
-        shared.lock(active);
+/// Who can be asked whether the screen is locked already, each on the path
+/// its name spells.
+const LOCKERS: [&str; 5] = [
+    "org.freedesktop.ScreenSaver",
+    "org.gnome.ScreenSaver",
+    "org.cinnamon.ScreenSaver",
+    "org.mate.ScreenSaver",
+    "org.xfce.ScreenSaver",
+];
+
+/// What a bus says of the lock of the screen: its signals from here on, and
+/// how it stood before anyone listened, which is asked once.
+struct Lock {
+    /// The questions that wait for their answers.
+    asked: Vec<std::num::NonZeroU32>,
+}
+
+impl Lock {
+    /// Listens first and asks then, so that nothing falls between the two.
+    /// The answers come like all else, through the queue of the connection.
+    fn ask(bus: &Connection) -> zbus::Result<Self> {
+        add_match(bus, LOCK_RULE)?;
+        let mut asked = Vec::new();
+        for name in LOCKERS {
+            let question =
+                zbus::Message::method_call(format!("/{}", name.replace('.', "/")), "GetActive")?
+                    .destination(name)?
+                    .interface(name)?
+                    // A desktop's locker that does not run is not started.
+                    .with_flags(Flags::NoAutoStart)?
+                    .build(&())?;
+            asked.push(question.primary_header().serial_num());
+            bus.send(&question)?;
+        }
+        Ok(Self { asked })
     }
-    is
+
+    /// Whether a message was about the lock; if so it is noted. A signal is
+    /// newer than any answer that comes after it: those count no more.
+    fn heard(&mut self, message: &zbus::Message, shared: &Shared) -> bool {
+        let header = message.header();
+        if let Some(to) = header.reply_serial()
+            && let Some(at) = self.asked.iter().position(|serial| *serial == to)
+        {
+            self.asked.swap_remove(at);
+            if message.message_type() == Type::MethodReturn
+                && message.body().deserialize::<bool>().unwrap_or_default()
+            {
+                shared.lock(true);
+            }
+            return true;
+        }
+        let is = message.message_type() == Type::Signal
+            && header.member().is_some_and(|m| m == "ActiveChanged")
+            && header
+                .interface()
+                .is_some_and(|i| i.as_str().ends_with(".ScreenSaver"));
+        if is && let Ok(active) = message.body().deserialize::<bool>() {
+            self.asked.clear();
+            shared.lock(active);
+        }
+        is
+    }
 }
 
 /// Listens for the lock of the screen beside a key that is looked at, for
@@ -382,9 +446,9 @@ pub fn watch_the_lock(shared: Shared) {
             return Ok(());
         }
         let said = MessageIterator::from(&bus);
-        add_match(&bus, LOCK_RULE)?;
+        let mut lock = Lock::ask(&bus)?;
         for message in said {
-            locked(&message?, &shared);
+            lock.heard(&message?, &shared);
         }
         Ok(())
     };

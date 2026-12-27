@@ -263,6 +263,19 @@ fn settings(s: &mut Client) -> Option<&mut SettingsDialog> {
     }
 }
 
+/// Where the key to talk is heard. A desktop that hands it on keeps it from
+/// every text field, ours too, so nothing is said of those.
+fn ptt_says(way: Option<Way>, stands: Option<&Standing>, elsewhere: bool) -> &'static str {
+    match way {
+        Some(Way::Portal) if elsewhere && stands != Some(&Standing::Refused) => {
+            "settings.voice.pttHintPortal"
+        }
+        Some(Way::Portal) => "settings.voice.pttHint",
+        _ if elsewhere => "settings.voice.pttHintAlso",
+        _ => "settings.voice.pttHint",
+    }
+}
+
 /// A number of tenths as the language writes it: `1.5`, `1,5`, `2`.
 pub(super) fn tenths(n: u32) -> String {
     let point = if super::i18n::language() == "de" {
@@ -1292,11 +1305,11 @@ impl Client {
                     .gap(S2)
                     .child(
                         parts::hint(
-                            t(if elsewhere {
-                                "settings.voice.pttHintAlso"
-                            } else {
-                                "settings.voice.pttHint"
-                            }),
+                            t(ptt_says(
+                                self.elsewhere_way,
+                                self.elsewhere_stands.as_ref(),
+                                elsewhere,
+                            )),
                             th,
                         )
                         .grow(1.0)
@@ -3155,6 +3168,28 @@ fn icon_error_in(
 mod tests {
     use super::*;
     use rune::Key;
+
+    /// Of a desktop that keeps the key from every program it is not said
+    /// that it writes in ours; nor that it is heard, once it was refused.
+    #[test]
+    fn what_is_said_of_the_key_to_talk_is_true_of_each_desktop() {
+        let (here, also, portal) = (
+            "settings.voice.pttHint",
+            "settings.voice.pttHintAlso",
+            "settings.voice.pttHintPortal",
+        );
+        let heard = Standing::Heard(None);
+        for (way, stands, on, says) in [
+            (Some(Way::Portal), Some(&heard), true, portal),
+            (Some(Way::Portal), None, true, portal),
+            (Some(Way::Portal), Some(&Standing::Refused), true, here),
+            (Some(Way::Portal), None, false, here),
+            (Some(Way::Look), Some(&heard), true, also),
+            (Some(Way::Look), None, false, here),
+        ] {
+            assert_eq!(ptt_says(way, stands, on), says, "{way:?} {stands:?} {on}");
+        }
+    }
 
     /// An identity's file is told by what is in it, not by its name, and
     /// so is one that means to be one; nothing else is taken for one.
