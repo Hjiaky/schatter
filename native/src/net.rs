@@ -1219,6 +1219,15 @@ struct Share {
     small: bool,
     /// The line carries that beside the large one.
     room: bool,
+    /// Its owner is shown it. Its thread is told to stop and not waited for:
+    /// what that still makes is not to put up again what was taken down.
+    live: Arc<AtomicBool>,
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        self.live.store(false, Ordering::Relaxed);
+    }
 }
 
 impl Share {
@@ -1295,6 +1304,7 @@ impl Share {
     }
 
     fn pause(&self, paused: bool) {
+        self.live.store(!paused, Ordering::Relaxed);
         if let Some(running) = &self.running {
             running.pause(paused);
         }
@@ -5022,7 +5032,6 @@ impl Worker {
             // heard in the next.
             self.stop_sound();
             self.speaking.store(false, Ordering::Relaxed);
-            self.stage.remove(OWN_SCREEN);
             // A share still wanted waits for the call that follows.
             self.parked = None;
             if let Some(share) = call.share.take()
@@ -5031,6 +5040,8 @@ impl Worker {
                 share.pause(true);
                 self.parked = Some((share, tokio::time::Instant::now() + PARK_FOR));
             }
+            // Now that no share puts it up again.
+            self.stage.remove(OWN_SCREEN);
             // Closing a sound card can take its time, and a driver that
             // hangs must not hang the connection with it.
             if let Some(devices) = call.devices.take() {
@@ -6065,13 +6076,14 @@ fn share_on_a_thread(
             }
         }
     };
+    let live = Arc::new(AtomicBool::new(true));
     let taker = ToTheCall {
         side: side.clone(),
         token: token.clone(),
         stage,
         #[cfg(target_os = "linux")]
         store,
-        live: AtomicBool::new(true),
+        live: live.clone(),
         behind: behind.clone(),
         camera,
     };
@@ -6091,6 +6103,7 @@ fn share_on_a_thread(
         behind,
         small: false,
         room: true,
+        live,
     }
 }
 
@@ -6102,7 +6115,7 @@ struct ToTheCall {
     stage: Stage,
     #[cfg(target_os = "linux")]
     store: Arc<Store>,
-    live: AtomicBool,
+    live: Arc<AtomicBool>,
     behind: Behind,
     /// It is the camera, not the screen.
     camera: Option<camera::LensTaker>,

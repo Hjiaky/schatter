@@ -229,4 +229,44 @@ mod tests {
         }
         assert!(!has_room(true, 0, u32::MAX, u32::MAX, u32::MAX));
     }
+
+    /// Its thread may be in the middle of a picture when a share ends: that
+    /// one stood in the voice panel from then on.
+    #[test]
+    fn a_share_that_ended_shows_its_owner_nothing_more() {
+        let options = ShareOptions::default();
+        let live = Arc::new(AtomicBool::new(true));
+        let share = Share {
+            running: None,
+            token: Arc::new(()),
+            rate: Rate::new(Instant::now(), 1_000_000, 30, false, false, None),
+            how: How::default(),
+            ceiling: 1_000_000,
+            fps: 30,
+            options,
+            behind: Behind::default(),
+            small: false,
+            room: true,
+            live: live.clone(),
+        };
+        let stage = Stage::default();
+        let late = || {
+            let picture = schatter_share::Picture {
+                width: 2,
+                height: 2,
+                bgra: vec![0; 16],
+            };
+            stage.show(OWN_SCREEN, picture, &live)
+        };
+        assert!(late());
+        share.pause(true);
+        stage.remove(OWN_SCREEN);
+        assert!(!late(), "while it waits for another call");
+        share.pause(false);
+        assert!(late());
+        drop(share);
+        stage.remove(OWN_SCREEN);
+        assert!(!late());
+        assert!(stage.newest(OWN_SCREEN).is_none());
+    }
 }

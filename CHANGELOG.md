@@ -25,6 +25,8 @@ the server and gets the same changes as soon as the server is updated.
 - A screen shared from a browser or the app after a camera, or after another
   screen, no longer sometimes stays blurred or nearly still. The server has
   to be updated.
+- In the Rust client the small picture of your own screen no longer sometimes
+  stays in the voice panel after you stopped sharing.
 
 **Files**
 - Files can be sent for a time only: an hour, a day or a week, chosen above
