@@ -1,7 +1,7 @@
 // Self-check for which size of a picture is asked for and which are sent (src/lib/layers.ts):
 // `node scripts/layers.check.mjs`. The first half is what core/src/layers.rs checks as well.
 import assert from 'node:assert/strict';
-import { encodingOf, layerFor, layersOf, layerToAsk, newLine, readLine, sentLayers } from '../src/lib/layers.ts';
+import { encodingOf, layerFor, layersOf, layerToAsk, newLine, readLine, sentLayers, needed, newRoom, nextRoom } from '../src/lib/layers.ts';
 
 // --- what a place has use for --------------------------------------------------------------------
 for (const [height, now, want] of [
@@ -101,5 +101,30 @@ assert.equal(encodingOf('camera', 'h', sizes, ['h'], full).maxBitrate, 2_250_000
 const screen = { side: 1080, most: 8_000_000, fps: 60, room: 18_000_000, scale: 1.5 };
 assert.deepEqual(encodingOf('screen', 'l', ['l', 'h'], ['l', 'h'], screen), { active: true, maxBitrate: 500_000, maxFramerate: 15, scaleResolutionDownBy: 2 });
 assert.equal(encodingOf('screen', 'h', ['l', 'h'], ['l', 'h'], screen).scaleResolutionDownBy, 1.5);
+
+// On a line too short for both, the small one makes way: a thumbnail somewhere is not to take the
+// sharp picture from everyone else.
+const text = { side: 1080, most: 4_000_000 };
+const need = needed('screen', ['l', 'h'], text);
+assert.equal(need, 1_460_000);
+assert.equal(needed('camera', ['l', 'm', 'h'], { side: 720, most: 1_500_000 }), 1_270_000);
+let room = newRoom();
+const look = (s, estimate, starved = false) => (room = nextRoom(room, s * 1000, { need, estimate, starved })).small;
+assert.equal(look(0, 3_000_000), true);
+assert.equal(look(2, null), true, 'a browser that says nothing of the line');
+assert.equal(look(4, 1_300_000), false);
+assert.equal(look(6, 9_000_000), false, 'not back at once');
+assert.equal(look(8, 1_500_000), false, 'nor without room to spare');
+assert.equal(look(18, 2_000_000), true);
+// The large one is not made although the line is said to carry it: each time that comes again it waits longer.
+const waited = [];
+for (let s = 20, off = null; s < 1500; s += 2) {
+  const before = room.small;
+  look(s, 9_000_000, before);
+  if (before && !room.small) off = s;
+  if (!before && room.small) waited.push(s - off);
+}
+assert.ok(waited.every((w, i) => !i || w >= waited[i - 1]), `${waited}`);
+assert.equal(waited.at(-1), 240, `${waited}`);
 
 console.log('layers: sizes asked for and sent as they should be');

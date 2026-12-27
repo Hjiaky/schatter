@@ -1217,6 +1217,8 @@ struct Share {
     behind: Behind,
     /// Someone looks at the small size of it.
     small: bool,
+    /// The line carries that beside the large one.
+    room: bool,
 }
 
 impl Share {
@@ -6088,6 +6090,7 @@ fn share_on_a_thread(
         options,
         behind,
         small: false,
+        room: true,
     }
 }
 

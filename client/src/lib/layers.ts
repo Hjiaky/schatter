@@ -163,3 +163,45 @@ export function sentLayers(layers: readonly Layer[], wanted: readonly Layer[]): 
   if (!sent.size) sent.add('h');
   return LAYERS.filter((l) => sent.has(l));
 }
+
+/** Whether the small ones are sent beside the large one, since when, and how long before they are tried again. */
+export interface Room {
+  small: boolean;
+  at: number;
+  wait: number;
+}
+const SOON_AGAIN = 4000;
+const TRY_AGAIN = 10_000;
+const TRY_AGAIN_MOST = 240_000;
+export const newRoom = (): Room => ({ small: true, at: -Infinity, wait: SOON_AGAIN });
+
+/**
+ * What a line of ours has to carry for the large one to be made beside small ones, in bits a second.
+ * Chromium serves the smallest first and leaves the large one out where less than a least bitrate
+ * remains for it (by its own table; a fifth more to begin with). Then one person's thumbnail would
+ * take the sharp picture from everyone else.
+ */
+export function needed(kind: Picture, sent: readonly Layer[], of: { side: number; most: number }): number {
+  const beside = sent.reduce((sum, l) => sum + (l === 'h' ? 0 : Math.min(of.most, kind === 'screen' ? SMALL_SCREEN : SMALL_CAMERA[l])), 0);
+  const least = of.side > 720 ? 800_000 : of.side > 540 ? 600_000 : 350_000;
+  return Math.round(beside + 1.2 * Math.min(of.most, least));
+}
+
+/**
+ * After one more look at our line at `now` (ms): on one that does not carry both (`estimate` in bits a
+ * second, null for unknown), or where the large one was seen not to be made (`starved`), the small
+ * ones make way, and who asked for one is passed the large one, as without sizes. They come back with
+ * a quarter of room to spare.
+ */
+export function nextRoom(room: Room, now: number, seen: { need: number; estimate: number | null; starved: boolean }): Room {
+  const { need, estimate, starved } = seen;
+  if (room.small) {
+    if (!starved && (estimate === null || estimate >= need)) return room;
+    // The estimate grows as soon as the large one is sent. Where that said there was room and there
+    // was none, not so soon again; and later each time that was too early.
+    const wait = !starved ? SOON_AGAIN : now - room.at < 2 * room.wait ? Math.min(Math.max(room.wait * 2, TRY_AGAIN), TRY_AGAIN_MOST) : TRY_AGAIN;
+    return { small: false, at: now, wait };
+  }
+  if (now - room.at >= room.wait && (estimate === null || estimate >= need * 1.25)) return { ...room, small: true, at: now };
+  return room;
+}

@@ -18,6 +18,10 @@ const SENT: [Layer; 2] = [Layer::Low, Layer::High];
 const SMALL_SCREEN: u32 = 500_000;
 const SMALL_SCREEN_FPS: u32 = 15;
 const SMALL_CAMERA: u32 = 150_000;
+/// What a large one is worth sending with, where that is less than a third
+/// of what it may take (Chromium's least for 1080 and 720 lines).
+const LEAST_SCREEN: u32 = 800_000;
+const LEAST_CAMERA: u32 = 600_000;
 /// How many lines a camera's small one has.
 const CAMERA_LINES: u32 = 180;
 
@@ -26,6 +30,17 @@ fn key_of(kind: Video, user: &str) -> String {
         Video::Screen => user.to_owned(),
         Video::Camera => camera::camera_key(user),
     }
+}
+
+/// Whether a small one that takes `small` is made beside the large one,
+/// out of `bits` that go through now and `most` that ever may. On a line too
+/// short for both it makes way, and who asked for it is passed the large
+/// one, as without sizes: a thumbnail somewhere is not to take the sharp
+/// picture from everyone else. It comes back with a fifth of room to spare.
+fn has_room(was: bool, bits: u32, small: u32, least: u32, most: u32) -> bool {
+    let need = small.saturating_add(least.min(most / 3));
+    let need = if was { need } else { need / 5 * 6 };
+    bits >= need.min(most)
 }
 
 impl Share {
@@ -43,9 +58,17 @@ impl Share {
     }
 
     /// Shares the bits of a plan out between the two sizes: the small one
-    /// takes what it needs, and never more than half where both are sent.
+    /// takes what it needs, never more than half where both are sent, and
+    /// none where that leaves too little for the large one ([`has_room`]).
     pub(super) fn share_out(&mut self, bits: u32) {
-        self.how.small = self.small.then(|| {
+        let (small, least) = if self.films() {
+            (SMALL_CAMERA, LEAST_CAMERA)
+        } else {
+            (SMALL_SCREEN, LEAST_SCREEN)
+        };
+        self.room = has_room(self.room, bits, small, least, self.ceiling);
+        let made = self.small && (self.room || !self.how.large);
+        self.how.small = made.then(|| {
             let (part, most, fps) = if self.films() {
                 let lines = self.how.max.1.max(CAMERA_LINES + 1);
                 ((CAMERA_LINES, lines), SMALL_CAMERA, self.how.fps)
@@ -184,5 +207,26 @@ impl Worker {
         if let Some(share) = share {
             share.beside(layers);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_one_makes_way_on_a_line_too_short_for_both() {
+        let text = |was, bits| has_room(was, bits, SMALL_SCREEN, LEAST_SCREEN, 4_000_000);
+        assert!(text(true, 4_000_000));
+        assert!(text(true, 1_300_000));
+        assert!(!text(true, 1_200_000));
+        assert!(!text(false, 1_400_000), "back without room to spare");
+        assert!(text(false, 1_600_000));
+        // What may take little has its small one when all of it goes through.
+        for most in [50_000, 350_000, 500_000, 1_000_000] {
+            assert!(has_room(false, most, SMALL_CAMERA, LEAST_CAMERA, most));
+            assert!(has_room(false, most, SMALL_SCREEN, LEAST_SCREEN, most));
+        }
+        assert!(!has_room(true, 0, u32::MAX, u32::MAX, u32::MAX));
     }
 }

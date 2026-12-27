@@ -6,6 +6,7 @@ import { FLOOR_FPS, FLOOR_SCALE, nextFloor, noFloor } from './floor';
 import { encodingOf, type Layer, layersOf, type Picture, sentLayers } from './layers';
 import { Sizes } from './sizes.svelte';
 import { Camera } from './camera.svelte';
+import { Uplink } from './uplink';
 import { accepted, h264Rank, narrowed, pickCodec, preferCodec, preferPayloads, setEncodings, type VideoName, videoOrder } from './codecs';
 import { cameBack, playOn, type Device } from './devices';
 import { isWriting } from './keys';
@@ -320,6 +321,8 @@ export class Voice {
   private screenWanted: Layer[] = ['h'];
   /** Whether our share for games is held at a size it fell below (`floor.ts`). */
   private floor = noFloor();
+  /** Whether our line carries the small size of a share beside the large one. */
+  private uplink = new Uplink('screen', () => ((this.settling = null), void this.applyScreenEncoding()));
   private encodingQueue: Promise<void> = Promise.resolve();
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private statsBefore: { bytes: number; at: number } | null = null;
@@ -617,6 +620,7 @@ export class Voice {
     this.screenVideo = null;
     this.screenAudio = null;
     this.settling = null;
+    this.uplink.stop();
     this.floor = noFloor();
     if (notify && this.pc) this.conn?.send({ t: 'screen_stop' });
   }
@@ -640,6 +644,7 @@ export class Voice {
     this.shareConfirmed = false;
     this.screenVideo = null;
     this.screenAudio = null;
+    this.uplink.stop();
     this.parked = stream;
   }
 
@@ -1131,6 +1136,9 @@ export class Voice {
   onLayersWanted(conn: ServerConn, kind: Picture, layers: Layer[]): void {
     if (conn !== this.conn || !this.pc) return;
     if (kind === 'camera') return this.camera.onWanted(layers);
+    // The large one begins anew: it holds its size as a new share does.
+    const large = (wanted: Layer[]) => sentLayers(this.screenLayers, wanted).includes('h');
+    if (large(layers) && !large(this.screenWanted)) this.settling = null;
     this.screenWanted = layers;
     void this.applyScreenEncoding();
   }
@@ -1799,15 +1807,17 @@ export class Voice {
       // pictures than asked for, and from then on it gives up pictures, not sharpness.
       const held = p.hint === 'motion' && this.floor.held;
       const of = {
-        side: 0,
+        side: video.getSettings().height ?? 1080,
         most: p.maxBitrate,
         fps: held ? Math.min(p.fps, FLOOR_FPS) : p.fps,
         room: this.settings.screenRoom(this.conn?.info?.limits?.screen_mbit),
         scale: held ? FLOOR_SCALE : 1,
       };
+      const wanted = await this.uplink.carried(sender, { layers: this.screenLayers, wanted: this.screenWanted, of });
+      if (sender !== this.screenVideo?.sender) return;
       await setEncodings(
         sender,
-        (layer) => encodingOf('screen', layer, this.screenLayers, this.screenWanted, of),
+        (layer) => encodingOf('screen', layer, this.screenLayers, wanted, of),
         (params) => {
           params.degradationPreference = p.hint === 'detail' || !settled || held ? 'maintain-resolution' : 'maintain-framerate';
         },

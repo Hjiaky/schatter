@@ -158,8 +158,8 @@ const sources = (context) =>
         g.fillRect(0, 0, w, h);
         g.fillStyle = '#26312c';
         g.font = '26px ui-monospace, monospace';
-        // A page that is scrolled a little now and then, as one that is read.
-        const top = Math.floor(n / 45);
+        // A page that is scrolled a little now and then, as one that is read; or `__busy`, quickly.
+        const top = (window.__top = (window.__top ?? 0) + (n % (window.__busy ? 3 : 45) === 0));
         for (let y = 0; y < 30; y++) g.fillText(`${String(top + y).padStart(4)}  ${code[(top + y) % code.length]}`, 60, 60 + y * 35);
         g.fillRect(60 + ((n * 4) % 900), 1040, 14, 26);
       });
@@ -197,8 +197,8 @@ const LARGE = { width: 1500, height: 1000 };
 const SMALL = { width: 560, height: 420 };
 
 async function checks(base, claim) {
-  const slow = await line();
-  const mo = await someone('Mo', claim, { width: 1000, height: 700 });
+  const [slow, own] = [await line(), await line()];
+  const mo = await someone('Mo', claim, { width: 1000, height: 700 }, own);
   const olivia = await someone('Olivia', base, LARGE, slow);
   const ada = await someone('Ada', base, LARGE);
   const m = await idOf(mo);
@@ -290,6 +290,8 @@ async function checks(base, claim) {
   step('who looks at a screen large is sent the large one from the first picture on, whoever else looks at the small one');
 
   // --- a slow line ----------------------------------------------------------------------------------
+  // Too short for the large one, which is given much to show, and wide enough for the small one.
+  await mo.evaluate(() => void (window.__busy = true));
   slow.rate = 90_000;
   const began = Date.now();
   await olivia.getByTestId(`screen-small-${m}`).waitFor({ timeout: 30000 });
@@ -315,12 +317,26 @@ async function checks(base, claim) {
   await waitFor('the small screen again', async () => (await seen(olivia, screen)).height === 540, 30000);
   step('one can have the large one all the same');
 
+  await mo.evaluate(() => void (window.__busy = false));
   slow.rate = Infinity;
   const better = Date.now();
   await waitFor('the large screen on a line that is good again', async () => (await seen(olivia, screen)).height === 1080, 60000);
   await olivia.getByTestId(`screen-small-${m}`).waitFor({ state: 'detached' });
   step(`once the line is good again the large one comes back by itself (after ${Math.round((Date.now() - better) / 1000)} s)`);
-  slow.stop();
+
+  // --- a slow line at the sender's end ----------------------------------------------------------------
+  await waitFor('both to be made', async () => active(await makes(mo, 'screen', 1500)) === 'hl');
+  own.up = 170_000;
+  await waitFor('the small one to make way', async () => active(await makes(mo, 'screen', 1500)) === 'h', 60000);
+  await waitFor('everyone to be sent the large one', async () => (await seen(olivia, screen)).height === 1080 && (await seen(ada, screen)).height === 1080, 40000);
+  const [had, hers] = [await seen(olivia, screen), await seen(ada, screen)];
+  await olivia.waitForTimeout(5000);
+  for (const [page, then] of [[olivia, had], [ada, hers]]) {
+    const now = await seen(page, screen);
+    if (now.height !== 1080 || now.frames <= then.frames) throw new Error(`on the sender's slow line: ${JSON.stringify([then, now])}`);
+  }
+  step('where the sender\'s own line is too short for both, the small one makes way and the text stays sharp');
+  for (const l of [slow, own]) l.stop();
 }
 
 // ------------------------------------------------------------------------------------------ numbers
@@ -352,15 +368,16 @@ async function numbers(base, claim) {
     for (let i = 0; i < 6; i++) {
       for (const [way, choice, height] of [['up', 'large', high], ['down', 'small', low]]) {
         const began = await page.evaluate(
-          ([kind, user, choice, tile, height]) =>
+          ([kind, user, choice, tile, height, low]) =>
             new Promise((done) => {
               const from = performance.now();
+              setTimeout(done, 60_000, Infinity);
               window.__schatter.voice.sizes.choose(kind, user, choice);
               const v = document.querySelector(`[data-testid="${tile}"] video`);
-              const look = () => (v.videoHeight === height ? done(performance.now() - from) : v.requestVideoFrameCallback(look));
+              const look = () => ((height > low ? v.videoHeight > low * 1.4 : v.videoHeight <= low) ? done(performance.now() - from) : v.requestVideoFrameCallback(look));
               look();
             }),
-          [kind, m, choice, tile, height],
+          [kind, m, choice, tile, height, low],
         );
         times[way].push(Math.round(began));
         // Whole pictures for a change are rationed: eight seconds at most.
@@ -434,6 +451,25 @@ async function pictures(base, claim) {
   console.log(`pictures in ${shots}`);
 }
 
+/** For a run that failed: what each page was told and asked for last, and what it sends and is sent. */
+async function told() {
+  for (const page of people.flatMap((context) => context.pages())) {
+    const last = (list, t) => framesOf(list, t).slice(-6).map(({ kind, layer, layers }) => [kind, layer, layers?.join('')].filter(Boolean).join(' '));
+    console.error('\nwanted of it:', last(page.received, 'layers_wanted'), 'shown:', last(page.received, 'layer_shown'), 'asked for:', last(page.sent, 'watch'));
+    const now = await page.evaluate(async () => {
+      const { voice } = window.__schatter;
+      const out = [JSON.stringify({ why: voice.sizes.why, line: voice.sizes.line })];
+      for (const s of (await voice.pc?.getStats())?.values() ?? []) {
+        if (s.type === 'outbound-rtp' && s.kind === 'video') out.push(`sends ${s.rid} ${s.active} ${s.frameHeight}p ${s.framesPerSecond} fps, ${s.targetBitrate} bit/s, less for ${s.qualityLimitationReason}, asked for ${s.pliCount} whole, made ${s.keyFramesEncoded}`);
+        if (s.type === 'inbound-rtp' && s.kind === 'video') out.push(`gets ${s.frameHeight}p ${s.framesPerSecond} fps, lost ${s.packetsLost}, asked for ${s.pliCount} whole`);
+        if (s.type === 'candidate-pair' && s.nominated) out.push(`line ${s.availableOutgoingBitrate} bit/s, ${s.currentRoundTripTime} s`);
+      }
+      return out;
+    }).catch((err) => [String(err)]);
+    console.error(now.join('\n'));
+  }
+}
+
 let failed = false;
 try {
   const claim = await waitFor('the claim link', () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0]);
@@ -443,6 +479,7 @@ try {
   failed = true;
   console.error(`\nFailed after ${steps.length} steps.`);
   console.error(err);
+  await told();
   console.error(server.log.split('\n').slice(-10).join('\n'));
 } finally {
   await browser.close();

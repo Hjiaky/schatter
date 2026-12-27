@@ -3,9 +3,10 @@ import type { ServerConn } from './server.svelte';
 import type { CameraProfile, Settings } from './settings.svelte';
 import { accepted, narrowed, pickCodec, preferCodec, preferPayloads, setEncodings, type VideoName, videoOrder } from './codecs';
 import { t } from './i18n.svelte';
-import { encodingOf, type Layer, layersOf } from './layers';
+import { encodingOf, type Layer, layersOf, sentLayers } from './layers';
 import type { Sizes } from './sizes.svelte';
 import { readStill, takeStill } from './still';
+import { Uplink } from './uplink';
 
 /** How often everyone in the call is shown a new still of a camera that is on. */
 const STILL_EVERY_MS = 30_000;
@@ -78,8 +79,10 @@ export class Camera {
   private known = new Map<string, MediaStream>();
   /** A capture kept through an automatic rejoin. */
   private parked: MediaStream | null = null;
-  /** The sender while it is new, and until when it holds its size. */
-  private settling: { sender: RTCRtpSender; until: number } | null = null;
+  /** The sender whose large picture is new, and until when it holds its size; whether one is sent. */
+  private settling: { sender: RTCRtpSender; until: number; large: boolean } | null = null;
+  /** Whether our line carries small sizes beside the large one. */
+  private uplink = new Uplink('camera', () => ((this.settling = null), void this.encode()));
   private encoding: Promise<void> = Promise.resolve();
   private timers: ReturnType<typeof setTimeout>[] = [];
   /** Counts the times the camera was fetched or let go of: of several under way, the last is taken. */
@@ -188,6 +191,7 @@ export class Camera {
     this.confirmed = false;
     this.accepts = null;
     this.settling = null;
+    this.uplink.stop();
     this.clearTimers();
     const tr = this.sender;
     this.sender = null;
@@ -315,15 +319,19 @@ export class Camera {
     if (!sender?.track) return;
     const { maxBitrate, fps } = this.profile;
     const of = { side: this.side(this.capture), most: maxBitrate, fps, room: this.call.settings.cameraRoom(this.call.conn?.info?.limits?.camera_kbit) };
-    if (this.layers.length && this.settling?.sender !== sender) {
-      this.settling = { sender, until: Date.now() + SETTLE_MS };
+    const wanted = await this.uplink.carried(sender, { layers: this.layers, wanted: this.wanted, of });
+    if (sender !== this.sender?.sender) return;
+    // The large one begins, or begins again after only smaller ones were looked at.
+    const large = sentLayers(this.layers, this.wanted).includes('h');
+    if (this.layers.length && large && (this.settling?.sender !== sender || !this.settling.large)) {
+      this.settling = { sender, until: Date.now() + SETTLE_MS, large };
       setTimeout(() => this.settling?.sender === sender && void this.encode(), SETTLE_MS + 50);
-    }
+    } else if (this.settling) this.settling.large = large;
     const settled = Date.now() >= (this.settling?.until ?? 0);
     try {
       await setEncodings(
         sender,
-        (rid) => encodingOf('camera', rid, this.layers, this.wanted, of),
+        (rid) => encodingOf('camera', rid, this.layers, wanted, of),
         (params) => {
           if (this.layers.length) params.degradationPreference = settled ? 'balanced' : 'maintain-resolution';
         },
@@ -398,6 +406,7 @@ export class Camera {
         this.confirmed = false;
         this.accepts = null;
         this.turn++;
+        this.uplink.stop();
         this.clearTimers();
       }
     } else {
