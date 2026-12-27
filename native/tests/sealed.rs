@@ -106,6 +106,13 @@ impl App {
         click(NEWEST.0, NEWEST.1);
         self.expect("the conversation", |l| l == "TRACE inbox opened Dm")
             .await;
+        // Who opens it means to write in it: the bell does not get the keys
+        // back, or a space typed there would open its list again.
+        self.expect("the keys in its line", |l| {
+            assert_ne!(l, "TRACE menu closed keys=back");
+            l == "TRACE menu closed keys=line"
+        })
+        .await;
         tokio::time::sleep(Duration::from_millis(800)).await;
     }
 }

@@ -1419,6 +1419,10 @@ pub struct Client {
     /// What had the keys when the open menu opened, to have them back
     /// when it closes (a web menu's trigger).
     menu_opener: Option<String>,
+    /// Which channel was in view then: an entry that leads to another one
+    /// (the list behind the bell, someone's "Message") gives the keys to
+    /// the line to write in there, not back.
+    menu_over: Option<(Key, String)>,
     /// What had the keys when the open dialog opened (before a menu, the
     /// menu's opener), to have them back when it closes (`Modal.svelte`'s
     /// `previous?.focus()`).
@@ -1780,6 +1784,7 @@ impl Client {
             menu_pressed_away: false,
             menu_at_seen: None,
             menu_opener: None,
+            menu_over: None,
             dialog_opener: None,
             dialog_under: None,
             card_focused: None,
@@ -4944,6 +4949,12 @@ impl Client {
         }
     }
 
+    /// The channel or conversation in view.
+    fn channel_shown(&self) -> Option<(Key, String)> {
+        let server = self.active_server()?;
+        Some((self.active.clone()?, server.selected.clone()?))
+    }
+
     /// What follows from the state without being drawn: the title, the
     /// tray, who has the keys, the clock. Rune calls it at the start of a
     /// frame and after every handler; it says whether it changed what is
@@ -4992,6 +5003,7 @@ impl Client {
         }
         self.menu_at_seen = menu_at;
         if menu_open && !self.menu_seen {
+            self.menu_over = self.channel_shown();
             self.trace(|| "menu opened".into());
             self.menu_opener = tx.focused().map(str::to_owned);
             tx.focus_when_shown("menu", tx.focus_visible());
@@ -5007,6 +5019,9 @@ impl Client {
             // Rune hands them on to whatever follows it (the members), and
             // Escape or an entry closes it with them there.
             let left = std::mem::take(&mut self.menu_pressed_away);
+            if self.menu_over.take() != self.channel_shown() {
+                self.menu_opener = None;
+            }
             self.trace(|| {
                 format!(
                     "menu closed keys={}",

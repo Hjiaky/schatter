@@ -78,6 +78,8 @@ the server and gets the same changes as soon as the server is updated.
   care of it. Older messages stay as they were and are marked "not
   encrypted". On a device with an older Schatter, encrypted messages show
   up as gibberish: update it.
+- In the Rust client, what you type after opening a message from the bell goes
+  into that conversation. Now and then it went to the bell instead.
 - One conversation can be muted, from the menu of the person it is with.
   Its messages are still counted.
 
