@@ -113,6 +113,8 @@ pub struct State {
     pub members: BTreeMap<String, Member>,
     pub groups: Vec<Group>,
     pub dms: Vec<Dm>,
+    /// What the next `ready` does not take off the list ([`State::hold`]).
+    held: HashSet<String>,
     /// Who is in which voice channel, by user.
     pub voice: BTreeMap<String, VoiceState>,
     pub file_key: String,
@@ -140,6 +142,7 @@ impl State {
             members: BTreeMap::new(),
             groups: Vec::new(),
             dms: Vec::new(),
+            held: HashSet::new(),
             voice: BTreeMap::new(),
             file_key: String::new(),
             seals: None,
@@ -152,6 +155,13 @@ impl State {
         };
         state.ready(ready);
         state
+    }
+
+    /// Conversations that stay in the list after the next `ready` whether or
+    /// not it names them, for an application that still has something to say
+    /// in there: a message that did not get through is shown nowhere else.
+    pub fn hold(&mut self, conversations: impl IntoIterator<Item = String>) {
+        self.held = conversations.into_iter().collect();
     }
 
     /// Takes in a `ready`: everything is as it says. Logs of channels that
@@ -187,10 +197,11 @@ impl State {
         let mut seen = HashSet::new();
         // A conversation just opened has nothing in it yet, and a server
         // lists only those that have: it stays for as long as its other
-        // person does.
-        let opened = std::mem::take(&mut self.dms)
-            .into_iter()
-            .filter(|d| d.last_seq == 0 && self.members.contains_key(&d.peer));
+        // person does. So does one that is held.
+        let held = std::mem::take(&mut self.held);
+        let opened = std::mem::take(&mut self.dms).into_iter().filter(|d| {
+            held.contains(&d.channel) || (d.last_seq == 0 && self.members.contains_key(&d.peer))
+        });
         self.dms = ready
             .dms
             .into_iter()
@@ -1129,6 +1140,38 @@ mod tests {
         older.features.clear();
         state.apply(&Frame::Server { server: older });
         assert!(!state.is_guest());
+    }
+
+    /// A message that did not get through is shown in its conversation and
+    /// nowhere else, so that stays though the server does not list it.
+    #[test]
+    fn a_conversation_that_is_held_stays_in_the_list() {
+        let me = Identity::generate("Mia").unwrap();
+        let mut first = ready(&me);
+        first.dms = ["one", "two"]
+            .map(|channel| Dm {
+                channel: channel.into(),
+                peer: "gone".into(),
+                last_seq: 3,
+                read_seq: None,
+                archived: None,
+            })
+            .to_vec();
+        let mut state = State::new(first.clone());
+        let listed = |state: &State| -> Vec<String> {
+            state.dms.iter().map(|d| d.channel.clone()).collect()
+        };
+        let mut next = first.clone();
+        next.dms.clear();
+        state.hold(["two".to_owned(), "never heard of".to_owned()]);
+        state.apply(&Frame::Ready(Box::new(next.clone())));
+        assert_eq!(listed(&state), ["two"]);
+        // Listed as well it is there once; and it is held for one `ready`.
+        state.hold(["two".to_owned()]);
+        state.apply(&Frame::Ready(Box::new(first)));
+        assert_eq!(listed(&state), ["one", "two"]);
+        state.apply(&Frame::Ready(Box::new(next)));
+        assert!(state.dms.is_empty());
     }
 
     #[test]

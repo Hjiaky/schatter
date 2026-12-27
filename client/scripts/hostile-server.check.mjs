@@ -1121,6 +1121,134 @@ try {
     }
   });
 
+  // --- what did not get through (the counterpart of native/src/ui/unsent.rs) ------------------------
+  const waiting = (c, ch) => (c.conn.logs[ch]?.items ?? []).filter((m) => m.pending || m.failed).map((m) => m.content);
+  const texts = (c, ch) => (c.conn.logs[ch]?.items ?? []).map((m) => m.content);
+  /** As a server hands on what it was sent. */
+  const taken = (f) => ({ seq: ++seq, author: ME.pub, at: f.ts + 5, ...f, t: undefined });
+
+  await check('unsent: a message waits with its text over a lost connection', async () => {
+    const c = await connect();
+    c.conn.sendMessage(GENERAL, 'did that arrive?');
+    c.conn.sendMessage(MODS, 'and this?');
+    const first = sent(c, 'send')[0];
+    await again(c);
+    assert.deepEqual(waiting(c, GENERAL), ['did that arrive?']);
+    assert.ok(c.conn.logs[GENERAL].items[0].failed);
+    assert.deepEqual(sent(c, 'messages_get').map((f) => [f.channel, f.ids.length]), [[GENERAL, 1], [MODS, 1]]);
+    // The history of the channel does not take it away, nor does a look at an older place and back.
+    const other = message(OLIVIA, GENERAL, 'hello');
+    await load(c, GENERAL, [other]);
+    assert.deepEqual(texts(c, GENERAL), ['hello', 'did that arrive?']);
+    c.conn.jump(GENERAL, newId());
+    c.ws.deliver({ t: 'history', channel: GENERAL, messages: [other], more: false, more_after: true });
+    assert.deepEqual(waiting(c, GENERAL), ['did that arrive?']);
+    c.conn.present(GENERAL);
+    await load(c, GENERAL, [other]);
+    // Sent again under an id of its own, and there once then.
+    c.conn.retryMessage(GENERAL, first.id);
+    const next = sent(c, 'send')[0];
+    assert.equal(next.content, first.content);
+    assert.notEqual(next.id, first.id);
+    c.ws.deliver({ t: 'message', m: taken(next) });
+    assert.deepEqual(texts(c, GENERAL), ['hello', 'did that arrive?']);
+    assert.deepEqual(waiting(c, GENERAL), []);
+    assert.deepEqual(waiting(c, MODS), ['and this?']);
+  });
+
+  await check('unsent: one that got through all the same is there once', async () => {
+    // Known from the newest page, from being asked for, from a page further back, and from being told late.
+    const ways = {
+      newest: (c, m) => load(c, MODS, [m]),
+      asked: async (c, m) => {
+        c.ws.deliver({ t: 'messages', channel: MODS, messages: [m], gone: [] });
+        await load(c, MODS, [m]);
+      },
+      older: async (c, m) => {
+        const later = message(OLIVIA, MODS, 'later');
+        c.conn.select(MODS);
+        c.ws.deliver({ t: 'history', channel: MODS, messages: [later], more: true });
+        assert.equal(waiting(c, MODS).length, 1);
+        c.conn.loadOlder(MODS);
+        c.ws.deliver({ t: 'history', channel: MODS, messages: [m], more: false });
+        await settle();
+        c.conn.logs[MODS].items = c.conn.logs[MODS].items.filter((x) => x.id !== later.id);
+      },
+      late: async (c, m) => {
+        await load(c, MODS, []);
+        c.ws.deliver({ t: 'message', m });
+      },
+      'late, unopened': async (c, m) => {
+        c.ws.deliver({ t: 'message', m });
+        assert.deepEqual(waiting(c, MODS), []);
+        await load(c, MODS, [m]);
+      },
+    };
+    for (const [way, tell] of Object.entries(ways)) {
+      const c = await connect();
+      c.conn.sendMessage(MODS, 'once');
+      const m = taken(sent(c, 'send')[0]);
+      await again(c);
+      assert.deepEqual(waiting(c, MODS), ['once'], way);
+      await tell(c, m);
+      await settle();
+      assert.deepEqual(texts(c, MODS), ['once'], way);
+      assert.deepEqual(waiting(c, MODS), [], way);
+      assert.equal(c.conn.logs[MODS].items[0].verified, true, way);
+    }
+    // Another's message under its id is not it.
+    const c = await connect();
+    c.conn.sendMessage(MODS, 'mine');
+    const { id } = sent(c, 'send')[0];
+    await again(c);
+    c.ws.deliver({ t: 'messages', channel: MODS, messages: [message(MALLORY, MODS, 'hers', { id })], gone: [] });
+    assert.deepEqual(waiting(c, MODS), ['mine']);
+  });
+
+  await check('unsent: its conversation stays, and it goes sealed again', async () => {
+    clearSealed();
+    const c = await connect({ ready: withHer(statement(OLIVIA), able()) });
+    c.conn.sendMessage(TALK, 'a secret');
+    // The server lists the conversation no more, and says nothing of what she can do.
+    const without = { ...withHer(null, able()), dms: [] };
+    await again(c, without);
+    assert.equal(c.conn.channel(TALK)?.kind, 'dm');
+    assert.equal(c.conn.isUnread(c.conn.channel(TALK)), false);
+    await load(c, TALK, []);
+    const [old] = c.conn.logs[TALK].items;
+    assert.deepEqual([old.content, !!old.failed], ['a secret', true]);
+    c.conn.retryMessage(TALK, old.id);
+    const [again1] = sent(c, 'send');
+    assert.ok(D.isSealed(again1.meta) && !JSON.stringify(c.ws.sent).includes('secret'));
+    assert.deepEqual(waiting(c, TALK), ['a secret']);
+    // It got through, and she has it: a conversation without anything that waits goes as it did.
+    c.ws.deliver({ t: 'message', m: taken(again1) });
+    assert.deepEqual(waiting(c, TALK), []);
+    await again(c, without);
+    assert.equal(c.conn.channel(TALK), undefined);
+  });
+
+  await check('unsent: what waits has an end, and is nobody else’s', async () => {
+    const { UNSENT_MAX } = await vite.ssrLoadModule('/src/lib/server.svelte.ts');
+    const c = await connect();
+    for (let n = 0; n < UNSENT_MAX; n++) c.conn.sendMessage(n % 2 ? GENERAL : MODS, `${n}`);
+    assert.throws(() => c.conn.sendMessage(MODS, 'more'), 'all of them on their way');
+    await again(c);
+    assert.ok(sent(c, 'messages_get').every((f) => f.ids.length <= 50));
+    c.conn.sendMessage(MODS, 'more');
+    assert.equal(waiting(c, MODS).length + waiting(c, GENERAL).length, UNSENT_MAX);
+    assert.equal(waiting(c, MODS).at(-1), 'more');
+    assert.ok(waiting(c, MODS).includes('98') && waiting(c, GENERAL).includes('99'), 'an old one made room');
+    // Channels whose logs make room for others keep it.
+    const channels = Array.from({ length: 40 }, (_, i) => channel(`${i}`.padStart(24, 'd'), `c${i}`, i));
+    await again(c, { channels: [channel(GENERAL, 'general', 0), channel(MODS, 'mods', 1), ...channels] });
+    for (const { id } of channels) await load(c, id, []);
+    assert.equal(waiting(c, MODS).length + waiting(c, GENERAL).length, UNSENT_MAX);
+    // Somebody else goes there now.
+    await again(c, { me: member(OLIVIA, 'Olivia', 'admin') });
+    assert.deepEqual([waiting(c, MODS), waiting(c, GENERAL)], [[], []]);
+  });
+
   // --- R11-5: an identity this browser cannot read --------------------------------------------------
   await check('R11-5 an unreadable identity is kept aside, not overwritten', async () => {
     store.set('schatter.identity', '{"secret":"not hex at all"');

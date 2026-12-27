@@ -1766,14 +1766,17 @@ impl Client {
         let Some(s) = self.server_mut(key) else {
             return false;
         };
-        s.pending.push(Pending {
+        let waits = Pending {
             id: id.clone(),
             channel: channel.to_owned(),
             text: text.clone(),
             meta: meta.clone(),
             at: Instant::now(),
             failed: None,
-        });
+        };
+        if !s.wait_for(waits) {
+            return false;
+        }
         self.send(Cmd::Say {
             server: key.clone(),
             channel: channel.to_owned(),
@@ -4940,10 +4943,10 @@ impl Client {
         let Some(at) = s.pending.iter().position(|p| p.id == id) else {
             return;
         };
-        let old = s.pending.remove(at);
         let Ok(id) = schatter_core::new_id() else {
             return;
         };
+        let old = s.pending.remove(at);
         s.pending.push(Pending {
             id: id.clone(),
             at: Instant::now(),

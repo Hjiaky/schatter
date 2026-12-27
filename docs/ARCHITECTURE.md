@@ -175,6 +175,20 @@ message with the signature attached. Clients verify signatures again on
 receipt, so a compromised or malicious server can withhold or reorder messages
 but not put words in anyone's mouth.
 
+A message that was not confirmed (the connection went, the server refused it
+or said nothing for fifteen seconds) stays where it was written, marked, with
+its text, to be sent again or let go of, until the program or the page is
+closed. That holds over a lost connection too, and its conversation stays in
+the list although the server names none that has no messages. It may have got
+through and only the confirmation not: it is known by its id. As the
+connection is back the client asks for such ids (`messages_get`), and takes
+one of its own that comes, by whichever way, for the one that waited, so that
+it does not stand there twice. Sent again it is a new message under a new id,
+sealed as any other: never in the clear where the first one was not. A client
+keeps 100 such messages a server; the oldest that failed makes room
+(`unsent.rs` in the native client, `makeRoom` in the web client's
+`server.svelte.ts`, `chat.rs` in the Android app).
+
 A message may carry `meta`: a compact JSON string with structured data next to
 the text (what it replies to, whom it pings, which files it carries). It is then
 signed as `schatter-msg-v2\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{meta}\n{content}`

@@ -65,6 +65,10 @@ the server and gets the same changes as soon as the server is updated.
   once when you look at the window. Before, the app stayed offline until
   you pressed "Try again". In the browser, the app, the Rust client and on
   Android.
+- A message that was on its way when the connection broke no longer vanishes
+  as it comes back, in the browser and the app: it stays with its text, to be
+  sent again or discarded, also in a conversation that has no other message.
+  One that did arrive is not offered again, in the Rust client neither.
 
 - Going to another channel while someone there turned a camera or a screen on
   could end the call that was just being made. In the browser, the app, the

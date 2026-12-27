@@ -19,7 +19,7 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   frame read, honest and damaged, is applied to a `State` and every bound the state promises is
   checked, and a frame larger than any server sends is refused or not kept. The core's unit
   tests: 28; `proto`'s: 5.
-- `pnpm --dir client test`: the 28 checks in `client/scripts/` that are not part of `check`, in
+- `pnpm --dir client test`: the 32 checks in `client/scripts/` that are not part of `check`, in
   the order `client/package.json` runs them, among them `markup` (how a message is formatted), `names`
   (which names are refused and why, as the server does), `files` (file names and what is taken
   out of a photo), `desktop` (the offer of the desktop app, its version rules, and which servers
@@ -30,14 +30,16 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   gives), `zoom` (enlarging a picture), `inbox` (the bell's list), `cases` and `look` (what a
   server says of cards, cases and items, read as from a server that lies), `hostile` (the
   connection against a server that hands on what people signed in another shape or another
-  place), `hostile-server` (the connection against a server that lies, 24 cases), `verify`
+  place), `hostile-server` (the connection against a server that lies, 59 cases, and
+  what becomes of a message that did not get through), `verify`
   (signatures by the rule `proto::verify` uses, with the small-order, torsion and non-canonical
   vectors), `keyring` (how the desktop app keeps the key over many starts, with a keyring that is
   late, locked, forgets or answers too late, and a storage that remembers all that was written
   to it; and 300 lives at random from a fixed beginning, more with `LIVES=8000`, each of which may
   end at any write), `colour` (colours a server gives go into styles only as `#rrggbb`) and `commands`
   (what may stand on a bot's button, by the same list as the server's test, and what is listed
-  while typing). Each is
+  while typing), `layers` and `sizes` (which size of a picture is asked for, and again after the
+  server refused, by the same numbers as the core's test). Each is
   `client/scripts/<name>.check.mjs` and runs alone with `node`.
 - `pnpm --dir client check` (after `pnpm --dir client install`): the types; no style outside the
   design tokens; each of the nine themes readable with any accent; every text translated, none
@@ -87,10 +89,11 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   fused into one: too few, picked by pointer and keyboard, one that another window gave away,
   a refusal that lays everything back, what is shown against what the server sent, skipped, with
   less motion, by the keyboard and with a full crucible, in low windows, over a lost connection,
-  with cases off; `--shots DIR`); `node e2e/sealed.mjs` (10 steps: a direct
+  with cases off; `--shots DIR`); `node e2e/sealed.mjs` (11 steps: a direct
   message on a server from before they were encrypted, on that server made newer, on it gone
   back, and after a lost connection with the page open, when the server calls the conversation a
-  channel: what is said in the head, what is marked, and that no text, file name or file is in a frame
+  channel: what is said in the head, what is marked, what becomes of a message that was on its way
+  as the connection went, and that no text, file name or file is in a frame
   or in the server's data directory; `SEALED_SHOTS=DIR` keeps pictures). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
   `node e2e/showcase.mjs`, which takes the pictures of the README (`docs/readme`) again.
   `node e2e/perf.mjs` notes what the client costs; see "What the client costs".

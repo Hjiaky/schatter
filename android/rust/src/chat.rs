@@ -300,6 +300,12 @@ impl Conn {
         self.asked.clear();
     }
 
+    /// Before a `ready` is taken in: a conversation with something unsent in
+    /// it stays, whether or not the server lists it.
+    pub(crate) fn hold(&self, state: &mut State) {
+        state.hold(self.unsent.iter().map(|m| m.channel.clone()));
+    }
+
     /// The server said everything (anew). Before it is told: what it does
     /// not know of what was read here is put right.
     pub(crate) fn settle(&mut self, state: &mut State) {
@@ -1401,6 +1407,33 @@ mod tests {
         chat.settle(&mut s);
         assert_eq!(s.channels[0].read_seq, Some(9));
         assert!(chat.unsent.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unsent_message_keeps_its_conversation() {
+        let dm = |channel: &str| schatter_core::wire::Dm {
+            channel: channel.into(),
+            peer: HER.into(),
+            last_seq: 4,
+            read_seq: Some(4),
+            archived: None,
+        };
+        let mut chat = Conn {
+            me: ME.into(),
+            unsent: vec![Unsent {
+                channel: "talk".into(),
+                ..unsent("1")
+            }],
+            ..Conn::default()
+        };
+        let mut s = state(Some(3));
+        s.dms = vec![dm("talk"), dm("other")];
+        let ready = json!({ "t": "ready", "me": s.me, "server": s.server, "channels": [] });
+        chat.hold(&mut s);
+        s.apply(&Frame::parse(&ready.to_string()).unwrap());
+        chat.settle(&mut s);
+        assert_eq!(s.dms.len(), 1);
+        assert_eq!(chat.unsent.len(), 1);
     }
 
     #[test]
