@@ -1837,8 +1837,7 @@ impl Conn {
                         self.session,
                         &self.user,
                         &channel,
-                        sdp,
-                        call,
+                        (sdp, call),
                         listen_only,
                         gagged,
                     );

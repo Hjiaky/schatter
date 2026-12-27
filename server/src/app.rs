@@ -1370,8 +1370,8 @@ impl App {
         session: SessionId,
         user: &str,
         channel: &str,
-        offer: String,
-        call: Option<String>,
+        // The offer, and what the client called this join.
+        (offer, call): (String, Option<String>),
         listen_only: bool,
         by_moderator: bool,
     ) {
@@ -2242,6 +2242,7 @@ impl App {
             since: 0,
             session,
             tag: 0,
+            call: None,
             channel: channel.to_owned(),
             muted: false,
             deafened: false,
@@ -2281,6 +2282,7 @@ mod tests {
                 VoicePresence {
                     since: 0,
                     tag: 0,
+                    call: None,
                     session: 1,
                     channel: "x".into(),
                     muted: false,
@@ -2313,6 +2315,7 @@ mod tests {
         let presence = |session, channel: &str, screen| VoicePresence {
             since: 0,
             tag: 0,
+            call: None,
             session,
             channel: channel.into(),
             muted: false,
@@ -2369,6 +2372,7 @@ mod tests {
         let presence = |session| VoicePresence {
             since: 0,
             tag: 0,
+            call: None,
             session,
             channel: "x".into(),
             muted: false,
