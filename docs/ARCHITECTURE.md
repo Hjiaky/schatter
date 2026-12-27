@@ -266,7 +266,8 @@ all as read" also reads the channels with unread mentions in the list, with
 `read` as opening them would. A system notification for a reaction is a
 setting of its own, off until chosen. What happened while no client was open
 is not on the list (Known gaps). Removing a server forgets what the browser
-kept for it.
+kept for it, but for whom direct messages go to encrypted
+([Direct messages, encrypted](#direct-messages-encrypted)).
 
 Formatting (bold, italic, code, quotes, spoilers) is a matter of display only:
 the client parses the text into a tree and renders elements, never HTML.
@@ -343,7 +344,8 @@ sender                     server                          everyone here now
   its first minute when it moves less than 4 kB a second (`stalled`), when
   a piece costs more of the sender's budget than is left (`stalled`), when
   the bytes are not those signed, and when nobody is left to receive it. In
-  a conversation files can be sent this way, which they cannot be as
+  a conversation all of it is sealed where the other person can open it
+  ([Direct messages, encrypted](#direct-messages-encrypted)), and files can be sent this way, which they cannot be as
   messages, because nothing is stored. A guest sends text this way and no
   files, in a conversation neither ([Guests](#guests)).
 - The web client checks the signature, the time (an `eph` signed more than
@@ -371,6 +373,56 @@ sender                     server                          everyone here now
   it, shows each once while it runs even if a server passes it on again,
   writes a file only where the person saves it, and is written in with
   Ctrl+E.
+
+### Direct messages, encrypted
+
+What two people write to each other is sealed on the one's device and
+opened on the other's (feature `dm_enc`). The server passes it on and keeps
+it, and cannot read it. How it is made, against whom, and everything it does
+not do is in [design/dm-encryption.md](design/dm-encryption.md); in short:
+
+- **The key** follows from the two identities: X25519 of the Ed25519 keys,
+  then HKDF-SHA256 with the server, the conversation and both ids in it.
+  There is no key to hand out, and so none a server could swap for its own.
+- **On the wire** `content` is the base64 of a nonce of 24 random bytes and
+  the text under XChaCha20-Poly1305, and `meta` is `{"enc":1}`, with `re`
+  where it answers something. The text is filled up to one of nine sizes
+  first (128 bytes to 24 KiB). What it is (message, edit, ephemeral
+  message), the server, the conversation, the author and the id are bound
+  to it, so it opens as nothing else. What else a `meta` can say that is
+  content (a bot's commands, an invitation to a game) goes inside. The
+  author signs what is on the wire, as with every message.
+- **Who can open it** says so once per server: `dm_key {enc, ts, sig}`,
+  signed as `schatter-dmkey-v1\n{server_id}\n{enc}\n{ts}`, kept by the
+  server and passed on with the member (`dm_key`). From the moment one of
+  the other person holds, or a sealed message of the two opened, a client
+  seals everything it writes to them, edits of older messages included, and
+  **never goes back**: it remembers them on the device, and neither a member
+  listed without the statement nor a server that no longer lists the feature
+  changes that. If the server then takes no sealed message, none is sent.
+  A device remembers 4096 people a server, and past that everyone counts as
+  remembered.
+- **Ephemeral messages** in a conversation go the same way, and so do their
+  files: the server is told the size and the SHA-256 of what it passes on,
+  and the names, types and sizes of the files are inside.
+- **What is shown.** The head of a conversation says "Encrypted" or "Not
+  encrypted", and leads to the card of the other person, whose key is what
+  there is to compare. In a conversation that is encrypted a message that
+  came in the clear says so. One that does not open says that, and never
+  shows what came instead. In a browser the start of the conversation says
+  that the page itself comes from the server.
+- **The server** takes `enc` in conversations only, with nothing beside it
+  but `re`, and `content` only as base64 in its one spelling that decodes to
+  one of the nine sizes. It counts the bytes as they are. A statement has to
+  be signed for this server, newer than the one there is and not from more
+  than ten minutes ahead, and is paid for like a new name, since everyone is
+  told. What is inside it cannot check; whoever opens it does (its form, no
+  NUL, not empty, no file and no mention from inside).
+
+It has no forward secrecy: whoever gets one of the two identity keys, at any
+time, can read everything the two wrote that they have a copy of. And who
+writes to whom, when, which of nine sizes, what answers what, reactions and
+how far each has read stay visible to the server.
 
 ### Actions
 
@@ -429,9 +481,10 @@ changes, the server sends them `ready` again and the client rebuilds from it.
 A direct message is a channel with exactly two members and an id derived from
 the server's and their keys. It is the one place where owner and admins do not
 get in: no frame carries its content to anyone else, and moderation tools do
-not reach into it. It is still stored in plain text on the server, and the
-client says so where the conversation starts; that changes with end-to-end
-encryption (step 4).
+not reach into it. What is written there is encrypted between the two where
+both have a client that can, and lies in plain text on the server where one
+has not; the head of the conversation says which
+([Direct messages, encrypted](#direct-messages-encrypted)).
 
 Either of the two can put the conversation away for themselves (`dm_archive`,
 feature `archive`). The server keeps it with their membership of the
@@ -559,7 +612,9 @@ comes with a new schema version, even if no table changes, so that the older
 binary refuses the database: version 16 marks that the role `regular` may be
 stored. Version 17 brings `users.join_seq` (see [Guests](#guests)); for
 people who were there already it is worked out from when they joined.
-Version 18 brings `users.bot` (see [Bots](#bots)).
+Version 18 brings `users.bot` (see [Bots](#bots)), version 19 when a file
+goes by itself (`files.expires`), and version 20 who stated that they can open
+sealed messages (`users.dm_enc`, `dm_ts`, `dm_sig`).
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -1528,6 +1583,22 @@ It holds the server to what the server holds clients to:
    (`core/tests/damaged.rs`), and against the real server for every request
    and every answer there is (`core/tests/session.rs`, `voice.rs`).
 
+- **Sealed conversations** (`dm`). A session does all of it, so that a
+  program sees texts: what is written into a conversation goes out sealed
+  as soon as the other person is known to be able to open it
+  (`Handle::say`, `edit`, `ephemeral`; the files of an ephemeral message by
+  way of `Handle::pack`), and what comes sealed is opened after its
+  signature was checked, with how it came beside it (`Seal`: `Plain`,
+  `Open`, `Shut`). One that does not open is passed on with an empty text.
+  An `edited` frame does not name its author, so it carries what it opens as
+  and as whose, and `State` takes that for a message of that author only.
+  The statement of this identity is made by the session, once, and a refusal
+  of it is not passed on. Whom nothing is written to in the clear any more
+  is in `Pins`: one for a whole program, given to every session and kept by
+  the program between its runs. It ends at 4096 people a server and 1024
+  servers, and past that everyone there counts as remembered. A
+  conversation beyond the 10 000 a client keeps is not passed on, since what
+  was written into it would go out as into a channel.
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
   log of at most 2000 messages per channel, of at most 24 channels as the
@@ -2701,7 +2772,9 @@ draw the pictures out of cases as Chromium does
   is mended with its keys; which identity goes to each server of the rail
   (`who`, a key and nothing else, else the first); `settings.json`, held to its ranges when read;
   `voice.json`; `inbox.json` (written at most once a second, when it
-  changed, and read up to 8 MB); one's own sounds and picture. Every file is written
+  changed, and read up to 8 MB); `sealed-dms`, whom nothing is written to in
+  the clear any more, by server and for all identities, which stays when a server is
+  taken out of the rail; one's own sounds and picture. Every file is written
   through a temporary file of that write's own and renamed into place,
   and a server reached again with nothing changed is not written.
 
@@ -2965,8 +3038,10 @@ authority.
   where browsers ignore it). An address under `/api/` or `/f/` that is no
   route answers a bare 404, not the app.
 - Voice is encrypted hop by hop (DTLS-SRTP). The server can technically hear
-  it, like every SFU without end-to-end encryption. Messages are stored in
-  plain text on the server.
+  it, like every SFU without end-to-end encryption. Messages in channels are
+  stored in plain text on the server; those between two people are not where
+  both have a client that seals them
+  ([Direct messages, encrypted](#direct-messages-encrypted)).
 - The web client keeps the private key in browser storage, guarded by a
   strict content security policy (scripts only from the server binary; the
   one addition is `wasm-unsafe-eval`, which lets the page compile the
@@ -3055,6 +3130,11 @@ The web client holds a server to what the Rust core does (see
 - It keeps at most 2000 channels, 10 000 conversations, the names of
   10 000 people who are not members, and 1000 ids of ephemeral messages
   that went; 256 inputs and messages wait for a game.
+- What came sealed is opened as the core opens it (`client/src/lib/dm.ts`),
+  and shown as a text only if it does. Whom nothing is written to in the
+  clear any more is kept in the browser's storage
+  (`schatter.sealed.<server id>`), 4096 people a server, and past that
+  everyone counts. It stays when the server is taken off the list.
 - A server that lets the client in and drops it within 30 s is tried
   again with growing waits, and given up on after 8 rounds, like one that
   cannot be reached.
@@ -4264,6 +4344,37 @@ numbers:
     not tried (DPAPI ran under Wine), nor was a Mac, where nothing seals.
     A password's work in a phone's browser was not measured; the
     64 MiB may take several seconds there.
+42. Encrypted direct messages (see
+    [Direct messages, encrypted](#direct-messages-encrypted)) leave these
+    open.
+    - There is no forward secrecy and no way out after a theft: whoever has
+      one of the two identity keys reads all of it, what was recorded
+      earlier included. X25519 does not hold against a future quantum
+      computer either.
+    - A server can keep someone's statement to itself from the beginning.
+      Two people who never saw a sealed message of each other then write in
+      the clear, and are told that they do, with the server's word for why.
+      The same holds for a new device, or one whose storage was cleared,
+      until it reads the history.
+    - The server sees who writes to whom and when, which of nine sizes a
+      text has and how large a file is to 16 kB, what answers what, which
+      message was edited, reactions with their emoji, and how far each has
+      read.
+    - A poke's line of text and what is played at a table that belongs to a
+      conversation are not sealed.
+    - In a browser the page comes from the server, which can serve another
+      one. The page says so, and cannot do more.
+    - What was opened is on the device in the clear: the first words of
+      messages in the list behind the bell, the system's notifications, and
+      what a person copies.
+    - Whoever uses an older client next to a new one, or goes back to one,
+      sees base64 there instead of texts, and nobody is told. An older web
+      client leaves out the longest of them.
+    - A damaged list of whom nothing goes to in the clear (`sealed-dms`, or
+      the browser's) is as good as an empty one: whom it named is learnt
+      again from their statement or the history.
+    - It was not tried on a phone, in Firefox or Safari, or with the native
+      client on Windows or a Wayland desktop.
 
 ## Encryption
 
@@ -4271,9 +4382,11 @@ What protects what today, and against whom:
 
 | | In transit | From the server operator | From a future quantum computer |
 |---|---|---|---|
-| Text, login, presence | TLS 1.3 | no — stored in plain text | yes, for recorded traffic: hybrid X25519MLKEM768 key exchange |
+| Text in channels, login, presence | TLS 1.3 | no — stored in plain text | yes, for recorded traffic: hybrid X25519MLKEM768 key exchange |
+| Direct messages, both clients of today | TLS 1.3 | yes, what is said; not who, when and roughly how much | in transit as text; what the server keeps, no — X25519 |
+| Direct messages, one client older than that | TLS 1.3 | no — stored in plain text, and the client says so | as text |
 | Voice and screen shares | DTLS-SRTP, always | no — the SFU could decrypt | no — classical key exchange |
-| Ephemeral messages | TLS 1.3 | no — passed on in plain text, though not stored | as text |
+| Ephemeral messages | TLS 1.3 | in a channel no — passed on in plain text, though not stored; between two people as direct messages, files too | as text |
 | Who said what | Ed25519 signatures | yes — cannot be forged | no — signatures could be forged once such a computer exists |
 
 Notes:
@@ -4292,7 +4405,12 @@ Notes:
   can be introduced without breaking existing identities. The cost is size:
   post-quantum signatures are 2–3 kB instead of 64 bytes, which matters on
   the low-bandwidth links scatter mode targets.
-- End-to-end encryption (roadmap step 4) is where voice and stored messages
+- Direct messages have no forward secrecy: one key for as long as the two
+  identities last. Whoever gets one of them reads everything they have a copy
+  of, also from before. That, what the server still sees, and what a browser
+  that gets its page from the server is worth against that server's operator,
+  is in [design/dm-encryption.md](design/dm-encryption.md) §8.
+- End-to-end encryption for channels (roadmap step 4) is where voice and stored messages
   get protected from both the operator and quantum attackers, by choosing a
   hybrid post-quantum ciphersuite from the start.
 
@@ -4328,7 +4446,11 @@ Roughly in order. Each step is usable on its own.
 4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel with a
    hybrid post-quantum ciphersuite; SFrame for voice so the SFU forwards
    ciphertext. Opt-in per channel, because it
-   trades away server-side search and history for newcomers.
+   trades away server-side search and history for newcomers. **Built before
+   it:** direct messages sealed between their two people
+   ([Direct messages, encrypted](#direct-messages-encrypted)), with a fixed
+   key and so without forward secrecy; they carry the number of their form
+   (`enc`), so that they can move to these keys.
 5. **Federation.** Built on the fact that identities and messages are already
    server-independent:
    - cross-server direct messages and friends, addressed by key and delivered

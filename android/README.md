@@ -145,6 +145,14 @@ one costs the phone 64 MiB of memory and a moment to open. A password is held as
 long as its sheet is up. It cannot be wiped as in Rust: Java's texts stay in
 memory until the garbage collector takes them.
 
+Direct messages are encrypted and opened by the core
+(`docs/design/dm-encryption.md`): what comes to Kotlin is the text, with
+`seal` beside it, also while the app is in the background and a notification
+is made of it. Whom nothing is written to in the clear any more is in the file
+`sealed-dms` in the app's own folder, written by the core
+(`Config.keep`). It holds the starts of ids, and names nobody else; it is no
+secret and goes with the app.
+
 There is no link the app opens by itself. A server's address is anyone's, and
 Android hands links of a site only to the app that site names; so an invite is
 shared to the app, pasted, or scanned.

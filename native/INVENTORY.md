@@ -637,6 +637,8 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Games menu button (not in voice channels) | Chat.svelte:717 | chat.rs:1383, 1445 | present | (other slice) | - |
 | A guest is not offered games, attaching, sharing, inviting or new conversations; the lobby's chat opens by itself, its voice does not | Chat.svelte:479, 811; Sidebar.svelte:199, 591; GameMenu.svelte:136 | chat.rs (`may_attach`, `chat`), game.rs, sidebar.rs (`voice_panel`), members.rs (`shared`: `may_reach`), inbox.rs; ui.rs (`after_ready`, `can_invite`) | present | tried in `tests/look.rs` | - |
 | Members toggle (`chat.members.toggle`, tooltip `chat.members`), hidden in DMs | Chat.svelte:718-728 | native/src/ui/chat.rs:2365-2386 (only where `dm_peer` is none; narrow window opens a panel) | present | - | - |
+| "Encrypted" / "Not encrypted" in the head of a conversation, with the reason as tooltip; a press opens the other one's card with the whole key | Chat.svelte (`dm-seal`) | native/src/ui/chat.rs (`chat-dm-seal`) | present | - | - |
+| Whom nothing is written to in the clear any more (`schatter.sealed.<server id>`) | dm.ts (`Pins`); server.svelte.ts | native/src/store.rs (`pins`, `sealed-dms`); core/src/dm.rs (`Pins`) | present | One file for all servers | - |
 | Watched screens and a game panel above the messages | Chat.svelte:732-738 | chat.rs:1481-1482, 1500-1501 | present | (other slices) | - |
 
 ### Chat.svelte: message list
@@ -645,7 +647,9 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 |---|---|---|---|---|---|
 | List announced as a log, `chat.log` ("Messages in {label}") | Chat.svelte:740 | native/src/ui/chat.rs:2389-2392 (`role("log")`, `chat.log`) | present | - | - |
 | Start of channel: `chat.start` | Chat.svelte:746 | chat.rs:497-505 | present | | - |
-| Start of DM: `chat.dm.notice` | Chat.svelte:744 | chat.rs:498-499 | present | native: names the server whose operator could read them (`native.dm.notice`) | - |
+| Start of DM: `chat.dm.sealed`, or `chat.dm.notice` with the reason (`chat.sealed.offWhy`, `chat.sealed.offServer`) | Chat.svelte (`dm-notice`) | native/src/ui/chat.rs (`make_rows`, `Row::Edge`); native/src/ui.rs (`clear_why`) | present | The web's second sentence, that a browser gets its page from the server (`chat.dm.sealedBrowser`), is a browser's alone: this program does not come from there. In the desktop app the web client does not say it either | - |
+| Message that came in the clear into an encrypted conversation: `chat.sealed.clear` with tooltip | Chat.svelte (`in-the-clear`) | native/src/ui/chat.rs (`MsgRow::beside`) | present | Where "(edited)" stands, before it | - |
+| Message that does not open: `chat.sealed.shut`, also as a quote, in a notification and behind the bell | Chat.svelte (`sealed-shut`); server.svelte.ts (`wordsOf`) | native/src/ui/chat.rs (`shut_line`, the quote in `make_rows`); native/src/ui.rs; native/src/ui/inbox.rs (`words_of`) | present | - | - |
 | Loading mark while a page is fetched (`chat.loading`) | Chat.svelte:748-749 | chat.rs:1538-1543, 1560-1564 (the word "Loading" in the Older/Newer row) | present | Text, not the breathing dot | - |
 | Day separators: Today / Yesterday / written-out date with weekday | Chat.svelte:64-68, 756-758; util.ts:168, 320-326 | native/src/ui/chat.rs:1146-1148; native/src/ui/time.rs:127-152 (`date_with_weekday`, `day`) | present | - | - |
 | Grouping: new head on new day, other author, > 5 min gap, or after an ephemeral message | Chat.svelte:43, 64-68 | chat.rs:187, 257-259, 546, 550-555 | present | On purpose: a reply starts a group of its own (`chat.rs` `starts_group`), so that who replied is always named; the web's shows no name on a reply inside a group | - |
@@ -734,7 +738,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Files waiting are dropped when the channel is left | Chat.svelte:496-504 | chat.rs:1831-1835 (kept per channel) | present | Differs: they wait in their channel | - |
 | Ephemeral toggle (`chat.eph.toggle`; feature `eph`, not while editing) | Chat.svelte:479, 1037-1049 | chat.rs:1907, 1973-1988; also Ctrl+E, ui.rs:2836-2847 | present | | - |
 | Toggling ephemeral stops and drops ordinary uploads | Chat.svelte:487-494 | native/src/ui/chat.rs:796-811 (`toggle_eph` cancels and drops ordinary uploads) | present | - | - |
-| Ephemeral bar: `chat.eph.mode` / `chat.eph.modeDm` | Chat.svelte:913-916 | chat.rs:1701-1714 | present | | - |
+| Ephemeral bar: `chat.eph.mode` / `chat.eph.modeDm` / `chat.eph.modeSealed` | Chat.svelte:913-916 | chat.rs:1701-1714 | present | | - |
 | "Shown for" select: 1 min, 10 min (default), 1 h, 1 day | Chat.svelte:471-477, 917-924 | native/src/ui/chat.rs:2767, 2845-2860 (`select`, `select_list` of `EPH_TTLS`) | present | - | - |
 | Cancel ephemeral mode | Chat.svelte:925 | chat.rs:1732-1740 | present | | - |
 | Ephemeral file chips: name, size, spoiler, remove | Chat.svelte:974-992 | chat.rs:1801-1829 | present | | - |

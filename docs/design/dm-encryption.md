@@ -24,8 +24,8 @@ better one can follow without a break. What it cannot do is said in the same pla
 | Who | Before | Now |
 |---|---|---|
 | Whoever reads the database, a backup or the disk | reads everything | sees who, when, how long roughly |
-| The server's operator, or someone who took the server over, watching | reads everything | the same |
-| Such a server, lying | could withhold and reorder, not forge | the same; it can also keep two people from ever starting (§6) |
+| The server's operator, or someone who took the server over, watching | reads everything | sees who, when, how long roughly |
+| Such a server, lying | could withhold and reorder, not forge | still can, and still cannot; it can also keep two people from ever starting to encrypt (§6) |
 | Other members, moderators, admins, the owner | read nothing | read nothing |
 | Whoever has one of the two identity keys | could log in and read the history | reads the whole history, also what was recorded earlier (§8) |
 | Whoever is on the network | TLS | TLS |

@@ -34,6 +34,18 @@ the server and gets the same changes as soon as the server is updated.
   a button to revoke it. A link you revoked is not offered again.
 
 **Direct messages**
+- Direct messages are end-to-end encrypted: only you and the other person
+  can read them, not whoever runs the server. It happens by itself as soon
+  as both of you have this version and the server does too, and then stays
+  that way. The head of the conversation says whether it is on; a click on
+  it shows the other person's key to compare. Ephemeral messages between
+  two people are encrypted as well, with their files. In the browser, the
+  app, the Rust client and on Android.
+- What it does not do: the server still sees who writes to whom and when.
+  Whoever gets hold of your identity can read old messages too, so take
+  care of it. Older messages stay as they were and are marked "not
+  encrypted". On a device with an older Schatter, encrypted messages show
+  up as gibberish: update it.
 - One conversation can be muted, from the menu of the person it is with.
   Its messages are still counted.
 
