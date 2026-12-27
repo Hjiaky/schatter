@@ -445,7 +445,7 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     // Out as a file: under a password, typed twice. (The button is where
     // it is only once the settings have scrolled to their end.)
     let export = |app: &App| {
-        click(1072, if language == "de" { 592 } else { 632 });
+        click(1072, if language == "de" { 542 } else { 582 });
         app.hears("dialog identity-export", Duration::from_secs(5))
     };
     let opened = (0..6).any(|_| export(&app).is_some());
@@ -487,6 +487,12 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     answer(&question, PASSWORD);
     assert_eq!(app.says("keyring"), "opens");
     assert_eq!(app.says("identity"), own[0].id());
+    // Whoever had to enter it is offered to do without: once, and nothing
+    // happens if they leave it.
+    app.dialog("confirm");
+    picture("13-offer");
+    xdotool(&["key", "Escape"]);
+    app.says("dialog closed");
     drop(app);
     drop(login);
     assert_eq!(files(&dir), before);
@@ -592,6 +598,65 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
         .collect();
     assert!(gone.is_empty(), "no longer there: {gone:?}");
     drop(app);
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// Sealed, and the keyring is locked at every start from then on: offered to
+/// do without its password, the person takes that, and is not asked again
+/// until they seal it anew.
+#[test]
+#[ignore = "needs a display with a window manager, xdotool and gnome-keyring: run ./e2e.sh"]
+fn nobody_has_to_enter_a_password_for_good() {
+    let scratch = std::env::temp_dir().join(format!("schatter-off-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let dir = scratch.join("app");
+    std::fs::create_dir_all(&dir).unwrap();
+    let own = Identity::from_secret_hex(&"5a".repeat(32), "Gus").unwrap();
+    std::fs::write(dir.join("identity.json"), own.export()).unwrap();
+    let look = std::env::var("KEYRING_LOOK").unwrap_or("en,moss-dark".into());
+    let (language, theme) = look.split_once(',').unwrap();
+    std::fs::write(
+        dir.join("settings.json"),
+        format!(r#"{{"language":"{language}","theme":"{theme}"}}"#),
+    )
+    .unwrap();
+    let login = Login::new(&scratch, Keyring::Open);
+    for sealed in [false, true] {
+        let app = App::start(&login, &dir, &[]);
+        assert_eq!(app.says("identity"), own.id());
+        app.stands();
+        if sealed {
+            no_open_key(&dir);
+            settings(&app);
+            picture("14-settings-sealed");
+        } else {
+            reboot(&dir);
+        }
+    }
+    drop(login);
+    let login = Login::new(&scratch, Keyring::Locked);
+    let app = App::start(&login, &dir, &[]);
+    app.is_shut("late");
+    answer(&question(), PASSWORD);
+    assert_eq!(app.says("identity"), own.id());
+    app.dialog("confirm");
+    xdotool(&["key", "Return"]);
+    assert_eq!(app.says("sealing off"), "true");
+    let text = std::fs::read_to_string(dir.join("identity.json")).unwrap();
+    assert_eq!(text, own.export());
+    drop(app);
+    drop(login);
+    // Locked again, and nobody is asked.
+    let login = Login::new(&scratch, Keyring::Locked);
+    let app = App::start(&login, &dir, &[]);
+    assert_eq!(app.says("identity"), own.id());
+    app.stands();
+    settings(&app);
+    picture("15-settings-off");
+    let asked = xdotool(&["search", "--onlyvisible", "--class", "gcr-prompter"]);
+    assert_eq!(asked.trim(), "", "the system asks all the same");
+    drop(app);
+    drop(login);
     let _ = std::fs::remove_dir_all(&scratch);
 }
 

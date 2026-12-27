@@ -26,6 +26,14 @@
   const dialog = $derived(app.dialog);
   const close = () => app.closeDialog();
 
+  function confirmed() {
+    if (dialog?.kind !== 'confirm') return;
+    // Taken first: closed, there is no dialog to ask.
+    const { run } = dialog;
+    close();
+    run();
+  }
+
   // Shared form state, reset whenever a different dialog opens.
   let text = $state('');
   let error = $state<string | null>(null);
@@ -663,11 +671,11 @@
     />
   </Modal>
 {:else if dialog?.kind === 'confirm'}
-  <Modal title={dialog.title} onclose={close}>
+  <Modal title={dialog.title} onclose={dialog.told ? confirmed : close}>
     <div class="form">
       <p class="body">{dialog.body}</p>
       <div class="actions">
-        <button class="btn quiet" onclick={close}>{t('common.cancel')}</button>
+        {#if !dialog.told}<button class="btn quiet" onclick={close}>{t('common.cancel')}</button>{/if}
         {#if dialog.other}<button class="btn" onclick={dialog.other.run}>{dialog.other.label}</button>{/if}
         <button
           class="btn"
@@ -675,11 +683,7 @@
           class:primary={!dialog.danger}
           data-testid="confirm-action"
           use:autofocus
-          onclick={() => {
-            const run = dialog.run;
-            close();
-            run();
-          }}
+          onclick={confirmed}
         >
           {dialog.action}
         </button>

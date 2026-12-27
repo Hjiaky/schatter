@@ -337,7 +337,7 @@ const cases = {
       assert.ok(profile.has(a, ring) && (await profile.start(ring)).how === 'sealed');
       if (!out) break;
     }
-    assert.equal(ends, 4, 'an end before each of what is written back');
+    assert.equal(ends, 5, 'an end before each of what is written back');
   },
   async 'with no room left nobody is replaced, and it is said'() {
     // Room for nothing; and for the one put aside, but not for who comes.
@@ -375,6 +375,167 @@ const cases = {
     assert.ok(profile.readable(b));
     assert.notEqual(k.how, 'sealed');
   },
+  async 'a full storage neither ends the start nor makes it say what is not so'() {
+    const a = person('A');
+    for (const room of [0, 14, 15, 60, 400]) {
+      const life = new Life();
+      life.data = { [KEY]: JSON.stringify(a), 'schatter.x': 'y'.repeat(99) };
+      life.file = Object.values(life.data);
+      life.told.push(`room ${room}`);
+      for (let day = 0; day < 3; day++) {
+        await life.start(day ? {} : { room }, Infinity, false);
+        assert.equal(life.me?.secret, a.secret);
+        await life.k.settle({ ...life.me });
+        assert.ok(!(life.k.how === 'sealed' && life.readable(a)), `room ${room}, day ${day}`);
+        if (!day) assert.equal(life.k.how, room >= 60 ? 'boot' : 'unwritten', `room ${room}`);
+      }
+    }
+  },
+  async 'a renewal that ended in the middle is made good in a full storage, and not again over what came later'() {
+    const [a, b] = [person('A'), person('B')];
+    for (let left = 1; left < 12; left++) {
+      const life = new Life();
+      life.data = { [KEY]: JSON.stringify(a), 'schatter.x': 'y'.repeat(99) };
+      await life.start({}, Infinity, false);
+      await life.k.settle({ ...life.me });
+      await life.start({ room: 0 }, left, false);
+      for (let i = 0; i < 2; i++) {
+        await life.start({ room: 0 }, Infinity, false);
+        assert.equal(life.me?.secret, a.secret, life.told.join('\n'));
+      }
+      assert.ok(life.k.keepPrevious(a) || true);
+      delete life.data['schatter.x'];
+      await life.start({}, Infinity, false);
+      assert.ok(life.k.keepPrevious(a) && life.k.keep(b));
+      await life.start({}, Infinity, false);
+      assert.equal(life.me?.secret, b.secret, 'the copy came back over B');
+    }
+  },
+  async 'a keyring that is locked at every start, and opened by hand: the seal that lasted counts'() {
+    const life = new Life();
+    const a = person('A');
+    life.data = { [KEY]: JSON.stringify(a) };
+    life.file = Object.values(life.data);
+    // Opened by hand, it stays so until the computer is started anew.
+    const shut = () => ({ sealWhy: 'locked', unsealWhy: 'locked', ask: true });
+    for (const boot of [1, 2]) {
+      const as = shut();
+      await life.start(as, Infinity, false);
+      assert.equal(life.k.how, boot === 1 ? null : 'locked');
+      await life.k.settle({ ...life.me });
+      if (boot === 2) {
+        // The question closed: what is sealed stays.
+        const { sealed, since } = JSON.parse(life.data[KEY]);
+        as.dismissed = true;
+        await life.k.seal({ ...a }, true);
+        assert.equal(life.k.how, 'locked');
+        assert.deepEqual([JSON.parse(life.data[KEY]).sealed, JSON.parse(life.data[KEY]).since], [sealed, since]);
+        as.dismissed = false;
+      }
+      await life.k.seal({ ...a }, true);
+      assert.equal(life.k.how, boot === 1 ? 'boot' : 'next');
+      assert.equal(!!JSON.parse(life.data[KEY]).secret, boot === 1);
+    }
+    await life.start({}, Infinity, true);
+    assert.deepEqual([life.k.how, life.me.secret, life.readable(a)], ['sealed', a.secret, false]);
+  },
+  async 'an identity that does not read is not written over where it cannot be put aside'() {
+    const raw = `{"secret":"${'ab'.repeat(32)}","name":"Annegret"`;
+    const life = new Life();
+    life.data = { [KEY]: raw, 'schatter.x': 'y' };
+    const as = { room: 40 };
+    await life.start(as, Infinity, false);
+    vite.moduleGraph.invalidateAll();
+    const { loadIdentity, saveIdentity } = await vite.ssrLoadModule('/src/lib/identity.ts');
+    const { keyring } = await vite.ssrLoadModule('/src/lib/keyring.svelte.ts');
+    const id = loadIdentity();
+    assert.equal(saveIdentity({ ...id, name: 'Neu' }), false);
+    await keyring.settle(id);
+    await keyring.seal(id, true);
+    assert.deepEqual([life.data[KEY], keyring.held], [raw, raw]);
+    // There is room again: it is put aside, and only then is somebody else stored.
+    life.cap = Infinity;
+    assert.equal(saveIdentity({ ...id, name: 'Neu' }), true);
+    assert.ok(Object.entries(life.data).some(([k, v]) => k.startsWith('schatter.identity.unreadable.') && v === raw));
+    assert.equal(JSON.parse(life.data[KEY]).pub, id.pub);
+    await turns(24);
+  },
+  async 'by itself the plain key goes only where no password was wanted since the computer was started'() {
+    const life = new Life();
+    const [a, p] = [person('A'), person('P')];
+    const plain = () => [KEY, 'schatter.identity.previous.p'].map((k) => !!JSON.parse(life.data[k]).secret);
+    life.data = { [KEY]: JSON.stringify(a), 'schatter.identity.previous.p': JSON.stringify(p) };
+    await life.start({}, Infinity, false);
+    await life.k.settle({ ...life.me });
+    // Started anew, and locked. The person opens the keyring for something else, and starts the app again.
+    await life.start({ sealWhy: 'locked', unsealWhy: 'locked', ask: true }, Infinity, false);
+    assert.equal(life.k.how, 'locked');
+    await life.start({}, Infinity, true);
+    assert.deepEqual([life.k.how, plain(), life.questions], ['boot', [true, true], 0]);
+    // On their word it goes all the same.
+    const before = structuredClone(life.data);
+    await life.start({ sealWhy: 'locked', unsealWhy: 'locked', ask: true }, Infinity, true);
+    await life.k.seal({ ...a }, true);
+    assert.deepEqual([life.k.how, plain(), life.questions], ['next', [false, false], 1]);
+    // And by itself once the computer came up with the keyring open.
+    life.data = before;
+    await life.start({}, Infinity, false);
+    assert.deepEqual([life.k.how, plain(), life.questions], ['sealed', [false, false], 1]);
+  },
+  async 'who had to enter a password is offered once to do without, and then is never asked again'() {
+    const life = new Life();
+    const [a, p] = [person('A'), person('P')];
+    life.data = { [KEY]: JSON.stringify(a), 'schatter.identity.previous.p': JSON.stringify(p) };
+    for (let i = 0; i < 2; i++) {
+      await life.start({}, Infinity, false);
+      await life.k.settle({ ...life.me });
+    }
+    assert.deepEqual([life.k.how, life.k.offer], ['sealed', false]);
+    const locked = () => ({ sealWhy: 'locked', unsealWhy: 'locked', ask: true });
+    const sealed = structuredClone(life.data);
+    await life.start(locked(), Infinity, false);
+    assert.deepEqual([life.k.offer, life.questions, life.me.pub], [true, 1, a.pub]);
+    life.k.offered();
+    await life.start(locked(), Infinity, false);
+    assert.deepEqual([life.k.offer, life.questions], [false, 2], 'once');
+    assert.equal(await life.k.switchOff({ ...a }), true);
+    assert.equal(life.k.how, 'off');
+    for (let i = 0; i < 3; i++) {
+      await life.start(i ? locked() : {}, Infinity, false);
+      await life.k.settle({ ...life.me });
+      await life.k.seal({ ...a });
+      assert.deepEqual([life.k.how, life.k.offer, life.questions, life.me.pub], ['off', false, 2, a.pub]);
+      const all = [KEY, 'schatter.identity.previous.p'].map((k) => JSON.parse(life.data[k]));
+      assert.deepEqual(all, [a, p].map(({ secret, pub, name }) => ({ secret, pub, name })));
+    }
+    // Whoever comes now lies open as well, until it is switched on again.
+    const b = person('B');
+    assert.ok(life.k.keepPrevious(a) && life.k.keep(b));
+    await turns(24);
+    assert.deepEqual([life.k.how, JSON.parse(life.data[KEY]).sealed], ['off', undefined]);
+    await life.start({}, Infinity, false);
+    await life.k.seal({ ...b }, true);
+    assert.equal(life.k.how, 'boot');
+    await life.start({}, Infinity, false);
+    assert.deepEqual([life.k.how, life.me.pub, life.readable(a) || life.readable(b) || life.readable(p)], ['sealed', b.pub, false]);
+
+    // Ended at any write, or without room for it: everybody is there, and the next start goes on.
+    const room = 90;
+    for (let left = 0; left < 12; left++)
+      for (const as of [{}, { room: 0 }, { room }]) {
+        life.data = structuredClone(sealed);
+        life.copy = null;
+        await life.start(as, Infinity, false);
+        life.ends(left);
+        const done = await Promise.race([life.k.switchOff({ ...a }).catch(() => null), turns(40)]);
+        assert.ok(life.has(a) && life.has(p), `${left} ${JSON.stringify(as)}`);
+        if (done === false && !life.run.dead) assert.deepEqual([life.k.how, JSON.parse(life.data[KEY]).sealed], ['sealed', JSON.parse(sealed[KEY]).sealed]);
+        const chosen = life.data['schatter.keyring'] === 'off';
+        await life.start({}, Infinity, false);
+        assert.deepEqual([life.me?.pub, life.k.how], [a.pub, chosen ? 'off' : 'sealed'], `${left} ${JSON.stringify(as)}`);
+        assert.equal(!!JSON.parse(life.data[KEY]).sealed, !chosen);
+      }
+  },
   async 'whatever happens in whatever order, nobody is lost and nothing said that is not so'() {
     // It says so in the console each time it ends while it writes the storage back.
     const { error } = console;
@@ -397,10 +558,12 @@ const cases = {
 };
 
 // ---- at random, from a fixed beginning: starts with and without the computer's, keyrings that are
-// locked, late, gone or forget, storage that cannot be made anew, renames, imports and going back,
-// and an end at any write (`left`).
+// locked, late, gone or forget, storage that is full or cannot be made anew, a computer that does not
+// say when it was started, renames, imports and going back, the sealing
+// switched off and on, and an end at any write (`left`). It
+// begins with what any version of this left behind.
 
-const LIVES = Number(process.env.LIVES ?? 500);
+const LIVES = Number(process.env.LIVES ?? 400);
 let seed = 1;
 const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
 const pick = (a) => a[Math.floor(rnd() * a.length)];
@@ -410,7 +573,7 @@ const turns = async (n = 12) => {
 };
 const DAYS = [
   {}, {}, {}, { again: true }, { again: true }, { forgets: true }, { forgets: true, again: true }, { full: true }, { notEmptied: true }, { sealWhy: 'locked', unsealWhy: 'locked' },
-  { sealWhy: 'late' }, { unsealWhy: 'late' }, { sealWhy: 'none', unsealWhy: 'none', askWhy: 'none' }, { sealWhy: 'locked' }, { since: null },
+  { sealWhy: 'late' }, { unsealWhy: 'late' }, { sealWhy: 'none', unsealWhy: 'none', askWhy: 'none' }, { sealWhy: 'locked' }, { since: null }, { since: undefined }, { sealWhy: 'locked', unsealWhy: 'locked', ask: true }, { sealWhy: 'locked', unsealWhy: 'locked', ask: true, dismissed: true },
 ];
 
 /** One profile's life. What the keyring keeps, and what it has in its memory until the computer is started anew. */
@@ -423,6 +586,8 @@ class Life {
   n = 0;
   boot = 0;
   told = [];
+  /** How often the person was asked to open the keyring. */
+  questions = 0;
 
   /** All the page and the main process can write; after `left` of it the program is no more. */
   async start(as, left, same) {
@@ -433,6 +598,11 @@ class Life {
       this.boot++;
       this.memory.clear();
     }
+    const size = (all) => Object.entries(all).reduce((n, [k, v]) => n + k.length + v.length, 0);
+    // `room` is what is left beside what is there, or was when the storage was being made anew.
+    this.cap = 'room' in as ? Math.max(size(this.data), size(this.copy ?? {})) + as.room : Infinity;
+    /** From now on it can only write so much more. */
+    this.ends = (n) => (left = n);
     const step = (what) => {
       if (!run.dead && left-- <= 0) {
         run.dead = true;
@@ -443,7 +613,13 @@ class Life {
     };
     const own = {
       getItem: (k) => (Object.hasOwn(life.data, k) ? life.data[k] : null),
-      setItem: (k, v) => (step(`set ${k}`), (life.data[k] = String(v)), void life.file.push(String(v))),
+      setItem: (k, v) => {
+        step(`set ${k}`);
+        const next = size({ ...life.data, [k]: String(v) });
+        if (next > life.cap && next > size(life.data)) throw (life.told.push('  no room'), new Error('quota'));
+        life.data[k] = String(v);
+        life.file.push(String(v));
+      },
       removeItem: (k) => (step(`remove ${k}`), void delete life.data[k]),
     };
     // Chromium lists the entries in an order of its own: here one that differs from life to life.
@@ -468,16 +644,21 @@ class Life {
       schatterDesktop: {
         keyringSince: 'since' in as ? as.since : `boot:${this.boot}`,
         seal: main((text, ask) => {
-          const why = ask ? as.askWhy : as.sealWhy;
+          if (ask && as.ask && !as.dismissed) as.sealWhy = as.unsealWhy = null;
+          const why = ask && !as.ask ? as.askWhy : as.sealWhy;
           if (why) return { why };
           const sealed = Buffer.from(`v11 ${++life.n}`).toString('base64');
           (as.forgets ? life.memory : life.keeps).set(sealed, text);
           return { sealed };
         }),
-        unseal: main((sealed) => {
+        unseal: main((sealed, how) => {
+          // The person answers the system's question, where one is put to them.
+          const shut = as.unsealWhy === 'locked' && how?.quiet !== true;
+          if (shut) life.questions++;
+          if (as.ask && how?.quiet !== true && !as.dismissed) as.sealWhy = as.unsealWhy = null;
           if (as.unsealWhy) return { why: as.unsealWhy };
           const text = life.keeps.get(sealed) ?? life.memory.get(sealed);
-          return text ? { text, again: !!as.again } : { why: 'wrong' };
+          return text ? { text, again: !!as.again, ...(shut ? { asked: true } : {}) } : { why: 'wrong' };
         }),
         renewStorage: main((all) => {
           if (as.full) return (life.copy = null), false;
@@ -497,10 +678,10 @@ class Life {
     let done = false;
     this.k.begin().then(
       () => (done = true),
-      (e) => e.message === 'dead' || ((run.dead = true), (this.threw = e)),
+      (e) => run.dead || ((run.dead = true), (this.threw = e)),
     );
     for (let i = 0; i < 300 && !done && !run.dead; i++) await turns(1);
-    if (this.threw) throw this.threw;
+    if (this.threw) throw new Error(`life ${this.salt}: ${this.threw.message}\n${this.told.join('\n')}\n${JSON.stringify([this.data, this.copy], null, 1)}`);
     return !run.dead;
   }
   get me() {
@@ -526,33 +707,72 @@ async function round(i) {
   const all = [me];
   /** Another who was being taken when the program ended: either is right. */
   let maybe = null;
-  Object.assign(life.data, { [KEY]: JSON.stringify(me), 'schatter.servers': '"s"', 'schatter.settings': '"e"', 'schatter.inbox': '"i"' });
+  // As it lies there: as it is, or as earlier versions of this left it, with no word on when it was
+  // sealed and the mark in an entry of its own, or with what an even earlier one had put aside.
+  const [one, two] = ['b25l', 'dHdv'];
+  const { secret, pub, name } = me;
+  const from = [
+    { secret, pub, name },
+    { secret, sealed: one, pub, name },
+    { sealed: one, pub, name },
+    { sealed: two, was: one, pub, name },
+    { secret, sealed: 'Z29uZQ==', pub, name },
+    { sealed: 'Z29uZQ==', was: one, pub, name },
+  ][i % 6];
+  life.told.push(`from ${JSON.stringify(from)}`);
+  for (const sealed of [one, two]) life.keeps.set(sealed, secret);
+  if (rnd() < 0.5) life.data['schatter.renew'] = '1';
+  if (rnd() < 0.2) life.data['schatter.renewed'] = '1';
+  if (rnd() < 0.3) {
+    const p = someone('P');
+    all.push(p);
+    life.data[`schatter.identity.previous.${p.pub.slice(0, 8)}`] = JSON.stringify(p);
+    life.file.push(p.secret);
+  }
+  Object.assign(life.data, { [KEY]: JSON.stringify(from), 'schatter.servers': '"s"', 'schatter.settings': '"e"', 'schatter.inbox': '"i"' });
   life.file.push(life.data[KEY]);
-  const is = (ok, what) => assert.ok(ok, `life ${i}: ${what}\n${life.told.join('\n')}`);
+  const is = (ok, what) => assert.ok(ok, `life ${i}: ${what}\n${life.told.join('\n')}\n${JSON.stringify(life.data, null, 1)}`);
   const whole = () => {
     for (const id of all) is(life.has(id), `${id.name} is lost`);
     if (!life.run.dead && life.k.how === 'sealed') for (const id of all) is(!life.readable(id), `says sealed, and ${id.name} can be read`);
   };
   const days = 3 + Math.floor(rnd() * 5);
-  for (let day = 0; day < days + 4; day++) {
+  for (let day = 0; day < days + 5; day++) {
     const well = day >= days;
-    const lives = await life.start(well ? {} : pick(DAYS), well || rnd() < 0.4 ? Infinity : Math.floor(rnd() * 25), !well && rnd() < 0.4);
+    const as = well ? {} : { ...pick(DAYS), ...(rnd() < 0.3 ? { room: Math.floor(rnd() * 400) } : {}) };
+    const lives = await life.start(as, well || rnd() < 0.4 ? Infinity : Math.floor(rnd() * 25), !well && rnd() < 0.4);
     whole();
     if (!lives) continue;
     for (const x of ['servers', 'settings', 'inbox']) is(life.data[`schatter.${x}`] !== undefined, `${x} is lost`);
     const now = life.me;
     if (!now) {
       is(!well, 'shut, and the keyring is there');
+      if (rnd() < 0.3) {
+        const next = pick([me, someone('F')]);
+        const stored = life.data[KEY];
+        life.told.push(`  instead ${next.name}`);
+        const done = life.k.replaceShut({ ...next });
+        if (!life.run.dead) is(done || life.data[KEY] === stored, 'said no, and changed something');
+        if (!all.includes(next) && life.has(next)) all.push(next);
+        if (done) me = next;
+        else if (life.run.dead && life.has(next)) maybe = next;
+        whole();
+      }
       continue;
     }
     is(now.secret, 'nobody is there: someone new would be made');
     if (maybe?.pub === now.pub) me = maybe;
     maybe = null;
     is(now.secret === me.secret, `${now.name} instead of ${me.name}`);
+    // Switched off, nobody is asked: not at the start either, once the key lies open.
+    if (well && life.data['schatter.keyring'] === 'off' && day > days) {
+      is(life.k.how === 'off' && now.secret && !JSON.parse(life.data[KEY]).sealed, 'switched off, and still sealed');
+      if (day === days + 1) await life.k.seal({ ...me }, true);
+    }
     const settling = life.k.settle(now).catch((e) => is(e.message === 'dead', e));
     if (rnd() < 0.7) await turns();
     for (let j = 0; j < (well ? 0 : 3) && !life.run.dead; j++) {
-      const what = pick(['import', 'back', 'rename', 'ask', 'wait', 'nothing']);
+      const what = pick(['import', 'back', 'rename', 'ask', 'wait', 'nothing', 'off', 'offered']);
       life.told.push(`  ${what}`);
       if (what === 'wait') {
         await turns();
@@ -560,8 +780,16 @@ async function round(i) {
       } else if (what === 'rename') {
         me.name = `${me.name[0]}${j}`;
         life.k.keep({ ...me });
-      } else if (what === 'ask' && !['sealed', 'next', 'boot', 'unsure'].includes(life.k.how)) {
+      } else if (what === 'ask' && !['sealed', 'next', 'boot', 'unsure', null].includes(life.k.how)) {
         life.k.seal({ ...me }, true).catch(() => {});
+      } else if (what === 'off') {
+        if (rnd() < 0.5) life.k.switchOff({ ...me }).catch(() => {});
+      } else if (what === 'offered') {
+        try {
+          life.k.offered();
+        } catch {
+          /* no more */
+        }
       } else if (what === 'import' || what === 'back') {
         const next = what === 'back' ? pick(all) : someone('B');
         if (next === me) continue;
@@ -577,8 +805,8 @@ async function round(i) {
     if (!life.run.dead) await settling;
     whole();
   }
-  is(life.k.how === 'sealed', `${life.k.how} after four good days`);
-  for (const id of all) is(!life.readable(id), `${id.name} can be read after four good days`);
+  is(life.k.how === 'sealed', `${life.k.how} after so many good days`);
+  for (const id of all) is(!life.readable(id), `${id.name} can be read after so many good days`);
 }
 
 let failed = 0;

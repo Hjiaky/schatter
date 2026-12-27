@@ -935,8 +935,20 @@ storage ([Desktop shell](#desktop-shell)). Android seals with its Keystore as be
 What that protects is a disk, a backup, a folder that is synced or copied. It does not protect
 from a program that runs as the same person: that one can ask the keyring as Schatter does.
 And it makes the keyring part of who one is, so the rule before all others is that nobody loses
-their identity to it:
+their identity to it. The second is that nobody has to enter a password to use Schatter, that of
+the keyring included:
 
+- By itself a program seals only with a keyring that asks for nothing. The plain key goes when what
+  was sealed opened without a question to the person, and the keyring was not found locked at a
+  start since the computer was started: opened for something else meanwhile, it does not count.
+  "Seal it now" does it on the person's word, and only then may the system ask them.
+- A keyring may be locked later all the same (a login without a password, or one that was
+  changed), and then the sealed key is not to be had without it. Whoever had to open the keyring
+  at a start is offered once to switch the sealing off, and the settings offer it always. The choice
+  is stored first. Then every identity here is stored as it is, and each seal goes only once the plain key
+  was read back; a start that ends in between goes on with it. Off, nothing is sealed and the
+  keyring is not asked for, until "Seal it now". The settings say what that means: whoever gets at
+  the disk can be that person.
 - The plain key goes only once what was sealed was opened again after everything a keyring may
   have had in its memory only was gone. On Linux that is a start of the program after the
   computer's own: the kernel's `boot_id` is written down beside what is sealed, and has to be
@@ -954,7 +966,10 @@ their identity to it:
 - A seal that opens is not given up for a new one either. Where the system wants a key sealed
   anew, the desktop app keeps the old one beside it until the new one has passed in the same way.
 - Another identity takes the place of the one in use only once that one is put aside and the new
-  one is stored. Without room for both nothing changes, the picture included, and it is said.
+  one is stored. Without room for both nothing changes, the picture included, and it is said. A
+  browser that lets nothing be stored at all takes it for the session, and says that. One that
+  does not read stays where it is until there is room to put it aside: until then whoever one
+  is instead is not stored.
 - A sealed key that does not open is never written over and nobody new is made in its place. The
   window says which it is: locked, not answering (after 3 seconds; the system may be asking the
   person meanwhile, which is waited for), no keyring, or one without the key. It tries again when
@@ -1104,12 +1119,15 @@ again by a new start, which "Try again" makes. And its calls wait for a person
 without an end, so each has one here. A new key is therefore stored plain and
 sealed at first, with the run of the computer it was sealed in (`keyringSince`); a
 start in a later one opens the sealed key before the app is loaded, and drops the plain one. Chromium only adds to the file its storage is in, so what
-was written over could still be read there months later. The first plain key
-written therefore marks the storage (`schatter.renew`), and once none is left in it
-the page hands all of its storage to main, which keeps it in `storage.json`,
+was written over could still be read there months later. What takes the place of a
+plain key therefore says so in its own entry (`renew`), which needs no room the
+key did not have, and once no plain key is left the page hands all of its storage to main, which keeps it in `storage.json`,
 empties the storage (that makes a new file), and the page writes it again. Only
 then does the mark go; where anything of it failed, every start tries again, and
-the settings do not say "sealed" before. The copy goes when a later start has found
+the settings do not say "sealed" before. That is only done before the app is loaded,
+when nothing else writes to the storage. The storage may be full at any point of this:
+then what was there stays, the start goes on, and the settings say that the sealed key
+found no room. The copy goes when a later start has found
 everything in its place, and makes good a start that ended in between. An answer
 of the keyring that comes after another identity took the place counts for nothing.
 
@@ -4502,7 +4520,12 @@ numbers:
     keyring still has its key. On Linux the plain key stays on the disk
     until the computer was started anew, however long that takes; with a
     keyring that forgets at every login what it was given, it stays for
-    good, and the settings say each time that it waits for a restart. KWallet,
+    good, and the settings say each time that it waits for a restart. That a
+    keyring was opened with a password before Schatter's first start since
+    the computer's is not seen: it counts as one that asks for nothing, and
+    the next time it is locked the person is asked, and offered to switch
+    the sealing off. One put aside that no longer opens stays sealed when it
+    is switched off. KWallet,
     KeePassXC and Windows itself were
     not tried (DPAPI ran under Wine), nor was a Mac, where nothing seals.
     A password's work in a phone's browser was not measured; the

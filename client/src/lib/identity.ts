@@ -4,7 +4,7 @@ import { t, type Key } from './i18n.svelte';
 import { MAX_NAME_LEN, nameProblem } from './protocol';
 import { IdFileError, looksLikeIdentity, passwordProblem, readIdFile, type Locked } from './idfile';
 import type { Answer, Asked } from './idfile.worker';
-import { IDENTITY_KEY, UNREADABLE_KEY, keyring } from './keyring.svelte';
+import { IDENTITY_KEY, keyring } from './keyring.svelte';
 
 export { looksLikeIdentity, passwordProblem, type Locked };
 
@@ -27,7 +27,8 @@ export function createIdentity(name = ''): Identity {
 
 /**
  * Set by `loadIdentity` when the identity stored here could not be read: it was put aside under
- * `UNREADABLE_KEY.<time>` and a new one made, and the person is to be told. Null otherwise.
+ * `UNREADABLE_KEY.<time>` and a new one made, and the person is to be told. Null otherwise. Where
+ * there was no room for that, `keyring.held` has it.
  */
 export let identitySetAside: string | null = null;
 
@@ -53,15 +54,9 @@ export function loadIdentity(): Identity {
   // Something is stored and does not read: it is the person's key, perhaps damaged, perhaps from a
   // later version. It is kept aside, as it was, before anything is written over it.
   if (raw !== null) {
-    const aside = `${UNREADABLE_KEY}.${Date.now()}`;
-    try {
-      localStorage.setItem(aside, raw);
-      identitySetAside = aside;
-    } catch {
-      // Nowhere to keep it: it stays where it is, and this session runs on a key it does not store.
-      identitySetAside = IDENTITY_KEY;
-      return createIdentity();
-    }
+    identitySetAside = keyring.setAside(raw);
+    // Nowhere to keep it: it stays where it is, and this session runs on a key it does not store.
+    if (!identitySetAside) return createIdentity();
   }
   const fresh = createIdentity();
   saveIdentity(fresh);

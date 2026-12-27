@@ -78,10 +78,19 @@ const de: Record<keyof typeof en, string> = {
   'core.keyring.freshAsk':
     'Für jeden Server ist die neue Identität eine andere Person: Du bist dort kein Mitglied, und manche verlangen eine Einladung. Die versiegelte Identität wird beiseitegelegt, nicht gelöscht.',
   'core.keyring.notKept': 'Das ließ sich hier nicht speichern, deshalb wurde nichts verändert.',
+  'core.keyring.offerTitle': 'Künftig ohne dieses Passwort starten?',
+  'core.keyring.offer': 'Der Schlüsselbund dieses Systems wollte ein Passwort, bevor Schatter deine Identität öffnen konnte. Das muss nicht sein.',
   'core.keyring.freshGo': 'Als jemand Neues beginnen',
   'core.view.failed': 'Dieser Teil konnte nicht angezeigt werden: Der Server hat etwas geschickt, aus dem er sich nicht zeichnen lässt.',
   'core.view.again': 'Erneut versuchen',
   'core.identity.setAsideTitle': 'Deine gespeicherte Identität konnte nicht gelesen werden',
+  'core.identity.held':
+    'Hier liegt eine Identität, die nicht gelesen werden konnte, und es ist kein Platz, sie beiseitezulegen. Deshalb bleibt sie, wie sie ist, und du bist nur jemand Neues, bis du Schatter schließt: Davon wird nichts gespeichert. Wenn du deine Identität exportiert hast, schaffe Platz und importiere die Datei in den Einstellungen.',
+  'core.identity.unkeptTitle': 'Nur bis du Schatter schließt',
+  'core.identity.session':
+    'Dieser Browser lässt Schatter nichts speichern. Wer du hier bist, ist weg, sobald du diese Seite schließt oder neu lädst, außer du exportierst deine Identität in den Einstellungen.',
+  'core.identity.nameUnkept': 'Für deinen neuen Namen ist kein Platz mehr im Speicher. Nach dem nächsten Start hast du wieder den alten.',
+  'core.start.failed': 'Schatter konnte nicht starten. Deine Identität ist noch gespeichert, wie sie war.',
   'core.identity.setAside':
     'Dieser Browser hatte eine Identität gespeichert, die sich nicht lesen ließ. Sie wurde unverändert unter „{key}“ im Speicher dieser Seite aufbewahrt, und an ihrer Stelle wurde eine neue erzeugt. Wenn du deine Identität exportiert hast, importiere die Datei in den Einstellungen.',
 

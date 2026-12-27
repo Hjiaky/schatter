@@ -70,10 +70,17 @@ export default {
     'Your key is being sealed with this system’s keyring. It still lies on the disk as it is, until this computer has been restarted and the keyring opens it again.',
   'settings.keyring.unsure':
     'This system does not say whether it was restarted since your key was sealed. The keyring might still forget it, so your key lies on the disk as it is.',
+  'settings.keyring.unwritten': 'There is no room to store the sealed key, so your key lies on the disk as it is.',
   'settings.keyring.none': 'This system has no keyring, so your key lies on the disk as it is.',
   'settings.keyring.locked': 'This system’s keyring is locked, so your key lies on the disk as it is.',
   'settings.keyring.late': 'This system’s keyring does not answer, so your key lies on the disk as it is.',
   'settings.keyring.wrong': 'This system’s keyring did not give back what it was given, so your key lies on the disk as it is.',
+  'settings.keyring.off':
+    'Sealing is switched off, so your key lies on the disk as it is: whoever gets at this disk can be you. This system’s keyring is left alone.',
+  'settings.keyring.unseal': 'Switch sealing off',
+  'settings.keyring.unsealTitle': 'Switch sealing off?',
+  'settings.keyring.unsealBody':
+    'Your key then lies on the disk as it is, and whoever gets at this disk can be you. In return Schatter never waits for this system’s keyring or its password again. “Seal it now” in the settings switches it back on.',
   'settings.keyring.backup': 'Keep an exported file somewhere else: it is the only way back if this computer or its keyring is lost.',
   'settings.keyring.seal': 'Seal it now',
 

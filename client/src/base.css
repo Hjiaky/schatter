@@ -126,3 +126,14 @@ p {
   animation: none !important;
   transition: none !important;
 }
+
+/* What went wrong before there was an app to say it (main.ts). */
+.not-started {
+  min-height: 100dvh;
+  display: grid;
+  place-content: center;
+  justify-items: start;
+  gap: var(--s4);
+  padding: var(--s5);
+  background: var(--surface);
+}

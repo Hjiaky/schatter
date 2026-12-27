@@ -72,11 +72,18 @@ const de: Record<keyof typeof en, string> = {
     'Dein Schlüssel wird mit dem Schlüsselbund dieses Systems versiegelt. Er liegt noch offen auf der Festplatte, bis dieser Computer neu gestartet wurde und der Schlüsselbund ihn wieder öffnet.',
   'settings.keyring.unsure':
     'Dieses System sagt nicht, ob es neu gestartet wurde, seit dein Schlüssel versiegelt ist. Der Schlüsselbund könnte ihn noch vergessen, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.unwritten': 'Für den versiegelten Schlüssel ist kein Platz im Speicher, deshalb liegt dein Schlüssel offen auf der Festplatte.',
   'settings.keyring.none': 'Dieses System hat keinen Schlüsselbund, deshalb liegt dein Schlüssel offen auf der Festplatte.',
   'settings.keyring.locked': 'Der Schlüsselbund dieses Systems ist gesperrt, deshalb liegt dein Schlüssel offen auf der Festplatte.',
   'settings.keyring.late': 'Der Schlüsselbund dieses Systems antwortet nicht, deshalb liegt dein Schlüssel offen auf der Festplatte.',
   'settings.keyring.wrong':
     'Der Schlüsselbund dieses Systems hat nicht zurückgegeben, was er bekommen hat, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.off':
+    'Das Versiegeln ist abgeschaltet, deshalb liegt dein Schlüssel offen auf der Festplatte: Wer an diese Festplatte kommt, kann du sein. Der Schlüsselbund dieses Systems bleibt aus dem Spiel.',
+  'settings.keyring.unseal': 'Versiegeln abschalten',
+  'settings.keyring.unsealTitle': 'Versiegeln abschalten?',
+  'settings.keyring.unsealBody':
+    'Dein Schlüssel liegt dann offen auf der Festplatte, und wer an diese Festplatte kommt, kann du sein. Dafür wartet Schatter nie wieder auf den Schlüsselbund dieses Systems oder sein Passwort. „Jetzt versiegeln“ in den Einstellungen schaltet es wieder ein.',
   'settings.keyring.backup':
     'Bewahre eine exportierte Datei woanders auf: Sie ist der einzige Weg zurück, wenn dieser Computer oder sein Schlüsselbund verloren geht.',
   'settings.keyring.seal': 'Jetzt versiegeln',

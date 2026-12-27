@@ -1965,6 +1965,11 @@ impl Client {
                 tx,
             );
         }
+        // Nobody has to enter a password to be here: whoever had to is told
+        // how to do without, once.
+        if self.dialog.is_none() && self.store.offers_off() {
+            self.ask_seal_off(true, tx);
+        }
         if self.my_name.trim().is_empty() {
             self.welcome.focused = true;
             if !start.address.is_empty() {
