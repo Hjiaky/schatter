@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use schatter_core::state::{self, State};
 use schatter_core::voice::{Output, VideoCodec, Voice, VoiceEvent};
-use schatter_core::wire::{Frame, ScreenSlots};
+use schatter_core::wire::{CameraSlots, Frame, ScreenSlots};
 use schatter_core::{Address, Identity};
 use str0m::change::SdpOffer;
 use str0m::{Candidate, Rtc};
@@ -130,6 +130,11 @@ fn frames() -> Vec<String> {
         r##"{"t":"voice_answer","sdp":"v=0\r\n"}"##.into(),
         r##"{"t":"voice_offer","sdp":"v=0\r\n","screen":{"video":"3","audio":"4"}}"##.into(),
         r##"{"t":"screen_codecs","accepts":["VP8","H264 42e01f 1"]}"##.into(),
+        r##"{"t":"voice_offer","sdp":"v=0\r\n","camera":{"video":"3"}}"##.into(),
+        r##"{"t":"camera_codecs","accepts":["VP8","H264 42e01f 1"]}"##.into(),
+        format!(
+            r##"{{"t":"camera_snap","user":"{user}","data":"/9j/4AAEAAD/wAALCAC0AUABAREA"}}"##
+        ),
         r##"{"t":"voice_closed","reason":"renegotiate"}"##.into(),
         format!(r##"{{"t":"table","id":"table000000000001","channel":"c1","users":["{user}"]}}"##),
         format!(
@@ -451,6 +456,8 @@ fn every_kind_of_frame_is_read() {
         "member_info",
         "presence",
         "screen_codecs",
+        "camera_codecs",
+        "camera_snap",
     ] {
         assert!(kinds.iter().any(|k| k == kind), "no line for {kind}");
     }
@@ -617,6 +624,9 @@ fn damaged_session_descriptions_end_the_call_and_nothing_else() {
             video: "é\n".repeat(rng.below(30)),
             audio: Some("1".into()),
         };
+        let lens = CameraSlots {
+            video: "\u{0}1".repeat(rng.below(30)),
+        };
         let result = if n % 2 == 0 {
             match String::from_utf8(damage(&mut rng, &answer)) {
                 Ok(damaged) => voice.answer(&damaged),
@@ -625,7 +635,7 @@ fn damaged_session_descriptions_end_the_call_and_nothing_else() {
         } else {
             voice.answer(&answer).unwrap();
             match String::from_utf8(damage(&mut rng, &next)) {
-                Ok(damaged) => voice.offer(&damaged, Some(&slots)).map(|_| ()),
+                Ok(damaged) => voice.offer(&damaged, Some(&slots), Some(&lens)).map(|_| ()),
                 Err(_) => continue,
             }
         };
@@ -640,7 +650,7 @@ fn damaged_session_descriptions_end_the_call_and_nothing_else() {
                 }
                 // Dead is dead: everything after is refused, quietly.
                 assert!(voice.send_voice(Instant::now(), b"x", 960).is_err());
-                assert!(voice.offer(&next, None).is_err());
+                assert!(voice.offer(&next, None, None).is_err());
                 assert!(!voice.is_connected());
                 assert!(!drain(&mut voice));
             }
@@ -684,7 +694,7 @@ fn an_honest_exchange_still_works() {
         video: mid.unwrap().trim().into(),
         audio: None,
     };
-    let reply = voice.offer(&next, Some(&slots)).unwrap();
+    let reply = voice.offer(&next, Some(&slots), None).unwrap();
     assert!(reply.contains("m=video"));
     let mut events = Vec::new();
     loop {
@@ -851,8 +861,16 @@ fn ended(voice: &mut Voice) -> Option<String> {
 fn fix07_candidates_have_an_end() {
     // Too many in one offer.
     let (mut voice, _, _, next) = answered();
-    assert!(voice.offer(&with_candidates(&next, 0, 8), None).is_ok());
-    assert!(voice.offer(&with_candidates(&next, 100, 17), None).is_err());
+    assert!(
+        voice
+            .offer(&with_candidates(&next, 0, 8), None, None)
+            .is_ok()
+    );
+    assert!(
+        voice
+            .offer(&with_candidates(&next, 100, 17), None, None)
+            .is_err()
+    );
     assert_eq!(ended(&mut voice).as_deref(), Some("too many candidates"));
 
     // A few fresh ones in every offer, as long as the server likes: the
@@ -864,7 +882,7 @@ fn fix07_candidates_have_an_end() {
     for n in 0..200 {
         let sdp = with_candidates(&next, n * 15, 15);
         let t = Instant::now();
-        let result = voice.offer(&sdp, None);
+        let result = voice.offer(&sdp, None, None);
         slowest = slowest.max(t.elapsed());
         if result.is_err() {
             break;
@@ -906,7 +924,10 @@ fn fix07_m_lines_of_nobody_have_an_end() {
     let (next, _pending) = change.apply().unwrap();
     let sdp = next.to_sdp_string();
     assert!(sdp.len() <= 512 * 1024, "{} bytes", sdp.len());
-    assert!(voice.offer(&sdp, None).is_err(), "516 lines were taken");
+    assert!(
+        voice.offer(&sdp, None, None).is_err(),
+        "516 lines were taken"
+    );
     assert_eq!(ended(&mut voice).as_deref(), Some("too many tracks"));
 }
 
@@ -917,7 +938,7 @@ fn fix07_offers_have_a_rate() {
     let now = Instant::now();
     let mut taken = 0;
     for _ in 0..100 {
-        if voice.offer_at(now, &next, None).is_err() {
+        if voice.offer_at(now, &next, None, None).is_err() {
             break;
         }
         taken += 1;
@@ -930,7 +951,7 @@ fn fix07_offers_have_a_rate() {
     let start = Instant::now();
     for n in 0..300u32 {
         let at = start + std::time::Duration::from_millis(250) * n;
-        voice.offer_at(at, &next, None).unwrap();
+        voice.offer_at(at, &next, None, None).unwrap();
     }
     assert_eq!(ended(&mut voice), None);
 }
