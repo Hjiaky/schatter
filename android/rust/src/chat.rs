@@ -998,6 +998,7 @@ impl Worker {
                 code,
                 message,
                 reference: Some(id),
+                ..
             } => {
                 let why = if code == "guest" {
                     "core.guest.refused".into()

@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 use schatter_audio::{Backend, Devices, Mixer, Status, Told, VoiceEncoder};
 use schatter_core::ephemeral::{self, Broken, Incoming, Piece};
 use schatter_core::layers::Choice;
+use schatter_core::lifeline::{self, Lifeline};
 use schatter_core::voice::{Call, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
 use schatter_core::wire::{Action, Frame, Layer, Limits, Ready, Request, Video};
 use schatter_core::{Closed, Error, Event, Handle, Identity, Options, Session};
@@ -1370,6 +1371,10 @@ fn share_encodes(codec: VideoCodec) -> Codec {
 /// lets go of the screen.
 const PARK_FOR: Duration = Duration::from_secs(45);
 
+/// How many of its own calls a stay in voice knows by name: the server may
+/// still hold one from before the last few tries to come back.
+const CALLS_KNOWN: usize = 8;
+
 struct InCall {
     server: Key,
     call: Call,
@@ -1518,6 +1523,11 @@ struct Worker {
     call: Option<InCall>,
     /// The voice channel to be in, across reconnects.
     want_voice: Option<(Key, String)>,
+    /// How long ago the call was last known to be up, and what the server
+    /// was told that this stay's calls are called, the last few: a call it
+    /// still holds under one of these is this client's own.
+    life: Lifeline,
+    calls: Vec<String>,
     muted: bool,
     deafened: bool,
     push_to_talk: bool,
@@ -1537,7 +1547,7 @@ struct Worker {
     camera_options: CameraOptions,
     want_camera: bool,
     looking: bool,
-    camera_stopping: bool,
+    camera_stopping: Option<Instant>,
     camera_waits: Option<tokio::time::Instant>,
     /// When a still of whom was last read.
     stills_read: HashMap<String, Instant>,
@@ -1739,13 +1749,15 @@ impl Worker {
             push_to_talk: false,
             talk_held: false,
             talk_elsewhere: None,
+            life: Lifeline::new(lifeline::now()),
+            calls: Vec::new(),
             want_share: false,
             share_waits: None,
             camera: None,
             camera_options: CameraOptions::default(),
             want_camera: false,
             looking: false,
-            camera_stopping: false,
+            camera_stopping: None,
             camera_waits: None,
             stills_read: HashMap::new(),
             sizes: Default::default(),
@@ -2054,10 +2066,12 @@ impl Worker {
                 _ = until(self.camera_waits) => self.camera_waited(),
                 _ = until(self.rejoin_at) => {
                     self.rejoin_at = None;
+                    self.still_there(lifeline::now());
                     self.join().await;
                 }
                 _ = levels.tick() => {
                     self.levels();
+                    self.still_there(lifeline::now());
                     self.tend();
                     self.elsewhere_due();
                 }
@@ -2386,6 +2400,10 @@ impl Worker {
         }));
         let held = (ready.me.avatar.is_some(), ready.me.card.clone());
         self.trace(|| format!("online {}", ready.server.name));
+        let elsewhere = self
+            .want_voice
+            .as_ref()
+            .is_some_and(|(s, channel)| *s == server && ready.elsewhere(&self.calls, channel));
         self.tell(Update::Online {
             server: server.clone(),
             ready: Box::new(ready),
@@ -2393,6 +2411,12 @@ impl Worker {
         self.status(&server, ConnStatus::Online);
         self.bring_pictures(&server, &held);
         if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) && self.call.is_none() {
+            self.still_there(lifeline::now());
+            // Whoever went on talking on another device is not thrown out
+            // of it by this one coming back; who joins here by hand is.
+            if elsewhere && !self.calls.is_empty() {
+                self.stay_out("voice.closed.elsewhere");
+            }
             self.join().await;
         }
         self.voice_status();
@@ -2452,6 +2476,21 @@ impl Worker {
     async fn event(&mut self, server: Key, event: Event) {
         match event {
             Event::Frame(frame) => {
+                // What is said of a call that was just joined may be read
+                // before the call itself: that is taken first.
+                let of_a_call = matches!(
+                    &frame,
+                    Frame::VoiceAnswer { .. }
+                        | Frame::VoiceOffer { .. }
+                        | Frame::VoiceClosed { .. }
+                ) || matches!(&frame, Frame::Error { reference, .. }
+                        if reference.as_deref() == Some("voice_join"));
+                if of_a_call
+                    && self.conns.get(&server).is_some_and(|c| c.joining)
+                    && let Ok(joined) = self.joined_rx.try_recv()
+                {
+                    self.joined(joined).await;
+                }
                 if let Some(call) = &self.call
                     && call.server == server
                     && call.call.signal(&frame)
@@ -2542,8 +2581,14 @@ impl Worker {
                         reference,
                         message,
                         code,
-                        ..
+                        call,
                     } if reference.as_deref() == Some("voice_join")
+                        && match &self.call {
+                            Some(c) => c.call.mark().means(&frame),
+                            // One that is named is of a join handed over
+                            // before this, and left by now.
+                            None => call.is_none(),
+                        }
                         && (self.call.as_ref().is_some_and(|c| c.server == server)
                             || self.conns.get(&server).is_some_and(|c| c.joining)
                                 && self.want_voice.as_ref().is_some_and(|(s, _)| *s == server)) =>
@@ -2731,10 +2776,13 @@ impl Worker {
         // Removed by a moderator: the server ended the connection next, and
         // coming back by itself would only be refused. It is said why.
         let removed = self.conns.get_mut(&server).and_then(|c| c.removed.take());
-        if self.call.as_ref().is_some_and(|c| c.server == server) {
+        // Also of a call that broke just before and was to be joined again.
+        if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) {
             // What was asked for stays asked for: voice, and the share in it.
             self.rejoin_at = None;
             self.camera_loses_its_server();
+        }
+        if self.call.as_ref().is_some_and(|c| c.server == server) {
             self.end_call().await;
         }
         self.voice_status();
@@ -3216,6 +3264,7 @@ impl Worker {
                 self.forget_voice();
                 self.end_call().await;
                 self.want_voice = Some((server, channel));
+                self.life = Lifeline::new(lifeline::now());
                 self.join().await;
             }
             Cmd::LeaveVoice => {
@@ -4517,6 +4566,10 @@ impl Worker {
         let wanted = current
             && self.call.is_none()
             && self.want_voice.as_ref() == Some(&(server.clone(), channel.clone()));
+        if wanted && let Ok(call) = &joined {
+            self.calls.truncate(CALLS_KNOWN - 1);
+            self.calls.insert(0, call.mark().id().to_owned());
+        }
         let call = match joined {
             Ok(call) if wanted => call,
             Err(e) if wanted => {
@@ -4910,10 +4963,35 @@ impl Worker {
         self.tell(Update::VoiceError { text, failed });
     }
 
+    /// The call is over although nobody ended it, and not joined again by
+    /// itself: why stays in the window until it is read.
+    fn stay_out(&mut self, why: &str) {
+        self.forget_voice();
+        self.voice_error(crate::ui::i18n::t(why), false);
+        self.voice_status();
+    }
+
+    /// Looks at the clock, now and then: a call that has been away for too
+    /// long is given up on (`Lifeline`).
+    fn still_there(&mut self, now: u64) {
+        let Some((server, _)) = &self.want_voice else {
+            return;
+        };
+        let conn = self.conns.get(server);
+        let up = conn.is_some_and(|c| c.handle.is_some())
+            && self.call.as_ref().is_some_and(|c| c.connected);
+        self.life.tick(now, up);
+        let joining = conn.is_some_and(|c| c.joining);
+        if self.call.is_none() && !joining && self.life.gone(now) {
+            self.stay_out("voice.closed.away");
+        }
+    }
+
     /// Voice is no longer wanted: not now, and not again by itself. So
     /// nothing of this person is shown either.
     fn forget_voice(&mut self) {
         self.want_voice = None;
+        self.calls.clear();
         self.want_share = false;
         self.share_waits = None;
         self.parked = None;
@@ -5138,7 +5216,7 @@ impl Worker {
             self.leave(&call.server, call.call);
             self.trace(|| "voice left".into());
         }
-        self.camera_stopping = false;
+        self.camera_stopping = None;
         self.camera_settles();
     }
 
@@ -6777,6 +6855,7 @@ mod tests {
                 code: "bad_request".into(),
                 message: "no".into(),
                 reference: Some("t1".into()),
+                call: None,
             })
         };
 
@@ -6819,6 +6898,7 @@ mod tests {
                     code: "forbidden".into(),
                     message: "no".into(),
                     reference: Some("screen_start".into()),
+                    call: None,
                 }),
             )
             .await;
@@ -9331,6 +9411,7 @@ mod connection_tests {
                 code: "banned".into(),
                 message: "Be nice next time.".into(),
                 reference: None,
+                call: None,
             }),
         )
         .await;
@@ -9398,6 +9479,7 @@ mod connection_tests {
                     code: code.into(),
                     message: "Be nice next time.".into(),
                     reference: None,
+                    call: None,
                 }),
             )
             .await;
@@ -9428,6 +9510,7 @@ mod connection_tests {
                 code: "kicked".into(),
                 message: "  ".into(),
                 reference: None,
+                call: None,
             }),
         )
         .await;
@@ -9452,6 +9535,7 @@ mod connection_tests {
                         code: "banned".into(),
                         message: "Gone.".into(),
                         reference: None,
+                        call: None,
                     }),
                 )
                 .await;

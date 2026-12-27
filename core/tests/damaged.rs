@@ -53,7 +53,7 @@ fn frames() -> Vec<String> {
     vec![
         format!(r##"{{"t":"challenge","v":1,"server":{server},"nonce":"abcd","sig":"{sig}"}}"##),
         format!(
-            r##"{{"t":"ready","me":{member},"server":{server},"channels":[{channel}],"members":[{member}],"voice":[{voice}],"prefs":{{"server":"all"}},"groups":[{{"id":"g1","name":"crew","color":"#112233"}}],"dms":[{{"channel":"d","peer":"{user}","last_seq":1,"read_seq":null}}],"blocked":["{user}"],"dm_open":true,"soundboard":{{"slots":{{"member":4,"mod":8,"admin":16}},"sounds":[{{"id":"s","name":"n","color":"#112233","role":"member","file":"f"}}]}},"file_key":"k","storage":{{"used":1,"quota":2}},"cases":{{"n":2,"today":1,"ms":5,"worn":"00000000000000aa","items":[{{"id":"00000000000000aa","tier":0,"seed":7,"heat":12}}]}},"cases_group":"g1"}}"##
+            r##"{{"t":"ready","me":{member},"server":{server},"channels":[{channel}],"members":[{member}],"voice":[{voice}],"prefs":{{"server":"all"}},"groups":[{{"id":"g1","name":"crew","color":"#112233"}}],"dms":[{{"channel":"d","peer":"{user}","last_seq":1,"read_seq":null}}],"blocked":["{user}"],"dm_open":true,"soundboard":{{"slots":{{"member":4,"mod":8,"admin":16}},"sounds":[{{"id":"s","name":"n","color":"#112233","role":"member","file":"f"}}]}},"file_key":"k","storage":{{"used":1,"quota":2}},"cases":{{"n":2,"today":1,"ms":5,"worn":"00000000000000aa","items":[{{"id":"00000000000000aa","tier":0,"seed":7,"heat":12}}]}},"cases_group":"g1","call":"0123456789abcdef"}}"##
         ),
         r##"{"t":"error","code":"bad_request","message":"no","ref":"msg0000000000000001"}"##.into(),
         format!(r##"{{"t":"message","m":{message}}}"##),
@@ -130,6 +130,10 @@ fn frames() -> Vec<String> {
         ),
         format!(r##"{{"t":"voice_state","state":{voice}}}"##),
         r##"{"t":"voice_answer","sdp":"v=0\r\n"}"##.into(),
+        r##"{"t":"voice_answer","sdp":"v=0\r\na=mid:abc\r\n","call":"0123456789abcdef"}"##.into(),
+        r##"{"t":"voice_offer","sdp":"v=0\r\n","call":"0123456789abcdef"}"##.into(),
+        r##"{"t":"voice_closed","reason":"moved","call":"0123456789abcdef"}"##.into(),
+        r##"{"t":"error","code":"full","message":"m","ref":"voice_join","call":"0123456789abcdef"}"##.into(),
         r##"{"t":"voice_offer","sdp":"v=0\r\n","screen":{"video":"3","audio":"4"}}"##.into(),
         r##"{"t":"screen_codecs","accepts":["VP8","H264 42e01f 1"]}"##.into(),
         r##"{"t":"voice_offer","sdp":"v=0\r\n","camera":{"video":"3"}}"##.into(),

@@ -278,6 +278,8 @@ struct VoicePresence {
     /// reports: a report about an earlier stay of the same session is not
     /// about this one.
     tag: u64,
+    /// What the client called this join (feature `call`).
+    call: Option<String>,
     channel: String,
     muted: bool,
     deafened: bool,
@@ -1369,6 +1371,7 @@ impl App {
         user: &str,
         channel: &str,
         offer: String,
+        call: Option<String>,
         listen_only: bool,
         by_moderator: bool,
     ) {
@@ -1382,6 +1385,7 @@ impl App {
                     since: db::now_ms(),
                     session,
                     tag,
+                    call,
                     channel: channel.to_owned(),
                     muted: false,
                     deafened: false,
@@ -1438,6 +1442,7 @@ impl App {
                     prev.session,
                     &ServerMsg::VoiceClosed {
                         reason: "moved".into(),
+                        call: prev.call,
                     },
                 );
             }
@@ -1541,16 +1546,30 @@ impl App {
     /// Removes `user` from voice and tells them why.
     pub fn voice_kick(&self, user: &str, reason: &str) {
         let session = self.hub().voice.get(user).map(|p| p.session);
-        if let Some(session) = session
-            && self.voice_leave(session)
-        {
-            self.send_to(
-                session,
-                &ServerMsg::VoiceClosed {
-                    reason: reason.into(),
-                },
-            );
+        if let Some(session) = session {
+            self.voice_end(session, reason);
         }
+    }
+
+    /// Ends the voice connection held by `session`, if any, and says why.
+    fn voice_end(&self, session: SessionId, reason: &str) {
+        let call = self.voice_call_of(session);
+        if self.voice_leave(session) {
+            let reason = reason.into();
+            self.send_to(session, &ServerMsg::VoiceClosed { reason, call });
+        }
+    }
+
+    /// What `session` called the call it is in.
+    fn voice_call_of(&self, session: SessionId) -> Option<String> {
+        let hub = self.hub();
+        let of = hub.voice.values().find(|p| p.session == session)?;
+        of.call.clone()
+    }
+
+    /// What the call was called that `user` is in, on any connection.
+    pub fn voice_call(&self, user: &str) -> Option<String> {
+        self.hub().voice.get(user)?.call.clone()
     }
 
     /// Ends the voice connection held by `session`, if any. Returns whether
@@ -1805,14 +1824,7 @@ impl App {
             .map(|p| p.session)
             .collect();
         for session in sessions {
-            if self.voice_leave(session) {
-                self.send_to(
-                    session,
-                    &ServerMsg::VoiceClosed {
-                        reason: "channel_deleted".into(),
-                    },
-                );
-            }
+            self.voice_end(session, "channel_deleted");
         }
     }
 
@@ -1843,7 +1855,8 @@ impl App {
         }
         match event {
             voice::Event::Answer { session, sdp, .. } => {
-                self.send_to(session, &ServerMsg::VoiceAnswer { sdp });
+                let call = self.voice_call_of(session);
+                self.send_to(session, &ServerMsg::VoiceAnswer { sdp, call });
             }
             voice::Event::Offer {
                 session,
@@ -1852,8 +1865,10 @@ impl App {
                 camera,
                 ..
             } => {
+                let mut call = None;
                 if let Some(p) = self.hub().voice.values_mut().find(|p| p.session == session) {
                     p.asked = true;
+                    call = p.call.clone();
                 }
                 let screen = screen.map(|(video, audio)| ScreenSlots { video, audio });
                 let camera = camera.map(|video| CameraSlots { video });
@@ -1861,6 +1876,7 @@ impl App {
                     sdp,
                     screen,
                     camera,
+                    call,
                 };
                 self.send_to(session, &offer);
             }
@@ -1910,9 +1926,7 @@ impl App {
             voice::Event::Closed {
                 session, reason, ..
             } => {
-                if self.voice_leave(session) {
-                    self.send_to(session, &ServerMsg::VoiceClosed { reason });
-                }
+                self.voice_end(session, &reason);
             }
         }
     }

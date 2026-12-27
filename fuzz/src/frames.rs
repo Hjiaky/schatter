@@ -1169,7 +1169,7 @@ pub enum Frame {
     SetName(V<Str>),
     /// The frames from before `act`, which are refused.
     Legacy(u8),
-    VoiceJoin(V<Str>, Sdp),
+    VoiceJoin(V<Str>, Sdp, Option<V<Str>>),
     VoiceSdp(Sdp),
     VoiceLeave,
     VoiceState(V<bool>, V<bool>),
@@ -1536,7 +1536,7 @@ impl Frame {
                 ];
                 o = Obj::new(L[usize::from(*i) % L.len()]);
             }
-            VoiceJoin(ch, sdp) => {
+            VoiceJoin(ch, sdp, call) => {
                 o = Obj::new("voice_join");
                 match ch {
                     V::Ok(Str::Auto) => {
@@ -1546,6 +1546,9 @@ impl Frame {
                     ch => drop(o.s("channel", ch, c)),
                 }
                 o.raw("sdp", js(&sdp.render(c)));
+                if let Some(call) = call {
+                    o.s("call", call, c);
+                }
             }
             VoiceSdp(sdp) => {
                 o = Obj::new("voice_sdp");

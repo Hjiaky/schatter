@@ -362,6 +362,42 @@ async fn one_goes_from_channel_to_channel() {
     olivia.hears_nothing().await;
 }
 
+/// What a server still says of the call before is not taken for the next:
+/// by the name of the call, or, from a server that gives none, by the lines
+/// of the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_said_of_another_call_does_not_end_this_one() {
+    let mut server = server().await;
+    let way = way(&server.url.clone()).await;
+    server.url = way.url.clone();
+    let (_olivia, mut gus, den) = two(&server).await;
+    let other = "0123456789abcdef";
+    for round in 0..3 {
+        gus.enter(&server, &den);
+        // On its way with the join, before and after its answer.
+        for _ in 0..4 {
+            for frame in [
+                json!({ "t": "voice_answer", "sdp": "v=0\r\na=mid:zz\r\n" }),
+                json!({ "t": "voice_answer", "sdp": "v=0", "call": other }),
+                json!({ "t": "voice_closed", "reason": "moved", "call": other }),
+                json!({ "t": "error", "code": "full", "message": "Full.",
+                        "ref": "voice_join", "call": other }),
+            ] {
+                way.slip_in(&frame);
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let call = gus
+            .call("the call", |u| {
+                u["status"] == "connected" || !u["why"].is_null()
+            })
+            .await;
+        assert_eq!(call["status"], "connected", "round {round}: {call}");
+        gus.voice(json!({ "t": "leave" }));
+        gus.call("the end", |u| u["status"] == "idle").await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_says_why_it_ended() {
     let server = server().await;
@@ -568,6 +604,53 @@ async fn a_call_comes_back_after_a_lost_connection() {
     olivia.connected().await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     gus.hears_nothing().await;
+}
+
+/// He went on in the call on another device while his phone was away: the
+/// phone does not throw that out of it by coming back. By hand, it does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_is_back_does_not_take_the_call_from_another_device() {
+    let mut server = server().await;
+    let straight = server.url.clone();
+    let way = way(&straight).await;
+    server.url = way.url.clone();
+    let (_olivia, mut gus, den) = two(&server).await;
+    gus.enter(&server, &den);
+    gus.connected().await;
+    way.open.store(false, Ordering::Relaxed);
+    way.cut.notify_waiters();
+    gus.call("the loss", |u| u["status"] == "reconnecting")
+        .await;
+
+    let him = Identity::from_secret_hex(&gus.app.secret, "Gus").unwrap();
+    let (mut laptop, _) = Session::connect(&him, &Options::new(&straight))
+        .await
+        .unwrap();
+    let mut there = Call::join(&laptop.handle(), &den).await.unwrap();
+    let ends = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                event = laptop.next() => match event {
+                    Some(schatter_core::Event::Frame(frame)) => { there.signal(&frame); }
+                    Some(_) => {}
+                    None => return "the connection".to_owned(),
+                },
+                event = there.next() => match event {
+                    Some(VoiceEvent::Closed(why)) => return why,
+                    Some(_) => {}
+                    None => return "nothing said".to_owned(),
+                },
+            }
+        }
+    });
+    way.open.store(true, Ordering::Relaxed);
+    let call = gus.call("the end", |u| u["status"] == "idle").await;
+    assert_eq!(call["why"], "voice.closed.elsewhere");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!ends.is_finished(), "thrown out");
+    gus.enter(&server, &den);
+    gus.connected().await;
+    assert_eq!(ends.await.unwrap(), "moved");
 }
 
 #[tokio::test(flavor = "multi_thread")]

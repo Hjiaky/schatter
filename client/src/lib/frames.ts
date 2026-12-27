@@ -74,6 +74,9 @@ const LEVELS: NotifyLevel[] = ['all', 'mentions', 'none'];
 
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v.length <= max ? v : undefined);
+/** What a join of ours was called. A name we cannot have given is one all the same: that of another call. */
+const callOf = (f: Obj): string | undefined =>
+  f.call === undefined || f.call === null ? undefined : typeof f.call === 'string' && /^[0-9A-Za-z]{16,40}$/.test(f.call) ? f.call : '';
 /** One line: no line break, as every field of a signed string but its last has to be. */
 const line = (v: unknown, max: number): string | undefined => {
   const s = str(v, max);
@@ -498,6 +501,8 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
       }
       out.cases = f.cases;
       out.cases_group = f.cases_group;
+      const call = callOf(f);
+      if (call !== undefined) out.call = call;
       return out;
     }
     case 'error': {
@@ -506,6 +511,8 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
       const out: Extract<ServerMsg, { t: 'error' }> = { t: 'error', code, message: (str(f.message, 100_000) ?? '').slice(0, 500) };
       const ref = line(f.ref, 128);
       if (ref !== undefined) out.ref = ref;
+      const call = callOf(f);
+      if (call !== undefined) out.call = call;
       return out;
     }
     case 'message': {
@@ -667,8 +674,11 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
       return need({ t: 'table' as const, id: line(f.id, 64)!, channel: channelId(f.channel)!, users: (Array.isArray(f.users) ? f.users : undefined)! });
     case 'table_data':
       return need({ t: 'table_data' as const, id: line(f.id, 64)!, from: userId(f.from)!, data: str(f.data, 8192)! });
-    case 'voice_answer':
-      return need({ t: 'voice_answer' as const, sdp: str(f.sdp, MAX_SDP)! });
+    case 'voice_answer': {
+      const sdp = str(f.sdp, MAX_SDP);
+      const call = callOf(f);
+      return sdp === undefined ? null : call === undefined ? { t: 'voice_answer', sdp } : { t: 'voice_answer', sdp, call };
+    }
     case 'voice_offer': {
       const sdp = str(f.sdp, MAX_SDP);
       if (sdp === undefined) return null;
@@ -685,6 +695,8 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
         if (video === undefined) return null;
         out.camera = { video };
       }
+      const call = callOf(f);
+      if (call !== undefined) out.call = call;
       return out;
     }
     case 'screen_codecs':
@@ -708,8 +720,11 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
     // What the picture is, is looked at where it is taken (`still.ts`).
     case 'camera_snap':
       return need({ t: 'camera_snap' as const, user: userId(f.user)!, data: str(f.data, MAX_STILL_TEXT)! });
-    case 'voice_closed':
-      return { t: 'voice_closed', reason: line(f.reason, 64) ?? '' };
+    case 'voice_closed': {
+      const reason = line(f.reason, 64) ?? '';
+      const call = callOf(f);
+      return call === undefined ? { t: 'voice_closed', reason } : { t: 'voice_closed', reason, call };
+    }
     case 'cases':
       return { t: 'cases', cases: f.cases, add: f.add, drop: f.drop, gained: f.gained, by: f.by };
     case 'case_opened':

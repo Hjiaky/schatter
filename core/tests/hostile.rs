@@ -63,6 +63,15 @@ fn info(id: &str) -> Value {
 /// The handshake as an honest server does it, as `key`. Returns the user
 /// that logged in.
 async fn handshake(ws: &mut Ws, key: &Identity) -> String {
+    handshake_with(ws, key, |_, _| {}).await
+}
+
+/// The same, with a `ready` that `change` has changed for the user.
+async fn handshake_with(
+    ws: &mut Ws,
+    key: &Identity,
+    change: impl FnOnce(&mut Value, &str) + Send,
+) -> String {
     let hello = hear(ws).await;
     let nonce = "ab".repeat(32);
     let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
@@ -74,7 +83,9 @@ async fn handshake(ws: &mut Ws, key: &Identity) -> String {
     .await;
     let auth = hear(ws).await;
     let user = auth["user"].as_str().unwrap().to_owned();
-    say(ws, ready(key.id(), &user)).await;
+    let mut ready = ready(key.id(), &user);
+    change(&mut ready, &user);
+    say(ws, ready).await;
     user
 }
 
@@ -658,6 +669,162 @@ async fn offers_where_an_answer_is_due_neither_end_a_call_nor_keep_it() {
     assert_eq!(closed, "timeout");
     assert!(began.elapsed() > Duration::from_secs(10), "at the offers");
     assert_eq!(call.next().await, None);
+}
+
+/// The answer an honest server would give to the join that offered `sdp`.
+fn answer_to(sdp: &str) -> (str0m::Rtc, String) {
+    use str0m::{Candidate, Rtc, change::SdpOffer};
+    let mut rtc = Rtc::builder()
+        .set_ice_lite(true)
+        .set_rtp_mode(true)
+        .clear_codecs()
+        .enable_opus(true, false)
+        .build(std::time::Instant::now());
+    rtc.add_local_candidate(Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap());
+    let offer = SdpOffer::from_sdp_string(sdp).unwrap();
+    let answer = rtc.sdp_api().accept_offer(offer).unwrap();
+    (rtc, answer.to_sdp_string())
+}
+
+/// Someone goes from channel to channel faster than the server answers: what
+/// it still has to say of the first call is not taken for the second, by the
+/// name of the call or, from a server that gives none, by the lines of the
+/// answer. The second is then answered and goes on.
+#[tokio::test]
+async fn what_is_said_of_the_call_before_does_not_reach_the_next() {
+    for named in [true, false] {
+        let (told, mut answered) = tokio::sync::mpsc::unbounded_channel();
+        let options = server(move |mut ws| async move {
+            handshake(&mut ws, &me()).await;
+            let first = hear(&mut ws).await;
+            let second = loop {
+                let frame = hear(&mut ws).await;
+                if frame["t"] == "voice_join" {
+                    break frame;
+                }
+            };
+            assert_ne!(first["call"], second["call"]);
+            for join in [&first, &second] {
+                let (mut rtc, answer) = answer_to(join["sdp"].as_str().unwrap());
+                let mut change = rtc.sdp_api();
+                change.add_media(
+                    str0m::media::MediaKind::Audio,
+                    str0m::media::Direction::SendOnly,
+                    Some("ab".repeat(32)),
+                    None,
+                    None,
+                );
+                let (offer, _pending) = change.apply().unwrap();
+                let mut frames = vec![
+                    json!({"t": "voice_answer", "sdp": answer}),
+                    json!({"t": "voice_offer", "sdp": offer.to_sdp_string()}),
+                    json!({"t": "voice_closed", "reason": "moved"}),
+                ];
+                if !named || join["call"] == second["call"] {
+                    frames.pop();
+                }
+                for mut frame in frames {
+                    if named {
+                        frame["call"] = join["call"].clone();
+                    }
+                    say(&mut ws, frame).await;
+                }
+            }
+            say(&mut ws, json!({"t": "invite", "code": "abc"})).await;
+            loop {
+                let frame = hear(&mut ws).await;
+                told.send(frame["t"].as_str().unwrap().to_owned()).unwrap();
+            }
+        })
+        .await;
+        let (mut session, _) = connect(&options).await.unwrap();
+        let first = Call::join(&session.handle(), "one").await.unwrap();
+        first.leave().await;
+        let mut call = Call::join(&session.handle(), "two").await.unwrap();
+        loop {
+            match next(&mut session).await {
+                Event::Frame(Frame::Invite { .. }) => break,
+                Event::Frame(frame) => {
+                    assert!(call.signal(&frame));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let said = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    said = answered.recv() => break said.unwrap(),
+                    event = call.next() => match event {
+                        Some(VoiceEvent::Closed(why)) => panic!("named: {named}: ended: {why}"),
+                        Some(_) => {}
+                        None => panic!("ended"),
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the offer to the second call was not answered");
+        assert_eq!(said, "voice_sdp", "named: {named}");
+    }
+}
+
+/// Answers for other connections are passed over, but not without end.
+#[test]
+fn answers_to_others_have_an_end() {
+    use schatter_core::voice::{Output, Voice};
+    let here = "127.0.0.1:9".parse().unwrap();
+    let now = std::time::Instant::now();
+    let mut other = Voice::new(here, now).unwrap();
+    let (_, wrong) = answer_to(&other.join_offer().unwrap());
+    let mut voice = Voice::new(here, now).unwrap();
+    let (_, right) = answer_to(&voice.join_offer().unwrap());
+    for _ in 0..64 {
+        voice.answer(&wrong).unwrap();
+    }
+    voice.answer(&right).unwrap();
+    let mut voice = Voice::new(here, now).unwrap();
+    voice.join_offer().unwrap();
+    assert!((0..70).any(|_| voice.answer(&wrong).is_err()));
+    assert!(matches!(voice.poll(), Output::Event(VoiceEvent::Closed(_))));
+}
+
+/// Whether a member is in a call on another device: by the name the call was
+/// given, whatever a server makes of it, or, from one that knows no such
+/// names, by the channel.
+#[tokio::test]
+async fn a_call_elsewhere_is_told_from_what_is_left_of_ones_own() {
+    let mine = ["a".repeat(32), "b".repeat(32)];
+    let long = "x".repeat(100_000);
+    for (call, there, features, elsewhere) in [
+        (json!(null), None, json!(["call"]), false),
+        (json!(mine[0]), Some("v"), json!(["call"]), false),
+        (json!(mine[1]), Some("v"), json!(["call"]), false),
+        (json!("c".repeat(32)), Some("v"), json!(["call"]), true),
+        // In a channel this member no longer sees.
+        (json!("c".repeat(32)), None, json!(["call"]), true),
+        (json!(null), Some("v"), json!(["call"]), true),
+        (json!(long), None, json!(["call"]), true),
+        (json!(null), None, json!([]), false),
+        (json!(null), Some("v"), json!([]), false),
+        (json!(null), Some("w"), json!([]), true),
+    ] {
+        let options = server(move |mut ws| async move {
+            handshake_with(&mut ws, &me(), |ready, user| {
+                if let Some(channel) = there {
+                    ready["voice"] = json!([{"user": user, "channel": channel, "muted": false,
+                                             "deafened": false, "screen": false}]);
+                }
+                ready["call"] = call;
+                ready["server"]["features"] = features;
+            })
+            .await;
+            park(ws).await;
+        })
+        .await;
+        let (_session, ready) = connect(&options).await.unwrap();
+        assert_eq!(ready.elsewhere(&mine, "v"), elsewhere, "{ready:?}");
+        assert!(ready.call.is_none_or(|call| call.len() <= 40));
+    }
 }
 
 #[tokio::test]
@@ -2480,6 +2647,7 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
             code,
             message,
             reference,
+            ..
         }) => {
             assert!(code.len() <= 64 + 3, "{}", code.len());
             assert!(message.len() <= 300 + 3, "{}", message.len());
@@ -2492,7 +2660,8 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
         Event::Frame(Frame::Error {
             code: "bad".into(),
             message: "no".into(),
-            reference: Some(MSG.into())
+            reference: Some(MSG.into()),
+            call: None,
         })
     );
     // A word the server refers to, as an honest one does.
@@ -2501,7 +2670,8 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
         Event::Frame(Frame::Error {
             code: "busy".into(),
             message: "no".into(),
-            reference: Some("voice_join".into())
+            reference: Some("voice_join".into()),
+            call: None,
         })
     );
     assert_eq!(
@@ -2509,7 +2679,8 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
         Event::Frame(Frame::Error {
             code: "bad".into(),
             message: "no".into(),
-            reference: None
+            reference: None,
+            call: None,
         })
     );
     // The server itself says so again: heard.
@@ -3242,6 +3413,7 @@ mod fix07 {
             sdp: "v=0\r\n".into(),
             screen: None,
             camera: None,
+            call: None,
         };
         assert!(call.signal(&offer));
         let closed = tokio::time::timeout(Duration::from_secs(5), async {
@@ -3370,7 +3542,8 @@ mod fix07 {
     async fn a_call_goes_on_while_its_answer_waits_for_the_server() {
         let (_session, mut call) = a_call_whose_answer_waits().await;
         assert!(call.signal(&Frame::VoiceClosed {
-            reason: "kicked".into()
+            reason: "kicked".into(),
+            call: None,
         }));
         let closed = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
@@ -3395,6 +3568,7 @@ mod fix07 {
             sdp: "v=0\r\n".into(),
             screen: None,
             camera: None,
+            call: None,
         }));
         let closed = tokio::time::timeout(Duration::from_secs(3), async {
             loop {

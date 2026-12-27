@@ -1218,6 +1218,39 @@ track up, one track down per other participant. Signalling rides the same
 WebSocket (`voice_join` → `voice_answer`, then server-initiated
 `voice_offer` / `voice_sdp` whenever participants come and go).
 
+A client may give its join a name (feature `call`): `voice_join {channel,
+sdp, call}`, 16 to 40 letters and digits, made up anew for each. The server
+says it back as `call` in the `voice_answer`, every `voice_offer`, the
+`voice_closed` and the `error` that refuses the join, to that session alone.
+Someone who goes from channel to channel, or whose call is made anew, has two
+of them on one connection for a moment, and what the server still says of
+the first is not about the second: the client passes over what bears another
+name. `ready` carries `call` as well, the name of the call the member is in
+on whichever connection. A server without the feature says none of this.
+There the core and what is built on it still tell an answer by the line of
+the microphone it names (the client makes that name up, and passes over at
+most 64 answers that name another), and a browser cannot, since it calls
+that line `0` every time (Known gaps).
+
+**Joining again without being asked.** A client joins again when the
+connection to the server comes back, and once or a few times when only the
+voice connection broke. That turns a microphone on, so it has two bounds, the
+same in every client:
+
+- Two minutes after the call was last known to be up, by the clock on the
+  wall, it is over, and the client says so. The clocks that programs wait by
+  stand still while a computer sleeps, so a laptop closed in a call would
+  otherwise go on talking the next morning. Awake again, the old connection
+  still looks up for a moment: a client that has not looked at the clock for
+  two minutes does not take that for a sign of life (`core/src/lifeline.rs`,
+  `client/src/lib/lifeline.ts`).
+- Where `ready` says that the member is in a call on another device, that one
+  keeps it: `call` is none of the names this client gave. Its own old call,
+  which the server holds until it notices the loss, is one of them. A server
+  without the feature is taken by its word on the channel: in another channel
+  than this client was in, it is another device; in the same one the client
+  joins, as before. Joining by hand takes the call over either way (`moved`).
+
 Before the microphone is sent it passes a voice gate in the client
 (`client/public/gate-worklet.js`, on the audio thread). In the mode "When I
 speak" the gate passes sound only while it hears a voice louder than the
@@ -2860,7 +2893,8 @@ draw the pictures out of cases as Chromium does
   offering a game there, and a game under way there ends saying why. A
   lost connection ends a game at a table on that server: what was missed
   meanwhile cannot be caught up yet.
-- **Coming back.** The voice channel is joined again with the connection.
+- **Coming back.** The voice channel is joined again with the connection,
+  within the bounds every client has ([Voice](#voice)).
   A voice connection that worked and then broke, or that the server starts
   over (`renegotiate`), is made again, at most five times in a row with
   growing waits. One that the server refused (an `error` that refers to
@@ -4624,6 +4658,22 @@ numbers:
       again from their statement or the history.
     - It was not tried on a phone, in Firefox or Safari, or with the native
       client on Windows or a Wayland desktop.
+43. Joining again and the names of calls (see [Voice](#voice)) leave these
+    open.
+    - On a server without the feature `call`, a browser still takes a late
+      answer to the join before for the answer to this one, and every client
+      a late `voice_closed`, which ends the new call. The Android app waits
+      up to a second there before it joins the next channel, for the refusal
+      of the one before.
+    - Such a server cannot say whether the call in the channel this client
+      was in is its own old one or that of another device: the client joins,
+      and the other device is out.
+    - Who went on on another device and had left the call there before this
+      one came back, within the two minutes, is joined again here.
+    - The two minutes are by the computer's clock. One that is set forward by
+      more than that ends a call whose connection breaks in the two minutes
+      after; one that is set back while the connection is away begins them
+      anew.
 
 ## Encryption
 

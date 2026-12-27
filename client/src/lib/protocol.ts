@@ -579,7 +579,8 @@ export type ClientMsg =
   | { t: 'server_rename'; name: string }
   | { t: 'invite_create'; max_uses?: number; expires_in?: number }
   | { t: 'set_role'; user: string; role: Role }
-  | { t: 'voice_join'; channel: string; sdp: string }
+  /** `call` (feature `call`): our own name for this join, which comes back with all that is said of it. */
+  | { t: 'voice_join'; channel: string; sdp: string; call?: string }
   | { t: 'voice_sdp'; sdp: string }
   | { t: 'voice_leave' }
   | { t: 'voice_state'; muted: boolean; deafened: boolean }
@@ -626,8 +627,10 @@ export type ServerMsg =
       cases?: unknown;
       /** The group whose members earn cases. */
       cases_group?: unknown;
+      /** What the call was called that we are in now, on whichever connection (feature `call`). */
+      call?: string;
     }
-  | { t: 'error'; code: string; message: string; ref?: string }
+  | { t: 'error'; code: string; message: string; ref?: string; call?: string }
   | { t: 'message'; m: Message }
   | { t: 'eph'; e: Ephemeral }
   | { t: 'eph_sent'; id: string; to: number; relay: boolean }
@@ -665,8 +668,9 @@ export type ServerMsg =
   | { t: 'member_info'; info: MemberInfo }
   | { t: 'presence'; presence: Presence }
   | { t: 'voice_state'; state: VoiceState }
-  | { t: 'voice_answer'; sdp: string }
-  | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots; camera?: CameraSlots }
+  /** `call` here, in the offer, at the end and in a refusal: what the join was called that this is about. */
+  | { t: 'voice_answer'; sdp: string; call?: string }
+  | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots; camera?: CameraSlots; call?: string }
   | { t: 'screen_codecs'; accepts: string[] }
   | { t: 'camera_codecs'; accepts: string[] }
   /** Which sizes of our screen or camera anyone looks at (feature `simulcast`). */
@@ -677,7 +681,7 @@ export type ServerMsg =
   | { t: 'line'; lost: number }
   /** The latest still of the camera of `user`, who is in our call. */
   | { t: 'camera_snap'; user: string; data: string }
-  | { t: 'voice_closed'; reason: string }
+  | { t: 'voice_closed'; reason: string; call?: string }
   /** Who sits at a table this client asked to sit at, in the order they sat down; none: it is over. */
   | { t: 'table'; id: string; channel: string; users: string[] }
   /** What `from` sent to a table; `from` is the server's word, `data` base64. */

@@ -45,6 +45,8 @@ struct Reject {
     code: &'static str,
     message: String,
     r#ref: Option<String>,
+    /// Only one that was found to be an id ([`schatter_proto::valid_id`]).
+    call: Option<String>,
 }
 
 impl Reject {
@@ -63,6 +65,7 @@ impl Reject {
             code,
             message,
             r#ref: None,
+            call: None,
         }
     }
     fn bad(message: impl Into<String>) -> Self {
@@ -95,6 +98,7 @@ impl Reject {
             code: self.code,
             message: self.message,
             r#ref: self.r#ref,
+            call: self.call,
         }
     }
 }
@@ -714,6 +718,7 @@ fn ready_for(app: &App, all: &Common, me: &Member) -> Result<(ServerMsg, Option<
         },
         cases: app.db.case_state(&me.id, today())?,
         cases_group: all.cases_group.clone().filter(|_| !guest),
+        call: app.voice_call(&me.id),
     };
     Ok((ready, names))
 }
@@ -1801,31 +1806,49 @@ impl Conn {
 
             // A refusal names what was refused: a client waiting for a
             // voice connection has to learn that none is coming.
-            ClientMsg::VoiceJoin { channel, sdp } => (|| {
-                self.limit(&self.budgets.voice)?;
-                active(&me)?;
-                let joined = self.channel(&me, &channel, ChannelKind::Voice, Perm::View)?;
-                if sdp.len() > 32 * 1024 {
-                    return Err(Reject::bad("Offer too large."));
-                }
-                if !crate::voice::is_offer(&sdp) {
-                    return Err(Reject::bad("That is not an offer."));
-                }
-                if !app.voice_room(sdp.len()) {
-                    return Err(Reject::new(
-                        "rate_limited",
-                        "Voice is busy. Try again shortly.",
-                    ));
-                }
-                if app.voice_others(&channel, &self.user) >= MAX_VOICE_MEMBERS {
-                    return Err(Reject::new("full", "This voice channel is full."));
-                }
-                let listen_only = !app.can(&me, Perm::Speak, &joined);
-                let gagged = app.db.voice_muted(&self.user)?;
-                app.voice_join(self.session, &self.user, &channel, sdp, listen_only, gagged);
-                Ok(())
-            })()
-            .map_err(|r: Reject| r.with_ref("voice_join")),
+            ClientMsg::VoiceJoin { channel, sdp, call } => {
+                let sound = call.as_deref().is_none_or(schatter_proto::valid_id);
+                let named = call.clone().filter(|_| sound);
+                (|| {
+                    self.limit(&self.budgets.voice)?;
+                    active(&me)?;
+                    let joined = self.channel(&me, &channel, ChannelKind::Voice, Perm::View)?;
+                    if sdp.len() > 32 * 1024 {
+                        return Err(Reject::bad("Offer too large."));
+                    }
+                    if !crate::voice::is_offer(&sdp) {
+                        return Err(Reject::bad("That is not an offer."));
+                    }
+                    if !sound {
+                        return Err(Reject::bad("A call's id is 16 to 40 letters and digits."));
+                    }
+                    if !app.voice_room(sdp.len()) {
+                        return Err(Reject::new(
+                            "rate_limited",
+                            "Voice is busy. Try again shortly.",
+                        ));
+                    }
+                    if app.voice_others(&channel, &self.user) >= MAX_VOICE_MEMBERS {
+                        return Err(Reject::new("full", "This voice channel is full."));
+                    }
+                    let listen_only = !app.can(&me, Perm::Speak, &joined);
+                    let gagged = app.db.voice_muted(&self.user)?;
+                    app.voice_join(
+                        self.session,
+                        &self.user,
+                        &channel,
+                        sdp,
+                        call,
+                        listen_only,
+                        gagged,
+                    );
+                    Ok(())
+                })()
+                .map_err(|mut r: Reject| {
+                    r.call = named;
+                    r.with_ref("voice_join")
+                })
+            }
 
             ClientMsg::VoiceSdp { sdp } => {
                 // No budget of its own: only an answer to an offer the

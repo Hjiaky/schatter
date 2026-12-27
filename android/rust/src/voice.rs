@@ -28,8 +28,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use schatter_core::layers::{Choice, Sizes, Why};
-use schatter_core::voice::{Call, VideoCodec};
-use schatter_core::wire::{Frame, Request, Video};
+use schatter_core::lifeline::{self, Lifeline};
+use schatter_core::voice::{Call, Mark, VideoCodec};
+use schatter_core::wire::{Frame, Ready, Request, Video};
 use schatter_core::{Error, Handle};
 use schatter_gate::{MAX_THRESHOLD_DB, MIN_THRESHOLD_DB, Mode, Settings};
 use serde::{Deserialize, Serialize};
@@ -176,12 +177,18 @@ const WAITING: usize = 64;
 /// How long one of these may take before the next has its turn.
 const SEND_WITHIN: Duration = Duration::from_secs(10);
 /// How long a join waits for the answer to one before it that is not
-/// wanted any more: nothing in an answer says which join it is for.
+/// wanted any more, on a server without the feature `call`: there nothing
+/// in a refusal says which join it is of.
 const ANSWER_WITHIN: Duration = Duration::from_secs(1);
 /// Signalling that may wait for the call, and that may come before the call
 /// is there to take it.
 const SIGNALS: usize = 64;
 const EARLY: usize = 8;
+/// How often it is looked at whether the call is still up (`Lifeline`).
+const LIFE_EVERY: Duration = Duration::from_secs(5);
+/// How many of its own calls a stay in voice knows by name: the server may
+/// still hold one from before the last few tries to come back.
+const CALLS_KNOWN: usize = 8;
 /// The longest description of a session passed on, as the core takes it.
 const MAX_SDP: usize = 512 * 1024;
 /// The most screens and cameras watched at once.
@@ -209,6 +216,11 @@ pub(crate) struct Voice {
     /// The call for that was up before: it is being made again.
     again: bool,
     tries: u32,
+    /// How long ago the call was last known to be up, when to look next,
+    /// and what the server was told that this stay's calls are called.
+    life: Lifeline,
+    life_at: tokio::time::Instant,
+    calls: Vec<String>,
     call: Option<InCall>,
     /// Counts the calls, to tell their news apart.
     number: u64,
@@ -254,6 +266,7 @@ pub(crate) struct Voice {
 /// A call whose join was sent.
 struct InCall {
     number: u64,
+    mark: Mark,
     server: String,
     /// Dropped, it ends the task.
     orders: mpsc::UnboundedSender<Order>,
@@ -304,6 +317,8 @@ pub(crate) enum Event {
     Joined(Box<Joined>),
     /// It is time to join what is wanted.
     Join,
+    /// It is time to look whether the call is still up.
+    Life,
     Look,
     Refused(String),
     /// A still of someone.
@@ -360,6 +375,9 @@ impl Voice {
             wanted: None,
             again: false,
             tries: 0,
+            life: Lifeline::new(lifeline::now()),
+            life_at: tokio::time::Instant::now(),
+            calls: Vec::new(),
             call: None,
             number: 0,
             join_at: None,
@@ -411,14 +429,24 @@ impl Voice {
                 true
             }
             Frame::Error {
-                message, reference, ..
+                message,
+                reference,
+                call: named,
+                ..
             } if reference.as_deref() == Some("voice_join") => {
                 let Some(line) = self.lines.get_mut(server) else {
                     return true;
                 };
                 line.unanswered = false;
                 let waits = match &self.call {
-                    Some(call) => !call.answered,
+                    Some(call) => !call.answered && call.mark.means(frame),
+                    // One with a name is told apart once the call is here.
+                    None if named.is_some() => {
+                        if line.joining && self.early.len() < EARLY {
+                            self.early.push(frame.clone());
+                        }
+                        false
+                    }
                     None => line.joining,
                 };
                 if here && waits {
@@ -474,9 +502,17 @@ impl Voice {
     /// it has then missed something it needed.
     fn pass_on(&mut self, frame: &Frame) {
         let Some(call) = &mut self.call else { return };
+        // Of a call before this one, on its way when that was left.
+        if !call.mark.means(frame) {
+            return;
+        }
         match frame {
+            Frame::Error { message, .. } => {
+                self.refused = Some(message.chars().take(MAX_DETAIL).collect());
+                return;
+            }
             Frame::VoiceAnswer { .. } => call.answered = true,
-            // Of the call before this one, on its way when that was left.
+            // The same, from a server that does not say which call it means.
             Frame::VoiceOffer { .. } if !call.answered => return,
             _ => {}
         }
@@ -505,6 +541,10 @@ impl Voice {
             () = until(self.join_at) => {
                 self.join_at = None;
                 Event::Join
+            }
+            () = until(Some(self.life_at)), if self.wanted.is_some() => {
+                self.life_at = tokio::time::Instant::now() + LIFE_EVERY;
+                Event::Life
             }
         }
     }
@@ -607,6 +647,7 @@ impl Voice {
         self.wanted = None;
         self.again = false;
         self.tries = 0;
+        self.calls.clear();
         self.rewatch.clear();
         self.tell(why, detail).await;
     }
@@ -615,7 +656,7 @@ impl Voice {
 /// Whether signalling is of a length the core reads.
 fn short(frame: &Frame) -> bool {
     match frame {
-        Frame::VoiceAnswer { sdp } | Frame::VoiceOffer { sdp, .. } => sdp.len() <= MAX_SDP,
+        Frame::VoiceAnswer { sdp, .. } | Frame::VoiceOffer { sdp, .. } => sdp.len() <= MAX_SDP,
         _ => true,
     }
 }
@@ -639,6 +680,8 @@ impl Worker {
                 self.voice.wanted = wanted;
                 self.voice.again = false;
                 self.voice.tries = 0;
+                self.voice.life = Lifeline::new(lifeline::now());
+                self.voice.calls.clear();
                 self.voice.rewatch.clear();
                 self.voice_join().await;
             }
@@ -728,7 +771,9 @@ impl Worker {
                 }
             }
             Event::Joined(joined) => self.voice_joined(*joined).await,
+            Event::Life => self.voice_life(lifeline::now()).await,
             Event::Join => {
+                self.voice_life(lifeline::now()).await;
                 if self.voice.call.is_none() {
                     self.voice_join().await;
                 }
@@ -753,8 +798,39 @@ impl Worker {
         }
     }
 
+    /// Looks at the clock: a call that has been away for too long is given
+    /// up on.
+    async fn voice_life(&mut self, now: u64) {
+        let voice = &mut self.voice;
+        let Some((server, _)) = &voice.wanted else {
+            return;
+        };
+        let joining = voice.lines.get(server).is_some_and(|line| line.joining);
+        // (With the connection to its server the call goes: `voice_down`.)
+        let up = voice.call.as_ref().is_some_and(|c| c.connected.is_some());
+        voice.life.tick(now, up);
+        if voice.call.is_none() && !joining && voice.life.gone(now) {
+            voice.end(Some("voice.closed.away"), None).await;
+        }
+    }
+
+    /// What `ready` of the server `server` says of a call this person is in
+    /// on another device: this phone does not throw them out of it by
+    /// coming back. Said before [`Worker::voice_up`].
+    pub(crate) async fn voice_elsewhere(&mut self, server: &str, ready: &Ready) {
+        let voice = &mut self.voice;
+        let there = voice
+            .wanted
+            .as_ref()
+            .is_some_and(|(s, channel)| s == server && ready.elsewhere(&voice.calls, channel));
+        if there && voice.call.is_none() && !voice.calls.is_empty() {
+            voice.end(Some("voice.closed.elsewhere"), None).await;
+        }
+    }
+
     /// A server is connected (again): a call that was on it goes on.
     pub(crate) async fn voice_up(&mut self, server: &str) {
+        self.voice_life(lifeline::now()).await;
         let Some((_, channel)) = self.voice.wanted.as_ref().filter(|(s, _)| s == server) else {
             return;
         };
@@ -814,10 +890,16 @@ impl Worker {
             }
             return;
         };
+        let named = self
+            .conns
+            .get(&server)
+            .and_then(|c| c.state.as_ref())
+            .is_some_and(|state| state.server.has("call"));
         let line = self.voice.line(&server);
         // One join at a time: what is wanted now is joined once the one
-        // under way is done (`voice_joined`), and once it was answered.
-        if line.unanswered && !line.joining {
+        // under way is done (`voice_joined`), and, where what is said of it
+        // does not say so, once it was answered.
+        if line.unanswered && !line.joining && !named {
             line.unanswered = false;
             self.voice.join_at = Some(tokio::time::Instant::now() + ANSWER_WITHIN);
         } else if !line.joining {
@@ -864,6 +946,8 @@ impl Worker {
                     .and_then(|c| c.state.as_ref())
                     .map(|s| s.me.id.clone())
                     .unwrap_or_default();
+                self.voice.calls.truncate(CALLS_KNOWN - 1);
+                self.voice.calls.insert(0, call.mark().id().to_owned());
                 self.voice.begin(server, me, call);
                 for frame in &early {
                     self.voice.pass_on(frame);
@@ -1132,6 +1216,7 @@ impl Voice {
     /// Runs a call that was joined.
     fn begin(&mut self, server: String, me: String, call: Call) {
         self.number += 1;
+        let mark = call.mark().clone();
         let (orders, orders_rx) = mpsc::unbounded_channel();
         let (signals, signals_rx) = mpsc::channel(SIGNALS);
         let (mic, mic_rx) = mpsc::channel(sound::MIC_WAITS);
@@ -1148,6 +1233,7 @@ impl Voice {
         self.shared.set_line(Some(mic));
         self.call = Some(InCall {
             number: self.number,
+            mark,
             server,
             orders,
             signals,
@@ -1182,5 +1268,41 @@ fn ending(why: &str) -> Ending {
         "renegotiate" => Ending::Broke("voice.err.afresh"),
         "server_error" => Ending::Broke("voice.err.server"),
         _ => Ending::Broke("voice.err.ended"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A phone that slept in a call, or had no network for long: by the
+    /// clock on the wall, the call is not joined again.
+    #[tokio::test]
+    async fn a_call_away_for_long_is_not_joined_again() {
+        let cache = tempfile::tempdir().unwrap();
+        let config = serde_json::from_value(serde_json::json!({ "cache": cache.path() })).unwrap();
+        let (out, mut told) = Out::new();
+        let mut w = Worker::new(config, out, Sound::new());
+        let now = lifeline::now();
+        w.voice.wanted = Some(("http://127.0.0.1:9".into(), "lounge".into()));
+        w.voice.again = true;
+        w.voice.life = Lifeline::new(now);
+        for (after, over) in [(60_000, false), (119_000, false), (121_000, true)] {
+            w.voice_life(now + after).await;
+            assert_eq!(w.voice.wanted.is_none(), over, "{after}");
+        }
+        let mut last = String::new();
+        while let Ok((text, _)) = told.try_recv() {
+            last = text;
+        }
+        assert!(last.contains("\"voice.closed.away\""), "{last}");
+
+        // It broke as the phone woke, and is about to be made again.
+        w.voice.wanted = Some(("http://127.0.0.1:9".into(), "lounge".into()));
+        w.voice.again = true;
+        w.voice.life = Lifeline::new(now - 86_400_000);
+        w.voice.join_at = Some(tokio::time::Instant::now());
+        w.voice_event(Event::Join).await;
+        assert!(w.voice.wanted.is_none());
     }
 }

@@ -3350,6 +3350,7 @@ impl Client {
                 code,
                 message,
                 reference,
+                ..
             } => {
                 self.trace(|| format!("error {code} {message}"));
                 // A camera that may not be watched: refused by whose it is,

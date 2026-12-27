@@ -4,7 +4,8 @@
 // by the page outlives a call (R18-1), a microphone that ends is fetched again and the person
 // told (R18-7), a share given up while its picker was open turns the desktop app's share sound
 // off again (R18-3), and a voice offer that is not a string, or a track the server names after
-// no member, builds nothing (R18-4).
+// no member, builds nothing (R18-4); and if a call is joined again by itself only after a short
+// break, and not where its person is in it on another device.
 //
 //   node e2e/voice-local.mjs
 //
@@ -12,7 +13,7 @@
 
 import { rmSync } from 'node:fs';
 import { sentence } from '../client/scripts/sounds.mjs';
-import { chromium, connected, enter, microphone, soundDir, startServer, step, steps, waitFor } from './common.mjs';
+import { askForHandle, chromium, connected, enter, microphone, soundDir, startServer, step, steps, waitFor } from './common.mjs';
 
 const server = startServer(['--name', 'Voice']);
 const speech = microphone('speech.wav', sentence(-26, 1, 0.2).samples);
@@ -268,6 +269,134 @@ try {
   await waitFor('the microphone to shut without a word', async () => !(await sent()), 3000);
   await leaveVoice(olivia);
   step('a key the desktop app says is held talks, and stops when nothing more is said of it');
+
+  // Ines, whose way to the server can be shut, and whose clock can be set: a call is joined again by
+  // itself after a short break, not after a long one, and not where she is in it on another device.
+  const hers = await browser.newContext();
+  await trackMics(hers);
+  let shut = false;
+  let unnamed = false;
+  let way = null;
+  const joinsOf = [];
+  await hers.routeWebSocket(/\/ws/, (ws) => {
+    if (shut) return void ws.close();
+    way = { ws, real: ws.connectToServer() };
+    ws.onMessage((m) => {
+      if (typeof m === 'string' && m.includes('"voice_join"')) joinsOf.push(JSON.parse(m).call);
+      way.real.send(m);
+    });
+    way.real.onMessage((m) => {
+      const frame = unnamed && typeof m === 'string' && JSON.parse(m);
+      if (!frame) return ws.send(m);
+      // As a server from before calls had names says it.
+      const info = frame.t === 'ready' || frame.t === 'server' || frame.t === 'challenge' ? frame.server : null;
+      if (info) info.features = info.features.filter((f) => f !== 'call');
+      delete frame.call;
+      ws.send(JSON.stringify(frame));
+    });
+  });
+  const ines = await enter(hers, 'Ines', invite);
+  const breaks = async () => {
+    shut = true;
+    await way.real.close();
+    await way.ws.close();
+    await waitFor('the call to wait', async () => (await status(ines)) === 'reconnecting');
+  };
+  const returns = async () => {
+    shut = false;
+    await ines.evaluate(() => window.__schatter.active.reconnect());
+    await waitFor('the server to be back', () => ines.evaluate(() => window.__schatter.active.connected));
+    await ines.waitForTimeout(1000);
+  };
+  const later = (ms) => ines.evaluate((ms) => {
+    window.__now ??= Date.now.bind(Date);
+    Date.now = () => window.__now() + ms;
+  }, ms);
+  const said = () => ines.evaluate(() => window.__schatter.voice.error);
+
+  // What is still said of the call before is not taken for the one there is.
+  await joinVoice(ines);
+  const [mine] = joinsOf.slice(-1);
+  if (!/^[0-9a-f]{32}$/.test(mine)) throw new Error(`the join was called ${mine}`);
+  const another = '0123456789abcdef';
+  for (const call of [another, '', 5, 'x'.repeat(100_000)]) {
+    way.ws.send(JSON.stringify({ t: 'voice_answer', sdp: 'v=0\r\n', call }));
+    way.ws.send(JSON.stringify({ t: 'voice_offer', sdp: 'v=0\r\n', call }));
+    way.ws.send(JSON.stringify({ t: 'error', code: 'full', message: 'Full.', ref: 'voice_join', call }));
+    way.ws.send(JSON.stringify({ t: 'voice_closed', reason: 'moved', call }));
+  }
+  await ines.waitForTimeout(500);
+  if ((await status(ines)) !== 'connected' || joinsOf.length !== 1) throw new Error(`what was said of another call broke this one: ${await status(ines)}`);
+  way.ws.send(JSON.stringify({ t: 'voice_closed', reason: 'moved', call: mine }));
+  await waitFor('the end of the call', async () => (await status(ines)) === 'idle');
+  step('what the server says of another call is not taken for this one');
+
+  await leaveVoice(ines);
+  await joinVoice(ines);
+  await breaks();
+  await later(100_000);
+  await returns();
+  await connected(ines);
+  step('a call is joined again after a short break');
+
+  await later(0);
+  await joinVoice(ines);
+  await breaks();
+  await later(130_000);
+  const before = joinsOf.length;
+  await returns();
+  if ((await status(ines)) !== 'idle' || joinsOf.length !== before) throw new Error('the microphone went on after a long break, unasked');
+  await ines.getByText('gone for more than two minutes').waitFor();
+  step('after a long break the call is over, and says why');
+
+  // Asleep, and awake again on a connection that has not noticed: the media broke meanwhile.
+  await later(0);
+  await joinVoice(ines);
+  await later(86_400_000);
+  const awake = joinsOf.length;
+  await ines.evaluate(() => void window.__schatter.voice.recover(true, 'test'));
+  await ines.getByText('gone for more than two minutes').waitFor();
+  if ((await status(ines)) !== 'idle' || joinsOf.length !== awake || (await liveMics(ines)) !== 0) throw new Error('the call was made anew a day later');
+  step('a machine that wakes a day later does not go on talking');
+
+  // The same person on another device: joined there while this one was away.
+  await later(0);
+  await joinVoice(ines);
+  const onPhone = await browser.newContext({ storageState: await hers.storageState() });
+  await askForHandle(onPhone);
+  const phone = await onPhone.newPage();
+  await phone.goto(ines.url().split('#')[0]);
+  await phone.getByTestId('channel-Lounge').waitFor();
+  await breaks();
+  await joinVoice(phone);
+  const away = joinsOf.length;
+  await returns();
+  if ((await status(ines)) !== 'idle' || joinsOf.length !== away) throw new Error('coming back took the call from the other device');
+  await ines.getByText('on another of your devices').waitFor();
+  if ((await status(phone)) !== 'connected') throw new Error(`the other device is ${await status(phone)}`);
+  // By hand it moves here.
+  await joinVoice(ines);
+  await waitFor('the other device to be told', async () => (await status(phone)) === 'idle');
+  step('a device that comes back does not take the call from the one it went on on');
+
+  // A server from before calls had names: only what is in another channel is surely another device.
+  await olivia.evaluate(() => window.__schatter.active.createChannel('Second', 'voice'));
+  await phone.getByTestId('channel-Second').waitFor();
+  await leaveVoice(ines);
+  unnamed = true;
+  await ines.reload();
+  await joinVoice(ines);
+  if (joinsOf.at(-1) !== undefined) throw new Error('a call was named to a server that knows no names');
+  await breaks();
+  await returns();
+  await connected(ines);
+  await breaks();
+  await phone.getByTestId('channel-Second').dblclick();
+  await connected(phone);
+  await returns();
+  if ((await status(ines)) !== 'idle' || (await status(phone)) !== 'connected') throw new Error(`here ${await status(ines)}, there ${await status(phone)}`);
+  await ines.getByText('on another of your devices').waitFor();
+  step('nor where the server cannot say whose call it is, as far as the channel tells');
 
   console.log(`\nAll ${steps.length} steps passed.`);
 } catch (error) {

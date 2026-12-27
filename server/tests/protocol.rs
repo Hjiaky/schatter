@@ -8673,6 +8673,7 @@ async fn a_connection_that_does_not_read_misses_table_data_and_stays() {
             code: "filler",
             message: "x".repeat(1_100_000),
             r#ref: None,
+            call: None,
         },
     );
     let before = outbox.backlog();
@@ -11806,6 +11807,76 @@ async fn sizes_that_are_none_are_refused() {
         assert_eq!(refused["code"], "bad_request", "{refused}");
     }
     mia.expect_no("voice_state").await;
+}
+
+/// What a client calls its join comes back with all that is said of it, and
+/// tells the call of one device from that of another; it goes to nobody else,
+/// and is held to its form.
+#[tokio::test]
+async fn a_call_is_told_by_the_name_its_client_gave_it() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    assert!(ready["server"]["features"].to_string().contains("\"call\""));
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    let join =
+        |call: Value| json!({"t": "voice_join", "channel": lounge, "sdp": offer, "call": call});
+    for bad in [
+        json!(""),
+        json!("short"),
+        json!("a".repeat(41)),
+        json!("a".repeat(100_000)),
+        json!("not/an/id/at/all/no"),
+        json!("aaaaaaaaaaaaaaa\n"),
+        json!(1234567890123456u64),
+        json!(["aaaaaaaaaaaaaaaaaaaa"]),
+    ] {
+        let refused = mia.refusal_of(join(bad.clone())).await;
+        assert_eq!(refused["code"], "bad_request", "{refused}");
+        assert_eq!(refused["call"], Value::Null, "{refused}");
+    }
+    // A refusal says of which join it is.
+    let mut nowhere = join(json!("a".repeat(40)));
+    nowhere["channel"] = json!("nowhere");
+    let refused = mia.refusal_of(nowhere).await;
+    assert_eq!(refused["ref"], "voice_join", "{refused}");
+    assert_eq!(refused["call"], "a".repeat(40), "{refused}");
+    assert_eq!(again(&server, &mia.key, "Mia").await.1["call"], Value::Null);
+
+    let (first, second) = ("a".repeat(16), "B7".repeat(20));
+    max.in_voice(&lounge).await;
+    mia.send(join(json!(first))).await;
+    assert_eq!(mia.recv_t("voice_answer").await["call"], first);
+    let state = max.voice_state_of(&mia.id).await;
+    assert!(!state.to_string().contains(&first), "{state}");
+    // Max, who called his nothing, is answered as before.
+    max.send(json!({"t": "voice_leave"})).await;
+    max.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    assert_eq!(max.recv_t("voice_answer").await["call"], Value::Null);
+    // She comes back on another connection: the call there is her own.
+    let (mut phone, ready) = again(&server, &mia.key, "Mia").await;
+    assert_eq!(ready["call"], first);
+    let of_max = again(&server, &max.key, "Max").await.1;
+    assert_eq!(of_max["call"], Value::Null);
+    phone.send(join(json!(second))).await;
+    assert_eq!(phone.recv_t("voice_answer").await["call"], second);
+    let closed = mia.recv_t("voice_closed").await;
+    assert_eq!(
+        (&closed["reason"], &closed["call"]),
+        (&json!("moved"), &json!(first))
+    );
+    assert_eq!(again(&server, &mia.key, "Mia").await.1["call"], second);
+    owner
+        .acted(json!({"k": "voice_kick", "user": mia.id}))
+        .await;
+    let closed = phone.recv_t("voice_closed").await;
+    assert_eq!(
+        (&closed["reason"], &closed["call"]),
+        (&json!("kicked"), &json!(second))
+    );
+    assert_eq!(again(&server, &mia.key, "Mia").await.1["call"], Value::Null);
 }
 
 /// Silenced or without the `share` permission, nobody shows their camera;

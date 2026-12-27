@@ -33,6 +33,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 
 use crate::error::{Error, Result, brief};
+use crate::identity::random_hex;
 use crate::session::Handle;
 use crate::wire::{CameraSlots, Frame, Layer, Request, ScreenSlots, Video};
 
@@ -59,6 +60,9 @@ const MAX_SDP_LAYERS: usize = 4;
 /// costs about 0.1 µs a byte, so this holds offers to a tenth of a core.
 const OFFER_BURST: u32 = 64;
 const OFFER_EVERY: Duration = Duration::from_millis(250);
+/// Answers to an earlier join that are passed over while the one to this is
+/// due. There is one for each channel gone through before it answered.
+const PASSED_OVER: u32 = 64;
 /// How long the connection may take to come up, as the server allows.
 const CONNECT_WITHIN: Duration = Duration::from_secs(20);
 /// What the way to the server is taken to carry before it was measured.
@@ -289,6 +293,8 @@ pub struct Voice {
     /// Offers that may be taken now, as of `offered`.
     offers: u32,
     offered: Instant,
+    /// Answers that were for another connection; see [`PASSED_OVER`].
+    passed_over: u32,
     /// The time last heard of, for what the engine says without one.
     clock: Instant,
     /// The estimate as the engine last gave it, and as it was last passed
@@ -359,6 +365,7 @@ impl Voice {
             lines: HashSet::new(),
             offers: OFFER_BURST,
             offered: now,
+            passed_over: 0,
             clock: now,
             estimate: None,
             estimate_told: None,
@@ -392,6 +399,12 @@ impl Voice {
             };
             if sdp.len() > MAX_SDP {
                 return Err(v.fail("the server's answer is too long"));
+            }
+            // To the join before this one, on its way when that was left.
+            if v.of_another(sdp) && v.passed_over < PASSED_OVER {
+                v.passed_over += 1;
+                v.pending = Some(pending);
+                return Ok(());
             }
             v.bounded(sdp)?;
             let answer = match SdpAnswer::from_sdp_string(sdp) {
@@ -564,6 +577,14 @@ impl Voice {
             }
             Ok(())
         });
+    }
+
+    /// Whether `sdp` is the answer to the offer of another connection: it
+    /// names its lines, and none of them by the name this one made up for
+    /// its microphone ([`Voice::join_offer`]). An answer that names nothing
+    /// is only broken.
+    fn of_another(&self, sdp: &str) -> bool {
+        self.mic.is_some_and(|mic| answers_another(sdp, &mic))
     }
 
     /// The server took the join: from here on it may offer more.
@@ -1241,6 +1262,7 @@ const LEAVE_WITHIN: Duration = Duration::from_secs(3);
 /// The session's frames have to be shown to it ([`Call::signal`]); it takes
 /// the ones that are voice signalling. Dropping it leaves the channel.
 pub struct Call {
+    mark: Mark,
     handle: Handle,
     cmds: mpsc::Sender<Cmd>,
     events: mpsc::Receiver<VoiceEvent>,
@@ -1258,7 +1280,60 @@ struct Behind {
     camera: Arc<AtomicU32>,
 }
 
+/// What tells a call from the ones before it on the same connection, whose
+/// signalling may still be on its way.
+#[derive(Debug, Clone)]
+pub struct Mark {
+    id: String,
+    /// The line of its microphone, which an answer to its offer names.
+    mic: String,
+}
+
+impl Mark {
+    /// What the join was called for the server, made up for it alone. The
+    /// server says it back, also of a call it still holds after the
+    /// connection was lost ([`crate::wire::Ready::elsewhere`]).
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Whether what a frame calls its call fits this one. A server without
+    /// the feature `call` names none.
+    fn named(&self, call: Option<&str>) -> bool {
+        call.is_none_or(|call| call == self.id)
+    }
+
+    /// Whether `frame`, an answer, an offer, an end or the refusal of a
+    /// join, is about this call, as far as it says.
+    pub fn means(&self, frame: &Frame) -> bool {
+        match frame {
+            Frame::VoiceAnswer { sdp, call } => {
+                self.named(call.as_deref())
+                    && !(sdp.len() <= MAX_SDP && answers_another(sdp, &self.mic))
+            }
+            Frame::VoiceOffer { call, .. }
+            | Frame::VoiceClosed { call, .. }
+            | Frame::Error { call, .. } => self.named(call.as_deref()),
+            _ => true,
+        }
+    }
+}
+
+/// Whether `sdp` names its lines, and none of them `mic`.
+fn answers_another(sdp: &str, mic: &str) -> bool {
+    let mut mids = sdp
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("a=mid:"))
+        .peekable();
+    mids.peek().is_some() && mids.all(|mid| mid != mic)
+}
+
 impl Call {
+    /// What tells this call from others.
+    pub fn mark(&self) -> &Mark {
+        &self.mark
+    }
+
     /// Joins the voice channel `channel`.
     pub async fn join(handle: &Handle, channel: &str) -> Result<Call> {
         Self::join_with_video(handle, channel, &[VideoCodec::Vp8, VideoCodec::H264]).await
@@ -1289,10 +1364,15 @@ impl Call {
 
         let mut voice = Voice::with_video(local, Instant::now(), video)?;
         let sdp = voice.join_offer()?;
+        let mark = Mark {
+            id: random_hex::<16>()?,
+            mic: voice.mic.map(|mic| mic.to_string()).unwrap_or_default(),
+        };
         handle
             .request(Request::VoiceJoin {
                 channel: channel.to_owned(),
                 sdp,
+                call: mark.id.clone(),
             })
             .await?;
         let (cmds, cmd_rx) = mpsc::channel(CALL_QUEUE);
@@ -1309,6 +1389,7 @@ impl Call {
             behind.clone(),
         ));
         Ok(Call {
+            mark,
             handle: handle.clone(),
             cmds,
             events,
@@ -1321,19 +1402,30 @@ impl Call {
     /// Shows the call a frame of the session. Returns whether it was voice
     /// signalling, which the call has then dealt with.
     pub fn signal(&self, frame: &Frame) -> bool {
+        // Of a call before this one: dealt with by leaving it be.
+        if let Frame::VoiceAnswer { call, .. }
+        | Frame::VoiceOffer { call, .. }
+        | Frame::VoiceClosed { call, .. } = frame
+            && !self.mark.named(call.as_deref())
+        {
+            return true;
+        }
         let cmd = match frame {
             // Too long to be read: not copied into the queue either. The
             // call ends as it would on reading it.
-            Frame::VoiceAnswer { sdp } | Frame::VoiceOffer { sdp, .. } if sdp.len() > MAX_SDP => {
+            Frame::VoiceAnswer { sdp, .. } | Frame::VoiceOffer { sdp, .. }
+                if sdp.len() > MAX_SDP =>
+            {
                 Cmd::Closed("a session description that is too long".into())
             }
-            Frame::VoiceAnswer { sdp } => Cmd::Answer(sdp.clone()),
+            Frame::VoiceAnswer { sdp, .. } => Cmd::Answer(sdp.clone()),
             Frame::VoiceOffer {
                 sdp,
                 screen,
                 camera,
+                ..
             } => Cmd::Offer(sdp.clone(), screen.clone(), camera.clone()),
-            Frame::VoiceClosed { reason } => Cmd::Closed(brief(reason, 100)),
+            Frame::VoiceClosed { reason, .. } => Cmd::Closed(brief(reason, 100)),
             _ => return false,
         };
         // Signalling is rare and has to arrive: a full queue means the

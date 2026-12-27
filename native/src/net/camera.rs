@@ -300,6 +300,7 @@ impl Worker {
             CameraCmd::Show(on) => {
                 // A question that was still open when the call ended, or a
                 // press on its way: there is nobody to show it to.
+                let wanted = self.want_camera;
                 self.want_camera = on && self.call.as_ref().is_some_and(|c| c.connected);
                 if self.want_camera {
                     self.look();
@@ -308,8 +309,11 @@ impl Worker {
                     let asked = self.call.as_mut().filter(|c| c.connected);
                     if let Some(call) = asked {
                         // Asked for here, so the end that follows is not
-                        // the server's doing.
-                        self.camera_stopping = std::mem::take(&mut call.camera);
+                        // the server's doing: also while the slot is only
+                        // on its way.
+                        if std::mem::take(&mut call.camera) || wanted {
+                            self.camera_stopping = Some(Instant::now());
+                        }
                         let server = call.server.clone();
                         self.send_to(&server, |handle| async move {
                             let _ = handle.request(Request::CameraStop).await;
@@ -425,7 +429,13 @@ impl Worker {
             }
             VoiceEvent::CameraEnded => {
                 call.camera = false;
-                taken_away(&mut self.want_camera, &mut self.camera_stopping);
+                // The server need not say every end that is asked of it (a
+                // slot given up before it was offered), so that one still
+                // awaited after so long is not coming.
+                let ours = self.camera_stopping.take();
+                if ours.is_none_or(|at| at.elapsed() > WAITS_FOR) {
+                    self.want_camera = false;
+                }
                 self.camera_settles();
                 self.trace(|| "camera ended".into());
                 self.voice_status();
@@ -479,7 +489,8 @@ impl Worker {
         self.camera_settles();
         self.tell(Update::CameraTrouble(in_words(why)));
         if was_wanted && let Some(call) = self.call.as_mut().filter(|c| c.connected) {
-            self.camera_stopping = std::mem::take(&mut call.camera);
+            call.camera = false;
+            self.camera_stopping = Some(Instant::now());
             let server = call.server.clone();
             self.send_to(&server, |handle| async move {
                 let _ = handle.request(Request::CameraStop).await;
@@ -676,6 +687,7 @@ mod tests {
         worker: Worker,
         updates: mpsc::Receiver<Update>,
         session: Session,
+        me: schatter_core::Identity,
         key: Key,
         channel: String,
         dir: std::path::PathBuf,
@@ -708,6 +720,7 @@ mod tests {
                 worker,
                 updates,
                 session,
+                me,
                 key,
                 channel,
                 dir,
@@ -958,6 +971,186 @@ mod tests {
         room.event(VoiceEvent::Connected).await;
         room.event(VoiceEvent::CameraReady { first: None }).await;
         room.is_off("back in the call");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_lost_right_after_its_call_broke_ends_the_camera_too() {
+        let mut room = Room::open("camera-broke-away").await;
+        room.call().await;
+        room.on().await;
+        room.worker.want_share = true;
+        room.event(VoiceEvent::Closed("connection_lost".into()))
+            .await;
+        assert!(room.worker.rejoin_at.is_some() && room.worker.want_camera);
+        room.told();
+        room.worker.lost(room.key.clone(), Closed::Silent).await;
+        room.is_off("the server is away");
+        assert!(room.worker.rejoin_at.is_none());
+        assert_eq!(room.told().1, [says("voice.camera.away")]);
+        // Of another server: nothing to do with this call.
+        room.call().await;
+        room.on().await;
+        room.worker
+            .lost("http://127.0.0.1:9".into(), Closed::Silent)
+            .await;
+        assert!(room.worker.want_camera);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_camera_turned_off_and_on_before_its_first_slot_came_is_on() {
+        let mut room = Room::open("camera-on-off-on").await;
+        room.call().await;
+        for on in [true, false, true] {
+            let cmd = Cmd::Camera(CameraCmd::Show(on));
+            room.worker.command(cmd).await;
+        }
+        // What the server says to the three, in turn.
+        room.event(VoiceEvent::CameraReady { first: None }).await;
+        room.event(VoiceEvent::CameraEnded).await;
+        assert!(room.worker.want_camera, "the first end took the last wish");
+        room.event(VoiceEvent::CameraReady { first: None }).await;
+        assert!(room.worker.camera.as_ref().unwrap().on_air);
+        // The next end is the server's, and is one.
+        room.event(VoiceEvent::CameraEnded).await;
+        room.is_off("the server ended it");
+        // So it is where the end asked for never came.
+        for on in [true, false, true] {
+            let cmd = Cmd::Camera(CameraCmd::Show(on));
+            room.worker.command(cmd).await;
+        }
+        room.event(VoiceEvent::CameraReady { first: None }).await;
+        room.worker.camera_stopping = Instant::now().checked_sub(WAITS_FOR * 2);
+        room.event(VoiceEvent::CameraEnded).await;
+        room.is_off("the server ended it much later");
+    }
+
+    /// Why voice is not there, as the window was told.
+    fn why(updates: &mut mpsc::Receiver<Update>) -> Vec<String> {
+        let mut told = Vec::new();
+        while let Ok(update) = updates.try_recv() {
+            if let Update::VoiceError { text, .. } = update {
+                told.push(text);
+            }
+        }
+        told
+    }
+
+    /// A laptop closed in a call and opened the next day, by the clock on
+    /// the wall: the connection comes back, the call does not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_away_for_long_is_not_joined_again() {
+        let mut room = Room::open("voice-long-away").await;
+        let now = lifeline::now();
+        room.call().await;
+        room.worker.life = Lifeline::new(now);
+        room.worker.still_there(now + 60_000);
+        room.worker.lost(room.key.clone(), Closed::Silent).await;
+        room.worker.still_there(now + 170_000);
+        assert!(room.worker.want_voice.is_some(), "a short break");
+        assert!(why(&mut room.updates).is_empty());
+        room.worker.still_there(now + 181_000);
+        assert!(room.worker.want_voice.is_none());
+        assert_eq!(why(&mut room.updates), [says("voice.closed.away")]);
+
+        // It broke in the instant the machine woke, and is due to be made
+        // again on a connection that has not noticed.
+        room.call().await;
+        room.worker.life = Lifeline::new(now);
+        room.worker.still_there(now + 86_400_000);
+        assert!(room.worker.want_voice.is_some());
+        room.event(VoiceEvent::Closed("connection_lost".into()))
+            .await;
+        room.worker.still_there(now + 86_401_000);
+        assert!(room.worker.want_voice.is_none() && room.worker.rejoin_at.is_none());
+        assert_eq!(why(&mut room.updates), [says("voice.closed.away")]);
+    }
+
+    /// The connection is back: the call is joined again, unless its person
+    /// went on in it on another device.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_that_is_back_does_not_take_the_call_from_another_device() {
+        for (elsewhere, by_hand) in [(false, false), (true, false), (true, true)] {
+            let mut room = Room::open("voice-elsewhere").await;
+            room.call().await;
+            let mine = room.worker.call.as_ref().unwrap().call.mark().id();
+            room.worker.calls = vec!["an earlier one of them".into(), mine.to_owned()];
+            let me = room.me.clone();
+            let options = schatter_core::Options::new(&room.key);
+            // The server still holds the old call, or the one of the phone.
+            let (phone, _) = Session::connect(&me, &options).await.unwrap();
+            let mut there = Vec::new();
+            if elsewhere {
+                there.push(Call::join(&phone.handle(), &room.channel).await.unwrap());
+            }
+            let (session, ready) = loop {
+                let (session, ready) = Session::connect(&me, &options).await.unwrap();
+                let mine = ready
+                    .call
+                    .as_ref()
+                    .is_some_and(|c| room.worker.calls.contains(c));
+                if ready.call.is_some() && mine != elsewhere {
+                    break (session, ready);
+                }
+            };
+            // Lost here, while the server has not noticed.
+            let old = room.worker.call.take();
+            let conn = room.worker.conns.get_mut(&room.key).unwrap();
+            conn.close();
+            room.told();
+            if by_hand {
+                room.worker.calls.clear();
+            }
+            room.worker.up(room.key.clone(), session, ready).await;
+            let joins = room.worker.conns[&room.key].joining;
+            assert_eq!(joins, !elsewhere || by_hand, "{elsewhere} {by_hand}");
+            assert_eq!(room.worker.want_voice.is_some(), joins);
+            let said = why(&mut room.updates);
+            if joins {
+                assert!(said.is_empty(), "{said:?}");
+            } else {
+                assert_eq!(said, [says("voice.closed.elsewhere")]);
+            }
+            drop((old, there));
+        }
+    }
+
+    /// What the server says to a join may be read before the call itself
+    /// was handed over: it is the call's all the same, and a refusal of
+    /// another join is not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_read_before_the_call_is_the_call_s() {
+        let mut room = Room::open("voice-early").await;
+        room.call().await;
+        room.worker.end_call().await;
+        room.worker.want_voice = Some((room.key.clone(), room.channel.clone()));
+        room.worker.join().await;
+        // Handed over, not yet taken; the first frame is its answer.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let answer = Frame::VoiceAnswer {
+            sdp: "v=0\r\na=mid:another\r\n".into(),
+            call: None,
+        };
+        room.worker
+            .event(room.key.clone(), Event::Frame(answer))
+            .await;
+        let call = room.worker.call.as_ref().expect("the answer went nowhere");
+        let mine = call.call.mark().id().to_owned();
+        assert_eq!(room.worker.calls[0], mine);
+        for (call, ends) in [
+            (Some("0123456789abcdef".to_owned()), false),
+            (Some(mine), true),
+        ] {
+            let refused = Frame::Error {
+                code: "full".into(),
+                message: "Full.".into(),
+                reference: Some("voice_join".into()),
+                call,
+            };
+            room.worker
+                .event(room.key.clone(), Event::Frame(refused))
+                .await;
+            assert_eq!(room.worker.want_voice.is_none(), ends);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

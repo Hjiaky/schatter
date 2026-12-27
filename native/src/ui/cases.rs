@@ -647,6 +647,7 @@ impl Client {
                 code,
                 message,
                 reference: Some(r),
+                ..
             } => {
                 if r == "case_open" {
                     self.held_mut(key).refused_with(code);

@@ -296,8 +296,9 @@ export interface ConnHooks {
   onUnseen(conn: ServerConn, m: Heard, ping: boolean): void;
   /** We left the server: it is to be forgotten, not reconnected to. */
   onLeft(conn: ServerConn): void;
-  onVoiceAnswer(conn: ServerConn, sdp: string): void;
-  onVoiceOffer(conn: ServerConn, sdp: string, screen: ScreenSlots | undefined, camera: CameraSlots | undefined): void;
+  /** `call`: what we called the join this is about, where the server says it back. */
+  onVoiceAnswer(conn: ServerConn, sdp: string, call?: string): void;
+  onVoiceOffer(conn: ServerConn, sdp: string, screen: ScreenSlots | undefined, camera: CameraSlots | undefined, call?: string): void;
   onScreenCodecs(conn: ServerConn, accepts: string[]): void;
   onCameraCodecs(conn: ServerConn, accepts: string[]): void;
   onCameraStill(conn: ServerConn, user: string, data: string): void;
@@ -305,9 +306,9 @@ export interface ConnHooks {
   onLayerShown(conn: ServerConn, kind: Picture, user: string, layer: Layer, layers: Layer[]): void;
   /** Of a hundred packets the server sent us in the last second, how many were lost. */
   onLine(conn: ServerConn, lost: number): void;
-  onVoiceClosed(conn: ServerConn, reason: string): void;
+  onVoiceClosed(conn: ServerConn, reason: string, call?: string): void;
   /** The server would not let us into voice (`join`), share a screen or turn the camera on. */
-  onVoiceRefused(conn: ServerConn, what: 'join' | 'share' | 'title' | 'camera', message: string): void;
+  onVoiceRefused(conn: ServerConn, what: 'join' | 'share' | 'title' | 'camera', message: string, call?: string): void;
   /** It would not let us watch the camera of `user`. */
   onWatchRefused(conn: ServerConn, user: string, message: string): boolean;
   onVoiceState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void;
@@ -490,6 +491,8 @@ export class ServerConn {
   dmOpen = $state(true);
   /** Access lists by channel (`''`: server defaults), as last fetched. Admins. */
   acl = $state<Record<string, Partial<Record<Perm, string[]>>>>({});
+  /** What the call was called that we were in as the server last told us everything (feature `call`). */
+  heldCall: string | null = null;
   /** Unread messages that ping us, per channel. */
   mentions = $state<Record<string, number>>({});
   /** Notification level by scope (`server` or a channel id). */
@@ -1719,10 +1722,10 @@ export class ServerConn {
         break;
       }
       case 'voice_answer':
-        this.hooks.onVoiceAnswer(this, msg.sdp);
+        this.hooks.onVoiceAnswer(this, msg.sdp, msg.call);
         break;
       case 'voice_offer':
-        this.hooks.onVoiceOffer(this, msg.sdp, msg.screen, msg.camera);
+        this.hooks.onVoiceOffer(this, msg.sdp, msg.screen, msg.camera, msg.call);
         break;
       case 'screen_codecs':
         if (Array.isArray(msg.accepts)) this.hooks.onScreenCodecs(this, msg.accepts.map(String));
@@ -1743,7 +1746,7 @@ export class ServerConn {
         this.hooks.onCameraStill(this, msg.user, msg.data);
         break;
       case 'voice_closed':
-        this.hooks.onVoiceClosed(this, msg.reason);
+        this.hooks.onVoiceClosed(this, msg.reason, msg.call);
         break;
       case 'error':
         // Said in the reader's language, wherever it ends up being shown.
@@ -1828,7 +1831,7 @@ export class ServerConn {
         // Voice has to know at once, not after waiting for a connection
         // that was never going to come.
         if (msg.ref && Object.hasOwn(REFUSED_IN_VOICE, msg.ref)) {
-          this.hooks.onVoiceRefused(this, REFUSED_IN_VOICE[msg.ref as keyof typeof REFUSED_IN_VOICE], msg.message || msg.code);
+          this.hooks.onVoiceRefused(this, REFUSED_IN_VOICE[msg.ref as keyof typeof REFUSED_IN_VOICE], msg.message || msg.code, msg.call);
           break;
         }
         // A still that came too soon is followed by the next one: nothing to tell anybody.
@@ -2118,6 +2121,7 @@ export class ServerConn {
     this.info = msg.server;
     this.cachedName = msg.server.name;
     this.me = mendMember(msg.me);
+    this.heldCall = msg.call ?? null;
     this.cases = readCases(msg.cases) ?? NO_CASES;
     this.caseMs = this.cases.ms;
     this.casesGroup = readCasesGroup(msg.cases_group, msg.groups ?? []);

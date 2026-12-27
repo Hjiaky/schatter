@@ -1241,6 +1241,7 @@ fn check(
             code,
             message,
             reference,
+            call,
         } => {
             *code = brief(code, 64);
             *message = brief(message, 300);
@@ -1254,6 +1255,13 @@ fn check(
             };
             if reference.as_deref().is_some_and(|r| !word(r)) {
                 *reference = None;
+            }
+            // Named by this client; a name it cannot have given is nothing.
+            if call
+                .as_deref()
+                .is_some_and(|id| !schatter_proto::valid_id(id))
+            {
+                *call = Some(String::new());
             }
         }
         // What is kept by the thousand is held to the size it can have

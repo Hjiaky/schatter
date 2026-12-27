@@ -799,6 +799,7 @@ impl Worker {
                 code,
                 message,
                 reference: Some(id),
+                ..
             } => {
                 let Some(conn) = self.conns.get_mut(server) else {
                     return false;

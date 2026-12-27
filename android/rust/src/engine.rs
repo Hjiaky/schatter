@@ -298,7 +298,7 @@ pub struct Out {
 }
 
 impl Out {
-    fn new() -> (Out, mpsc::Receiver<Told>) {
+    pub(crate) fn new() -> (Out, mpsc::Receiver<Told>) {
         let (queue, updates) = mpsc::channel(UPDATES);
         let room = Arc::new(Semaphore::new(bounds::WAITING));
         (Out { queue, room }, updates)
@@ -516,7 +516,7 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    fn new(config: Config, out: Out, sound: voice::Sound) -> Self {
+    pub(crate) fn new(config: Config, out: Out, sound: voice::Sound) -> Self {
         let (net_tx, net_rx) = mpsc::channel(64);
         Self {
             identities: identities(config.identities),
@@ -842,6 +842,7 @@ impl Worker {
                 }
             }
         }));
+        self.voice_elsewhere(&server, &ready).await;
         self.out.tell(online(&server, &ready)).await;
         let Some(conn) = self.conns.get_mut(&server) else {
             return;
@@ -1169,6 +1170,7 @@ pub(crate) fn refusal(server: &str, reference: Option<String>, e: &Error) -> Upd
             code: "local".into(),
             message: e.to_string(),
             reference,
+            call: None,
         }),
     })
 }
@@ -1182,6 +1184,7 @@ fn said(server: &str, key: &str) -> Update {
             code: "local".into(),
             message: key.to_owned(),
             reference: None,
+            call: None,
         }),
     })
 }

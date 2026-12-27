@@ -316,9 +316,12 @@ pub enum Request {
         moderator: u32,
         admin: u32,
     },
+    /// `call`: this client's own name for the join (feature `call`), which
+    /// comes back with all that is said of it.
     VoiceJoin {
         channel: String,
         sdp: String,
+        call: String,
     },
     VoiceSdp {
         sdp: String,
@@ -1402,6 +1405,10 @@ pub struct Ready {
     /// The group whose members earn cases.
     #[serde(default)]
     pub cases_group: Option<String>,
+    /// What the call was called that this member is in, on whichever
+    /// connection: see [`Ready::elsewhere`].
+    #[serde(default)]
+    pub call: Option<String>,
     /// Which conversations are sealed. Not from the server: filled in by
     /// the session this came through.
     #[serde(skip)]
@@ -1409,12 +1416,39 @@ pub struct Ready {
 }
 
 impl Ready {
+    /// Whether this member is in a call on another device, which joining
+    /// here would end: one that is none of `mine` (what this client called
+    /// its own, [`crate::voice::Mark::id`]). What is left of its own after
+    /// the connection was lost, until the server notices, is no such call. A
+    /// server without the feature `call` does not tell the two apart; there
+    /// it is one if it is in a channel other than `channel`.
+    pub fn elsewhere(&self, mine: &[String], channel: &str) -> bool {
+        let there = self.voice.iter().find(|state| state.user == self.me.id);
+        let there = there.and_then(|state| state.channel.as_deref());
+        if !self.server.has("call") {
+            return there.is_some_and(|there| there != channel);
+        }
+        match &self.call {
+            Some(call) => !mine.contains(call),
+            // Joined by a client that does not name its calls.
+            None => there.is_some(),
+        }
+    }
+
     /// Takes out what cannot be, of every member, of one's own cases
     /// (see [`Member::mend`]), of what a share is called
     /// ([`VoiceState::mend`]) and of one's conversations; what is left is
     /// as a server without it would have said it.
     pub fn mend(&mut self) {
         self.me.mend();
+        // A name no client can have given is still a call of someone else.
+        if self
+            .call
+            .as_deref()
+            .is_some_and(|id| !schatter_proto::valid_id(id))
+        {
+            self.call = Some(String::new());
+        }
         for member in &mut self.members {
             member.mend();
         }
@@ -1466,6 +1500,9 @@ pub enum Frame {
         /// Id of the request this error refers to.
         #[serde(default, rename = "ref")]
         reference: Option<String>,
+        /// Of a refused join: what that was called.
+        #[serde(default)]
+        call: Option<String>,
     },
     Message {
         m: Message,
@@ -1663,8 +1700,12 @@ pub enum Frame {
     VoiceState {
         state: VoiceState,
     },
+    /// `call` here, in the offer and at the end is what the join was called
+    /// that this is about; absent on a server without the feature.
     VoiceAnswer {
         sdp: String,
+        #[serde(default)]
+        call: Option<String>,
     },
     VoiceOffer {
         sdp: String,
@@ -1672,6 +1713,8 @@ pub enum Frame {
         screen: Option<ScreenSlots>,
         #[serde(default)]
         camera: Option<CameraSlots>,
+        #[serde(default)]
+        call: Option<String>,
     },
     ScreenCodecs {
         accepts: Vec<String>,
@@ -1709,6 +1752,8 @@ pub enum Frame {
     VoiceClosed {
         #[serde(default)]
         reason: String,
+        #[serde(default)]
+        call: Option<String>,
     },
     /// Who sits at a table this session joined, in the order they sat
     /// down. Empty: the table is over for this connection (it left, was

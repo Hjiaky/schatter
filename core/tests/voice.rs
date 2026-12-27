@@ -864,6 +864,7 @@ impl Narrow {
         let join = Request::VoiceJoin {
             channel: lounge.to_owned(),
             sdp,
+            call: "a".repeat(16),
         };
         client.handle().request(join).await.unwrap();
         Narrow {
@@ -939,7 +940,7 @@ impl Narrow {
             tokio::select! {
                 _ = tokio::time::sleep_until(end) => return,
                 event = self.client.session.next() => match event {
-                    Some(Event::Frame(Frame::VoiceAnswer { sdp })) => {
+                    Some(Event::Frame(Frame::VoiceAnswer { sdp, .. })) => {
                         self.voice.answer(&sdp).unwrap();
                     }
                     Some(Event::Frame(Frame::VoiceOffer { sdp, screen, .. })) => {

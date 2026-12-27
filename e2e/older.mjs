@@ -91,6 +91,7 @@ function keptTo(name, page, known) {
   for (const frame of sentBy(page)) {
     if (!known.includes(frame.t)) throw new Error(`${name} sent "${frame.t}", which this server did not list: ${JSON.stringify(frame).slice(0, 200)}`);
     if ('layer' in frame || 'layers' in frame) throw new Error(`${name} spoke of sizes to a server that knows none: ${JSON.stringify(frame)}`);
+    if ('call' in frame) throw new Error(`${name} named a call to a server that knows no names: ${JSON.stringify(frame).slice(0, 200)}`);
     if (frame.t === 'send' && 'meta' in frame) throw new Error(`${name} sent a message with meta: ${frame.meta}`);
     if (frame.t === 'act' && !FIRST_ACTIONS.includes(JSON.parse(frame.act).k)) throw new Error(`${name} stated an action this server did not list: ${frame.act}`);
   }

@@ -45,6 +45,8 @@ const de: Record<keyof typeof en, string> = {
   'voice.closed.timedOut': 'Du hast eine Auszeit und kannst in keinem Sprachkanal sein.',
   'voice.closed.noAccess': 'Du hast keinen Zugang mehr zu diesem Sprachkanal.',
   'voice.closed.gaveUp': 'Sprachverbindung beendet: {server} ist nicht mehr verbunden.',
+  'voice.closed.away': 'Sprachverbindung beendet: Die Verbindung war länger als zwei Minuten weg.',
+  'voice.closed.elsewhere': 'Du bist auf einem deiner anderen Geräte im Sprachkanal, deshalb ist dieses hier nicht wieder beigetreten.',
 
   'voice.media.denied': 'Der Zugriff auf das Mikrofon wurde verweigert. Erlaube ihn in deinem Browser, um zu sprechen.',
   'voice.media.noDevice': 'Kein Mikrofon gefunden.',

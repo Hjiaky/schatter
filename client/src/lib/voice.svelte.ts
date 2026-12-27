@@ -4,6 +4,7 @@ import { MAX_VOLUME, type ScreenHint, type ScreenProfile, type Settings } from '
 import { formatNumber, t, type Key } from './i18n.svelte';
 import { FLOOR_FPS, FLOOR_SCALE, nextFloor, noFloor } from './floor';
 import { encodingOf, type Layer, layersOf, type Picture, sentLayers } from './layers';
+import { LIFE_EVERY_MS, Lifeline } from './lifeline';
 import { Sizes } from './sizes.svelte';
 import { Camera } from './camera.svelte';
 import { Uplink } from './uplink';
@@ -11,6 +12,7 @@ import { accepted, h264Rank, narrowed, pickCodec, preferCodec, preferPayloads, s
 import { cameBack, playOn, type Device } from './devices';
 import { isWriting } from './keys';
 // The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
+import { randomHex } from './util';
 import rnnoiseUrl from '@jitsi/rnnoise-wasm/dist/rnnoise.wasm?url';
 
 export type VoiceStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'failed';
@@ -55,6 +57,8 @@ const SPEAK_THRESHOLD = 0.012;
 const SPEAK_HOLD_MS = 280;
 /** A key to talk that the desktop app last said to be held this long ago is held no more. */
 const ELSEWHERE_STALE_MS = 1000;
+/** How many of its own calls a stay in voice knows by name: the server may still hold an earlier one. */
+const CALLS_KNOWN = 8;
 /** Why the server ended voice on purpose; anything else is a fault and is retried once. */
 const CLOSED_ON_PURPOSE: Record<string, Key | null> = {
   left: null,
@@ -303,6 +307,15 @@ export class Voice {
    * report that old connection as closed. One such report is ignored.
    */
   private staleCloses = 0;
+  /**
+   * What the server was told our calls of this stay in voice are called, the newest first (feature
+   * `call`): what it says of another is about a call that is over. The one there is now is `call`.
+   */
+  private calls: string[] = [];
+  private call: string | null = null;
+  /** How long ago the call was last known to be up, and what looks at the clock while there is one. */
+  private life = new Lifeline(0);
+  private lifeTimer: ReturnType<typeof setInterval> | null = null;
   private watchdog: ReturnType<typeof setTimeout> | null = null;
   /** Our display capture while sharing. Our own preview reads it; that sends nothing more. */
   capture = $state.raw<MediaStream | null>(null);
@@ -459,6 +472,9 @@ export class Voice {
   async join(conn: ServerConn, channelId: string): Promise<void> {
     if (this.isIn(conn, channelId) && this.status !== 'failed') return;
     this.rejoinUsed = false;
+    this.calls = [];
+    this.life = new Lifeline(Date.now());
+    this.lifeTimer ??= setInterval(() => this.stillThere(), LIFE_EVERY_MS);
     this.rewatch = [];
     if (this.settings.data.joinMuted && this.status === 'idle') this.muted = true;
     await this.start(conn, channelId);
@@ -1098,8 +1114,8 @@ export class Voice {
 
   // From here to `onConnRemoved`: what a server connection tells about voice. The app passes
   // it on (`ConnHooks` in server.svelte.ts), for every server; all but the one of this call is dropped.
-  onAnswer(conn: ServerConn, sdp: string): void {
-    if (conn !== this.conn || !this.pc || !isSdp(sdp)) return;
+  onAnswer(conn: ServerConn, sdp: string, call?: string): void {
+    if (conn !== this.conn || !this.pc || this.isOther(call) || !isSdp(sdp)) return;
     const pc = this.pc;
     this.enqueue(async () => {
       await pc.setRemoteDescription({ type: 'answer', sdp: tuneOpus(sdp) });
@@ -1115,8 +1131,8 @@ export class Voice {
     });
   }
 
-  onOffer(conn: ServerConn, sdp: string, screen?: ScreenSlots, camera?: CameraSlots): void {
-    if (conn !== this.conn || !this.pc || !isSdp(sdp) || !isSlots(screen) || !isSlots(camera)) return;
+  onOffer(conn: ServerConn, sdp: string, screen?: ScreenSlots, camera?: CameraSlots, call?: string): void {
+    if (conn !== this.conn || !this.pc || this.isOther(call) || !isSdp(sdp) || !isSlots(screen) || !isSlots(camera)) return;
     const pc = this.pc;
     this.enqueue(async () => {
       // Of the call before this one, on its way when that was left: this one was not answered yet.
@@ -1173,9 +1189,9 @@ export class Voice {
     conn.send(this.screenStart(conn, capture));
   }
 
-  onClosed(conn: ServerConn, reason: string): void {
-    if (conn !== this.conn || this.status === 'idle') return;
-    if (!this.answered && this.staleCloses > 0 && !NO_REJOIN.has(reason)) {
+  onClosed(conn: ServerConn, reason: string, call?: string): void {
+    if (conn !== this.conn || this.status === 'idle' || this.isOther(call)) return;
+    if (call === undefined && !this.answered && this.staleCloses > 0 && !NO_REJOIN.has(reason)) {
       this.staleCloses--;
       return;
     }
@@ -1198,8 +1214,8 @@ export class Voice {
    * too often) or to sharing (not allowed here, too often). Said at once
    * and in the server's words.
    */
-  onRefused(conn: ServerConn, what: 'join' | 'share' | 'title' | 'camera', message: string): void {
-    if (conn !== this.conn) return;
+  onRefused(conn: ServerConn, what: 'join' | 'share' | 'title' | 'camera', message: string, call?: string): void {
+    if (conn !== this.conn || this.isOther(call)) return;
     if (what === 'camera') return this.camera.onRefused(message);
     if (what === 'title') {
       // The others still read what the server last told them: so do we.
@@ -1313,8 +1329,11 @@ export class Voice {
 
   onConnReady(conn: ServerConn): void {
     if (conn !== this.conn || this.status !== 'reconnecting' || this.pc) return;
+    this.stillThere();
     const channel = this.channelId;
-    if (channel && conn.channel(channel)) {
+    if (!channel) return;
+    if (this.isElsewhere(conn, channel)) this.stayOut('voice.closed.elsewhere');
+    else if (conn.channel(channel)) {
       const said = this.notice;
       void this.start(conn, channel);
       this.notice = said;
@@ -1323,6 +1342,43 @@ export class Voice {
       this.channelId = null;
       this.status = 'idle';
     }
+  }
+
+  /** Whether what the server says is about a call of ours before this one. */
+  private isOther(call: string | undefined): boolean {
+    return call !== undefined && call !== this.call;
+  }
+
+  /**
+   * We are in a call on another device, which coming back here would end: not what is left there of
+   * our own from before the connection was lost, until the server notices. A server that does not
+   * give calls names cannot tell us which it is; there it is one if it is in another channel.
+   */
+  private isElsewhere(conn: ServerConn, channel: string): boolean {
+    const there = conn.voice[conn.me?.id ?? '']?.channel;
+    if (!conn.has('call')) return !!there && there !== channel;
+    return conn.heldCall === null ? !!there : !this.calls.includes(conn.heldCall);
+  }
+
+  /** The call is over although nobody ended it, and not joined again by itself. */
+  private stayOut(why: 'voice.closed.away' | 'voice.closed.elsewhere', sendLeave = false): void {
+    this.rewatch = [];
+    this.release(sendLeave);
+    this.conn = null;
+    this.channelId = null;
+    this.status = 'idle';
+    this.error = t(why);
+  }
+
+  /** Looks at the clock: a call that has been away for too long is given up on (`lifeline.ts`). */
+  private stillThere(): void {
+    if (this.status === 'idle' || this.status === 'failed') {
+      if (this.lifeTimer) clearInterval(this.lifeTimer);
+      this.lifeTimer = null;
+      return;
+    }
+    this.life.tick(Date.now(), this.connected && !!this.conn?.connected);
+    if (this.status === 'reconnecting' && !this.pc && this.life.gone(Date.now())) this.stayOut('voice.closed.away');
   }
 
   /** The active server was removed from the list. */
@@ -1391,7 +1447,9 @@ export class Voice {
       await setLocal(pc, offer);
       if (gen !== this.gen) return;
       const sdp = tuneOpus(pc.localDescription?.sdp ?? offer.sdp ?? '');
-      if (!conn.send({ t: 'voice_join', channel: channelId, sdp })) {
+      this.call = conn.has('call') ? randomHex(16) : null;
+      if (this.call) this.calls = [this.call, ...this.calls].slice(0, CALLS_KNOWN);
+      if (!conn.send(this.call ? { t: 'voice_join', channel: channelId, sdp, call: this.call } : { t: 'voice_join', channel: channelId, sdp })) {
         throw new Said(t('voice.err.notConnected'));
       }
       this.startMeter();
@@ -1459,6 +1517,12 @@ export class Voice {
       this.error = why;
       return;
     }
+    // Awake again after a long sleep, on a connection that has not noticed.
+    this.life.tick(Date.now(), false);
+    if (this.life.gone(Date.now())) {
+      this.stayOut('voice.closed.away', sendLeave);
+      return;
+    }
     this.rejoinUsed = true;
     const stale = sendLeave && this.pc ? 1 : 0;
     this.release(sendLeave, true);
@@ -1475,6 +1539,7 @@ export class Voice {
     this.gen++;
     this.queue = Promise.resolve();
     this.staleCloses = 0;
+    this.call = null;
     if (this.watchdog) clearTimeout(this.watchdog);
     this.watchdog = null;
     if (sendLeave && this.pc && this.conn) this.conn.send({ t: 'voice_leave' });

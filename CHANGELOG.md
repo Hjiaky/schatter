@@ -46,6 +46,15 @@ the server and gets the same changes as soon as the server is updated.
 - Going to another channel while someone there turned a camera or a screen on
   could end the call that was just being made. In the browser, the app, the
   Rust client and on Android.
+- A call is joined again by itself only if the connection was gone for less
+  than two minutes. Before, a laptop closed in a call could be back in the
+  channel the next day, with the microphone on. And a device that comes back
+  no longer throws you out of the call you went on with on another. Schatter
+  says so in both cases. In the browser, the app, the Rust client and on
+  Android; the server has to be updated for the second.
+- Changing channels quickly could end the new call with what the server still
+  had to say of the old one. In the browser, the app, the Rust client and on
+  Android; the server has to be updated first.
 
 **Invites**
 - The dialog that makes an invite lists the open ones you made, each with

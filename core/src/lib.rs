@@ -26,6 +26,7 @@ pub mod http;
 mod identity;
 pub mod idfile;
 pub mod layers;
+pub mod lifeline;
 mod session;
 pub mod state;
 mod tls;

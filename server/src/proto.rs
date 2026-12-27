@@ -83,6 +83,7 @@ pub const FEATURES: &[&str] = &[
     "camera",
     "dm_enc",
     "simulcast",
+    "call",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -1091,10 +1092,15 @@ pub enum ClientMsg {
     InviteCreate {},
     SetRole {},
     /// Join a voice channel. `sdp` is the client's WebRTC offer carrying its
-    /// microphone track.
+    /// microphone track. `call` is the client's own name for this join
+    /// (feature `call`, [`schatter_proto::valid_id`]): whatever is said of
+    /// it comes back with that name, so that what was still on its way of
+    /// the one before is not taken for it.
     VoiceJoin {
         channel: String,
         sdp: String,
+        #[serde(default)]
+        call: Option<String>,
     },
     /// Answer to a server-initiated `voice_offer`.
     VoiceSdp {
@@ -1420,6 +1426,11 @@ pub enum ServerMsg {
         /// The group whose members earn cases; absent while nobody does.
         #[serde(skip_serializing_if = "Option::is_none")]
         cases_group: Option<String>,
+        /// What the call was called by whoever joined it that the user is
+        /// in now, on whichever connection: it tells a client that comes
+        /// back what is left of its own call from one on another device.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        call: Option<String>,
     },
     Error {
         code: &'static str,
@@ -1427,6 +1438,9 @@ pub enum ServerMsg {
         /// Id of the request this error refers to (e.g. a message id).
         #[serde(skip_serializing_if = "Option::is_none")]
         r#ref: Option<String>,
+        /// Of a `voice_join` that is refused: what it was called.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        call: Option<String>,
     },
     Message {
         m: Message,
@@ -1583,9 +1597,12 @@ pub enum ServerMsg {
     VoiceState {
         state: VoiceState,
     },
-    /// Answer to the offer sent in `voice_join`.
+    /// Answer to the offer sent in `voice_join`. `call` here, in
+    /// `voice_offer` and in `voice_closed` is what that join was called.
     VoiceAnswer {
         sdp: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        call: Option<String>,
     },
     /// Server-initiated renegotiation (participants or streams came or went).
     /// Remote tracks are grouped into streams whose id says what they are:
@@ -1597,6 +1614,8 @@ pub enum ServerMsg {
         screen: Option<ScreenSlots>,
         #[serde(skip_serializing_if = "Option::is_none")]
         camera: Option<CameraSlots>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        call: Option<String>,
     },
     /// Someone watching this session's screen cannot show the video codec
     /// it is sent in (feature `codecs`). `accepts` lists what that viewer
@@ -1644,6 +1663,8 @@ pub enum ServerMsg {
     /// The voice connection of this session ended.
     VoiceClosed {
         reason: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        call: Option<String>,
     },
     /// Who sits at table `id`, in the order they sat down: to everyone
     /// there when that changes. To a connection that is no longer there
