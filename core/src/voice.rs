@@ -1292,7 +1292,7 @@ pub struct Mark {
 impl Mark {
     /// What the join was called for the server, made up for it alone. The
     /// server says it back, also of a call it still holds after the
-    /// connection was lost ([`crate::wire::Ready::elsewhere`]).
+    /// connection was lost ([`crate::lifeline::OwnCalls`]).
     pub fn id(&self) -> &str {
         &self.id
     }

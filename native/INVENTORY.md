@@ -1157,7 +1157,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Faults in words (lost, setup, afresh, server, ended, connect failed) | voice.svelte.ts:65-71, 1021, 1172-1175 | net.rs:4383-4393, 4666 | present |  |  |
 | Rejoins by itself after a fault | voice.svelte.ts:1209-1232 (once) | net.rs:4363-4368, 1591-1592 | present |  |  |
 | Server connection lost: "Reconnecting", rejoined when it is back | voice.svelte.ts:1077-1106 | net.rs:1701; ui/sidebar.rs:755-761 | present |  |  |
-| Not joined again by itself two minutes after the call was last up, by the clock on the wall, nor where the person is in a call on another device; both said | lifeline.ts; voice.svelte.ts (`stillThere`, `isElsewhere`) | core/src/lifeline.rs; net.rs (`still_there`, `stay_out`) | present | `voice.closed.away`, `voice.closed.elsewhere` |  |
+| Not joined again by itself two minutes after the call was last up, by the clock on the wall, nor where the person is in a call on another device; both said | lifeline.ts; voice.svelte.ts (`stillThere`) | core/src/lifeline.rs; net.rs (`still_there`, `stay_out`, `ended_before`) | present | `voice.closed.away`, `voice.closed.elsewhere` |  |
 | What is said of a call before is not taken for the one there is (feature `call`) | voice.svelte.ts (`isOther`) | core/src/voice.rs (`Mark`) | present | without the feature the core tells an answer by its lines; a browser cannot | |
 | Server connection gave up (banned, removed): "Voice ended: {server} is no longer connected." | voice.svelte.ts:1082-1090 | net.rs:1733-1755, 7108 | present | `voice.closed.gaveUp` |  |
 | Server removed from the list: call ends | voice.svelte.ts:1109-1111 | ui.rs:2847; net.rs:1854-1860 | present |  |  |

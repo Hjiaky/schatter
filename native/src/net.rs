@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use schatter_audio::{Backend, Devices, Mixer, Status, Told, VoiceEncoder};
 use schatter_core::ephemeral::{self, Broken, Incoming, Piece};
 use schatter_core::layers::Choice;
-use schatter_core::lifeline::{self, Lifeline};
+use schatter_core::lifeline::{self, Lifeline, OwnCalls};
 use schatter_core::voice::{Call, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
 use schatter_core::wire::{Action, Frame, Layer, Limits, Ready, Request, Video};
 use schatter_core::{Closed, Error, Event, Handle, Identity, Options, Session};
@@ -1371,9 +1371,46 @@ fn share_encodes(codec: VideoCodec) -> Codec {
 /// lets go of the screen.
 const PARK_FOR: Duration = Duration::from_secs(45);
 
-/// How many of its own calls a stay in voice knows by name: the server may
-/// still hold one from before the last few tries to come back.
-const CALLS_KNOWN: usize = 8;
+/// How much of what a server says to joins waits for their calls.
+const EARLY: usize = 8;
+
+/// Whether voice ended because someone decided it (`CLOSED_ON_PURPOSE` in the
+/// web client): it is not joined again by itself then.
+fn on_purpose(reason: &str) -> bool {
+    [
+        "left",
+        "moved",
+        "channel_deleted",
+        "kicked",
+        "banned",
+        "timed_out",
+        "no_access",
+    ]
+    .contains(&reason)
+}
+
+/// Why voice ended, as the web client says it (`CLOSED_ON_PURPOSE`,
+/// `CLOSED_BY_FAULT`), and whether it is a fault: a call that ended on purpose
+/// leaves a note, a fault a panel that says so. Nothing for what the person
+/// did, and for a ban, which ends the whole connection and is said there.
+fn closed_words(why: &str) -> Option<(String, bool)> {
+    let (key, failed) = match why {
+        "left" | "banned" => return None,
+        "moved" => ("voice.closed.moved", false),
+        "channel_deleted" => ("voice.closed.channelDeleted", false),
+        "kicked" => ("voice.closed.kicked", false),
+        "timed_out" => ("voice.closed.timedOut", false),
+        "no_access" => ("voice.closed.noAccess", false),
+        "timeout" => ("voice.err.connectFailed", true),
+        "connection_lost" => ("voice.err.lost", true),
+        "negotiation_failed" | "protocol_error" => ("voice.err.setup", true),
+        "renegotiate" => ("voice.err.afresh", true),
+        "server_error" => ("voice.err.server", true),
+        // Anything else the server only gets the plain sentence for.
+        _ => ("voice.err.ended", true),
+    };
+    Some((crate::ui::i18n::t(key), failed))
+}
 
 struct InCall {
     server: Key,
@@ -1523,11 +1560,13 @@ struct Worker {
     call: Option<InCall>,
     /// The voice channel to be in, across reconnects.
     want_voice: Option<(Key, String)>,
-    /// How long ago the call was last known to be up, and what the server
-    /// was told that this stay's calls are called, the last few: a call it
-    /// still holds under one of these is this client's own.
+    /// How long ago the call was last known to be up, and what servers were
+    /// told of the calls joined here.
     life: Lifeline,
-    calls: Vec<String>,
+    calls: OwnCalls,
+    /// What a server said to a join whose call is not handed over yet, with
+    /// which server: looked at with the call (`joined`).
+    early: Vec<(Key, Frame)>,
     muted: bool,
     deafened: bool,
     push_to_talk: bool,
@@ -1750,7 +1789,8 @@ impl Worker {
             talk_held: false,
             talk_elsewhere: None,
             life: Lifeline::new(lifeline::now()),
-            calls: Vec::new(),
+            calls: OwnCalls::default(),
+            early: Vec::new(),
             want_share: false,
             share_waits: None,
             camera: None,
@@ -2400,10 +2440,7 @@ impl Worker {
         }));
         let held = (ready.me.avatar.is_some(), ready.me.card.clone());
         self.trace(|| format!("online {}", ready.server.name));
-        let elsewhere = self
-            .want_voice
-            .as_ref()
-            .is_some_and(|(s, channel)| *s == server && ready.elsewhere(&self.calls, channel));
+        let elsewhere = self.calls.elsewhere(&ready);
         self.tell(Update::Online {
             server: server.clone(),
             ready: Box::new(ready),
@@ -2414,7 +2451,7 @@ impl Worker {
             self.still_there(lifeline::now());
             // Whoever went on talking on another device is not thrown out
             // of it by this one coming back; who joins here by hand is.
-            if elsewhere && !self.calls.is_empty() {
+            if elsewhere {
                 self.stay_out("voice.closed.elsewhere");
             }
             self.join().await;
@@ -2477,7 +2514,8 @@ impl Worker {
         match event {
             Event::Frame(frame) => {
                 // What is said of a call that was just joined may be read
-                // before the call itself: that is taken first.
+                // before the call itself: that is taken first, or, if it is
+                // not handed over yet, what was said is kept for it.
                 let of_a_call = matches!(
                     &frame,
                     Frame::VoiceAnswer { .. }
@@ -2490,6 +2528,28 @@ impl Worker {
                     && let Ok(joined) = self.joined_rx.try_recv()
                 {
                     self.joined(joined).await;
+                }
+                if let Frame::VoiceClosed { reason, call } = &frame
+                    && self.ended_before(&server, reason, call.as_deref())
+                {
+                    self.forget_voice();
+                    self.end_call().await;
+                    if let Some((text, failed)) = closed_words(reason) {
+                        self.voice_error(text, failed);
+                    }
+                    self.voice_status();
+                    return;
+                }
+                if of_a_call
+                    && self.call.is_none()
+                    && self.conns.get(&server).is_some_and(|c| c.joining)
+                    // (A refusal without a name is of whatever was asked last.)
+                    && !matches!(&frame, Frame::Error { call: None, .. })
+                {
+                    if self.early.len() < EARLY {
+                        self.early.push((server, frame));
+                    }
+                    return;
                 }
                 if let Some(call) = &self.call
                     && call.server == server
@@ -2575,8 +2635,10 @@ impl Worker {
                     // A join the server refuses is said like this, not
                     // with `voice_closed`: nothing is coming, and asking
                     // again would be refused again.
-                    // (It may come before the join's task has handed the
-                    // call over: then that call is left when it is.)
+                    // (One that is named and comes before the join's task
+                    // has handed the call over was kept for it above. One
+                    // without a name ends what is wanted, and the call is
+                    // left when it comes.)
                     Frame::Error {
                         reference,
                         message,
@@ -2585,25 +2647,15 @@ impl Worker {
                     } if reference.as_deref() == Some("voice_join")
                         && match &self.call {
                             Some(c) => c.call.mark().means(&frame),
-                            // One that is named is of a join handed over
-                            // before this, and left by now.
+                            // One that is named is of a join that is left
+                            // by now.
                             None => call.is_none(),
                         }
                         && (self.call.as_ref().is_some_and(|c| c.server == server)
                             || self.conns.get(&server).is_some_and(|c| c.joining)
                                 && self.want_voice.as_ref().is_some_and(|(s, _)| *s == server)) =>
                     {
-                        // Said until the person puts it away, as the web
-                        // client's note (`onRefused`).
-                        let text = if message.trim().is_empty() {
-                            code.clone()
-                        } else {
-                            message.clone()
-                        };
-                        self.forget_voice();
-                        self.end_call().await;
-                        self.voice_error(text, false);
-                        self.voice_status();
+                        self.join_refused(code, message).await;
                     }
                     // Only the server the call is on refuses its screen: what
                     // another one says of a call it has no part in is not
@@ -3264,6 +3316,7 @@ impl Worker {
                 self.forget_voice();
                 self.end_call().await;
                 self.want_voice = Some((server, channel));
+                self.calls.by_hand();
                 self.life = Lifeline::new(lifeline::now());
                 self.join().await;
             }
@@ -4563,12 +4616,14 @@ impl Worker {
             }
             None => false,
         };
+        let early = std::mem::take(&mut self.early);
+        let early = early.into_iter().filter(|(s, _)| *s == server);
+        let early: Vec<Frame> = early.map(|(_, frame)| frame).collect();
         let wanted = current
             && self.call.is_none()
             && self.want_voice.as_ref() == Some(&(server.clone(), channel.clone()));
         if wanted && let Ok(call) = &joined {
-            self.calls.truncate(CALLS_KNOWN - 1);
-            self.calls.insert(0, call.mark().id().to_owned());
+            self.calls.sent(call.mark().id(), &channel);
         }
         let call = match joined {
             Ok(call) if wanted => call,
@@ -4588,6 +4643,16 @@ impl Worker {
                 return;
             }
         };
+        // Refused already.
+        for frame in &early {
+            if let Frame::Error { code, message, .. } = frame
+                && call.mark().means(frame)
+            {
+                self.leave(&server, call);
+                self.join_refused(code, message).await;
+                return;
+            }
+        }
         // The microphone: through the voice gate and encoded where it is
         // captured, handed over here. What the gate does not let through
         // is not sent at all: the others hear silence, and the server
@@ -4726,6 +4791,11 @@ impl Worker {
             estimate: None,
             devices: Some(devices),
         });
+        for frame in &early {
+            if let Some(call) = &self.call {
+                call.call.signal(frame);
+            }
+        }
         self.voice_state().await;
         self.voice_status();
     }
@@ -4963,6 +5033,38 @@ impl Worker {
         self.tell(Update::VoiceError { text, failed });
     }
 
+    /// The server does not let this person in, said in its words until the
+    /// person puts them away, as the web client's note (`onRefused`).
+    async fn join_refused(&mut self, code: &str, message: &str) {
+        let words = if message.trim().is_empty() {
+            code
+        } else {
+            message
+        };
+        self.forget_voice();
+        self.end_call().await;
+        self.voice_error(words.to_owned(), false);
+        self.voice_status();
+    }
+
+    /// Whether the server says that someone ended (thrown out, joined on
+    /// another device) the call that is being made anew here just now: by
+    /// the name it had, or, without names, while there is no other. It is
+    /// not made anew then. A call from before the person joined another is
+    /// none of it.
+    fn ended_before(&self, server: &str, reason: &str, call: Option<&str>) -> bool {
+        if !on_purpose(reason) || self.want_voice.as_ref().is_none_or(|(s, _)| s != server) {
+            return false;
+        }
+        match call {
+            Some(name) => {
+                let now = self.call.as_ref().map(|c| c.call.mark().id());
+                now != Some(name) && self.calls.of_this_stay(name)
+            }
+            None => self.call.is_none() && self.rejoin_at.is_some(),
+        }
+    }
+
     /// The call is over although nobody ended it, and not joined again by
     /// itself: why stays in the window until it is read.
     fn stay_out(&mut self, why: &str) {
@@ -4991,7 +5093,6 @@ impl Worker {
     /// nothing of this person is shown either.
     fn forget_voice(&mut self) {
         self.want_voice = None;
-        self.calls.clear();
         self.want_share = false;
         self.share_waits = None;
         self.parked = None;
@@ -5224,6 +5325,7 @@ impl Worker {
         let Some(call) = &mut self.call else { return };
         match event {
             Some(VoiceEvent::Connected) => {
+                self.calls.taken();
                 call.connected = true;
                 call.connected_at = Some(Instant::now());
                 if self.want_share {
@@ -5478,30 +5580,7 @@ impl Worker {
                     self.rejoin_at = Some(tokio::time::Instant::now() + wait);
                 } else {
                     self.forget_voice();
-                    // As the web client says it (`CLOSED_ON_PURPOSE`); a ban
-                    // ends the whole connection, which says so itself.
-                    use crate::ui::i18n::t;
-                    // (words, whether it is a fault: a call that ended on
-                    // purpose leaves a note, a fault a panel that says so.)
-                    let notice = match why.as_str() {
-                        "moved" => Some((t("voice.closed.moved"), false)),
-                        "channel_deleted" => Some((t("voice.closed.channelDeleted"), false)),
-                        "kicked" => Some((t("voice.closed.kicked"), false)),
-                        "timed_out" => Some((t("voice.closed.timedOut"), false)),
-                        "no_access" => Some((t("voice.closed.noAccess"), false)),
-                        "banned" => None,
-                        "timeout" => Some((t("voice.err.connectFailed"), true)),
-                        // A fault, by the web client's words for it; anything
-                        // else the server only gets the plain sentence for.
-                        "connection_lost" => Some((t("voice.err.lost"), true)),
-                        "negotiation_failed" | "protocol_error" => {
-                            Some((t("voice.err.setup"), true))
-                        }
-                        "renegotiate" => Some((t("voice.err.afresh"), true)),
-                        "server_error" => Some((t("voice.err.server"), true)),
-                        _ => Some((t("voice.err.ended"), true)),
-                    };
-                    if let Some((text, failed)) = notice {
+                    if let Some((text, failed)) = closed_words(&why) {
                         self.voice_error(text, failed);
                     }
                 }

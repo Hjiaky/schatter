@@ -48,3 +48,68 @@ export class Lifeline {
     return now - this.alive > AWAY_MS;
   }
 }
+
+/** How many of its own calls a client knows by name: the server may still hold one from before the last few joins. */
+const KNOWN = 8;
+
+/** What the server said of our own calls as it let us in: `ready.call`, and the channel it lists us in. */
+export interface HeldCall {
+  /** The server gives calls names (feature `call`). */
+  named: boolean;
+  call: string | null;
+  channel: string | null;
+}
+
+/**
+ * What we told servers of the calls we joined, to tell a call of our own the server still holds from
+ * one on another device. The core has the same (`OwnCalls`).
+ */
+export class OwnCalls {
+  /**
+   * What they were called, the newest first, over every join there was: a way that is gone unnoticed
+   * takes a leaving along with it, and the server holds the call from before.
+   */
+  private names: string[] = [];
+  /** How many of those are of the stay there is now: joined since a person last pressed something. */
+  private stay = 0;
+  /** The channels they were for, the newest last, from the last join that a server is known to have taken on. */
+  private channels: string[] = [];
+  /** A person wants to be in a call, and no join was sent for it yet. */
+  private asked = false;
+
+  /** A person joins: whatever call they are in is to end for this one. */
+  byHand(): void {
+    this.stay = 0;
+    this.asked = true;
+  }
+
+  /** A join called `name` (null: without one) for `channel` is sent. */
+  sent(name: string | null, channel: string): void {
+    this.asked = false;
+    this.stay = Math.min(this.stay + 1, KNOWN);
+    this.names = [name ?? '', ...this.names].slice(0, KNOWN);
+    this.channels = [...this.channels, channel].slice(-KNOWN);
+  }
+
+  /** The server took the last join: it holds none from before it. */
+  taken(): void {
+    this.channels = this.channels.slice(-1);
+  }
+
+  /** Whether `name` is a call of the stay there is now, made anew or not. */
+  ofThisStay(name: string): boolean {
+    return name !== '' && this.names.slice(0, this.stay).includes(name);
+  }
+
+  /**
+   * Whether we are in a call on another device, which coming back here would end. What is left of our
+   * own calls, until the server notices, is none. A server that does not give calls names cannot tell
+   * the two apart; there it is one if it is in a channel we were not in here. Nor does it matter once a
+   * person asked to be in the call here.
+   */
+  elsewhere(held: HeldCall): boolean {
+    if (this.asked) return false;
+    if (!held.named) return held.channel !== null && !this.channels.includes(held.channel);
+    return held.call === null ? held.channel !== null : held.call === '' || !this.names.includes(held.call);
+  }
+}

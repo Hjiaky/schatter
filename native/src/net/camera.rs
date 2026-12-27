@@ -1024,6 +1024,58 @@ mod tests {
         room.is_off("the server ended it much later");
     }
 
+    /// Another camera or size chosen, and that one cannot be opened, or it is
+    /// turned off or the call left meanwhile; then on again, and the call made
+    /// anew: there is never more than one, and none once it is off. (The one
+    /// there is has one owner, `Worker::camera`; letting go of it ends it.)
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_exchange_that_came_to_nothing_leaves_no_camera_behind() {
+        let mut room = Room::open("camera-exchange").await;
+        for what in ["fails", "off", "left"] {
+            room.call().await;
+            room.on().await;
+            let first = room.worker.camera.as_ref().unwrap().share.live.clone();
+            let mut options = room.worker.camera_options.clone();
+            options.fps = if options.fps == 15 { 30 } else { 15 };
+            let cmd = Cmd::Camera(CameraCmd::Options(options));
+            room.worker.command(cmd).await;
+            assert!(!first.load(Ordering::Relaxed), "{what}: the one before");
+            let second = room.worker.camera.as_ref().unwrap().share.live.clone();
+            match what {
+                "fails" => {
+                    let token = room.worker.camera.as_ref().unwrap().share.token.clone();
+                    let failed = Side::ShareFailed(token, "gone".into());
+                    room.worker.side(failed).await;
+                    room.event(VoiceEvent::CameraEnded).await;
+                }
+                "off" => {
+                    let off = Cmd::Camera(CameraCmd::Show(false));
+                    room.worker.command(off).await;
+                    room.event(VoiceEvent::CameraEnded).await;
+                }
+                _ => {
+                    room.worker.command(Cmd::LeaveVoice).await;
+                    room.is_off(what);
+                    room.call().await;
+                }
+            }
+            room.is_off(what);
+            assert!(!second.load(Ordering::Relaxed), "{what}: the exchanged one");
+            room.on().await;
+            let third = room.worker.camera.as_ref().unwrap().share.live.clone();
+            room.event(VoiceEvent::Closed("connection_lost".into()))
+                .await;
+            room.call().await;
+            room.event(VoiceEvent::CameraReady { first: None }).await;
+            assert!(third.load(Ordering::Relaxed), "{what}: it goes on");
+            let off = Cmd::Camera(CameraCmd::Show(false));
+            room.worker.command(off).await;
+            room.is_off(what);
+            assert!(!third.load(Ordering::Relaxed), "{what}: after it is off");
+            room.worker.command(Cmd::LeaveVoice).await;
+        }
+    }
+
     /// Why voice is not there, as the window was told.
     fn why(updates: &mut mpsc::Receiver<Update>) -> Vec<String> {
         let mut told = Vec::new();
@@ -1069,11 +1121,32 @@ mod tests {
     /// went on in it on another device.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_connection_that_is_back_does_not_take_the_call_from_another_device() {
-        for (elsewhere, by_hand) in [(false, false), (true, false), (true, true)] {
+        // What the server holds, and what was pressed here since: nothing, the
+        // same channel again before a connection was there to ask for it, or
+        // another one while nobody knew yet that the way was gone.
+        for (elsewhere, by_hand, switched) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (false, false, true),
+            (true, false, true),
+        ] {
             let mut room = Room::open("voice-elsewhere").await;
             room.call().await;
             let mine = room.worker.call.as_ref().unwrap().call.mark().id();
-            room.worker.calls = vec!["an earlier one of them".into(), mine.to_owned()];
+            room.worker.calls.by_hand();
+            room.worker.calls.sent(mine, &room.channel);
+            let mine = mine.to_owned();
+            // Lost here, while the server has not noticed.
+            let old = room.worker.call.take();
+            room.worker.conns.get_mut(&room.key).unwrap().handle = None;
+            if switched {
+                let (server, channel) = (room.key.clone(), room.channel.clone());
+                room.worker
+                    .command(Cmd::JoinVoice { server, channel })
+                    .await;
+            }
+            room.worker.calls.sent("a later one of them", "another");
             let me = room.me.clone();
             let options = schatter_core::Options::new(&room.key);
             // The server still holds the old call, or the one of the phone.
@@ -1084,25 +1157,23 @@ mod tests {
             }
             let (session, ready) = loop {
                 let (session, ready) = Session::connect(&me, &options).await.unwrap();
-                let mine = ready
-                    .call
-                    .as_ref()
-                    .is_some_and(|c| room.worker.calls.contains(c));
-                if ready.call.is_some() && mine != elsewhere {
+                if ready.call.is_some() && (ready.call.as_ref() == Some(&mine)) != elsewhere {
                     break (session, ready);
                 }
             };
-            // Lost here, while the server has not noticed.
-            let old = room.worker.call.take();
             let conn = room.worker.conns.get_mut(&room.key).unwrap();
             conn.close();
             room.told();
             if by_hand {
-                room.worker.calls.clear();
+                room.worker.calls.by_hand();
             }
             room.worker.up(room.key.clone(), session, ready).await;
             let joins = room.worker.conns[&room.key].joining;
-            assert_eq!(joins, !elsewhere || by_hand, "{elsewhere} {by_hand}");
+            assert_eq!(
+                joins,
+                !elsewhere || by_hand,
+                "{elsewhere} {by_hand} {switched}"
+            );
             assert_eq!(room.worker.want_voice.is_some(), joins);
             let said = why(&mut room.updates);
             if joins {
@@ -1111,6 +1182,83 @@ mod tests {
                 assert_eq!(said, [says("voice.closed.elsewhere")]);
             }
             drop((old, there));
+        }
+    }
+
+    /// Thrown out, or gone on with on another device, while the call that broke
+    /// is about to be made again: it is not. What is said of a call of before
+    /// the person joined this one, or of a fault, changes nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_someone_ended_is_not_made_anew() {
+        let mut room = Room::open("voice-ended-before").await;
+        for (reason, named, over) in [
+            ("kicked", "this", true),
+            ("moved", "this", true),
+            ("kicked", "", true),
+            ("kicked", "before", false),
+            ("kicked", "nobody's", false),
+            ("renegotiate", "this", false),
+        ] {
+            room.call().await;
+            let name = |w: &Worker| w.call.as_ref().unwrap().call.mark().id().to_owned();
+            let this = name(&room.worker);
+            room.worker.calls.by_hand();
+            room.worker.calls.sent("before", &room.channel);
+            room.worker.calls.by_hand();
+            room.worker.calls.sent(&this, &room.channel);
+            room.event(VoiceEvent::Closed("connection_lost".into()))
+                .await;
+            assert!(room.worker.rejoin_at.is_some());
+            why(&mut room.updates);
+            let call = match named {
+                "" => None,
+                "this" => Some(this),
+                other => Some(other.to_owned()),
+            };
+            let reason = reason.to_owned();
+            let closed = Frame::VoiceClosed { reason, call };
+            room.worker
+                .event(room.key.clone(), Event::Frame(closed))
+                .await;
+            let w = &room.worker;
+            assert_eq!(w.want_voice.is_none(), over, "{named}");
+            assert_eq!(w.rejoin_at.is_none(), over, "{named}");
+            assert_eq!(why(&mut room.updates).len(), usize::from(over), "{named}");
+            room.worker.command(Cmd::LeaveVoice).await;
+        }
+    }
+
+    /// The channel is full, and the server's word for it is read before the
+    /// call was handed over: it is said at once, not after twenty seconds that
+    /// voice could not connect.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refusal_read_before_the_call_is_the_call_s() {
+        for ours in [true, false] {
+            let mut room = Room::open("voice-refused-early").await;
+            room.call().await;
+            room.worker.end_call().await;
+            room.worker.want_voice = Some((room.key.clone(), room.channel.clone()));
+            room.worker.join().await;
+            // On its way to be handed over, and not there yet.
+            let joined = room.worker.joined_rx.recv().await.unwrap();
+            let name = joined.3.as_ref().unwrap().mark().id().to_owned();
+            why(&mut room.updates);
+            let refused = Frame::Error {
+                code: "full".into(),
+                message: "Full.".into(),
+                reference: Some("voice_join".into()),
+                call: Some(if ours { name } else { "a".repeat(20) }),
+            };
+            for _ in 0..20 {
+                let refused = Event::Frame(refused.clone());
+                room.worker.event(room.key.clone(), refused).await;
+            }
+            assert!(room.worker.early.len() <= EARLY);
+            room.worker.joined(joined).await;
+            assert_eq!(room.worker.want_voice.is_none(), ours);
+            assert_eq!(room.worker.call.is_none(), ours);
+            let said: &[&str] = if ours { &["Full."] } else { &[] };
+            assert_eq!(why(&mut room.updates), said);
         }
     }
 
@@ -1135,7 +1283,7 @@ mod tests {
             .await;
         let call = room.worker.call.as_ref().expect("the answer went nowhere");
         let mine = call.call.mark().id().to_owned();
-        assert_eq!(room.worker.calls[0], mine);
+        assert!(room.worker.calls.of_this_stay(&mine));
         for (call, ends) in [
             (Some("0123456789abcdef".to_owned()), false),
             (Some(mine), true),

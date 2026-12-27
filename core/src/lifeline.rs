@@ -8,6 +8,8 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::wire::Ready;
+
 /// How long after the last sign of life a call is still joined again
 /// without anybody asking for it. The web client's (`lifeline.ts`) is the
 /// same.
@@ -74,6 +76,81 @@ impl Lifeline {
     }
 }
 
+/// How many of its own calls a client knows by name: the server may still
+/// hold one from before the last few joins.
+const KNOWN: usize = 8;
+
+/// What this client told a server of the calls it joined, to tell a call of
+/// its own the server still holds from one on another device.
+#[derive(Debug, Clone, Default)]
+pub struct OwnCalls {
+    /// What they were called, the newest first, over every join there was: a
+    /// way that is gone unnoticed takes a leaving along with it, and the
+    /// server holds the call from before.
+    names: Vec<String>,
+    /// How many of those are of the stay there is now: joined since a person
+    /// last pressed something.
+    stay: usize,
+    /// The channels they were for, the newest last, from the last join that a
+    /// server is known to have taken on.
+    channels: Vec<String>,
+    /// A person wants to be in a call, and no join was sent for it yet.
+    asked: bool,
+}
+
+impl OwnCalls {
+    /// A person joins: whatever call they are in is to end for this one.
+    pub fn by_hand(&mut self) {
+        self.stay = 0;
+        self.asked = true;
+    }
+
+    /// A join called `name` (empty: without one) for `channel` is sent.
+    pub fn sent(&mut self, name: &str, channel: &str) {
+        self.asked = false;
+        self.stay = (self.stay + 1).min(KNOWN);
+        self.names.insert(0, name.to_owned());
+        self.names.truncate(KNOWN);
+        if self.channels.len() == KNOWN {
+            self.channels.remove(0);
+        }
+        self.channels.push(channel.to_owned());
+    }
+
+    /// The server took the last join: it holds none from before it.
+    pub fn taken(&mut self) {
+        let before = self.channels.len().saturating_sub(1);
+        self.channels.drain(..before);
+    }
+
+    /// Whether `name` is a call of the stay there is now, made anew or not.
+    pub fn of_this_stay(&self, name: &str) -> bool {
+        !name.is_empty() && self.names.iter().take(self.stay).any(|n| n == name)
+    }
+
+    /// Whether `ready` says that this member is in a call on another device,
+    /// which coming back here would end. What is left of this client's own
+    /// calls, until the server notices, is none. A server without the feature
+    /// `call` does not tell the two apart; there it is one if it is in a
+    /// channel this client was not in. Nor does it matter once a person asked
+    /// to be in the call here.
+    pub fn elsewhere(&self, ready: &Ready) -> bool {
+        if self.asked {
+            return false;
+        }
+        let there = ready.voice.iter().find(|state| state.user == ready.me.id);
+        let there = there.and_then(|state| state.channel.as_ref());
+        if !ready.server.has("call") {
+            return there.is_some_and(|there| !self.channels.contains(there));
+        }
+        match &ready.call {
+            Some(call) => call.is_empty() || !self.names.contains(call),
+            // Joined by a client that does not name its calls.
+            None => there.is_some(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,5 +211,23 @@ mod tests {
         life.tick(DAY + 110 * SECOND, true);
         assert!(!life.gone(DAY + 120 * SECOND));
         assert!(life.gone(DAY + 121 * SECOND));
+    }
+
+    #[test]
+    fn a_call_is_of_the_stay_it_was_joined_in() {
+        let mut own = OwnCalls::default();
+        own.by_hand();
+        own.sent("a", "x");
+        own.sent("b", "x");
+        assert!(own.of_this_stay("a") && own.of_this_stay("b"));
+        own.by_hand();
+        assert!(!own.of_this_stay("a") && !own.of_this_stay("b"));
+        own.sent("c", "y");
+        assert!(!own.of_this_stay("b") && own.of_this_stay("c"));
+        for n in 0..100 {
+            own.sent(&n.to_string(), "y");
+        }
+        assert!(own.names.len() == KNOWN && own.channels.len() == KNOWN);
+        assert!(!own.of_this_stay("c") && !own.of_this_stay(""));
     }
 }

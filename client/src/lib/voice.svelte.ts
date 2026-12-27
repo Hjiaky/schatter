@@ -4,7 +4,7 @@ import { MAX_VOLUME, type ScreenHint, type ScreenProfile, type Settings } from '
 import { formatNumber, t, type Key } from './i18n.svelte';
 import { FLOOR_FPS, FLOOR_SCALE, nextFloor, noFloor } from './floor';
 import { encodingOf, type Layer, layersOf, type Picture, sentLayers } from './layers';
-import { LIFE_EVERY_MS, Lifeline } from './lifeline';
+import { LIFE_EVERY_MS, Lifeline, OwnCalls } from './lifeline';
 import { Sizes } from './sizes.svelte';
 import { Camera } from './camera.svelte';
 import { Uplink } from './uplink';
@@ -57,8 +57,6 @@ const SPEAK_THRESHOLD = 0.012;
 const SPEAK_HOLD_MS = 280;
 /** A key to talk that the desktop app last said to be held this long ago is held no more. */
 const ELSEWHERE_STALE_MS = 1000;
-/** How many of its own calls a stay in voice knows by name: the server may still hold an earlier one. */
-const CALLS_KNOWN = 8;
 /** Why the server ended voice on purpose; anything else is a fault and is retried once. */
 const CLOSED_ON_PURPOSE: Record<string, Key | null> = {
   left: null,
@@ -307,11 +305,9 @@ export class Voice {
    * report that old connection as closed. One such report is ignored.
    */
   private staleCloses = 0;
-  /**
-   * What the server was told our calls of this stay in voice are called, the newest first (feature
-   * `call`): what it says of another is about a call that is over. The one there is now is `call`.
-   */
-  private calls: string[] = [];
+  /** What servers were told of the calls we joined. */
+  private readonly calls = new OwnCalls();
+  /** What the call there is now is called (feature `call`): what is said of another is about one that is over. */
   private call: string | null = null;
   /** How long ago the call was last known to be up, and what looks at the clock while there is one. */
   private life = new Lifeline(0);
@@ -472,7 +468,7 @@ export class Voice {
   async join(conn: ServerConn, channelId: string): Promise<void> {
     if (this.isIn(conn, channelId) && this.status !== 'failed') return;
     this.rejoinUsed = false;
-    this.calls = [];
+    this.calls.byHand();
     this.life = new Lifeline(Date.now());
     this.lifeTimer ??= setInterval(() => this.stillThere(), LIFE_EVERY_MS);
     this.rewatch = [];
@@ -1120,6 +1116,7 @@ export class Voice {
     this.enqueue(async () => {
       await pc.setRemoteDescription({ type: 'answer', sdp: tuneOpus(sdp) });
       this.answered = true;
+      this.calls.taken();
       this.staleCloses = 0;
       if (this.muted || this.deafened) this.sendState();
       this.resumeShare(conn);
@@ -1190,14 +1187,18 @@ export class Voice {
   }
 
   onClosed(conn: ServerConn, reason: string, call?: string): void {
-    if (conn !== this.conn || this.status === 'idle' || this.isOther(call)) return;
+    if (conn !== this.conn || this.status === 'idle') return;
+    // Someone ended the call that is just being made anew: it is not made anew then.
+    const before = this.isOther(call) && NO_REJOIN.has(reason) && this.calls.ofThisStay(call ?? '');
+    if (this.isOther(call) && !before) return;
     if (call === undefined && !this.answered && this.staleCloses > 0 && !NO_REJOIN.has(reason)) {
       this.staleCloses--;
       return;
     }
     if (NO_REJOIN.has(reason)) {
       this.rewatch = [];
-      this.release(false);
+      // The join that is on its way for it is taken back.
+      this.release(before);
       this.conn = null;
       this.channelId = null;
       this.status = 'idle';
@@ -1332,7 +1333,8 @@ export class Voice {
     this.stillThere();
     const channel = this.channelId;
     if (!channel) return;
-    if (this.isElsewhere(conn, channel)) this.stayOut('voice.closed.elsewhere');
+    const there = conn.voice[conn.me?.id ?? '']?.channel ?? null;
+    if (this.calls.elsewhere({ named: conn.has('call'), call: conn.heldCall, channel: there })) this.stayOut('voice.closed.elsewhere');
     else if (conn.channel(channel)) {
       const said = this.notice;
       void this.start(conn, channel);
@@ -1347,17 +1349,6 @@ export class Voice {
   /** Whether what the server says is about a call of ours before this one. */
   private isOther(call: string | undefined): boolean {
     return call !== undefined && call !== this.call;
-  }
-
-  /**
-   * We are in a call on another device, which coming back here would end: not what is left there of
-   * our own from before the connection was lost, until the server notices. A server that does not
-   * give calls names cannot tell us which it is; there it is one if it is in another channel.
-   */
-  private isElsewhere(conn: ServerConn, channel: string): boolean {
-    const there = conn.voice[conn.me?.id ?? '']?.channel;
-    if (!conn.has('call')) return !!there && there !== channel;
-    return conn.heldCall === null ? !!there : !this.calls.includes(conn.heldCall);
   }
 
   /** The call is over although nobody ended it, and not joined again by itself. */
@@ -1448,10 +1439,10 @@ export class Voice {
       if (gen !== this.gen) return;
       const sdp = tuneOpus(pc.localDescription?.sdp ?? offer.sdp ?? '');
       this.call = conn.has('call') ? randomHex(16) : null;
-      if (this.call) this.calls = [this.call, ...this.calls].slice(0, CALLS_KNOWN);
       if (!conn.send(this.call ? { t: 'voice_join', channel: channelId, sdp, call: this.call } : { t: 'voice_join', channel: channelId, sdp })) {
         throw new Said(t('voice.err.notConnected'));
       }
+      this.calls.sent(this.call, channelId);
       this.startMeter();
       this.watchdog = setTimeout(() => {
         if (gen !== this.gen || this.status === 'connected') return;

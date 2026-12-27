@@ -379,9 +379,109 @@ try {
   await waitFor('the other device to be told', async () => (await status(phone)) === 'idle');
   step('a device that comes back does not take the call from the one it went on on');
 
-  // A server from before calls had names: only what is in another channel is surely another device.
+  // The way is gone and nobody knows yet: she goes to another channel, or leaves and comes back. The
+  // server still holds her call from before; that is no other device.
   await olivia.evaluate(() => window.__schatter.active.createChannel('Second', 'voice'));
+  const umas = await browser.newContext();
+  const joinsOfUma = [];
+  let umasWay = null;
+  await umas.routeWebSocket(/\/ws/, (ws) => {
+    // `gone`: nothing gets through any more, and neither side knows.
+    const mine = (umasWay = { ws, real: ws.connectToServer(), gone: false });
+    ws.onMessage((m) => {
+      if (typeof m === 'string' && m.includes('"voice_join"')) joinsOfUma.push(JSON.parse(m).call);
+      if (!mine.gone) mine.real.send(m);
+    });
+    ws.onClose(() => mine.gone || mine.real.close());
+    mine.real.onMessage((m) => mine.gone || ws.send(m));
+  });
+  const uma = await enter(umas, 'Uma', invite);
+  await uma.getByTestId('channel-Second').waitFor();
+  // The media would tell the server: they stay up as well.
+  await uma.evaluate(() => {
+    const p = RTCPeerConnection.prototype;
+    p.closes = p.close;
+    p.close = function () {
+      (window.__left ??= []).push(this);
+    };
+  });
+  const unnoticed = async (press) => {
+    if ((await status(uma)) === 'idle') await joinVoice(uma);
+    umasWay.gone = true;
+    await press();
+    await uma.waitForTimeout(800);
+    const old = umasWay;
+    await old.ws.close();
+    await waitFor('the server to be back', () => uma.evaluate(() => window.__schatter.active.connected));
+    await connected(uma);
+    const held = await uma.evaluate(() => window.__schatter.active.heldCall);
+    if (!joinsOfUma.includes(held)) throw new Error(`the server held ${held}: not the place to look`);
+    await old.real.close();
+    await uma.waitForTimeout(500);
+    if ((await status(uma)) !== 'connected') throw new Error(`${await status(uma)}: ${await uma.evaluate(() => window.__schatter.voice.error)}`);
+  };
+  await unnoticed(() => uma.getByTestId('channel-Second').dblclick());
+  if ((await uma.evaluate(() => window.__schatter.voice.channelId)) !== (await uma.evaluate(() => window.__schatter.active.channels.find((c) => c.name === 'Second').id))) throw new Error('she is not where she went');
+  await unnoticed(async () => {
+    await uma.evaluate(() => window.__schatter.voice.leave());
+    await uma.getByTestId('channel-Second').dblclick();
+  });
+  await uma.evaluate(() => {
+    const p = RTCPeerConnection.prototype;
+    p.close = p.closes;
+    for (const pc of window.__left) pc.close();
+  });
+  await leaveVoice(uma);
+  step('what the server still holds of a call she left herself is not another device');
+
+  // Thrown out, or gone on with elsewhere, while the call is being made anew: it stays over, before
+  // the new join was sent and after. Of a call before the last press it changes nothing.
+  const noras = await browser.newContext();
+  await trackMics(noras);
+  const joinsOfNora = [];
+  let toNora = null;
+  await noras.routeWebSocket(/\/ws/, (ws) => {
+    const real = ws.connectToServer();
+    toNora = (frame) => ws.send(JSON.stringify(frame));
+    ws.onMessage((m) => {
+      if (typeof m === 'string' && m.includes('"voice_join"')) joinsOfNora.push(JSON.parse(m).call);
+      real.send(m);
+    });
+    real.onMessage((m) => ws.send(m));
+  });
+  const nora = await enter(noras, 'Nora', invite);
+  for (const [reason, when, over] of [['kicked', 'waiting', true], ['moved', 'sent', true], ['renegotiate', 'waiting', false], ['kicked', 'by hand', false]]) {
+    await joinVoice(nora);
+    const old = joinsOfNora.at(-1);
+    if (when === 'by hand') await nora.getByTestId('channel-Second').dblclick();
+    else {
+      await nora.evaluate(() => {
+        const v = window.__schatter.voice;
+        v.onAnswer = () => {};
+        void v.recover(true, 'test');
+      });
+    }
+    const count = joinsOfNora.length;
+    if (when === 'sent') await waitFor('the join', () => Promise.resolve(joinsOfNora.at(-1) !== old));
+    toNora({ t: 'voice_closed', reason, call: old });
+    if (over) {
+      await waitFor('the call to be over', async () => (await status(nora)) === 'idle');
+      await nora.waitForTimeout(800);
+      if (when === 'waiting' && joinsOfNora.length !== count) throw new Error('joined again after being thrown out');
+      if ((await status(nora)) !== 'idle' || (await liveMics(nora)) !== 0) throw new Error(`${reason}: in the call again`);
+      if (!(await nora.evaluate(() => window.__schatter.voice.error))) throw new Error('nothing is said of it');
+    } else {
+      await nora.waitForTimeout(500);
+      if ((await status(nora)) === 'idle') throw new Error(`${reason}, ${when}: that ended the call`);
+    }
+    await nora.evaluate(() => delete window.__schatter.voice.onAnswer);
+    if (!over) await leaveVoice(nora);
+  }
+  step('a call someone ended is not made anew');
+
+  // A server from before calls had names: only what is in another channel is surely another device.
   await phone.getByTestId('channel-Second').waitFor();
+  await phone.evaluate(() => window.__schatter.voice.leave());
   await leaveVoice(ines);
   unnamed = true;
   await ines.reload();

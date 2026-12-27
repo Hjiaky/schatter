@@ -9,6 +9,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use schatter_core::lifeline::OwnCalls;
 use schatter_core::voice::{Call, VoiceEvent};
 use schatter_core::wire::{Frame, MAX_ITEMS, Request};
 use schatter_core::{Closed, Error, Event, Identity, Options, Session};
@@ -790,7 +791,7 @@ fn answers_to_others_have_an_end() {
 
 /// Whether a member is in a call on another device: by the name the call was
 /// given, whatever a server makes of it, or, from one that knows no such
-/// names, by the channel.
+/// names, by the channel. The calls of before a person last joined count.
 #[tokio::test]
 async fn a_call_elsewhere_is_told_from_what_is_left_of_ones_own() {
     let mine = ["a".repeat(32), "b".repeat(32)];
@@ -807,6 +808,8 @@ async fn a_call_elsewhere_is_told_from_what_is_left_of_ones_own() {
         (json!(null), None, json!([]), false),
         (json!(null), Some("v"), json!([]), false),
         (json!(null), Some("w"), json!([]), true),
+        // Left for `v` a moment ago, and the server may not know.
+        (json!(null), Some("u"), json!([]), false),
     ] {
         let options = server(move |mut ws| async move {
             handshake_with(&mut ws, &me(), |ready, user| {
@@ -822,7 +825,21 @@ async fn a_call_elsewhere_is_told_from_what_is_left_of_ones_own() {
         })
         .await;
         let (_session, ready) = connect(&options).await.unwrap();
-        assert_eq!(ready.elsewhere(&mine, "v"), elsewhere, "{ready:?}");
+        let mut own = OwnCalls::default();
+        for (name, channel) in [("", "w"), (&mine[0], "u")] {
+            own.by_hand();
+            own.sent(name, channel);
+            own.taken();
+        }
+        own.by_hand();
+        // Asked for by hand, and nothing sent yet: taken over from anywhere.
+        assert!(!own.elsewhere(&ready));
+        own.sent(&mine[1], "v");
+        assert_eq!(own.elsewhere(&ready), elsewhere, "{ready:?}");
+        // The server took it: nothing is left in `u`.
+        own.taken();
+        let still = elsewhere || there == Some("u");
+        assert_eq!(own.elsewhere(&ready), still, "{ready:?}");
         assert!(ready.call.is_none_or(|call| call.len() <= 40));
     }
 }

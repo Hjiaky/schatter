@@ -1406,7 +1406,7 @@ pub struct Ready {
     #[serde(default)]
     pub cases_group: Option<String>,
     /// What the call was called that this member is in, on whichever
-    /// connection: see [`Ready::elsewhere`].
+    /// connection: see [`crate::lifeline::OwnCalls`].
     #[serde(default)]
     pub call: Option<String>,
     /// Which conversations are sealed. Not from the server: filled in by
@@ -1416,25 +1416,6 @@ pub struct Ready {
 }
 
 impl Ready {
-    /// Whether this member is in a call on another device, which joining
-    /// here would end: one that is none of `mine` (what this client called
-    /// its own, [`crate::voice::Mark::id`]). What is left of its own after
-    /// the connection was lost, until the server notices, is no such call. A
-    /// server without the feature `call` does not tell the two apart; there
-    /// it is one if it is in a channel other than `channel`.
-    pub fn elsewhere(&self, mine: &[String], channel: &str) -> bool {
-        let there = self.voice.iter().find(|state| state.user == self.me.id);
-        let there = there.and_then(|state| state.channel.as_deref());
-        if !self.server.has("call") {
-            return there.is_some_and(|there| there != channel);
-        }
-        match &self.call {
-            Some(call) => !mine.contains(call),
-            // Joined by a client that does not name its calls.
-            None => there.is_some(),
-        }
-    }
-
     /// Takes out what cannot be, of every member, of one's own cases
     /// (see [`Member::mend`]), of what a share is called
     /// ([`VoiceState::mend`]) and of one's conversations; what is left is

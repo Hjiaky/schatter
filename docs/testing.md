@@ -51,23 +51,24 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   steps: what a server injects or rewrites and nobody signed is not used, not in a
   notification, the inbox, one's own words, a deletion or another channel's history);
   `node e2e/render.mjs` (5 steps: what a hostile server's colours, links and marks can make the
-  page draw); `node e2e/camera.mjs` (19 steps, with Chromium's drawn camera: nobody sees it before the
+  page draw); `node e2e/camera.mjs` (20 steps, with Chromium's drawn camera: nobody sees it before the
   question is answered, the still, watching and stopping, a camera beside a screen, a smaller
   size, another codec, how many can be watched, off by leaving, by a moderator and
   with a lost connection, on again with a connection made anew and not in another channel joined
   meanwhile, cameras that are busy, slow or unplugged in the question, the look at it in the settings,
-  a window out of sight, a camera exchanged as the call breaks, the words of the tray; `--shots DIR` saves pictures of the
+  a window out of sight, a camera exchanged as the call breaks, or in vain, the words of the tray; `--shots DIR` saves pictures of the
   stage with one to nine people); `node e2e/simulcast.mjs` (12 steps, with a relay in the test that
   lets only so many bytes a second through to one viewer: which sizes of a camera and a screen are
   made and who is sent which, a tile that grows, a text that is looked at large and never comes
   small, a line that becomes slow and good again, the choice at the tile, packets
   lost at either end, a slow line at the sender's end, a server that passes on little of a camera,
   and a browser that answers without sizes; it needs a machine with time to spare; `--measure` prints what each size takes and how long a change does, `--shots
-  DIR` saves pictures); `node e2e/voice-local.mjs` (16 steps: microphones and the share's sound stopped
+  DIR` saves pictures); `node e2e/voice-local.mjs` (18 steps: microphones and the share's sound stopped
   when a call no longer uses them, voice offers of the wrong type, streams named after no
   member, the key to talk in a text field, one the desktop app says is held and then says
   nothing more of, what is said of another call, and joining again by itself: after a short break,
-  after a long one and a long sleep, and with the person in the call on another device); `node e2e/talk.mjs` (7 steps: the desktop app in a call with a terminal in front; the key to
+  after a long one and a long sleep, with the person in the call on another device, after a change of channel nobody heard of, and
+  after being thrown out); `node e2e/talk.mjs` (7 steps: the desktop app in a call with a terminal in front; the key to
   talk held there is heard and typed, and let go of with the key, the window, the switch and the
   call; then the same as a Wayland desktop's portal says it; it needs an X display with a window
   manager, `xdotool` and `xterm`); `node e2e/identity.mjs` (10 steps: an identity file under a password goes

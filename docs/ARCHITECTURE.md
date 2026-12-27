@@ -1251,10 +1251,20 @@ same in every client:
   `client/src/lib/lifeline.ts`).
 - Where `ready` says that the member is in a call on another device, that one
   keeps it: `call` is none of the names this client gave. Its own old call,
-  which the server holds until it notices the loss, is one of them. A server
-  without the feature is taken by its word on the channel: in another channel
-  than this client was in, it is another device; in the same one the client
-  joins, as before. Joining by hand takes the call over either way (`moved`).
+  which the server holds until it notices the loss, is one of them. So the
+  last eight names are kept over every join, those by hand too: whoever
+  changes the channel while the way is gone and nobody knows yet has left a
+  call the server never heard the end of. A server without the feature is
+  taken by its word on the channel: in one this client was in since the last
+  join that was answered, the client joins, as before; in another one it is
+  another device. Joining by hand takes the call over either way (`moved`),
+  also where the join could not be sent before the connection was back
+  (`OwnCalls`, in both files).
+
+Nor is a call made anew that someone ended while that was under way
+(`kicked`, `moved` and what else is somebody's decision): it bears the name of
+the call that broke, and counts for the one that is to follow it, as long as
+the person has not joined another since.
 
 Before the microphone is sent it passes a voice gate in the client
 (`client/public/gate-worklet.js`, on the audio thread). In the mode "When I
@@ -4684,8 +4694,12 @@ numbers:
       up to a second there before it joins the next channel, for the refusal
       of the one before.
     - Such a server cannot say whether the call in the channel this client
-      was in is its own old one or that of another device: the client joins,
-      and the other device is out.
+      was in, or had just left, is its own old one or that of another
+      device: the client joins, and the other device is out.
+    - Whoever joins by hand while the way is gone unnoticed, and went on on
+      another device before the connection was back, is told of that one and
+      joins again by another press: the join that was lost had been sent, as
+      far as this client knows.
     - Who went on on another device and had left the call there before this
       one came back, within the two minutes, is joined again here.
     - The two minutes are by the computer's clock. One that is set forward by
