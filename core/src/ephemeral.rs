@@ -157,7 +157,7 @@ fn file(v: &Value) -> Option<File> {
     }
     let text = |key: &str| f.get(key).and_then(Value::as_str);
     let name = text("n").filter(|n| valid_name(n))?;
-    let size = f.get("s").and_then(Value::as_u64).filter(|s| *s > 0)?;
+    let size = f.get("s").and_then(crate::dm::whole).filter(|s| *s > 0)?;
     let mut hash = [0u8; 32];
     let h = text("h").filter(|h| schatter_proto::is_hex(h, 64))?;
     hex::decode_to_slice(h, &mut hash).ok()?;

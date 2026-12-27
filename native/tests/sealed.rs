@@ -113,6 +113,7 @@ impl App {
 struct Harbour {
     url: String,
     claim: Option<String>,
+    app: Arc<schatter_server::app::App>,
     stop: tokio::sync::oneshot::Sender<()>,
     over: tokio::task::JoinHandle<()>,
 }
@@ -133,6 +134,7 @@ async fn server(dir: &std::path::Path, port: u16, features: Option<String>) -> H
     let server = Server::bind(Config::parse_from(args)).await.unwrap();
     let url = format!("http://{}", server.addr);
     let claim = server.claim_token.clone();
+    let app = server.app.clone();
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let over = tokio::spawn(async move {
         let _ = server
@@ -144,6 +146,7 @@ async fn server(dir: &std::path::Path, port: u16, features: Option<String>) -> H
     Harbour {
         url,
         claim,
+        app,
         stop,
         over,
     }
@@ -401,11 +404,44 @@ async fn a_conversation_is_sealed_as_soon_as_both_can_and_says_so() {
         assert!(!holds(&data, word), "the server keeps \"{word}\"");
     }
 
+    // ---- somebody new writes, ephemerally: a conversation no server lists.
+    // The connection is lost, and what is answered then is sealed as well.
+    let pia = Identity::generate("Pia").unwrap();
+    let (mut new, _) = Session::connect(&pia, &Options::new(&url)).await.unwrap();
+    let with_pia = schatter_proto::dm_channel_id(new.server_id(), &mo, pia.id());
+    let user = mo.clone();
+    new.request(Request::DmOpen { user }).await.unwrap();
+    new.ephemeral(&with_pia, "Are you there?", 600)
+        .await
+        .unwrap();
+    app.expect("her words", |l| {
+        l.starts_with("TRACE eph ") && l.contains("Are you there?")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click(SECOND.0, SECOND.1);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    harbour.app.close_user(&mo, None);
+    app.expect("that it is back", |l| {
+        l.starts_with("TRACE ready members=3")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("7-somebody-new");
+    write_in_the_line("Here, and still in private.");
+    let m = heard(&mut new, pia.id()).await;
+    assert_eq!(
+        (m.channel.as_str(), m.seal),
+        (with_pia.as_str(), Seal::Open)
+    );
+    assert_eq!(m.content, "Here, and still in private.");
+    assert!(!holds(&data, "still in private"), "the server keeps it");
+
     // ---- started again, in the other look and narrow: the history opens
     drop(app);
     look("moss-light", "de");
     let app = App::start(&["--address", &url], &app_dir);
-    app.expect("its state", |l| l.starts_with("TRACE ready members=2"))
+    app.expect("its state", |l| l.starts_with("TRACE ready members=3"))
         .await;
     hers.say(&dm, "Still between us.", None).await.unwrap();
     app.expect("a message after the start", |l| {
@@ -427,3 +463,5 @@ async fn a_conversation_is_sealed_as_soon_as_both_can_and_says_so() {
 const BELL: (u32, u32) = (1164, 104);
 const NEWEST: (u32, u32) = (1000, 190);
 const SEAL: (u32, u32) = (1350, 104);
+/// The conversation below the newest in the column.
+const SECOND: (u32, u32) = (304, 206);

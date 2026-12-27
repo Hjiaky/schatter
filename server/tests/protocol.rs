@@ -16006,6 +16006,23 @@ async fn who_can_open_sealed_messages_says_so_and_is_passed_on() {
     assert_eq!(ready["me"]["dm_key"]["ts"], now);
 }
 
+/// A clock that is far ahead makes a statement from the future, which could
+/// never be replaced. The client makes it again under the earliest time
+/// there is, and that one counts and can be replaced.
+#[tokio::test]
+async fn a_statement_from_the_future_can_be_made_again() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    mia.dm_key(1, now_ms() + 3_600_000).await;
+    assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+    for ts in [1, now_ms()] {
+        mia.dm_key(1, ts).await;
+        owner
+            .member_like(&mia.id.clone(), |m| m["dm_key"]["ts"] == ts)
+            .await;
+    }
+}
+
 /// A client makes its statement by itself as it joins. What the person then
 /// does to their name and picture has all of its own budget left.
 #[tokio::test]

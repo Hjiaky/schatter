@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::Engine as _;
@@ -32,7 +33,7 @@ use crate::ephemeral::{self, File};
 use crate::error::{Error, Result};
 use crate::identity::{Identity, random_bytes};
 use crate::verify;
-use crate::wire::{Dm, DmKey, Edit, Ephemeral, Member, Message, Ready};
+use crate::wire::{Dm, DmKey, Edit, Ephemeral, Member, Message, Ready, Request};
 
 /// How a message came.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
@@ -216,6 +217,9 @@ impl Conversation {
         if !proto::one_line(meta) {
             return None;
         }
+        if text.chars().count() > MAX_CHARS {
+            return None;
+        }
         let len = meta.len().checked_add(1)?.checked_add(text.len())?;
         let need = len.checked_add(2)?;
         let size = *proto::SEALED_SIZES.iter().find(|size| need <= **size)?;
@@ -265,7 +269,10 @@ impl Conversation {
             return None;
         }
         let (meta, text) = std::str::from_utf8(inside).ok()?.split_once('\n')?;
-        (proto::one_line(meta) && meta.len() <= MAX_INNER_META && !text.contains('\0'))
+        (proto::one_line(meta)
+            && meta.len() <= MAX_INNER_META
+            && !text.contains('\0')
+            && text.chars().count() <= MAX_CHARS)
             .then(|| (meta.to_owned(), text.to_owned()))
     }
 
@@ -304,6 +311,26 @@ impl Conversation {
         plain.truncate(usize::try_from(size).ok()?);
         Some(std::mem::take(&mut *plain))
     }
+}
+
+/// Characters of a text, as a server allows in the clear
+/// (`MAX_CONTENT_LEN` there): of a sealed one it cannot count them.
+pub const MAX_CHARS: usize = 4000;
+
+/// Whether `text` says nothing: white space alone, by what either client
+/// takes for it (U+FEFF is none in Rust, U+0085 none in JavaScript).
+fn blank(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || c == '\u{feff}')
+}
+
+/// A whole number, however it is written: JavaScript does not tell `1.0`
+/// from `1`.
+pub(crate) fn whole(v: &Value) -> Option<u64> {
+    const MOST: f64 = 9_007_199_254_740_991.0;
+    v.as_u64().or_else(|| {
+        let f = v.as_f64()?;
+        (f.fract() == 0.0 && (0.0..=MOST).contains(&f)).then_some(f as u64)
+    })
 }
 
 /// Bytes of the `meta` inside, as a server allows outside.
@@ -363,7 +390,7 @@ fn split(meta: Option<&str>) -> Result<(String, String)> {
 /// The two put together again, as a message that was never sealed has them.
 fn join(outer: Option<&str>, inner: &str) -> Option<Option<String>> {
     let outer = object(outer?)?;
-    if outer.get("enc").and_then(Value::as_u64) != Some(proto::DM_ENC.into()) {
+    if outer.get("enc").and_then(whole) != Some(proto::DM_ENC.into()) {
         return None;
     }
     let mut map: Map<String, Value> = if inner.is_empty() {
@@ -438,7 +465,7 @@ fn outer_files(files: &[Wire]) -> String {
 
 fn read_outer_files(meta: &str) -> Option<Vec<Wire>> {
     let map = object(meta)?;
-    if map.get("enc").and_then(Value::as_u64) != Some(proto::DM_ENC.into())
+    if map.get("enc").and_then(whole) != Some(proto::DM_ENC.into())
         || map.keys().any(|k| k != "enc" && k != "files")
     {
         return None;
@@ -451,7 +478,7 @@ fn read_outer_files(meta: &str) -> Option<Vec<Wire>> {
     let mut total = 0u64;
     let mut out = Vec::with_capacity(list.len());
     for f in list {
-        let size = f.get("s").and_then(Value::as_u64)?;
+        let size = f.get("s").and_then(whole).filter(|s| *s > 0)?;
         total = total.checked_add(size)?;
         let hash = f.get("h").and_then(Value::as_str)?;
         let mut h = [0u8; 32];
@@ -506,24 +533,45 @@ impl fmt::Debug for Parts {
 // ------------------------------------------------------------- who can read
 
 /// Whom nothing is written to in the clear any more, by server: those a
-/// valid statement or a sealed message was once seen of. One for a whole
-/// program, handed to every session ([`crate::Options::pins`]) and kept
-/// between its runs: [`Pins::read`] at the start, [`Pins::on_change`] to
-/// write it down. A program that does not keep it starts anew each time, and
-/// a server can then begin anew too.
+/// valid statement or a sealed message was once seen of, and which
+/// conversations those are. One for a whole program, handed to every session
+/// ([`crate::Options::pins`]) and kept between its runs: [`Pins::read`] at
+/// the start, [`Pins::on_change`] to write it down. A program that does not
+/// keep it starts anew each time, and a server can then begin anew too.
 ///
-/// It has an end ([`Pins::MOST`] people a server, [`Pins::MOST_SERVERS`]
-/// servers), and past it **everyone** there counts as remembered: a server
-/// that names people by the thousand gets nobody forgotten.
+/// The person alone is not enough: the id of a conversation is a hash, and a
+/// server that leaves the person out and calls it a channel would have it
+/// written in like one. By its own id it is known whatever else is said.
+///
+/// It has an end ([`Pins::MOST`] people a server, [`Pins::MOST_TALKS`]
+/// conversations, [`Pins::MOST_SERVERS`] servers), and past the people's and
+/// the servers' **everyone** there counts as remembered: a server that names
+/// people by the thousand gets nobody forgotten.
+///
+/// It also knows, for as long as the program runs and not after, whose each
+/// conversation is that any session was told of. A program shows them for as
+/// long ([`crate::State`]), over a lost connection too, so whoever writes
+/// into one must know it for as long.
 #[derive(Clone, Default)]
 pub struct Pins(Arc<PinsInner>);
 
 type OnChange = Box<dyn Fn(&str) + Send + Sync>;
 
+/// What is remembered of one server, each by the start of its id.
+#[derive(Default)]
+struct Kept {
+    people: BTreeSet<String>,
+    talks: BTreeSet<String>,
+}
+
 #[derive(Default)]
 struct PinsInner {
-    by_server: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    by_server: Mutex<BTreeMap<String, Kept>>,
+    /// For each identity on each server, the other person of each of its
+    /// conversations, by the conversation's id.
+    met: Mutex<HashMap<String, HashMap<String, String>>>,
     changed: Mutex<Option<OnChange>>,
+    changes: AtomicU64,
 }
 
 impl fmt::Debug for Pins {
@@ -540,90 +588,183 @@ fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The starts of ids in what [`Pins::text`] runs together.
+fn starts(run: &str, most: usize) -> Option<BTreeSet<String>> {
+    let (starts, _) = run.as_bytes().as_chunks::<PIN_LEN>();
+    proto::is_hex(run, run.len()).then(|| {
+        starts
+            .iter()
+            .take(most)
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect()
+    })
+}
+
 impl Pins {
     pub const MOST: usize = 4096;
+    /// More than people: each of a program's identities has a conversation
+    /// of its own with someone.
+    pub const MOST_TALKS: usize = 4 * Self::MOST;
     pub const MOST_SERVERS: usize = 1024;
+    /// Bytes [`Pins::text`] has at most.
+    pub const MOST_TEXT: usize =
+        Self::MOST_SERVERS * (2 * 67 + PIN_LEN * (Self::MOST + Self::MOST_TALKS));
 
     pub fn new() -> Self {
         Self::default()
     }
 
     /// From what [`Pins::text`] wrote: a line for each server, its id and
-    /// then those of the people, run together. A line that is not one is
-    /// passed over.
+    /// then those of the people, run together, and after these lines one
+    /// more for each with its conversations, which begin with `=`. A line
+    /// that is neither is passed over; what an older version wrote has the
+    /// first kind alone.
     pub fn read(text: &str) -> Self {
-        let mut by_server = BTreeMap::new();
-        for line in text.lines().take(Self::MOST_SERVERS) {
-            let Some((server, people)) = line.split_once(' ') else {
+        let mut by_server: BTreeMap<String, Kept> = BTreeMap::new();
+        for line in text.lines().take(2 * Self::MOST_SERVERS) {
+            let Some((server, run)) = line.split_once(' ') else {
                 continue;
             };
-            if !proto::is_hex(server, 64) || !proto::is_hex(people, people.len()) {
+            let room = by_server.len() < Self::MOST_SERVERS || by_server.contains_key(server);
+            if !room || !proto::is_hex(server, 64) {
                 continue;
             }
-            let (people, _) = people.as_bytes().as_chunks::<PIN_LEN>();
-            let people: BTreeSet<String> = people
-                .iter()
-                .take(Self::MOST)
-                .map(|p| String::from_utf8_lossy(p).into_owned())
-                .collect();
-            by_server.insert(server.to_owned(), people);
+            let (run, talks) = match run.strip_prefix('=') {
+                Some(talks) => (talks, true),
+                None => (run, false),
+            };
+            let most = if talks { Self::MOST_TALKS } else { Self::MOST };
+            let Some(starts) = starts(run, most) else {
+                continue;
+            };
+            let kept = by_server.entry(server.to_owned()).or_default();
+            if talks {
+                kept.talks = starts;
+            } else {
+                kept.people = starts;
+            }
         }
         Self(Arc::new(PinsInner {
             by_server: Mutex::new(by_server),
-            changed: Mutex::default(),
+            ..PinsInner::default()
         }))
     }
 
     pub fn text(&self) -> String {
         let mut out = String::new();
-        for (server, people) in &*locked(&self.0.by_server) {
+        let by_server = locked(&self.0.by_server);
+        for (server, kept) in &*by_server {
             out.push_str(server);
             out.push(' ');
-            people.iter().for_each(|p| out.push_str(p));
+            kept.people.iter().for_each(|p| out.push_str(p));
+            out.push('\n');
+        }
+        for (server, kept) in by_server.iter().filter(|(_, k)| !k.talks.is_empty()) {
+            out.push_str(server);
+            out.push_str(" =");
+            kept.talks.iter().for_each(|t| out.push_str(t));
             out.push('\n');
         }
         out
     }
 
-    /// `write` is called with the whole text whenever someone was added, on
-    /// whatever thread that happens.
+    /// `write` is called with the whole text whenever something was added,
+    /// on whatever thread that happens.
     pub fn on_change(&self, write: impl Fn(&str) + Send + Sync + 'static) {
         *locked(&self.0.changed) = Some(Box::new(write));
+    }
+
+    /// Goes up whenever something was added: what is shown of it
+    /// ([`crate::State::seals`]) may be another then.
+    pub fn changes(&self) -> u64 {
+        self.0.changes.load(Ordering::Relaxed)
     }
 
     pub fn has(&self, server: &str, peer: &str) -> bool {
         let by_server = locked(&self.0.by_server);
         match by_server.get(server) {
-            Some(people) => {
-                people.len() >= Self::MOST
-                    || peer.get(..PIN_LEN).is_some_and(|p| people.contains(p))
+            Some(kept) => {
+                kept.people.len() >= Self::MOST
+                    || peer.get(..PIN_LEN).is_some_and(|p| kept.people.contains(p))
             }
             None => by_server.len() >= Self::MOST_SERVERS,
         }
     }
 
-    fn add<'a>(&self, server: &str, peers: impl IntoIterator<Item = &'a str>) {
+    /// Whether `peer` is among those remembered, and does not only count as
+    /// if because there are too many.
+    fn names(&self, server: &str, peer: &str) -> bool {
+        let by_server = locked(&self.0.by_server);
+        let kept = by_server.get(server);
+        kept.zip(peer.get(..PIN_LEN))
+            .is_some_and(|(kept, start)| kept.people.contains(start))
+    }
+
+    /// Whether `channel` is a conversation nothing goes into in the clear,
+    /// by its id alone.
+    pub fn has_talk(&self, server: &str, channel: &str) -> bool {
+        let by_server = locked(&self.0.by_server);
+        let kept = by_server.get(server);
+        kept.zip(channel.get(..PIN_LEN))
+            .is_some_and(|(kept, start)| kept.talks.contains(start))
+    }
+
+    /// Remembers people, each with the conversation there is with them.
+    fn add<'a>(&self, server: &str, pairs: impl IntoIterator<Item = (&'a str, &'a str)>) {
         let mut more = false;
         {
             let mut by_server = locked(&self.0.by_server);
             if by_server.len() >= Self::MOST_SERVERS && !by_server.contains_key(server) {
                 return;
             }
-            for peer in peers {
-                let Some(pin) = peer.get(..PIN_LEN) else {
+            for (peer, channel) in pairs {
+                let (Some(peer), Some(talk)) = (peer.get(..PIN_LEN), channel.get(..PIN_LEN)) else {
                     continue;
                 };
-                let people = by_server.entry(server.to_owned()).or_default();
-                more |= people.len() < Self::MOST && people.insert(pin.to_owned());
+                let kept = by_server.entry(server.to_owned()).or_default();
+                for (kept, most, start) in [
+                    (&mut kept.people, Self::MOST, peer),
+                    (&mut kept.talks, Self::MOST_TALKS, talk),
+                ] {
+                    if kept.len() < most && !kept.contains(start) {
+                        more |= kept.insert(start.to_owned());
+                    }
+                }
             }
         }
-        if more && let Some(write) = &*locked(&self.0.changed) {
+        if !more {
+            return;
+        }
+        self.0.changes.fetch_add(1, Ordering::Relaxed);
+        if let Some(write) = &*locked(&self.0.changed) {
             write(&self.text());
         }
     }
+
+    /// Whose conversation `channel` is, as any session of `whose` was told.
+    fn met(&self, whose: &str, channel: &str) -> Option<String> {
+        locked(&self.0.met).get(whose)?.get(channel).cloned()
+    }
+
+    /// Notes whose it is, for the rest of the run. False if there is no
+    /// room for another.
+    fn meet(&self, whose: &str, channel: &str, peer: &str) -> bool {
+        let mut met = locked(&self.0.met);
+        let met = match met.get_mut(whose) {
+            Some(met) => met,
+            None => met.entry(whose.to_owned()).or_default(),
+        };
+        if !met.contains_key(channel) {
+            if met.len() >= MAX_TALKS {
+                return false;
+            }
+            met.insert(channel.to_owned(), peer.to_owned());
+        }
+        true
+    }
 }
 
-/// Conversations a session knows, as many as a [`crate::State`] keeps.
+/// Conversations known of one server, as many as a [`crate::State`] keeps.
 /// Another is not passed on: what is written into a channel that is not
 /// known to be a conversation goes out as it is.
 const MAX_TALKS: usize = crate::state::MAX_DMS;
@@ -632,6 +773,8 @@ const MAX_KEYS: usize = 64;
 /// Statements checked for one `ready`, a signature each; the others when
 /// their conversation is looked at.
 const MAX_CHECKED: usize = 1000;
+/// People whose statements are held, as many as a [`crate::State`] keeps.
+const MAX_SAID: usize = crate::state::MAX_MEMBERS;
 
 /// A statement, in as few bytes as it takes: there is one for every member.
 struct Said {
@@ -642,8 +785,6 @@ struct Said {
 
 #[derive(Default)]
 struct Known {
-    /// The other person, by the id of the conversation.
-    peers: HashMap<String, String>,
     said: HashMap<String, Said>,
     keys: HashMap<String, Option<Arc<Conversation>>>,
 }
@@ -653,8 +794,12 @@ struct Known {
 pub(crate) struct Vault {
     me: Identity,
     server: String,
+    /// This identity on this server, for [`Pins::met`].
+    whose: String,
     pins: Pins,
     known: Mutex<Known>,
+    /// The time to state again under, if the first statement is refused.
+    again: Mutex<Option<i64>>,
 }
 
 impl fmt::Debug for Vault {
@@ -668,51 +813,77 @@ impl Vault {
         Self {
             me: me.clone(),
             server: server.to_owned(),
+            whose: format!("{server} {}", me.id()),
             pins,
             known: Mutex::default(),
+            again: Mutex::default(),
         }
+    }
+
+    /// The id of the conversation with `peer`.
+    fn talk_id(&self, peer: &str) -> String {
+        proto::dm_channel_id(&self.server, self.me.id(), peer)
     }
 
     /// Notes a conversation under the id its two people give it. Says
     /// whether it is one, and is known now.
-    fn note(&self, known: &mut Known, channel: &str, peer: &str) -> bool {
-        if known.peers.get(channel).is_some_and(|p| p == peer) {
-            return true;
+    fn note(&self, channel: &str, peer: &str) -> bool {
+        peer != self.me.id()
+            && self.talk_id(peer) == channel
+            && self.pins.meet(&self.whose, channel, peer)
+    }
+
+    /// The other person of the conversation `channel`, `None` for a
+    /// channel. **An error where that is in doubt**: what is remembered as a
+    /// conversation is one, though nobody has said with whom, and nothing
+    /// may take it for a channel. All that goes out, all that is shown of it
+    /// and all that comes as a channel asks here.
+    fn peer_of(&self, channel: &str) -> Result<Option<String>> {
+        match self.pins.met(&self.whose, channel) {
+            Some(peer) => Ok(Some(peer)),
+            None if self.pins.has_talk(&self.server, channel) => Err(Error::InDoubt),
+            None => Ok(None),
         }
-        if known.peers.len() >= MAX_TALKS
-            || peer == self.me.id()
-            || proto::dm_channel_id(&self.server, self.me.id(), peer) != channel
-        {
-            return false;
-        }
-        known.peers.insert(channel.to_owned(), peer.to_owned());
-        true
+    }
+
+    /// Whether what a server calls a channel is one. A conversation comes as
+    /// that, under the id its two people give it, and in no other way.
+    pub fn is_channel(&self, id: &str) -> bool {
+        matches!(self.peer_of(id), Ok(None))
     }
 
     /// A `ready`: who said what, and which conversations there are. One
-    /// that is not taken is taken out of it.
+    /// that is not taken is taken out of it, and so is a channel that is a
+    /// conversation.
     pub fn ready(&self, ready: &mut Ready) {
         let mut known = locked(&self.known);
         known.said.clear();
         for m in &ready.members {
             Self::said(&mut known, m);
         }
-        ready
-            .dms
-            .retain(|dm| self.note(&mut known, &dm.channel, &dm.peer));
-        let mut able = Vec::new();
+        ready.dms.retain(|dm| self.note(&dm.channel, &dm.peer));
+        let mut able: Vec<(&str, String)> = Vec::new();
         for dm in ready.dms.iter().take(MAX_CHECKED) {
             if !self.pins.has(&self.server, &dm.peer) && self.stated(&mut known, &dm.peer) {
-                able.push(dm.peer.as_str());
+                able.push((&dm.peer, dm.channel.clone()));
             }
         }
-        if !able.is_empty() {
-            self.pins.add(&self.server, able);
+        // Whoever is remembered without their conversation, as an older
+        // version kept them, is so with it from here on.
+        let people = ready.members.iter().map(|m| &m.id);
+        for peer in people.chain(ready.dms.iter().map(|dm| &dm.peer)) {
+            if self.pins.names(&self.server, peer) {
+                able.push((peer, self.talk_id(peer)));
+            }
         }
+        let pairs = able.iter().map(|(peer, talk)| (*peer, talk.as_str()));
+        self.pins.add(&self.server, pairs);
+        ready.channels.retain(|c| self.is_channel(&c.id));
     }
 
+    /// Keeps the statement of a member, one for as many as there can be.
     fn said(known: &mut Known, m: &Member) {
-        let said = m.dm_key.as_ref().and_then(|k| {
+        let said = m.dm_key.as_ref().filter(|_| !m.gone).and_then(|k| {
             let mut sig = [0u8; 64];
             hex::decode_to_slice(&k.sig, &mut sig).ok()?;
             Some(Said {
@@ -721,24 +892,29 @@ impl Vault {
                 sig,
             })
         });
+        let room = known.said.len() < MAX_SAID || known.said.contains_key(&m.id);
         match said {
-            Some(said) => known.said.insert(m.id.clone(), said),
-            None => known.said.remove(&m.id),
-        };
+            Some(said) if room && proto::is_hex(&m.id, 64) => {
+                known.said.insert(m.id.clone(), said);
+            }
+            _ => {
+                known.said.remove(&m.id);
+            }
+        }
     }
 
     pub fn member(&self, m: &Member) {
         let mut known = locked(&self.known);
         Self::said(&mut known, m);
-        let talk = proto::dm_channel_id(&self.server, self.me.id(), &m.id);
-        if known.peers.contains_key(&talk) {
-            self.sealed_to(&mut known, &m.id);
+        let talk = self.talk_id(&m.id);
+        if matches!(self.peer_of(&talk), Ok(Some(_))) || self.pins.names(&self.server, &m.id) {
+            self.sealed_to(&mut known, &talk, &m.id);
         }
     }
 
     /// A conversation the server tells of: whether it can be taken.
     pub fn dm(&self, dm: &Dm) -> bool {
-        self.note(&mut locked(&self.known), &dm.channel, &dm.peer)
+        self.note(&dm.channel, &dm.peer)
     }
 
     /// Someone was heard in `channel`: if that is what the two of us have,
@@ -746,10 +922,7 @@ impl Vault {
     /// as into a channel. False if there is no room to: then what they said
     /// is not to be passed on.
     pub fn heard(&self, channel: &str, author: &str) -> bool {
-        let known = &mut locked(&self.known);
-        author == self.me.id()
-            || proto::dm_channel_id(&self.server, self.me.id(), author) != channel
-            || self.note(known, channel, author)
+        author == self.me.id() || self.talk_id(author) != channel || self.note(channel, author)
     }
 
     /// Whether `peer` stated, under their signature, that they can open
@@ -770,17 +943,16 @@ impl Vault {
         holds
     }
 
-    /// Whether what is said to `peer` goes out sealed. From the first time
-    /// it does, it always will.
-    fn sealed_to(&self, known: &mut Known, peer: &str) -> bool {
-        if self.pins.has(&self.server, peer) {
-            return true;
+    /// Whether what is said to `peer`, in the conversation `channel`, goes
+    /// out sealed. From the first time it does, it always will.
+    fn sealed_to(&self, known: &mut Known, channel: &str, peer: &str) -> bool {
+        let sealed = self.pins.has(&self.server, peer)
+            || self.pins.has_talk(&self.server, channel)
+            || (self.stated(known, peer) && self.talk(known, peer).is_some());
+        if sealed {
+            self.pins.add(&self.server, [(peer, channel)]);
         }
-        if !self.stated(known, peer) || self.talk(known, peer).is_none() {
-            return false;
-        }
-        self.pins.add(&self.server, [peer]);
-        true
+        sealed
     }
 
     fn talk(&self, known: &mut Known, peer: &str) -> Option<Arc<Conversation>> {
@@ -795,12 +967,42 @@ impl Vault {
         talk
     }
 
-    /// The conversation `channel` is, if it is one, and whether it is
-    /// sealed. `None` for a channel.
+    /// Whether `channel` is a conversation, and whether what is written
+    /// there is sealed; `None` for a channel. By the same answer as what
+    /// goes out: where that would be an error nothing goes out in the clear
+    /// either, so this says that it is sealed.
     pub fn seals(&self, channel: &str) -> Option<bool> {
-        let mut known = locked(&self.known);
-        let peer = known.peers.get(channel)?.clone();
-        Some(self.sealed_to(&mut known, &peer))
+        match self.peer_of(channel) {
+            Ok(None) => None,
+            Ok(Some(peer)) => Some(self.sealed_to(&mut locked(&self.known), channel, &peer)),
+            Err(_) => Some(true),
+        }
+    }
+
+    /// The last look at whatever goes out, by whoever made it: words in the
+    /// clear do not go into a conversation that is sealed, nor into one of
+    /// which nobody knows whose it is.
+    ///
+    /// Whoever asks for a conversation knows whose it is from then on, and
+    /// need not wait for the server to say so: what is written meanwhile
+    /// would go out as into a channel.
+    pub fn guard(&self, request: &Request) -> Result<()> {
+        if let Request::DmOpen { user } = request
+            && proto::is_hex(user, 64)
+        {
+            self.note(&self.talk_id(user), user);
+            return Ok(());
+        }
+        let (Request::Send { channel, meta, .. }
+        | Request::Edit { channel, meta, .. }
+        | Request::Eph { channel, meta, .. }) = request
+        else {
+            return Ok(());
+        };
+        if is_sealed(meta.as_deref()) || self.seals(channel) != Some(true) {
+            return Ok(());
+        }
+        Err(Error::InDoubt)
     }
 
     /// What goes out of a message, an edit or an ephemeral message instead
@@ -825,11 +1027,11 @@ impl Vault {
     /// What `channel` is to be sealed with. An error where it is to be and
     /// there is no key: nothing is sent then.
     fn talk_out(&self, channel: &str) -> Result<Option<Arc<Conversation>>> {
-        let mut known = locked(&self.known);
-        let Some(peer) = known.peers.get(channel).cloned() else {
+        let Some(peer) = self.peer_of(channel)? else {
             return Ok(None);
         };
-        if !self.sealed_to(&mut known, &peer) {
+        let mut known = locked(&self.known);
+        if !self.sealed_to(&mut known, channel, &peer) {
             return Ok(None);
         }
         self.talk(&mut known, &peer)
@@ -922,9 +1124,9 @@ impl Vault {
         author: &str,
     ) -> Option<(String, Arc<Conversation>)> {
         if author != self.me.id() {
-            self.note(known, channel, author);
+            self.note(channel, author);
         }
-        let peer = known.peers.get(channel)?.clone();
+        let peer = self.peer_of(channel).ok()??;
         if author != self.me.id() && author != peer {
             return None;
         }
@@ -944,12 +1146,12 @@ impl Vault {
         let (peer, talk) = self.talk_in(&mut known, channel, author)?;
         let (inner, text) = talk.open(what, author, id, content)?;
         let meta = join(meta, &inner)?;
-        if text.trim().is_empty() {
+        if blank(&text) {
             return None;
         }
         // Only what one of the two signed is a word of theirs that they can.
-        if signed && !self.pins.has(&self.server, &peer) {
-            self.pins.add(&self.server, [peer.as_str()]);
+        if signed {
+            self.pins.add(&self.server, [(peer.as_str(), channel)]);
         }
         Some((text, meta))
     }
@@ -989,7 +1191,7 @@ impl Vault {
         if !is_sealed(meta) {
             return None;
         }
-        let peer = locked(&self.known).peers.get(channel).cloned()?;
+        let peer = self.peer_of(channel).ok()??;
         [self.me.id(), &peer].into_iter().find_map(|author| {
             let signed = verify::edited(&self.server, author, channel, id, content, meta, edit);
             let of = (channel, author, id);
@@ -1019,12 +1221,11 @@ impl Vault {
                     .iter()
                     .zip(&outer)
                     .all(|(f, (size, _))| sealed_file_len(f.size) == *size);
-            if !fit || (files.is_empty() && text.trim().is_empty()) {
+            if !fit || (files.is_empty() && blank(&text)) {
                 return None;
             }
-            if !self.pins.has(&self.server, &peer) {
-                self.pins.add(&self.server, [peer.as_str()]);
-            }
+            self.pins
+                .add(&self.server, [(peer.as_str(), e.channel.as_str())]);
             let parts = (!files.is_empty()).then(|| Parts {
                 talk,
                 author: e.author.clone(),
@@ -1055,12 +1256,26 @@ impl Vault {
         if there.is_some_and(|k| verify::dm_key(&self.server, self.me.id(), k)) {
             return None;
         }
-        let payload = proto::dm_key_payload(&self.server, proto::DM_ENC, now);
-        Some(DmKey {
+        *locked(&self.again) = Some(there.map_or(0, |k| k.ts).saturating_add(1));
+        Some(self.state(now))
+    }
+
+    fn state(&self, ts: i64) -> DmKey {
+        let payload = proto::dm_key_payload(&self.server, proto::DM_ENC, ts);
+        DmKey {
             enc: proto::DM_ENC,
-            ts: now,
+            ts,
             sig: self.me.sign(&payload),
-        })
+        }
+    }
+
+    /// The statement once more, after the server refused it: with a clock
+    /// that is far ahead it is one from the future. Its time only says
+    /// which of two is the newer, so any that is later than the last will
+    /// do. Without it the other person would read for good that this one
+    /// has no client that can. Once a session.
+    pub fn statement_again(&self) -> Option<DmKey> {
+        locked(&self.again).take().map(|ts| self.state(ts))
     }
 }
 
@@ -1097,5 +1312,93 @@ impl fmt::Debug for Seals {
 impl PartialEq for Seals {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(id: &str, gone: bool) -> Member {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": "x", "role": "member", "gone": gone,
+            "dm_key": {"enc": 1, "ts": 1, "sig": "00".repeat(64)},
+        }))
+        .unwrap()
+    }
+
+    /// Statements are held of as many as there can be members: a server can
+    /// name new people for as long as it likes.
+    #[test]
+    fn statements_have_an_end() {
+        let mut known = Known::default();
+        for id in ["x", "", &"AB".repeat(32), &"ab".repeat(33)] {
+            Vault::said(&mut known, &member(id, false));
+        }
+        assert!(known.said.is_empty(), "no id");
+        let id = |n: usize| format!("{n:064x}");
+        Vault::said(&mut known, &member(&id(0), false));
+        Vault::said(&mut known, &member(&id(0), true));
+        assert!(known.said.is_empty(), "gone");
+        let mut one = member(&id(0), false);
+        for n in 0..MAX_SAID + 100 {
+            one.id = id(n);
+            Vault::said(&mut known, &one);
+        }
+        assert_eq!(known.said.len(), MAX_SAID);
+        // Whoever has a place keeps it, and can be told of anew.
+        one.id = id(3);
+        one.dm_key.as_mut().unwrap().ts = 9;
+        Vault::said(&mut known, &one);
+        assert_eq!(known.said[&id(3)].ts, 9);
+    }
+
+    /// What is read of a `meta` and of a text is the same in both clients,
+    /// or one shows what the other calls damaged.
+    #[test]
+    fn it_is_read_as_the_web_client_reads_it() {
+        let v: Value = serde_json::from_str(include_str!("../tests/dm-vectors.json")).unwrap();
+        let all = |key: &str| v[key].as_array().unwrap().clone();
+        for case in all("blank") {
+            let is = case["blank"].as_bool().unwrap();
+            assert_eq!(blank(case["text"].as_str().unwrap()), is, "{case}");
+        }
+        for case in all("metas") {
+            let outer = case["outer"].as_str();
+            let joined = join(outer, case["inner"].as_str().unwrap());
+            let value = |meta: &str| serde_json::from_str::<Value>(meta).unwrap();
+            let read = joined.map(|meta| value(meta.as_deref().unwrap_or("{}")));
+            assert_eq!(read, case["read"].as_str().map(value), "{case}");
+        }
+        for case in all("outer_files") {
+            let read = read_outer_files(case["meta"].as_str().unwrap());
+            assert_eq!(read.is_some(), case["reads"].as_bool().unwrap(), "{case}");
+        }
+        for case in all("inner_files") {
+            let read = ephemeral::files(case["meta"].as_str());
+            assert_eq!(read.is_some(), case["reads"].as_bool().unwrap(), "{case}");
+        }
+    }
+
+    /// The list of an older version counts as it did, and what is written
+    /// now is one it reads too.
+    #[test]
+    fn the_older_list_still_counts() {
+        let (server, peer, talk) = ("5e".repeat(32), "ab".repeat(32), "cd".repeat(12));
+        let older = format!("{server} {}\n", &peer[..16]);
+        let pins = Pins::read(&older);
+        assert!(pins.has(&server, &peer) && !pins.has_talk(&server, &talk));
+        assert_eq!(pins.text(), older);
+        pins.add(&server, [(peer.as_str(), talk.as_str())]);
+        let text = pins.text();
+        assert!(text.starts_with(&older) && text.len() <= Pins::MOST_TEXT);
+        let again = Pins::read(&text);
+        assert!(again.has(&server, &peer) && again.has_talk(&server, &talk));
+        assert_eq!(again.text(), text);
+        // Damaged: what can be read of it is.
+        for bad in ["=", "=xy", "x", "=="] {
+            let pins = Pins::read(&format!("{server} {bad}\n{older}"));
+            assert!(pins.has(&server, &peer), "{bad}");
+        }
     }
 }

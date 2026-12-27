@@ -70,9 +70,10 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   writes there, is offered nothing the server would refuse, and sees everything the moment a
   moderator makes them a member); `node e2e/bots.mjs` (5 steps: only a member the owner marked is
   a robot and offers commands; a press says exactly what is on the button, once and signed; typing
-  `/` lists the commands, and choosing one sends nothing); `node e2e/sealed.mjs` (9 steps: a direct
-  message on a server from before they were encrypted, on that server made newer, and on it gone
-  back: what is said in the head, what is marked, and that no text, file name or file is in a frame
+  `/` lists the commands, and choosing one sends nothing); `node e2e/sealed.mjs` (10 steps: a direct
+  message on a server from before they were encrypted, on that server made newer, on it gone
+  back, and after a lost connection with the page open, when the server calls the conversation a
+  channel: what is said in the head, what is marked, and that no text, file name or file is in a frame
   or in the server's data directory; `SEALED_SHOTS=DIR` keeps pictures). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
   `node e2e/showcase.mjs`, which takes the pictures of the README (`docs/readme`) again.
   `node e2e/perf.mjs` notes what the client costs; see "What the client costs".
@@ -746,8 +747,8 @@ mentions, reactions, editing, settings, a second server, the file browser and th
 `tests/bots.rs`: a member marked as a bot from its menu, its commands pressed and typed, and what
 arrives at the bot; `tests/sealed.rs`: a conversation on a server from before direct messages were
 encrypted and on that server made newer, what goes out of the program read at the other end and
-looked for in the server's directory, ephemeral with a file, and the history after a new start, in
-German, light and narrow; `tests/camera.rs`: a drawn camera looked at, turned on, seen as a still and
+looked for in the server's directory, ephemeral with a file, an answer to somebody new after the
+connection was lost, and the history after a new start, in German, light and narrow; `tests/camera.rs`: a drawn camera looked at, turned on, seen as a still and
 watched, the other's watched and let go of, and off with the call; `tests/keyring.rs`: identities sealed with GNOME's real keyring, and what the
 window does where it is locked, gone or set up anew; and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
 the web client in a browser). Neither has a sound card, a graphics card or a person. Among

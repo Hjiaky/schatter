@@ -64,10 +64,12 @@ import {
   MAX_SEALED_LEN,
   Pins,
   answersOnly,
+  blank,
   dmChannelId,
   fromBase64,
   isSealed,
   joinMeta,
+  object,
   outerFiles,
   readOuterFiles,
   sealedFileLen,
@@ -77,7 +79,7 @@ import {
   type Seal,
   type SealedFile,
 } from './dm';
-import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parseMetaFiles, parseTtl, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, ephFiles, filedAs, filesLabel, mediaType, parseMetaFiles, parseTtl, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
 import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { CHANNEL_ID, MSG_ID, USER_ID, readFrame } from './frames';
 import { snippet } from './inbox';
@@ -207,20 +209,8 @@ const EPH_ACK_MS = 30000;
 /** Ids of ephemeral messages that went (dismissed or run out), remembered while a server could hand them out again (R11-4). */
 const EPH_GONE_MAX = 1000;
 
-/** The files an ephemeral message's `meta` lists; null when it is anything but `{"files":[…]}` of valid files. */
-function parseEphFiles(meta: string | undefined): MetaFile[] | null {
-  if (meta === undefined) return [];
-  try {
-    const m = JSON.parse(meta) as unknown;
-    if (typeof m !== 'object' || m === null || Array.isArray(m)) return null;
-    const raw = (m as Record<string, unknown>).files;
-    if (Object.keys(m).some((k) => k !== 'files') || !Array.isArray(raw)) return null;
-    const files = parseMetaFiles(raw);
-    return files.length > 0 && files.length === raw.length ? files : null;
-  } catch {
-    return null;
-  }
-}
+/** The files an ephemeral message's `meta` lists; null when it is not one that lists files. */
+const parseEphFiles = (meta: string | undefined): MetaFile[] | null => (meta === undefined ? [] : ephFiles(object(meta)));
 
 /** Whether `key` signed `text`; false where there was nothing that could have been signed (`signedText`). */
 const signedBy = (key: string, text: string | null, sig: string): boolean => text !== null && verify(key, text, sig);
@@ -564,14 +554,21 @@ export class ServerConn {
 
   private hooks: ConnHooks;
   /** Whom nothing is written to in the clear any more on this server, kept in this browser. */
-  private pins = new Pins(() => null, () => {});
+  private pins = new Pins();
+  /** The server they are of. */
+  private pinsOf = '';
   /** Goes up when someone was added by what they wrote: what is shown of it follows. */
   private pinned = $state(0);
   /**
-   * The other person of each conversation there was on this connection, by its id. What the server
-   * calls a channel afterwards does not take that back: what is written there is for them.
+   * The other person of each conversation there was on this page, by its id. What the server calls a
+   * channel afterwards does not take that back, nor does a lost connection: what is written there is
+   * for them.
    */
   private peers = new Map<string, string>();
+  /** The server and the identity they are of. */
+  private peersOf = '';
+  /** The time to state again under that we can open what is sealed, if the first statement is refused. */
+  private stateAgain: number | null = null;
   /** What seals and opens, by the other person; null for one there is no key with. */
   private talks = new Map<string, Conversation | null>();
   /** Statements looked at, by person: the signature, and whether it holds. */
@@ -679,7 +676,13 @@ export class ServerConn {
     this.host = new URL(base).host;
     this.hooks = hooks;
     this.cachedName = cachedName;
+    globalThis.addEventListener?.('storage', this.onStorage);
   }
+
+  /** Another window remembered someone: what is shown here follows. */
+  private onStorage = (e: StorageEvent): void => {
+    if (e.key === null || e.key.startsWith('schatter.sealed')) this.pinned += 1;
+  };
 
   get name(): string {
     return this.info?.name || this.cachedName || this.host;
@@ -1038,6 +1041,7 @@ export class ServerConn {
 
   dispose(): void {
     this.disposed = true;
+    globalThis.removeEventListener?.('storage', this.onStorage);
     clearInterval(this.caseClock);
     this.clearTimer();
     this.clearStableTimer();
@@ -1124,6 +1128,11 @@ export class ServerConn {
   /** Send a frame once authenticated. Returns false if not connected. */
   send(msg: ClientMsg): boolean {
     if (!this.connected) return false;
+    // The last look at whatever goes out, by whoever made it: words in the clear do not go into a
+    // conversation that is sealed, nor into one of which nobody knows whose it is.
+    if ((msg.t === 'send' || msg.t === 'edit' || msg.t === 'eph') && !isSealed(msg.meta) && this.seals(msg.channel)) {
+      throw new Error(t('chat.sealed.doubt'));
+    }
     return this.sendRaw(msg);
   }
 
@@ -1212,23 +1221,85 @@ export class ServerConn {
   }
 
   /**
-   * Whether what is written to `peer` goes out sealed: from the first time they were seen to be able
-   * to open it, always, whatever the server says of them or of itself later.
+   * Notes that `channel` is the conversation with `peer`, for as long as this page is open. Says
+   * whether it is, and is known now: where it is not, it is not to be shown either.
    */
-  sealsTo(peer: string): boolean {
-    void this.pinned;
-    const key = this.members[peer]?.dm_key;
-    if (this.pins.has(peer)) return true;
-    if (!this.canOpen(peer, key) || !this.talkWith(peer)) return false;
-    this.pins.add(peer);
+  private meet(channel: string, peer: string): boolean {
+    if (this.peers.has(channel)) return true;
+    if (!this.info || !this.me || peer === this.me.id || dmChannelId(this.info.id, this.me.id, peer) !== channel) return false;
+    if (this.peers.size >= 2 * MAX_DMS) return false;
+    this.peers.set(channel, peer);
     return true;
+  }
+
+  /**
+   * The other person of the conversation `channel`; null for a channel. **Throws where that is in
+   * doubt**: what is remembered as a conversation is one, though nobody has said with whom, and
+   * nothing may take it for a channel. All that goes out, all that is shown of it and all that comes
+   * as a channel asks here.
+   */
+  private peerOf(channel: string): string | null {
+    const peer = this.peers.get(channel);
+    if (peer !== undefined) return peer;
+    if (this.pins.hasTalk(channel) || this.channel(channel)?.kind === 'dm') throw new Error(t('chat.sealed.doubt'));
+    return null;
+  }
+
+  /** Whether what a server calls a channel is one. A conversation comes as that and in no other way. */
+  private isRoom(channel: string): boolean {
+    return !this.peers.has(channel) && !this.pins.hasTalk(channel);
+  }
+
+  /**
+   * Whether what is written to `peer`, in the conversation `channel`, goes out sealed: from the first
+   * time they were seen to be able to open it, always, whatever the server says of them or of itself
+   * later.
+   */
+  private sealsTo(channel: string, peer: string): boolean {
+    const known = this.pins.has(peer) || this.pins.hasTalk(channel);
+    if (!known && (!this.canOpen(peer, this.members[peer]?.dm_key) || !this.talkWith(peer))) return false;
+    this.pins.add([[peer, channel]]);
+    return true;
+  }
+
+  /**
+   * Whether `channel` is a conversation what is written in goes out of sealed. By the same answer as
+   * what goes out: where that would be an error nothing goes out in the clear either.
+   */
+  seals(channel: string): boolean {
+    void this.pinned;
+    try {
+      const peer = this.peerOf(channel);
+      return peer !== null && this.sealsTo(channel, peer);
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * What what goes into `channel` is to be sealed with; null for a channel, and for someone who is
+   * not known to be able to open it. Throws where it is to be sealed and cannot be: nothing goes out.
+   */
+  private talkOut(channel: string): Conversation | null {
+    const before = this.pins.changes;
+    try {
+      const peer = this.peerOf(channel);
+      if (peer === null || !this.sealsTo(channel, peer)) return null;
+      const talk = this.talkWith(peer);
+      if (!talk) throw new Error(t('chat.message.notSent'));
+      return talk;
+    } finally {
+      // Another window knew: the head of the conversation says so too.
+      if (this.pins.changes !== before) this.pinned += 1;
+    }
   }
 
   /** The other person of the conversation `channel`, where a message by `author` can be in it. */
   private peerIn(channel: string, author: string): string | null {
     const me = this.me?.id;
-    if (!me || !this.info) return null;
-    const peer = this.peers.get(channel) ?? (author !== me && dmChannelId(this.info.id, me, author) === channel ? author : undefined);
+    if (!me) return null;
+    if (author !== me) this.meet(channel, author);
+    const peer = this.peers.get(channel);
     return peer !== undefined && (author === me || author === peer) ? peer : null;
   }
 
@@ -1242,7 +1313,7 @@ export class ServerConn {
     const wire = { content, meta };
     const peer = this.peerIn(m.channel, m.author);
     const inside = peer === null ? null : (this.talkWith(peer)?.open(what, m.author, m.id, content) ?? null);
-    const whole = inside && inside.text.trim() ? joinMeta(meta, inside.meta) : null;
+    const whole = inside && !blank(inside.text) ? joinMeta(meta, inside.meta) : null;
     if (!inside || !whole) return { content: '', meta: answersOnly(meta), seal: 'shut', wire };
     return { content: inside.text, meta: whole.meta, seal: 'open', wire };
   }
@@ -1256,9 +1327,10 @@ export class ServerConn {
   /** What one of us two signed and sealed is as good as a statement. */
   private sealSeen(channel: string, author: string): void {
     const peer = this.peerIn(channel, author);
-    if (peer === null || this.pins.has(peer)) return;
-    this.pins.add(peer);
-    this.pinned += 1;
+    if (peer === null) return;
+    const before = this.pins.changes;
+    this.pins.add([[peer, channel]]);
+    if (this.pins.changes !== before) this.pinned += 1;
   }
 
   /**
@@ -1266,19 +1338,23 @@ export class ServerConn {
    * open it, else null. Throws where it is to be sealed and cannot be: it does not go out then.
    */
   private sealed(what: Purpose, channelId: string, id: string, text: string, meta: string | undefined): { content: string; meta: string } | null {
-    const peer = this.peers.get(channelId);
-    if (peer === undefined || !this.me || !this.sealsTo(peer)) return null;
-    const { outer, inner } = splitMeta(meta);
-    const content = this.talkWith(peer)?.seal(what, this.me.id, id, inner, text);
+    const talk = this.talkOut(channelId);
+    if (!talk || !this.me) return null;
+    const split = splitMeta(meta);
+    const content = split && talk.seal(what, this.me.id, id, split.inner, text);
     if (!content) throw new Error(t('chat.message.notSent'));
-    return { content, meta: outer };
+    return { content, meta: split.outer };
   }
 
   /** Says once a connection, to a server that has no statement of ours that holds, that we can open what is sealed. */
   private stateSeal(): void {
     if (!this.has('dm_enc') || !this.info || !this.me || this.canOpen(this.me.id, this.me.dm_key)) return;
-    const ts = Date.now();
-    this.send({ t: 'dm_key', enc: DM_ENC, ts, sig: sign(this.hooks.identity(), dmKeyPayload(this.info.id, DM_ENC, ts)) });
+    this.stateAgain = (this.me.dm_key?.ts ?? 0) + 1;
+    this.stateAt(Date.now());
+  }
+
+  private stateAt(ts: number): void {
+    if (this.info) this.send({ t: 'dm_key', enc: DM_ENC, ts, sig: sign(this.hooks.identity(), dmKeyPayload(this.info.id, DM_ENC, ts)) });
   }
 
   private handle(msg: ServerMsg): void {
@@ -1329,9 +1405,8 @@ export class ServerConn {
         const ch = dmChannel(msg.dm);
         const at = this.channels.findIndex((c) => c.id === ch.id);
         if (at >= 0) this.channels[at] = { ...ch, last_seq: Math.max(ch.last_seq, this.channels[at].last_seq) };
-        else if (this.roomFor('dm')) this.channels.push(ch);
+        else if (this.roomFor('dm') && this.meet(ch.id, msg.dm.peer)) this.channels.push(ch);
         else break;
-        this.peers.set(ch.id, msg.dm.peer);
         if (this.lastRead[ch.id] === undefined) this.lastRead[ch.id] = msg.dm.read_seq ?? 0;
         if (this.pendingDm === msg.dm.peer) {
           this.pendingDm = null;
@@ -1567,7 +1642,7 @@ export class ServerConn {
         break;
       case 'channel': {
         // A conversation comes as `dm`, under the id its two people give it, and in no other way.
-        if (!msg.channel || msg.channel.kind === 'dm') break;
+        if (!msg.channel || msg.channel.kind === 'dm' || !this.isRoom(msg.channel.id)) break;
         const idx = this.channels.findIndex((c) => c.id === msg.channel.id);
         if (idx >= 0) {
           if (this.channels[idx].kind === 'dm') break;
@@ -1643,8 +1718,16 @@ export class ServerConn {
       case 'error':
         // Said in the reader's language, wherever it ends up being shown.
         if (msg.code === 'guest') msg.message = t('core.guest.refused');
-        // The answer to what was said unasked (`stateSeal`): nobody waits for it.
-        if (msg.ref === 'dm_key') break;
+        // The answer to what was said unasked (`stateSeal`): nobody waits for it. Refused as it is, our
+        // clock may be far ahead, and it was a statement from the future. Its time only says which of
+        // two is the newer, so once more under any that is later than the last. Without it the other
+        // person would read for good that we have no client that can.
+        if (msg.ref === 'dm_key') {
+          const ts = this.stateAgain;
+          this.stateAgain = null;
+          if (ts !== null && msg.code === 'bad_request') this.stateAt(ts);
+          break;
+        }
         if (msg.ref && this.ephWaits.has(msg.ref)) {
           this.ephWaits.get(msg.ref)!.fail(new Error(msg.message || msg.code));
           break;
@@ -1988,14 +2071,17 @@ export class ServerConn {
     }
 
     if (!resync) {
-      const key = `schatter.sealed.${proven}`;
-      this.pins = new Pins(
-        () => loadJson<unknown>(key, null),
-        (text) => saveJson(key, text),
-      );
+      const at = (key: string) => ({ read: () => loadJson<unknown>(key, null), write: (text: string) => void saveJson(key, text) });
+      // Not anew for the same server: where the storage is full or blocked, this page is all that knows.
+      if (this.pinsOf !== proven) this.pins = new Pins(at(`schatter.sealed.${proven}`), at(`schatter.sealed-talks.${proven}`));
+      this.pinsOf = proven;
       this.talks.clear();
-      this.peers.clear();
       this.stated.clear();
+      // What was a conversation before the connection was lost is one after it, whether or not the
+      // server lists it: only another server or another identity has others.
+      const whose = `${proven} ${msg.me.id}`;
+      if (this.peersOf !== whose) this.peers.clear();
+      this.peersOf = whose;
     }
     this.fileKey = msg.file_key ?? '';
     this.storage = msg.storage ?? null;
@@ -2009,15 +2095,17 @@ export class ServerConn {
     const dms = (msg.dms ?? [])
       .filter((d) => typeof d?.peer === 'string' && d.channel === dmChannelId(msg.server.id, msg.me.id, d.peer))
       .slice(0, MAX_DMS)
+      .filter((d) => this.meet(d.channel, d.peer))
       .map(dmChannel);
     const listed = new Set(dms.map((d) => d.id));
-    // As many as there may be conversations; a server that names new ones for ever is not followed.
-    if (this.peers.size + dms.length > 2 * MAX_DMS) this.peers.clear();
-    for (const d of dms) this.peers.set(d.id, d.peer!);
+    // Whoever is remembered without their conversation, as an older version kept them, is so with it
+    // from here on, before anything is taken for a channel.
+    const people = new Set([...msg.members.map((m) => m?.id), ...dms.map((d) => d.peer)]);
+    this.pins.add([...people].filter((id): id is string => typeof id === 'string' && this.pins.names(id)).map((id) => [id, dmChannelId(proven, msg.me.id, id)]));
     // A conversation just opened has no messages yet and is not listed by
     // the server; it stays if the connection never dropped.
     const fresh = resync ? this.channels.filter((c) => c.kind === 'dm' && !listed.has(c.id)).slice(0, MAX_DMS - dms.length) : [];
-    const rooms = msg.channels.filter((c) => c.kind !== 'dm' && !listed.has(c.id)).slice(0, MAX_CHANNELS);
+    const rooms = msg.channels.filter((c) => c.kind !== 'dm' && this.isRoom(c.id)).slice(0, MAX_CHANNELS);
     this.channels = sortChannels([...rooms, ...dms, ...fresh]);
     this.blocked = msg.blocked ?? [];
     this.dmOpen = msg.dm_open ?? true;
@@ -2114,7 +2202,7 @@ export class ServerConn {
     if (this.has('archive')) this.moveArchive(proven);
     // Whoever we have a conversation with and said that they can is remembered now, not only once
     // the conversation is looked at. So many at most: each is a signature to check.
-    for (const d of dms.slice(0, TALKS_MAX)) if (d.peer) this.sealsTo(d.peer);
+    for (const d of dms.slice(0, TALKS_MAX)) if (d.peer) this.sealsTo(d.id, d.peer);
     if (!resync) this.stateSeal();
 
     if (!this.hasChat(this.channel(this.activeChannel))) {
@@ -2650,9 +2738,7 @@ export class ServerConn {
     const ts = Date.now();
     const me = this.me.id;
     // In a sealed conversation everything of it is: the text, what its files are called, and they.
-    const peer = this.peers.get(channelId);
-    const talk = peer !== undefined && this.sealsTo(peer) ? this.talkWith(peer) : undefined;
-    if (talk === null) throw new Error(t('chat.message.notSent'));
+    const talk = this.talkOut(channelId);
     const goes = talk ? bytes.map((b, i) => talk.sealFile(me, id, i, b)) : bytes;
     if (talk && goes.reduce((a, b) => a + b.length, 0) > most && files.length) throw new Error(t('chat.eph.tooLarge', { size: formatBytes(most) }));
     const words = talk ? talk.seal('eph', me, id, meta ?? '', text) : text;
@@ -2837,9 +2923,8 @@ export class ServerConn {
     const id = dmChannelId(info.id, this.me.id, e.author);
     if (id !== e.channel || mine) return this.dismissEphemeral(e.id);
     if (!this.channel(id)) {
-      if (!this.roomFor('dm')) return this.dismissEphemeral(e.id);
+      if (!this.roomFor('dm') || !this.meet(id, e.author)) return this.dismissEphemeral(e.id);
       this.channels.push(dmChannel({ channel: id, peer: e.author, last_seq: 0, read_seq: 0 }));
-      this.peers.set(id, e.author);
     }
     this.ephArrived(e);
   }
@@ -2853,7 +2938,7 @@ export class ServerConn {
     const outer = readOuterFiles(e.meta);
     const files = inside ? parseEphFiles(inside.meta || undefined) : null;
     if (!talk || !inside || !outer || !files || outer.length !== files.length) return shut;
-    if (files.some((f, i) => sealedFileLen(f.s) !== outer[i].s) || (!files.length && !inside.text.trim())) return shut;
+    if (files.some((f, i) => sealedFileLen(f.s) !== outer[i].s) || (!files.length && blank(inside.text))) return shut;
     this.sealSeen(e.channel, e.author);
     if (files.length) this.ephSealed.set(e.id, { talk, files: outer });
     return { content: inside.text, files, seal: 'open' };
@@ -3174,6 +3259,8 @@ export class ServerConn {
     file: File,
     opts: { spoiler: boolean; onProgress(sent: number, of: number): void; signal: AbortSignal },
   ): Promise<MetaFile> {
+    // A file goes up as it is: not into a conversation, whatever the server calls it by now.
+    if (!this.isRoom(channelId)) throw new Error(t('chat.sealed.doubt'));
     const max = this.info?.limits?.upload ?? 0;
     if (!max) throw new Error(t('core.file.noUploads'));
     if (file.size > max) throw new Error(t('core.file.tooLarge', { limit: Math.round(max / 1e6) }));
@@ -3210,8 +3297,10 @@ export class ServerConn {
     const log = this.logs[channelId];
     const idx = log?.items.findIndex((x) => x.id === id) ?? -1;
     if (!log || idx < 0) return;
-    const [old] = log.items.splice(idx, 1);
+    // Taken out once it went: what is refused here stays where it can be tried again.
+    const old = log.items[idx];
     this.sendMessage(channelId, old.content, decodeMeta(old.meta));
+    this.discardMessage(channelId, id);
   }
 
   /** Replace the text of one of our own messages. */

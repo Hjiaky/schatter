@@ -397,11 +397,13 @@ not do is in [design/dm-encryption.md](design/dm-encryption.md); in short:
   server and passed on with the member (`dm_key`). From the moment one of
   the other person holds, or a sealed message of the two opened, a client
   seals everything it writes to them, edits of older messages included, and
-  **never goes back**: it remembers them on the device, and neither a member
-  listed without the statement nor a server that no longer lists the feature
-  changes that. If the server then takes no sealed message, none is sent.
-  A device remembers 4096 people a server, and past that everyone counts as
-  remembered.
+  **never goes back**: it remembers them on the device, and the conversation
+  by its own id, and neither a member listed without the statement nor a
+  server that no longer lists the feature changes that, nor one that leaves
+  the person out and calls the conversation a channel. If the server then
+  takes no sealed message, none is sent, and where it does not say with whom
+  a remembered conversation is, nothing goes out at all. A device remembers
+  4096 people a server, and past that everyone counts as remembered.
 - **Ephemeral messages** in a conversation go the same way, and so do their
   files: the server is told the size and the SHA-256 of what it passes on,
   and the names, types and sizes of the files are inside.
@@ -1610,11 +1612,19 @@ It holds the server to what the server holds clients to:
   and as whose, and `State` takes that for a message of that author only.
   The statement of this identity is made by the session, once, and a refusal
   of it is not passed on. Whom nothing is written to in the clear any more
-  is in `Pins`: one for a whole program, given to every session and kept by
-  the program between its runs. It ends at 4096 people a server and 1024
-  servers, and past that everyone there counts as remembered. A
-  conversation beyond the 10 000 a client keeps is not passed on, since what
-  was written into it would go out as into a channel.
+  is in `Pins`, people and conversations: one for a whole program, given to
+  every session and kept by the program between its runs. It ends at 4096
+  people a server and 1024 servers, and past that everyone there counts as
+  remembered. It also knows whose each conversation is that a session was
+  told of, for as long as the program runs: a `State` keeps one that nobody
+  has written in over a lost connection, and the server does not list it. So
+  whether something is a channel, someone's conversation or in doubt has one
+  answer (`Vault::peer_of`), by which it is sealed, shown (`State::seals`)
+  and taken from a server; in doubt nothing goes out
+  (`Error::InDoubt`). `Handle::request` looks at what leaves once more, for
+  whatever was made past `say`. A conversation beyond the 10 000 a client
+  keeps is not passed on, since what was written into it would go out as into
+  a channel.
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
   log of at most 2000 messages per channel, of at most 24 channels as the
@@ -3154,9 +3164,13 @@ The web client holds a server to what the Rust core does (see
   that went; 256 inputs and messages wait for a game.
 - What came sealed is opened as the core opens it (`client/src/lib/dm.ts`),
   and shown as a text only if it does. Whom nothing is written to in the
-  clear any more is kept in the browser's storage
-  (`schatter.sealed.<server id>`), 4096 people a server, and past that
-  everyone counts. It stays when the server is taken off the list.
+  clear any more, and in which conversation, is kept in the browser's storage
+  (`schatter.sealed.<server id>`, `schatter.sealed-talks.<server id>`), 4096
+  people a server, and past that everyone counts. Another window is asked
+  before somebody counts as not among them. It stays when the server is taken
+  off the list. Whose a conversation is stays known for as long as the page is
+  open. As in the core one answer decides what goes out, what the head says
+  and what is taken for a channel (`peerOf`), and in doubt nothing goes out.
 - A server that lets the client in and drops it within 30 s is tried
   again with growing waits, and given up on after 8 rounds, like one that
   cannot be reached.
@@ -4395,6 +4409,13 @@ numbers:
     - Whoever uses an older client next to a new one, or goes back to one,
       sees base64 there instead of texts, and nobody is told. An older web
       client leaves out the longest of them.
+    - Past 4096 people a server nobody more is remembered; everyone there
+      counts as if, but the conversations of the others are not known by
+      their id. A server that brings a device to that could, after the
+      program was started again, call such a conversation a channel. (The
+      Rust programs remember 16 384 conversations.) So could one towards a
+      device whose list an older version wrote, until it lists the person
+      once.
     - A damaged list of whom nothing goes to in the clear (`sealed-dms`, or
       the browser's) is as good as an empty one: whom it named is learnt
       again from their statement or the history.

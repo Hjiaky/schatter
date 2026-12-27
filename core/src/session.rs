@@ -371,6 +371,7 @@ impl Handle {
     /// Sends a frame as it is. Waits while the queue is full; fails once
     /// the session is closed.
     pub async fn request(&self, request: Request) -> Result<()> {
+        self.shared.vault.guard(&request)?;
         self.requests.send(request).await.map_err(|_| Error::Closed)
     }
 
@@ -1077,7 +1078,17 @@ async fn run(
                         // The answer to what was said unasked, that this
                         // identity can open what is sealed: nobody waits
                         // for it.
-                        if matches!(&frame, Frame::Error { reference: Some(r), .. } if r == "dm_key") {
+                        if let Frame::Error { reference: Some(r), code, .. } = &frame
+                            && r == "dm_key"
+                        {
+                            if code == "bad_request"
+                                && let Some(key) = shared.vault.statement_again()
+                                && let Ok(text) = serde_json::to_string(&Request::DmKey(key))
+                                && let Err(closed) =
+                                    write(&mut ws, WsMessage::Text(text.into()), t.idle).await
+                            {
+                                break closed;
+                            }
                             continue;
                         }
                         let event = check(&shared, frame, now_ms(), &mut shelf, &mut seen, &mut channels);
@@ -1252,6 +1263,11 @@ fn check(
         }
         Frame::Channel { channel } if !channel.sound() => {
             return Event::Unreadable("a channel larger than one can be".into());
+        }
+        // Everyone's words there would stand as said between two, and what
+        // was meant for one person would be written as for all.
+        Frame::Channel { channel } if !vault.is_channel(&channel.id) => {
+            return Event::Unreadable("a conversation that is called a channel".into());
         }
         Frame::VoiceState { state } if !state.sound() => {
             return Event::Unreadable("a voice state larger than one can be".into());

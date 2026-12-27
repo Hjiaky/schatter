@@ -162,6 +162,9 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"eph","e":{{"id":"eph0000000000000002","channel":"d","author":"{user}","ts":5,"ttl":60,"content":"{sealed}","meta":"{{\"enc\":1,\"files\":[{{\"s\":16424,\"h\":\"{user}\"}}]}}","sig":"{sig}","at":6}}}}"##
         ),
+        // A conversation that is called a channel, and a statement refused.
+        r##"{"t":"channel","channel":{"id":"d","name":"general","kind":"text","position":1,"last_seq":4}}"##.into(),
+        r##"{"t":"error","code":"bad_request","message":"Your clock is too far ahead.","ref":"dm_key"}"##.into(),
         // fix-06: what is signed, with fields that would end a line or are
         // not there.
         format!(
@@ -533,6 +536,24 @@ fn damaged_frames_are_refused_or_read_never_more() {
         ))
         .is_err()
     );
+}
+
+/// The list of whom nothing goes to in the clear, damaged: what is read of
+/// it is read again as it was, and what is whole of it counts.
+#[test]
+fn a_damaged_list_of_sealed_conversations_is_read_as_far_as_it_goes() {
+    let (server, people) = ("5e".repeat(32), "0123456789abcdef".repeat(3));
+    let whole = format!("{server} {people}\n{server} ={people}\n");
+    let mut rng = Rng(7);
+    for _ in 0..20_000 {
+        let bytes = damage(&mut rng, &whole);
+        let pins = schatter_core::Pins::read(&String::from_utf8_lossy(&bytes));
+        let text = pins.text();
+        assert_eq!(schatter_core::Pins::read(&text).text(), text);
+    }
+    let after = format!("{}\n{whole}", "x".repeat(99));
+    let pins = schatter_core::Pins::read(&after);
+    assert!(pins.has(&server, &people) && pins.has_talk(&server, &people));
 }
 
 #[test]

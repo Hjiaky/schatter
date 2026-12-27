@@ -638,7 +638,10 @@ impl Worker {
         let datas = data.iter().map(|d| d.data.clone()).collect();
         let packed = handle
             .pack(channel, id, &listed, datas)
-            .map_err(|_| ("core.msg.sendingFailed", 0))?;
+            .map_err(|e| match e {
+                schatter_core::Error::InDoubt => ("chat.sealed.doubt", 0),
+                _ => ("core.msg.sendingFailed", 0),
+            })?;
         if !packed.is_empty() && packed.len() > most {
             return Err(("chat.eph.tooLarge", most));
         }
@@ -727,7 +730,10 @@ impl Worker {
                 .ephemeral_as(&id, &channel, &text, &packed, ttl)
                 .await;
             if let Err(e) = sent {
-                let why = e.to_string();
+                let why = match e {
+                    schatter_core::Error::InDoubt => "chat.sealed.doubt".to_owned(),
+                    e => e.to_string(),
+                };
                 let _ = tx.send(Event::Failed { server, id, why }).await;
             }
         });

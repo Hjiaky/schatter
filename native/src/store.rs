@@ -559,9 +559,8 @@ impl<V> TruncateTo for BTreeMap<String, V> {
     }
 }
 
-/// Bytes of `sealed-dms`: a line for each server there can be, each as
-/// long as one can be.
-const MAX_PINS: u64 = (Pins::MOST_SERVERS * (66 + 16 * Pins::MOST)) as u64;
+/// Bytes of `sealed-dms`, as long as it can be.
+const MAX_PINS: u64 = Pins::MOST_TEXT as u64;
 
 /// A server's name as it is kept: as much as the window shows.
 pub const MAX_SAVED_NAME: usize = 64;

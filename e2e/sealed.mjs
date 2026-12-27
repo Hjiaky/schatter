@@ -5,7 +5,8 @@
 // if the text, edits, answers, ephemeral messages and files then reach the other person as they were
 // written, in the history, in quotes, behind the bell and in a notification, and nothing of them is
 // in any frame or anywhere in the server's data directory; and if a server that goes back to the
-// older one gets nothing in the clear any more.
+// older one gets nothing in the clear any more, nor one that calls the conversation a channel once
+// the connection was lost.
 //
 //   node e2e/sealed.mjs
 //
@@ -225,6 +226,42 @@ try {
   await row(olivia, 'Still between us.').waitFor();
   must(!gus.sent.some((f) => f.includes('between us')), 'a text went out in the clear');
   step('a server that no longer lists it gets nothing in the clear all the same');
+
+  // ---- the connection is lost while the pages stay open, and the server calls the conversation a channel
+  const talk = await gus.evaluate((peer) => window.__schatter.servers[0].dmWith(peer).id, oliviaId);
+  for (const page of both) {
+    page.sent.length = 0;
+    await page.evaluate((id) => {
+      const conn = window.__schatter.servers[0];
+      const real = Object.getPrototypeOf(conn).handle;
+      conn.handle = (m) => real.call(conn, m.t === 'ready' ? { ...m, dms: [], channels: [...m.channels, { id, name: 'plans', kind: 'text', position: 9, last_seq: 0, read_seq: 0 }] } : m);
+      conn.lost = conn.ws;
+    }, talk);
+  }
+  await server.stop(true);
+  server = startServer(['--name', 'Quay', '--open', ...older], server);
+  for (const page of both) {
+    await waitFor('the page to be back', () => page.evaluate(() => window.__schatter.servers[0].ws !== window.__schatter.servers[0].lost && window.__schatter.servers[0].status === 'ready'), 60_000);
+    must((await page.evaluate((id) => window.__schatter.servers[0].channel(id)?.kind, talk)) === undefined, 'a conversation is taken for a channel');
+    must((await page.getByText('plans', { exact: true }).count()) === 0, 'a conversation stands among the channels');
+  }
+  // Whoever still writes there, by whatever way, seals it.
+  await gus.evaluate((id) => window.__schatter.servers[0].sendMessage(id, 'Said after the break.'), talk);
+  await waitFor('it to go out', () => sentOf(gus, 'send').length === 1);
+  must(!gus.sent.some((f) => f.includes('after the break')), 'after a lost connection a text went out in the clear');
+  // Told of it as what it is, it is a conversation again.
+  for (const page of both) await page.evaluate(() => delete window.__schatter.servers[0].handle);
+  await openDm(gus, oliviaId);
+  await openDm(olivia, gusId);
+  for (const page of both) await waitFor('the conversation to be encrypted', async () => (await seal(page)) === 'true');
+  await row(olivia, 'Said after the break.').waitFor();
+  await say(gus, 'And typed after it.');
+  await row(olivia, 'And typed after it.').waitFor();
+  for (const word of ['after the break', 'typed after']) {
+    must(!gus.sent.some((f) => f.includes(word)), `"${word}" went out in the clear`);
+    must(!holds(server.dataDir, word), `the server keeps "${word}"`);
+  }
+  step('after a lost connection, with the page open, a conversation is no channel and still encrypted');
 
   // ---- what comes in the clear, and what does not open
   await olivia.evaluate((peer) => {

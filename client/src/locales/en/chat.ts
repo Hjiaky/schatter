@@ -19,6 +19,7 @@ export default {
   'chat.sealed.clearWhy': 'This message was sent in the clear. The server could read it.',
   'chat.sealed.shut': 'This message cannot be decrypted here.',
   'chat.sealed.shutWhy': 'It was encrypted with another key, or changed on the way.',
+  'chat.sealed.doubt': 'Not sent: this conversation is encrypted, and the server does not say who it is with.',
   'chat.start': 'This is where #{name} begins.',
   'chat.startVoice': 'This is where what is written in {name} begins.',
   'chat.guest.start': 'You see what was written since you joined. Only members see older messages.',

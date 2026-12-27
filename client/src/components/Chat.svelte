@@ -282,7 +282,7 @@
 
   const dm = $derived(channel.kind === 'dm');
   /** Whether what is written here goes out sealed: from the first time the other one was seen to be able to open it. */
-  const sealed = $derived(dm && !!channel.peer && conn.sealsTo(channel.peer));
+  const sealed = $derived(dm && conn.seals(channel.id));
   const other = $derived(dm ? conn.channelLabel(channel) : '');
   /** Why it does not, as far as anyone can say. */
   const clearWhy = $derived(conn.has('dm_enc') ? t('chat.sealed.offWhy', { name: other }) : t('chat.sealed.offServer'));
@@ -646,7 +646,12 @@
       return;
     }
     if (editing) {
-      conn.editMessage(editing, content);
+      try {
+        conn.editMessage(editing, content);
+      } catch (e) {
+        conn.notice = e instanceof Error ? e.message : t('chat.message.notSent');
+        return;
+      }
       cancelEdit();
       return;
     }
@@ -1431,7 +1436,6 @@
     align-items: center;
     gap: var(--s1);
     color: var(--text-3);
-    font-style: italic;
   }
 
   .notice.quiet {

@@ -160,3 +160,110 @@ async fn a_conversation_is_sealed_and_says_so() {
     let kept = std::fs::read_to_string(keep.path().join("sealed-dms")).unwrap();
     assert!(kept.contains(&gus.id[..16]), "{kept}");
 }
+
+/// Nobody has written in a conversation yet, or what was said there is not
+/// kept, and the connection is lost: the server, an honest one, lists it no
+/// more, and the app still has it. What is written then is as sealed as it
+/// would have been before, and so is what is sent once more by hand.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_words_after_a_lost_connection_are_sealed() {
+    let server = server().await;
+    let url = &server.url;
+    let mut olivia = App::start("Olivia");
+    olivia.join(&server, ("claim", &server.claim)).await;
+    let invite = olivia.invite(&server).await;
+    let mut gus = App::start("Gus");
+    gus.join(&server, ("invite", &invite)).await;
+    let channel = talk(&mut gus, url, &olivia.id.clone()).await;
+    if !gus.seen().iter().any(|u| u["sealed"] == json!([channel])) {
+        sealed(&mut gus, &channel).await;
+    }
+
+    let say = |app: &App, content: &str| {
+        app.send(json!({ "area": "chat", "t": "say", "server": url,
+            "channel": channel, "content": content, "meta": Value::Null }));
+    };
+    gus.forget();
+    server.app.close_user(&gus.id, None);
+    gus.wait("the loss", |u| u["t"] == "status" && u["status"] != "ready")
+        .await;
+    say(&gus, "a secret, while away");
+    let unsent = gus
+        .wait("that it was not sent", |u| {
+            u["t"] == "unsent" && u["messages"][0]["failed"].is_string()
+        })
+        .await["messages"][0]["id"]
+        .clone();
+    gus.wait("that it is back", |u| {
+        u["t"] == "status" && u["status"] == "ready"
+    })
+    .await;
+    say(&gus, "a secret, after");
+    gus.send(json!({ "area": "chat", "t": "again", "server": url, "id": unsent }));
+    for _ in 0..2 {
+        let came = olivia
+            .wait("the message", |u| {
+                u["t"] == "came" && u["message"]["channel"] == channel.as_str()
+            })
+            .await["message"]
+            .clone();
+        assert!(came["content"].as_str().unwrap().starts_with("a secret"));
+        assert_eq!(came["seal"], "open", "{came}");
+    }
+    assert!(!holds(&server, "a secret"), "the server keeps it");
+}
+
+/// That someone can open what is sealed may first be learnt from what they
+/// wrote, in the history alone: the app is told then that the conversation
+/// is sealed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_word_in_the_history_is_enough_to_say_so() {
+    use schatter_core::{Identity, Options, Pins, Session, wire::Request};
+    // One that tells of no statements.
+    let server = common::server_with(&["--only-features=act,dm,read"]).await;
+    let url = &server.url;
+    let mut olivia = App::start("Olivia");
+    olivia.join(&server, ("claim", &server.claim)).await;
+    let gus = Identity::generate("Gus").unwrap();
+    let options = Options {
+        invite: Some(olivia.invite(&server).await),
+        ..Options::new(url)
+    };
+    // He knows of her already, from another time.
+    let (his, ready) = Session::connect(&gus, &options).await.unwrap();
+    let known = format!("{} {}\n", ready.server.id, &olivia.id[..16]);
+    drop(his);
+    let options = Options {
+        pins: Pins::read(&known),
+        ..Options::new(url)
+    };
+    let (mut his, _) = Session::connect(&gus, &options).await.unwrap();
+    let user = olivia.id.clone();
+    his.request(Request::DmOpen { user }).await.unwrap();
+    let channel = schatter_proto::dm_channel_id(his.server_id(), &olivia.id, gus.id());
+    while !matches!(his.next().await, Some(schatter_core::Event::Frame(schatter_core::wire::Frame::Dm { dm })) if dm.channel == channel)
+    {
+    }
+    his.say(&channel, "hello", None).await.unwrap();
+    olivia
+        .wait("it", |u| u["t"] == "came" && u["message"]["seal"] == "open")
+        .await;
+
+    // Her other phone, which was not there.
+    let secret = olivia.secret.clone();
+    let mut second = App::with("Olivia", |c| c.identities[0].secret = secret);
+    second.send(json!({ "area": "server", "t": "add", "address": url }));
+    second
+        .wait("the conversation", |u| {
+            u["dms"][0]["channel"] == channel.as_str()
+        })
+        .await;
+    assert!(
+        !second
+            .seen()
+            .iter()
+            .any(|u| u["sealed"] == json!([channel]))
+    );
+    second.send(json!({ "area": "chat", "t": "open", "server": url, "channel": channel }));
+    sealed(&mut second, &channel).await;
+}

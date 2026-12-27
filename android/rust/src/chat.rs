@@ -758,6 +758,7 @@ impl Worker {
             let why = match e {
                 schatter_core::Error::Closed => "core.conn.notConnected".to_owned(),
                 schatter_core::Error::Timeout(_) => "core.conn.noResponse".to_owned(),
+                schatter_core::Error::InDoubt => "chat.sealed.doubt".to_owned(),
                 _ => e.to_string(),
             };
             if let Some(conn) = self.conns.get_mut(server) {

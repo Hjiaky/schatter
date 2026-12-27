@@ -69,7 +69,8 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   follows from your two identities; whoever runs the server sees who writes
   to whom and when, and roughly how much, but not what. If the other person's
   Schatter is too old for it, or the server is, the conversation says that it
-  is not encrypted. Once it is, it never goes back.
+  is not encrypted. Once it is, a device that knows so never goes back: what
+  cannot be encrypted then is not sent.
   What it does not give you: there is no forward secrecy, so whoever gets
   hold of one of the two identities can read everything written before as
   well. And in a browser the page itself comes from the server, so against

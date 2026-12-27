@@ -20,6 +20,10 @@ export const MAX_SEALED_LEN = 4 * Math.ceil((SEALED_SIZES[SEALED_SIZES.length - 
 const FILE_STEP = 16 * 1024;
 /** Bytes of the `meta` inside, as a server allows outside. */
 const MAX_INNER_META = 4096;
+/** Characters of a text, as a server allows in the clear: of a sealed one it cannot count them. */
+export const MAX_CHARS = 4000;
+/** Bytes of the files of one ephemeral message, as they go over the wire: `ephemeral::MAX_BYTES`. */
+const MAX_FILES_BYTES = 8 * 1024 * 1024;
 /** What of a message's `meta` is content and goes inside: a bot's commands, an invitation to a game. */
 const INNER = ['cmds', 'game'];
 
@@ -55,6 +59,12 @@ export type Seal = 'open' | 'shut';
 
 /** What a seal is for. It is bound to it, so that nothing sealed as one opens as another. */
 export type Purpose = 'msg' | 'edit' | 'eph';
+
+/** Whether a text has more characters than one can. An emoji is one, as the server counts. */
+const tooLong = (text: string) => text.length > MAX_CHARS && [...text].length > MAX_CHARS;
+
+/** Whether `text` says nothing: white space alone, by what either client takes for it (Rust has U+0085 for some). */
+export const blank = (text: string): boolean => /^[\s\u0085\ufeff]*$/.test(text);
 
 /** The bytes a file of `size` takes once it is sealed. */
 export const sealedFileLen = (size: number): number => Math.ceil(size / FILE_STEP) * FILE_STEP + SEAL_LEN;
@@ -124,7 +134,7 @@ export class Conversation {
    * more than fits. `nonce` is chance, and given by the tests alone.
    */
   seal(what: Purpose, author: string, id: string, meta: string, text: string, nonce = crypto.getRandomValues(new Uint8Array(NONCE))): string | null {
-    if (/[\n\r]/.test(meta)) return null;
+    if (/[\n\r]/.test(meta) || tooLong(text)) return null;
     const inside = utf8(`${meta}\n${text}`);
     const size = SEALED_SIZES.find((s) => inside.length + 2 <= s);
     if (size === undefined) return null;
@@ -151,7 +161,7 @@ export class Conversation {
       const at = inside.indexOf('\n');
       const meta = inside.slice(0, at);
       const text = inside.slice(at + 1);
-      if (at < 0 || meta.includes('\r') || utf8(meta).length > MAX_INNER_META || text.includes('\0')) return null;
+      if (at < 0 || meta.includes('\r') || utf8(meta).length > MAX_INNER_META || text.includes('\0') || tooLong(text)) return null;
       return { meta, text };
     } catch {
       return null;
@@ -176,11 +186,23 @@ export class Conversation {
   }
 }
 
-function object(meta: string | undefined): Record<string, unknown> | null {
+/** How deep a value may lie, as Rust's reader takes it. */
+const MAX_DEPTH = 127;
+
+/** Whether Rust reads this as well: no halves of a character, no number beyond all numbers, not too deep. */
+function readable(v: unknown, depth = 1): boolean {
+  if (typeof v === 'string') return !/\p{Surrogate}/u.test(v);
+  if (typeof v === 'number') return Number.isFinite(v);
+  if (typeof v !== 'object' || v === null) return true;
+  return depth <= MAX_DEPTH && Object.entries(v).every(([k, x]) => readable(k) && readable(x, depth + 1));
+}
+
+/** The object `meta` is, or null: what one client shows, the other does not call damaged. */
+export function object(meta: string | undefined): Record<string, unknown> | null {
   if (meta === undefined) return null;
   try {
     const m = JSON.parse(meta) as unknown;
-    return typeof m === 'object' && m !== null && !Array.isArray(m) ? (m as Record<string, unknown>) : null;
+    return typeof m === 'object' && m !== null && !Array.isArray(m) && readable(m) ? (m as Record<string, unknown>) : null;
   } catch {
     return null;
   }
@@ -200,10 +222,12 @@ export function answersOnly(meta: string | undefined): string | undefined {
 
 /**
  * A `meta` in two: what the server sees of it, and what goes inside. Whom it mentions is left out:
- * a conversation has one other person.
+ * a conversation has one other person. Null where that cannot be done: there is a file in it, which
+ * would be left out without a word, or it cannot be read.
  */
-export function splitMeta(meta: string | undefined): { outer: string; inner: string } {
-  const m = object(meta) ?? {};
+export function splitMeta(meta: string | undefined): { outer: string; inner: string } | null {
+  const m = meta === undefined ? {} : object(meta);
+  if (!m || m.files !== undefined) return null;
   const inner = Object.fromEntries(INNER.filter((k) => m[k] !== undefined).map((k) => [k, m[k]]));
   const outer = typeof m.re === 'string' ? { re: m.re, enc: DM_ENC } : { enc: DM_ENC };
   return { outer: JSON.stringify(outer), inner: Object.keys(inner).length ? JSON.stringify(inner) : '' };
@@ -235,51 +259,122 @@ export function readOuterFiles(meta: string | undefined): SealedFile[] | null {
   if (m.files === undefined) return [];
   if (!Array.isArray(m.files) || m.files.length < 1 || m.files.length > 10) return null;
   const out: SealedFile[] = [];
+  let total = 0;
   for (const f of m.files as Record<string, unknown>[]) {
     if (!f || !Number.isSafeInteger(f.s) || (f.s as number) < 1 || typeof f.h !== 'string' || !HASH.test(f.h)) return null;
+    total += f.s as number;
+    if (total > MAX_FILES_BYTES) return null;
     out.push({ s: f.s as number, h: f.h });
   }
   return out;
 }
 
-/** Digits of an id that are kept. Someone whose id begins alike counts as remembered too: that leads to a seal. */
+/** Digits of an id that are kept. An id that begins alike counts as remembered too: that leads to a seal. */
 const PIN_LEN = 16;
-/** People remembered of one server, as the core has it (`Pins::MOST`). */
+/** People, and conversations, remembered of one server; people as the core has it (`Pins::MOST`). */
 export const PINS_MOST = 4096;
+
+/** Where a list is kept: what was written the last time, by this window or another, and how to write it. */
+export interface Place {
+  read(): unknown;
+  write(text: string): void;
+}
+
+/** The starts of ids, run together where they are kept. */
+class Starts {
+  readonly #kept = new Set<string>();
+  readonly #place: Place;
+  #last: unknown;
+  /** Goes up with every id added, here or by another window. */
+  changes = 0;
+
+  constructor(place: Place) {
+    this.#place = place;
+    this.#take();
+  }
+
+  get full(): boolean {
+    return this.#kept.size >= PINS_MOST;
+  }
+
+  /** What another window wrote meanwhile. Anything that is no list of ids is passed over. */
+  #take(): void {
+    const text = this.#place.read();
+    if (text === this.#last) return;
+    this.#last = text;
+    if (typeof text !== 'string' || !/^[0-9a-f]*$/.test(text)) return;
+    for (let i = 0; i + PIN_LEN <= text.length; i += PIN_LEN) this.#put(text.slice(i, i + PIN_LEN));
+  }
+
+  #put(start: string): boolean {
+    if (this.full || this.#kept.has(start)) return false;
+    this.#kept.add(start);
+    this.changes += 1;
+    return true;
+  }
+
+  has(id: string): boolean {
+    const start = id.slice(0, PIN_LEN);
+    // Before it is a no, another window is asked: a list goes one way only, so a yes stays one.
+    if (!this.#kept.has(start)) this.#take();
+    return this.#kept.has(start);
+  }
+
+  add(ids: string[]): void {
+    // Whom another window has seen meanwhile is not written over.
+    this.#take();
+    let more = false;
+    for (const id of ids) more = this.#put(id.slice(0, PIN_LEN)) || more;
+    if (!more) return;
+    this.#last = [...this.#kept].join('');
+    this.#place.write(this.#last as string);
+  }
+}
+
+const nowhere: Place = { read: () => null, write: () => {} };
 
 /**
  * Whom nothing is written to in the clear any more on one server: those a valid statement or a
- * sealed message was once seen of. Past `PINS_MOST` nobody is added and everyone counts as
- * remembered: a server that names people by the thousand gets nobody forgotten.
+ * sealed message was once seen of, and which conversations those are. The person alone is not
+ * enough: the id of a conversation is a hash, and a server that leaves the person out and calls it a
+ * channel would have it written in like one. By its own id it is known whatever else is said.
+ *
+ * Past `PINS_MOST` people nobody is added and everyone counts as remembered: a server that names
+ * people by the thousand gets nobody forgotten.
  */
 export class Pins {
-  readonly #kept = new Set<string>();
-  readonly #read: () => unknown;
-  readonly #write: (text: string) => void;
+  readonly #people: Starts;
+  readonly #talks: Starts;
 
-  /** `read`: what was written the last time, by this window or another. */
-  constructor(read: () => unknown, write: (text: string) => void) {
-    this.#read = read;
-    this.#write = write;
-    this.#take();
+  constructor(people: Place = nowhere, talks: Place = nowhere) {
+    this.#people = new Starts(people);
+    this.#talks = new Starts(talks);
   }
 
-  /** Anything that is no list of ids is passed over. */
-  #take(): void {
-    const text = this.#read();
-    if (typeof text !== 'string' || !/^[0-9a-f]*$/.test(text)) return;
-    for (let i = 0; i + PIN_LEN <= text.length && this.#kept.size < PINS_MOST; i += PIN_LEN) this.#kept.add(text.slice(i, i + PIN_LEN));
+  get changes(): number {
+    return this.#people.changes + this.#talks.changes;
   }
 
   has(peer: string): boolean {
-    return this.#kept.size >= PINS_MOST || this.#kept.has(peer.slice(0, PIN_LEN));
+    return this.#people.full || this.names(peer);
   }
 
-  add(peer: string): void {
-    if (this.has(peer) || !USER_ID.test(peer)) return;
-    // Whom another window has seen meanwhile is not written over.
-    this.#take();
-    this.#kept.add(peer.slice(0, PIN_LEN));
-    this.#write([...this.#kept].join(''));
+  /** Whether `peer` is among those remembered, and does not only count as if because there are too many. */
+  names(peer: string): boolean {
+    return this.#people.has(peer);
+  }
+
+  /** Whether `channel` is a conversation nothing goes into in the clear, by its id alone. */
+  hasTalk(channel: string): boolean {
+    return this.#talks.has(channel);
+  }
+
+  /** Remembers people, each with the conversation there is with them. */
+  add(pairs: [peer: string, channel: string][]): void {
+    const sound = pairs.filter(([peer]) => USER_ID.test(peer));
+    const people = sound.filter(([peer]) => !this.has(peer));
+    if (people.length) this.#people.add(people.map(([peer]) => peer));
+    const talks = sound.filter(([, channel]) => !this.hasTalk(channel));
+    if (talks.length) this.#talks.add(talks.map(([, channel]) => channel));
   }
 }

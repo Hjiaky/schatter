@@ -2961,7 +2961,7 @@ impl Worker {
                 let (to, said) = (server.clone(), id.clone());
                 let sending = self.send_to(&to, |handle| async move {
                     if let Err(e) = handle.say_as(&id, &channel, &text, meta.as_deref()).await {
-                        let why = e.to_string();
+                        let why = unsent(&e);
                         let _ = updates.send(Update::NotSent { server, id, why }).await;
                     }
                 });
@@ -2990,7 +2990,7 @@ impl Worker {
                                 channel,
                                 id,
                                 text,
-                                why: e.to_string(),
+                                why: unsent(&e),
                             })
                             .await;
                     }
@@ -4096,7 +4096,7 @@ impl Worker {
             tokio::task::spawn_blocking(move || handle.pack(&channel, &id, &files, datas))
                 .await
                 .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?
+                .map_err(|e| unsent(&e))?
         };
         if packed.len() > most && !packed.is_empty() {
             return Err(crate::ui::i18n::tp(
@@ -4117,7 +4117,7 @@ impl Worker {
                 .ephemeral_as(&eph_id, &channel, &text, &packed, ttl)
                 .await
             {
-                let _ = side.send(Side::EphFailed(key, eph_id, e.to_string())).await;
+                let _ = side.send(Side::EphFailed(key, eph_id, unsent(&e))).await;
             }
         });
         if !sending {
@@ -5692,6 +5692,14 @@ fn join_notice(e: &Error) -> String {
         Error::Closed => t("voice.err.notConnected"),
         Error::Network(_) | Error::Timeout(_) => t("voice.err.connectFailed"),
         _ => t("voice.err.setup"),
+    }
+}
+
+/// Why what was written did not go out, to be read beside it.
+fn unsent(e: &Error) -> String {
+    match e {
+        Error::InDoubt => crate::ui::i18n::t("chat.sealed.doubt"),
+        e => e.to_string(),
     }
 }
 

@@ -2,7 +2,10 @@
 // seal to the same bytes: `node scripts/dm-vectors.gen.mjs`. Everything in it is fixed, so writing
 // it again changes nothing unless the form does.
 import { writeFileSync } from 'node:fs';
-import { ed25519 } from '@noble/curves/ed25519.js';
+import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
+import { ed25519, x25519 } from '@noble/curves/ed25519.js';
+import { hkdf } from '@noble/hashes/hkdf.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { Conversation, dmChannelId } from '../src/lib/dm.ts';
 
 const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
@@ -16,6 +19,21 @@ const ids = Object.fromEntries(Object.entries(people).map(([n, s]) => [n, idOf(s
 const talk = Conversation.of(people.ada, ids.ada, server, ids.mo);
 const other = Conversation.of(people.ada, ids.ada, idOf(seed(0x5f)), ids.mo);
 const third = Conversation.of(people.ada, ids.ada, server, ids.eve);
+
+/** What `talk` would seal if it sealed anything: the first message's place, around any bytes. */
+const sealAnything = (inside, size) => {
+  const bytes = (h) => Uint8Array.from(h.match(/../g), (b) => parseInt(b, 16));
+  const utf8 = (s) => new TextEncoder().encode(s);
+  const channel = dmChannelId(server, ids.ada, ids.mo);
+  const shared = x25519.getSharedSecret(ed25519.utils.toMontgomerySecret(bytes(people.ada)), ed25519.utils.toMontgomery(bytes(ids.mo)));
+  const info = ['schatter-dm-key-v1', server, channel, ...[ids.ada, ids.mo].sort()].join('\n');
+  const key = hkdf(sha256, shared, utf8('schatter-dm-v1'), utf8(info), 32);
+  const plain = new Uint8Array(size);
+  plain.set([inside.length >> 8, inside.length & 255, ...inside]);
+  const aad = utf8(['schatter-dm-msg-v1', server, channel, ids.ada, 'vector00000000000000'].join('\n'));
+  return Buffer.from([...nonce(0), ...xchacha20poly1305(key, nonce(0), aad).encrypt(plain)]).toString('base64');
+};
+const words = (meta, text) => new TextEncoder().encode(`${meta}\n${text}`);
 
 const texts = [
   ['a short message', 'msg', 'ada', '', 'hi'],
@@ -74,20 +92,88 @@ const refused = [
   ['another spelling', as({ content: `${hi.content}\n` })],
   ['a text in the clear', as({ content: 'hi' })],
   ['more than there is', as({ content: 'A'.repeat(40_000) })],
+  // Sealed as it should be, around what no server would have taken in the clear.
+  ['a character more than a message has', as({ content: sealAnything(words('', 'x'.repeat(4001)), 4096) })],
+  ['the same in emoji', as({ content: sealAnything(words('', '🦀'.repeat(4001)), 16_384) })],
+  ['a NUL', as({ content: sealAnything(words('', 'a\0b'), 128) })],
+  ['a meta larger than one is', as({ content: sealAnything(words('x'.repeat(4097), 'hi'), 8192) })],
+  ['no line between meta and text', as({ content: sealAnything(new TextEncoder().encode('hi'), 128) })],
+  ['no UTF-8', as({ content: sealAnything(Uint8Array.of(10, 0xff), 128) })],
 ].map(([what, v]) => ({ what, ...v }));
 
-writeFileSync(
-  new URL('../../core/tests/dm-vectors.json', import.meta.url),
+// What of it is read, and how: one client must not show what the other calls damaged.
+const blank = [
+  [true, ['', ' \n\t', '\u0085', '\ufeff', '\u00a0\u2003\u3000\u2028']],
+  [false, ['x', ' . ', '\u200b', '\ufeffx']],
+].flatMap(([is, all]) => all.map((text) => ({ text, blank: is })));
+const deep = (n) => `{"game":${'['.repeat(n - 1)}${']'.repeat(n - 1)}}`;
+const metas = [
+  ['{"enc":1}', '', {}],
+  ['{"re":"x","enc":1}', '{"cmds":["/a"]}', { re: 'x', cmds: ['/a'] }],
+  ['{"enc":1.0}', '', {}],
+  ['{"enc":1e0}', '', {}],
+  ['{"enc":2,"enc":1}', '', {}],
+  ['{"enc":1.5}', '', null],
+  ['{"enc":"1"}', '', null],
+  ['{"enc":true}', '', null],
+  ['{"enc":2}', '', null],
+  ['{"re":1,"enc":1}', '', {}],
+  ['{"re":"\\ud800","enc":1}', '', null],
+  ['{"enc":1}', '{"cmds":["\\ud800"]}', null],
+  ['{"enc":1}', '{"game":{"\\udc00":1}}', null],
+  ['{"enc":1}', '{"cmds":["\\ud83e\\udd80"]}', { cmds: ['🦀'] }],
+  ['{"enc":1}', '{"game":1e999}', null],
+  ['{"enc":1}', deep(127), JSON.parse(deep(127))],
+  ['{"enc":1}', deep(128), null],
+  ['{"enc":1}', '{"files":[],"at":["x"],"re":"x"}', {}],
+  ['{"enc":1}', '[]', null],
+  ['{"enc":1}', '{"cmds":["/a"]', null],
+].map(([outer, inner, read]) => ({ outer, inner, read: read && JSON.stringify(read) }));
+const h = (n) => n.toString(16).padStart(2, '0').repeat(32);
+const outerFiles = [
+  ['{"enc":1}', true],
+  [`{"enc":1,"files":[{"s":8388608,"h":"${h(1)}"}]}`, true],
+  [`{"enc":1,"files":[{"s":16424.0,"h":"${h(1)}"}]}`, true],
+  [`{"enc":1,"files":[{"s":8388609,"h":"${h(1)}"}]}`, false],
+  [`{"enc":1,"files":[{"s":8388600,"h":"${h(1)}"},{"s":9,"h":"${h(2)}"}]}`, false],
+  [`{"enc":1,"files":[{"s":0,"h":"${h(1)}"}]}`, false],
+  [`{"enc":1,"files":[{"s":1.5,"h":"${h(1)}"}]}`, false],
+  [`{"enc":1,"files":[{"s":1,"h":"${h(1).toUpperCase().replace('01', 'AB')}"}]}`, false],
+  ['{"enc":1,"files":[]}', false],
+  ['{"enc":1,"re":"x"}', false],
+].map(([meta, reads]) => ({ meta, reads }));
+const file = (more, n = 1) => ({ n: 'a.txt', s: 3, h: h(n), m: 'text/plain', ...more });
+const innerFiles = [
+  [[file({}), file({ sp: true }, 2)], true],
+  [[file({ m: 'x'.repeat(100) })], true],
+  [[file({ m: 'x'.repeat(101) })], false],
+  [[file({ m: 'ü'.repeat(51) })], false],
+  [[file({ m: '' })], false],
+  [[file({ m: undefined })], false],
+  [[file({ sp: false })], false],
+  [[file({ w: 1, ht: 1 })], false],
+  [[file({ n: '../x' })], false],
+  [[file({ n: 'a\u202eb' })], false],
+  [[file({}), file({})], false],
+  [[file({ s: 8388608 }), file({ s: 1 }, 2)], false],
+  [[], false],
+].map(([files, reads]) => ({ meta: JSON.stringify({ files }), reads }));
+
+writeFileSync(  new URL('../../core/tests/dm-vectors.json', import.meta.url),
   `${JSON.stringify(
     {
       about:
-        'Sealed messages both sides make and open alike: core/tests/dm.rs and client/scripts/dm.check.mjs, written by client/scripts/dm-vectors.gen.mjs. texts and files: sealed to these bytes under the nonce given, and opened, by either of the two. A file is `size` bytes, the k-th of them (k * 7 + first) % 251. refused: opens for nobody. nobody: ids with which nobody has a conversation.',
+        'Sealed messages both sides make and open alike: core/tests/dm.rs and client/scripts/dm.check.mjs, written by client/scripts/dm-vectors.gen.mjs. texts and files: sealed to these bytes under the nonce given, and opened, by either of the two. A file is `size` bytes, the k-th of them (k * 7 + first) % 251. refused: opens for nobody. blank: whether a text says nothing. metas: what the meta outside and the one inside are together, null where they do not read. outer_files and inner_files: whether a list of ephemeral files is one. nobody: ids with which nobody has a conversation.',
       server,
       people: Object.entries(people).map(([name, secret]) => ({ name, secret, id: ids[name] })),
       channel: dmChannelId(server, ids.ada, ids.mo),
       texts,
       files,
       refused,
+      blank,
+      metas,
+      outer_files: outerFiles,
+      inner_files: innerFiles,
       nobody: [
         ['no point', '02'.padEnd(64, '0')],
         ['the neutral point', '01'.padEnd(64, '0')],

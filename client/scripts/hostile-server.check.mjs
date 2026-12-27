@@ -116,6 +116,15 @@ try {
       { get: (t, k) => t[k] ?? (() => undefined) },
     );
     const conn = new ServerConn(base, hooks);
+    const ws = await letIn(conn, ready);
+    return { conn, ws, calls };
+  }
+  /** The same connection again after it was lost: the page stays open. */
+  async function again(c, ready) {
+    c.ws.drop();
+    c.ws = await letIn(c.conn, ready);
+  }
+  async function letIn(conn, ready) {
     conn.connect();
     await settle(2);
     const ws = sockets.at(-1);
@@ -136,7 +145,7 @@ try {
       ...ready,
     });
     await settle();
-    return { conn, ws, calls };
+    return ws;
   }
   /** Loads a channel's newest page, with `messages` in it. */
   async function load(c, ch, messages) {
@@ -748,6 +757,7 @@ try {
   const CAN = 1_700_000_000_000;
   const statement = (by, { server = SERVER.pub, enc = 1 } = {}) => ({ enc, ts: CAN, sig: signHex(by, P.dmKeyPayload(server, enc, CAN)) });
   const PINNED = `schatter.sealed.${SERVER.pub}`;
+  const clearSealed = () => [...store.keys()].filter((k) => k.startsWith('schatter.sealed')).forEach((k) => store.delete(k));
   /** What a server says of someone who has a conversation with us, and maybe a client that can. */
   const withHer = (dm_key, more = {}) => ({
     members: [member(ME, 'Bob'), { ...member(OLIVIA, 'Olivia'), ...(dm_key ? { dm_key } : {}) }],
@@ -759,7 +769,7 @@ try {
     message(author, TALK, talk.seal(what, author.pub, id, inner, text), { id, meta });
 
   await check('sealed: a server cannot talk anyone back into the clear', async () => {
-    store.delete(PINNED);
+    clearSealed();
     const first = await connect({ ready: withHer(statement(OLIVIA), sealing()) });
     const gone = await connect({ ready: withHer(null) });
     for (const c of [first, gone]) {
@@ -772,9 +782,12 @@ try {
       if (c === gone) {
         c.ws.deliver({ t: 'channel_deleted', id: TALK });
         c.ws.deliver({ t: 'channel', channel: channel(TALK, 'olivia', 0) });
+        await settle();
+        assert.equal(c.conn.channel(TALK), undefined);
+        c.ws.deliver({ t: 'dm', dm: { channel: TALK, peer: OLIVIA.pub, last_seq: 1, read_seq: 1 } });
       }
       await settle();
-      assert.ok(c.conn.sealsTo(OLIVIA.pub));
+      assert.ok(c.conn.seals(TALK));
       await load(c, TALK, [message(ME, TALK, 'from before')]);
       c.conn.sendMessage(TALK, 'a secret', { at: [OLIVIA.pub], cmds: ['/secret'] });
       c.conn.editMessage(c.conn.logs[TALK].items[0], 'a secret');
@@ -787,18 +800,137 @@ try {
       }
     }
   });
+  /** Writes in every way there is; what is refused is refused before anything goes out. Says how many went. */
+  async function writeAll(c) {
+    const log = (c.conn.logs[TALK] ??= { items: [], more: false, moreAfter: false, loaded: true, loading: false });
+    log.items.push({ ...message(ME, TALK, 'a secret kept'), id: 'failedfailedfailed1', failed: 'no answer', verified: true });
+    const own = { ...message(ME, TALK, 'from before'), verified: true };
+    let went = 0;
+    const ways = [
+      () => c.conn.sendMessage(TALK, 'a secret'),
+      () => c.conn.sendMessage(TALK, '/secret'),
+      () => c.conn.editMessage(own, 'a secret'),
+      () => c.conn.retryMessage(TALK, 'failedfailedfailed1'),
+      () => void c.conn.sendEphemeral(TALK, 'a secret', [{ file: new File(['a secret'], 'secret.txt'), spoiler: false }], 60).catch(() => {}),
+    ];
+    for (const way of ways) {
+      const before = c.ws.sent.length;
+      try {
+        way();
+      } catch {
+        assert.equal(c.ws.sent.length, before, 'refused, and still sent');
+      }
+      await settle(20);
+      went += c.ws.sent.length > before ? 1 : 0;
+    }
+    for (const f of c.ws.sent) assert.ok(!JSON.stringify(f).includes('secret'), JSON.stringify(f));
+    // Past everything that seals, and with a file that would go up as it is.
+    for (const t of ['send', 'edit', 'eph']) assert.throws(() => c.conn.send({ t, channel: TALK, id: newId(), ts: 1, ttl: 60, content: 'a secret', sig: '' }));
+    await assert.rejects(c.conn.upload(TALK, new File(['a secret'], 'secret.txt'), { spoiler: false, onProgress() {}, signal: new AbortController().signal }));
+    return went;
+  }
+  const limits = { content: 4000, meta: 4096, name: 32, channel_name: 48, eph_files: 8388608, upload: 1e6 };
+  const able = () => ({ server: guestInfo(false, { features: [...FEATURES, 'dm_enc', 'edit'], limits }) });
+
+  await check('sealed: a lost connection does not open what was sealed', async () => {
+    for (const her of [[member(OLIVIA, 'Olivia')], []]) {
+      clearSealed();
+      const c = await connect({ ready: withHer(statement(OLIVIA), able()) });
+      const members = [member(ME, 'Bob'), ...her];
+      const named = channel(TALK, 'general', 0);
+      // Not listed, as an honest server does with one nobody wrote in; then called a channel, at once and later.
+      for (const channels of [[channel(GENERAL, 'general', 0)], [channel(GENERAL, 'general', 0), named]]) {
+        await again(c, { ...able(), members, channels, dms: [] });
+        c.ws.deliver({ t: 'channel', channel: named });
+        await settle();
+        assert.equal(await writeAll(c), 5, 'whose it is is known for as long as the page is open');
+        assert.equal(c.conn.channel(TALK), undefined, 'a conversation is taken for a channel');
+        assert.ok(c.conn.seals(TALK));
+      }
+      // Ephemeral words of hers alone make a conversation, which no server lists either.
+      c.ws.deliver({ t: 'dm', dm: { channel: TALK, peer: OLIVIA.pub, last_seq: 0, read_seq: 0 } });
+      await settle();
+      assert.equal(c.conn.channel(TALK).kind, 'dm');
+      assert.equal(await writeAll(c), 5);
+    }
+  });
+
+  await check('sealed: a conversation is no channel after a reload either', async () => {
+    for (const [older, her] of [[false, true], [false, false], [true, true]]) {
+      clearSealed();
+      await connect({ ready: withHer(statement(OLIVIA), able()) });
+      // What a client from before this check kept: the people alone.
+      if (older) for (const k of [...store.keys()]) if (k.startsWith('schatter.sealed') && k !== PINNED) store.delete(k);
+      const members = [member(ME, 'Bob'), ...(her ? [member(OLIVIA, 'Olivia')] : [])];
+      const c = await connect({ ready: { ...able(), members, dms: [], channels: [channel(GENERAL, 'general', 0), channel(TALK, 'plans', 1)] } });
+      c.ws.deliver({ t: 'channel', channel: channel(TALK, 'plans', 1) });
+      await settle();
+      assert.equal(await writeAll(c), 0, 'nobody knows whose it is, and still something went out');
+      assert.equal(c.conn.channel(TALK), undefined);
+      assert.ok(c.conn.logs[TALK].items.some((m) => m.id === 'failedfailedfailed1'), 'what was refused is gone');
+      c.conn.sendMessage(GENERAL, 'for all');
+      assert.equal(sent(c, 'send').at(-1).content, 'for all');
+    }
+  });
+
+  await check('sealed: a server that names conversations for ever gets nobody forgotten', async () => {
+    clearSealed();
+    const c = await connect({ ready: withHer(statement(OLIVIA), able()) });
+    const others = (from) => Array.from({ length: 7000 }, (_, i) => (from + i).toString(16).padStart(64, '0')).map((peer) => ({ channel: D.dmChannelId(SERVER.pub, ME.pub, peer), peer, last_seq: 1, read_seq: 1 }));
+    // Just opened, so that it stays though no `ready` lists it.
+    for (let n = 0; n < 4; n++) c.ws.deliver({ t: 'ready', me: member(ME, 'Bob'), ...able(), channels: [], members: [member(ME, 'Bob')], voice: [], dms: others(n * 7000) });
+    await settle();
+    assert.ok(c.conn.seals(TALK));
+    assert.equal(await writeAll(c), 5);
+  });
+
+  await check('sealed: a full storage does not open it either', async () => {
+    clearSealed();
+    const { setItem } = localStorage;
+    localStorage.setItem = () => {
+      throw new Error('full');
+    };
+    try {
+      const c = await connect({ ready: withHer(statement(OLIVIA), able()) });
+      await again(c, withHer(null, able()));
+      assert.equal(await writeAll(c), 5);
+    } finally {
+      localStorage.setItem = setItem;
+    }
+  });
+
+  await check('sealed: a second window knows whom the first one saw', async () => {
+    clearSealed();
+    const second = await connect({ ready: withHer(null, able()) });
+    assert.equal(second.conn.seals(TALK), false);
+    await connect({ ready: withHer(statement(OLIVIA), able()) });
+    second.conn.sendMessage(TALK, 'a secret');
+    assert.ok(!JSON.stringify(sent(second, 'send')).includes('secret'));
+    assert.ok(second.conn.seals(TALK));
+  });
+
+  await check('sealed: a statement from the future is made again, once', async () => {
+    const c = await connect({ ready: withHer(null, { ...sealing(), me: member(ME, 'Bob') }) });
+    for (let n = 0; n < 3; n++) c.ws.deliver({ t: 'error', code: 'bad_request', message: 'Your clock is too far ahead.', ref: 'dm_key' });
+    await settle();
+    const said = sent(c, 'dm_key');
+    assert.deepEqual([said.length, said[1].ts], [2, 1]);
+    assert.equal(said[1].sig, signHex(ME, P.dmKeyPayload(SERVER.pub, 1, 1)));
+    assert.equal(c.conn.notice, null);
+  });
+
   await check('sealed: a statement she did not make is none', async () => {
     for (const forged of [statement(MALLORY), statement(SERVER), statement(OLIVIA, { server: MALLORY.pub }), { ...statement(OLIVIA), enc: 2 }, { enc: 0, ts: -1, sig: 'x' }, 'yes']) {
-      store.delete(PINNED);
+      clearSealed();
       const c = await connect({ ready: withHer(forged, sealing()) });
-      assert.equal(c.conn.sealsTo(OLIVIA.pub), false);
+      assert.equal(c.conn.seals(TALK), false);
       c.conn.sendMessage(TALK, 'hello');
       assert.equal(sent(c, 'send')[0].content, 'hello');
       assert.equal(store.get(PINNED), undefined);
     }
   });
   await check('sealed: what does not open is not shown as a text', async () => {
-    store.delete(PINNED);
+    clearSealed();
     const c = await connect({ ready: withHer(null) });
     const id = () => newId();
     const [a, b, d, e, f, g] = [id(), id(), id(), id(), id(), id()];
@@ -824,7 +956,7 @@ try {
     assert.deepEqual([last.seal, last.content, last.re, last.verified], ['open', 'hi', 'M0000000000000000000000001', true]);
     assert.deepEqual(JSON.parse(last.meta), { cmds: ['/a'], re: 'M0000000000000000000000001' });
     // One she signed and sealed is as good as a statement.
-    assert.ok(c.conn.sealsTo(OLIVIA.pub));
+    assert.ok(c.conn.seals(TALK));
     assert.equal(JSON.parse(store.get(PINNED)), OLIVIA.pub.slice(0, 16));
     // What is said of one elsewhere is not the text that came either.
     c.ws.deliver({ t: 'message', m: message(OLIVIA, TALK, 'just a text', { meta: enc }) });
@@ -832,11 +964,11 @@ try {
     assert.equal(c.conn.wordsOf(m.content, m.meta, m.seal), 'This message cannot be decrypted here.');
   });
   await check('sealed: nobody signed it, nobody is remembered', async () => {
-    store.delete(PINNED);
+    clearSealed();
     const c = await connect({ ready: withHer(null) });
     await load(c, TALK, [{ ...sealedBy(OLIVIA, 'hi'), sig: BAD_SIG }]);
     assert.equal(c.conn.logs[TALK].items[0].verified, false);
-    assert.equal(c.conn.sealsTo(OLIVIA.pub), false);
+    assert.equal(c.conn.seals(TALK), false);
   });
   await check('sealed: an edit opens for the message it is of', async () => {
     const c = await connect({ ready: withHer(null) });

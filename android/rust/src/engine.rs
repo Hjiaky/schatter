@@ -398,7 +398,9 @@ fn kept_pins(keep: Option<&str>) -> Pins {
     let Some(path) = keep.map(|dir| std::path::Path::new(dir).join("sealed-dms")) else {
         return Pins::new();
     };
-    let pins = Pins::read(&std::fs::read_to_string(&path).unwrap_or_default());
+    // As bytes: one that is damaged counts as far as it can be read.
+    let kept = std::fs::read(&path).unwrap_or_default();
+    let pins = Pins::read(&String::from_utf8_lossy(&kept));
     pins.on_change(move |text| {
         // Beside it and over it, so that a stop halfway leaves the old one.
         let tmp = path.with_extension("tmp");
@@ -437,6 +439,8 @@ pub(crate) struct Conn {
     removed: Option<String>,
     /// What changed since it was last told.
     pub(crate) dirty: Changed,
+    /// How much of [`Pins`] what it was told goes by.
+    pins: u64,
     /// Until when its changes wait ([`REST`]).
     rests: Option<Instant>,
     /// See [`tell_server`].
@@ -462,6 +466,7 @@ impl Conn {
             failures: 0,
             removed: None,
             dirty: Changed::default(),
+            pins: 0,
             rests: None,
             telling: Arc::new(Semaphore::new(TELLS)),
             chat: chat::Conn::default(),
@@ -1017,6 +1022,13 @@ impl Worker {
         conn.dirty.members |= changed.members;
         conn.dirty.channels |= changed.channels;
         conn.dirty.voice |= changed.voice;
+        // Which conversations are sealed is told with the channels, and one
+        // can be so by a word of theirs alone, in a history for one.
+        let pins = self.pins.changes();
+        if conn.pins != pins {
+            conn.pins = pins;
+            conn.dirty.channels = true;
+        }
         if let Frame::Ready(ready) = &frame {
             conn.chat.settle(state);
             let told = conn.marks.login(state, &ready.blocked);

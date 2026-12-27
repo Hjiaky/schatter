@@ -4754,6 +4754,14 @@ mod sealed {
 
     const CAN: i64 = 1_700_000_000_000;
 
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    }
+
+    #[derive(Clone)]
     struct Two {
         /// Who is connected, and whom they talk to.
         ada: Identity,
@@ -4859,7 +4867,9 @@ mod sealed {
 
     /// Once it was seen that he can, nothing a server says leads back into
     /// the clear: not a member without the statement, not a `ready` without
-    /// him, his conversation or the feature, not the next session.
+    /// him, his conversation or the feature, not the next session, which
+    /// is told of the conversation. For one that is not, or is told that it
+    /// is a channel, see the two tests at the end.
     #[tokio::test]
     async fn a_server_cannot_talk_anyone_back_into_the_clear() {
         let two = Two::new();
@@ -5318,6 +5328,262 @@ mod sealed {
             next(&mut session).await,
             Event::Frame(Frame::Poked { .. })
         ));
+    }
+
+    /// Reads what is sent until `poked` is due: nothing in the clear, and
+    /// everything opens for him.
+    async fn only_sealed(ws: &mut Ws, two: &Two) {
+        for what in [Purpose::Message, Purpose::Edit, Purpose::Ephemeral] {
+            let sent = hear(ws).await;
+            assert!(!sent.to_string().contains("secret"), "{sent}");
+            let (id, content) = (sent["id"].as_str(), sent["content"].as_str());
+            let opened = two
+                .talk()
+                .open(what, two.ada.id(), id.unwrap(), content.unwrap());
+            assert_eq!(opened.expect("it opens").1, "a secret", "{what:?}");
+        }
+        say(ws, json!({"t": "poked", "id": "x"})).await;
+    }
+
+    /// Writes a secret in every way there is.
+    async fn write(session: &Session, channel: &str) -> [schatter_core::Result<()>; 4] {
+        let list = [schatter_core::ephemeral::File {
+            name: "a secret".into(),
+            size: 3,
+            hash: schatter_core::ephemeral::hash(b"abc"),
+            mime: "x".into(),
+            spoiler: false,
+        }];
+        let data = vec![std::sync::Arc::new(b"abc".to_vec())];
+        [
+            session.say(channel, "a secret", None).await.map(|_| ()),
+            session.edit(channel, MSG, "a secret", None).await,
+            session.ephemeral(channel, "a secret", 60).await.map(|_| ()),
+            // What is packed as it is would go out as it is.
+            session
+                .pack(channel, "msg00000000000000001", &list, data)
+                .map(|p| assert_ne!(p.data()[0].len(), 3)),
+        ]
+    }
+
+    /// The request as anyone can make it past [`Session::say`]: it does not
+    /// go out.
+    async fn past_the_seal(session: &Session, channel: &str) {
+        let (channel, id) = (channel.to_owned(), MSG.to_owned());
+        let (content, sig) = ("a secret".to_owned(), String::new());
+        let requests = [
+            Request::Send {
+                channel: channel.clone(),
+                id: id.clone(),
+                ts: 1,
+                content: content.clone(),
+                meta: None,
+                sig: sig.clone(),
+            },
+            Request::Edit {
+                channel: channel.clone(),
+                id: id.clone(),
+                ts: 1,
+                content: content.clone(),
+                meta: Some(r#"{"re":"enc"}"#.into()),
+                sig: sig.clone(),
+            },
+            Request::Eph {
+                channel,
+                id,
+                ts: 1,
+                ttl: 60,
+                content,
+                meta: None,
+                sig,
+            },
+        ];
+        for request in requests {
+            assert!(session.request(request).await.is_err());
+        }
+    }
+
+    /// A program keeps its [`State`] over a lost connection, and with it a
+    /// conversation nobody has written in yet, or in which all that was said
+    /// is not kept. An honest server does not list those. What is written
+    /// there afterwards is as sealed as before, and what is shown says so.
+    #[tokio::test]
+    async fn a_conversation_the_server_does_not_list_stays_sealed() {
+        for ephemeral in [false, true] {
+            let two = Two::new();
+            let pins = Pins::new();
+            let mut state: Option<State> = None;
+            for round in 0..3 {
+                let of = two.clone();
+                let mut first = two.ready(two.mo_who_can(&two.mo, two.server.id()));
+                first["dms"] = json!([]);
+                let mut options = server(move |mut ws| async move {
+                    login(&mut ws, &of, first).await;
+                    if round == 0 && ephemeral {
+                        let now = now_ms();
+                        let (server, channel) = (of.server.id(), &of.channel);
+                        let payload = schatter_proto::ephemeral_payload(
+                            server, channel, MSG, now, 60, "", "hello?",
+                        );
+                        let e = json!({"id": MSG, "channel": channel, "author": of.mo.id(),
+                            "ts": now, "ttl": 60, "content": "hello?",
+                            "sig": of.mo.sign(&payload), "at": now});
+                        say(&mut ws, json!({"t": "eph", "e": e})).await;
+                    } else if round == 0 {
+                        let dm = json!({"channel": of.channel, "peer": of.mo.id(), "last_seq": 0});
+                        say(&mut ws, json!({"t": "dm", "dm": dm})).await;
+                    }
+                    only_sealed(&mut ws, &of).await;
+                    park(ws).await;
+                })
+                .await;
+                options.pins = pins.clone();
+                let (mut session, ready) = Session::connect(&two.ada, &options).await.unwrap();
+                match &mut state {
+                    None => state = Some(State::new(ready)),
+                    Some(state) => drop(state.apply(&Frame::Ready(Box::new(ready)))),
+                }
+                let state = state.as_mut().unwrap();
+                if round == 0 {
+                    match next(&mut session).await {
+                        Event::Frame(Frame::Eph { e }) => state.dms.push(schatter_core::wire::Dm {
+                            channel: e.channel,
+                            peer: e.author,
+                            last_seq: 0,
+                            read_seq: None,
+                            archived: None,
+                        }),
+                        Event::Frame(frame) => drop(state.apply(&frame)),
+                        other => panic!("{other:?}"),
+                    }
+                }
+                assert_eq!(state.dms.len(), 1);
+                assert_eq!(state.seals(&two.channel), Some(true), "round {round}");
+                for done in write(&session, &two.channel).await {
+                    done.unwrap();
+                }
+                past_the_seal(&session, &two.channel).await;
+                assert!(matches!(
+                    next(&mut session).await,
+                    Event::Frame(Frame::Poked { .. })
+                ));
+            }
+        }
+    }
+
+    /// A server calls the conversation a channel, with or without the other
+    /// person, after a lost connection and after the program was started
+    /// again, and to a program that kept its list as an older one wrote it.
+    /// It is taken for no channel, and nothing is written there.
+    #[tokio::test]
+    async fn a_conversation_is_never_a_channel() {
+        for (again, listed, older) in [
+            (false, true, false),
+            (false, false, false),
+            (true, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            let two = Two::new();
+            let mut pins = Pins::new();
+            for round in 0..2 {
+                let of = two.clone();
+                let mo = two.mo_who_can(&two.mo, two.server.id());
+                let mut first = two.ready(mo.clone());
+                if round == 1 {
+                    let bare = json!({"id": two.mo.id(), "name": "Mo", "role": "member"});
+                    first["members"] = if listed { json!([bare]) } else { json!([]) };
+                    first["dms"] = json!([]);
+                    first["channels"] = json!([
+                        {"id": "c", "name": "c", "kind": "text"},
+                        {"id": two.channel, "name": "general", "kind": "text"}]);
+                }
+                let mut options = server(move |mut ws| async move {
+                    login(&mut ws, &of, first).await;
+                    let named = json!({"id": of.channel, "name": "general", "kind": "text"});
+                    say(&mut ws, json!({"t": "channel", "channel": named})).await;
+                    // Whatever comes: nothing of it can be read.
+                    while let sent = hear(&mut ws).await
+                        && !sent.is_null()
+                    {
+                        assert!(!sent.to_string().contains("secret"), "{sent}");
+                        if sent["t"] == "active" {
+                            say(&mut ws, json!({"t": "poked", "id": "x"})).await;
+                        }
+                    }
+                })
+                .await;
+                if round == 1 && again {
+                    let kept = pins.text();
+                    let line = kept.lines().next().unwrap();
+                    pins = Pins::read(if older { line } else { &kept });
+                }
+                options.pins = pins.clone();
+                let (mut session, ready) = Session::connect(&two.ada, &options).await.unwrap();
+                let mut state = State::new(ready);
+                assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+                let what = format!("{again} {listed} {older} {round}");
+                assert!(state.channel(&two.channel).is_none(), "{what}");
+                assert!(state.channel("c").is_some());
+                past_the_seal(&session, &two.channel).await;
+                for done in write(&session, &two.channel).await {
+                    // In the same run it is known whose it is.
+                    assert_eq!(done.is_ok(), round == 0 || !again, "{what}: {done:?}");
+                }
+                session.say("c", "for all", None).await.unwrap();
+                session.request(Request::Active).await.unwrap();
+                assert!(matches!(
+                    next(&mut session).await,
+                    Event::Frame(Frame::Poked { .. })
+                ));
+                // Told of it as what it is, it is one again.
+                state.apply(&Frame::Dm {
+                    dm: serde_json::from_value(two.dm()).unwrap(),
+                });
+                assert_eq!(state.seals(&two.channel), Some(true), "{what}");
+            }
+        }
+    }
+
+    /// With a clock that is far ahead the statement is one from the future,
+    /// which a server refuses. It is made once more, under a time no server
+    /// can call that, and then left.
+    #[tokio::test]
+    async fn a_statement_from_the_future_is_made_again_once() {
+        let two = Two::new();
+        for (there, least) in [
+            (Value::Null, 1),
+            (json!({"enc": 1, "ts": 7, "sig": "00".repeat(64)}), 8),
+        ] {
+            let mut first = two.ready(json!({"id": two.mo.id(), "name": "Mo", "role": "member"}));
+            first["server"]["features"] = json!(["dm_enc"]);
+            first["me"]["dm_key"] = there;
+            let of = two.clone();
+            let options = server(move |mut ws| async move {
+                login(&mut ws, &of, first).await;
+                for round in 0..2 {
+                    let said = hear(&mut ws).await;
+                    assert_eq!(said["t"], "dm_key");
+                    let ts = said["ts"].as_i64().unwrap();
+                    assert_eq!(ts == least, round == 1, "{said}");
+                    let payload = schatter_proto::dm_key_payload(of.server.id(), 1, ts);
+                    let sig = said["sig"].as_str().unwrap();
+                    assert!(schatter_proto::verify(of.ada.id(), &payload, sig));
+                    let no = json!({"t": "error", "code": "bad_request", "message": "x", "ref": "dm_key"});
+                    say(&mut ws, no).await;
+                }
+                say(&mut ws, json!({"t": "poked", "id": "x"})).await;
+                assert_eq!(hear(&mut ws).await["t"], "active");
+                park(ws).await;
+            })
+            .await;
+            let (mut session, _) = Session::connect(&two.ada, &options).await.unwrap();
+            assert!(matches!(
+                next(&mut session).await,
+                Event::Frame(Frame::Poked { .. })
+            ));
+            session.request(Request::Active).await.unwrap();
+        }
     }
 
     /// It is said once that this identity can, to a server that lists the

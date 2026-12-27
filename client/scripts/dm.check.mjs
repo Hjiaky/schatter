@@ -2,7 +2,8 @@
 // (core/tests/dm.rs): each side opens what the other sealed, and seals to the same bytes.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Conversation, PINS_MOST, Pins, SEALED_SIZES, answersOnly, dmChannelId, fromBase64, isSealed, joinMeta, outerFiles, readOuterFiles, sealedFileLen, splitMeta, toBase64 } from '../src/lib/dm.ts';
+import { MAX_CHARS, Conversation, PINS_MOST, Pins, SEALED_SIZES, answersOnly, blank, dmChannelId, fromBase64, isSealed, joinMeta, object, outerFiles, readOuterFiles, sealedFileLen, splitMeta, toBase64 } from '../src/lib/dm.ts';
+import { ephFiles } from '../src/lib/files.ts';
 
 const v = JSON.parse(readFileSync(new URL('../../core/tests/dm-vectors.json', import.meta.url), 'utf8'));
 const [ada, mo, eve] = v.people;
@@ -45,8 +46,9 @@ const [one, two] = [0, 1].map(() => talk.seal('msg', ada.id, 'samesamesamesame1'
 assert.notEqual(one, two);
 assert.equal(one.length, two.length);
 // The length is one of nine, and a text that would be a tenth is not sealed.
-for (const n of [0, 1, 100, 125, 126, 2000, 16000, 24573]) assert.ok(SEALED_SIZES.includes(fromBase64(talk.seal('msg', ada.id, 'samesamesamesame1', '', 'x'.repeat(n))).length - 40), String(n));
-assert.equal(talk.seal('msg', ada.id, 'samesamesamesame1', '', 'x'.repeat(24574)), null);
+for (const n of [0, 1, 100, 125, 126, 2000, MAX_CHARS]) for (const c of ['x', '🦀']) assert.ok(SEALED_SIZES.includes(fromBase64(talk.seal('msg', ada.id, 'samesamesamesame1', '', c.repeat(n))).length - 40), String(n));
+for (const c of ['x', '🦀']) assert.equal(talk.seal('msg', ada.id, 'samesamesamesame1', '', c.repeat(MAX_CHARS + 1)), null);
+assert.equal(talk.seal('msg', ada.id, 'samesamesamesame1', 'x'.repeat(24_574), ''), null, 'more than the largest size');
 assert.equal(talk.seal('msg', ada.id, 'samesamesamesame1', '{\n}', 'x'), null, 'a meta of two lines');
 // Any byte changed anywhere, and any length: null, and nothing thrown.
 const raw = fromBase64(one);
@@ -72,29 +74,51 @@ assert.ok(!isSealed(undefined) && !isSealed('{"re":"enc"}') && !isSealed('"enc"'
 assert.equal(answersOnly('{"re":"x","enc":3,"cmds":["/a"]}'), '{"re":"x"}');
 assert.equal(answersOnly('{"re":1}'), undefined);
 
+// A file is not left out without a word, and what cannot be read is not sent without it.
+for (const bad of ['{"files":[{}]}', '{"files":null}', '[', '[]']) assert.equal(splitMeta(bad), null, bad);
+// Both clients read the same, or one shows what the other calls damaged.
+for (const c of v.blank) assert.equal(blank(c.text), c.blank, JSON.stringify(c.text));
+for (const c of v.metas) {
+  const joined = joinMeta(c.outer, c.inner);
+  assert.deepEqual(joined && JSON.parse(joined.meta ?? '{}'), c.read && JSON.parse(c.read), `${c.outer} ${c.inner.slice(0, 60)}`);
+}
+for (const c of v.outer_files) assert.equal(readOuterFiles(c.meta) !== null, c.reads, c.meta);
+for (const c of v.inner_files) assert.equal(ephFiles(object(c.meta)) !== null, c.reads, c.meta);
+
 const h = 'ab'.repeat(32);
 assert.deepEqual(readOuterFiles(outerFiles([{ s: 5, h }])), [{ s: 5, h }]);
 assert.deepEqual(readOuterFiles(outerFiles([])), []);
 for (const bad of [undefined, 'x', '{}', '{"enc":1,"re":"x"}', '{"enc":1,"files":[]}', '{"enc":1,"files":{}}', '{"enc":1,"files":[null]}', `{"enc":1,"files":[{"s":0,"h":"${h}"}]}`, '{"enc":1,"files":[{"s":1,"h":"x"}]}', `{"enc":1,"files":[${Array(11).fill(`{"s":1,"h":"${h}"}`)}]}`]) assert.equal(readOuterFiles(bad), null, bad);
 
-// Whom nothing is written to in the clear any more: kept, and with an end that leads to a seal.
-let kept = '';
-const pins = new Pins(() => kept, (text) => (kept = text));
-assert.ok(!pins.has(mo.id));
-pins.add(mo.id);
-assert.ok(pins.has(mo.id) && !pins.has(eve.id));
-assert.ok(new Pins(() => kept, () => {}).has(mo.id));
-for (const damaged of [null, 7, {}, 'zz', `${kept}!`]) assert.ok(!new Pins(() => damaged, () => {}).has(mo.id));
+// Whom nothing is written to in the clear any more, and which conversation that is: kept, and with an
+// end that leads to a seal.
+let [kept, talks] = ['', ''];
+const window1 = () => new Pins({ read: () => kept, write: (text) => (kept = text) }, { read: () => talks, write: (text) => (talks = text) });
+const pins = window1();
+const window2 = window1();
+const channel = (n) => n.toString(16).padStart(24, '0');
+assert.ok(!pins.has(mo.id) && !pins.hasTalk(v.channel) && !window2.has(mo.id));
+pins.add([[mo.id, v.channel]]);
+assert.ok(pins.has(mo.id) && pins.hasTalk(v.channel) && !pins.has(eve.id) && !pins.hasTalk(channel(1)));
+assert.ok(window1().has(mo.id) && window1().hasTalk(v.channel));
+// A window that was open all along knows it as well.
+const before = window2.changes;
+assert.ok(window2.has(mo.id) && window2.hasTalk(v.channel));
+assert.ok(window2.changes > before);
+for (const damaged of [null, 7, {}, 'zz', `${kept}!`]) assert.ok(!new Pins({ read: () => damaged, write: () => {} }).has(mo.id));
 // Another window adds someone: both are kept.
-const window2 = new Pins(() => kept, (text) => (kept = text));
-window2.add(ada.id);
-pins.add('0f'.repeat(32));
+window2.add([[ada.id, channel(2)]]);
+pins.add([['0f'.repeat(32), channel(3)]]);
 assert.equal(kept.length, 3 * 16);
-for (let i = 0; i < PINS_MOST; i++) pins.add(i.toString(16).padStart(8, '0').repeat(8));
-assert.equal(kept.length, 16 * PINS_MOST);
-assert.ok(pins.has(eve.id), 'past its end everyone is remembered');
-const long = kept;
-pins.add(eve.id);
-assert.equal(kept, long);
-assert.ok(new Pins(() => kept, () => {}).has(eve.id));
+assert.equal(talks.length, 2 * 16, 'ids that begin alike are one');
+// What an older version kept has the people alone, and counts.
+const older = new Pins({ read: () => kept, write: () => {} });
+assert.ok(older.has(mo.id) && older.names(mo.id) && !older.hasTalk(v.channel));
+let written = 0;
+const many = new Pins({ read: () => null, write: () => (written += 1) });
+many.add(Array.from({ length: PINS_MOST + 5 }, (_, i) => [i.toString(16).padStart(8, '0').repeat(8), channel(i)]));
+assert.equal(written, 1);
+assert.ok(many.has(eve.id) && !many.names(eve.id), 'past its end everyone is remembered');
+many.add([[eve.id, v.channel]]);
+assert.equal(written, 1);
 console.log('dm ok');

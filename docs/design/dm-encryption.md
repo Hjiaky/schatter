@@ -84,8 +84,11 @@ would not say which of them wrote: the signature does.
 
 An edit is sealed anew, with a new nonce, and also where the message it changes was not.
 
-What opens and is not text a server would have taken (no UTF-8, empty, with a NUL, a padding that is
-not zeros) counts as not opened.
+What opens and is not text a server would have taken (no UTF-8, nothing but white space, more than
+4000 characters, with a NUL, a padding that is not zeros, a `meta` that does not read) counts as not
+opened. Both clients draw these lines at the same place, down to what counts as white space and how
+a number may be written, or one would show what the other calls damaged:
+`core/tests/dm-vectors.json` holds both to it.
 
 ## 5. Ephemeral messages
 
@@ -111,14 +114,33 @@ sent. There is no question asked and no button to send it anyway.
 
 What is remembered:
 
-- It is kept on the device: by the web client in its storage (`schatter.sealed.{server id}`), by the
-  native client in `sealed-dms` beside its settings, by the Android app in its files. It holds the
-  first 16 digits of the ids. Removing a server from the list does not remove it: the list is the
+- Two things: the person, and the conversation. Its id is a hash, so of a conversation whose other
+  person a server leaves out nothing shows that it is one. A server that then calls it a channel
+  would have it written in like a channel. By its own id it is known whatever else is said.
+- It is kept on the device: by the web client in its storage (`schatter.sealed.{server id}` and
+  `schatter.sealed-talks.{server id}`), by the native client in `sealed-dms` beside its settings, by
+  the Android app in its files. It holds the first 16 digits of the ids. What was kept before the
+  conversations were, people alone, counts as it did, and gets its conversations the first time the
+  server lists the people. Another window of the same browser is asked before somebody counts as not
+  remembered. Removing a server from the list does not remove it: the list is the
   person's, but a server that was joined again would otherwise get a fresh chance.
 - It has an end that leads the safe way: 4096 people a server. Past that nobody is added, and
-  **everyone** on that server counts as remembered.
+  **everyone** on that server counts as remembered. Conversations end too, at 16 384 in the Rust
+  programs, which may have several identities, and at 4096 in a browser. Past that the channels of
+  that server do not count as conversations, or none could be written in any more; see §8.
 - A device that is new, or whose storage was cleared, knows nothing yet and learns it again from the
   statement or from the history, which it reads when the conversation is opened.
+
+**One question decides.** What is written goes out by the answer to *whose conversation is this?*:
+nobody's (it is a channel), this person's, or *in doubt*, when the id is remembered and the server
+does not say with whom. In doubt nothing goes out, and an error says why. The head of the
+conversation, the marks and what is sent ask the same question, and so does what comes in: what a
+server calls a channel is taken for one only where the answer is a channel. Whose a conversation is
+stays known for as long as the program runs or the page is open, over a lost connection too. A server
+does not list conversations nobody has written in, so without that the first message after a
+reconnect would go into one that nobody knows. Last, whatever leaves the connection is looked at once
+more, however it was made: a message, an edit or an ephemeral message that is not sealed does not go
+into a conversation that is.
 
 What a server can do about this: from the very beginning keep someone's statement to itself. Two
 people who never saw a sealed message of each other then write in the clear, and each sees that in
@@ -164,6 +186,9 @@ instead of text. That is the price of not falling back.
   channel. A game at a table that belongs to a conversation is passed on in the clear.
 - **Not against the device.** What is opened is shown, notified (a system keeps notifications) and
   copied like any text, and a few words of it are kept on the device for the list behind the bell.
+- **Not past the end of what is remembered.** A server that makes someone have more conversations
+  than are kept (§6) could, once the program was started again, call one that is not among them a
+  channel, with a name of its choice. What is remembered already stays so.
 - It cannot be denied: every message carries its author's signature, as everywhere in Schatter.
 
 Group keys, forward secrecy and voice are step 4 of the roadmap (MLS). Conversations can move there
@@ -178,8 +203,10 @@ exactly one of the nine sizes. The bytes as they are count against the budgets. 
 checked like everything signed, must be newer than the one there is and not from the future, and has
 a budget of its own, three and then one a minute, because everyone is told. Not that of the profile:
 a client makes its statement by itself as it joins, and would take from what the person then does to
-their name and picture.
+their name and picture. A client whose clock is more than ten minutes ahead is refused, and states it
+once more under the earliest time that counts: the time only says which of two statements is the
+newer, and without one the other person would read for good that this one has no client that can.
 
 It cannot check what is inside: that a text has at most 4000 characters, that a bot's commands are
-commands. Whoever opens it does ([Clients are not trusted](../ARCHITECTURE.md#clients-are-not-trusted)
+commands. Whoever seals and whoever opens it does ([Clients are not trusted](../ARCHITECTURE.md#clients-are-not-trusted)
 holds for the other person's client as well).

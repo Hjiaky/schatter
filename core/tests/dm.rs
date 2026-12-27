@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{Client, join, start_with, wait, with_owner};
-use schatter_core::dm::{Conversation, Purpose, sealed_file_len};
+use schatter_core::dm::{Conversation, MAX_CHARS, Purpose, sealed_file_len};
 use schatter_core::ephemeral::{self, Incoming, Piece};
 use schatter_core::wire::{Dm, Frame, Message, Request};
 use schatter_core::{Identity, Options, Pins, Seal, Session, State, new_id};
@@ -124,12 +124,16 @@ fn whatever_is_changed_nothing_opens_and_nothing_breaks() {
     // Each time another nonce, and one of nine lengths.
     let (one, two) = (seal("same").unwrap(), seal("same").unwrap());
     assert!(one != two && one.len() == two.len());
-    for n in [0, 1, 125, 126, 2000, 16_000, 24_573] {
-        let sealed = STANDARD.decode(seal(&"x".repeat(n)).unwrap()).unwrap();
-        assert!(schatter_proto::sealed_len_ok(sealed.len()), "{n}");
-        assert_eq!(open(&sealed).unwrap().1.len(), n);
+    for n in [0, 1, 125, 126, 2000, MAX_CHARS] {
+        for text in ["x".repeat(n), "🦀".repeat(n)] {
+            let sealed = STANDARD.decode(seal(&text).unwrap()).unwrap();
+            assert!(schatter_proto::sealed_len_ok(sealed.len()), "{n}");
+            assert_eq!(open(&sealed).unwrap().1, text);
+        }
     }
-    assert!(seal(&"x".repeat(24_574)).is_err());
+    // A server cannot count what it cannot read, so nobody seals more.
+    assert!(seal(&"x".repeat(MAX_CHARS + 1)).is_err());
+    assert!(seal(&"🦀".repeat(MAX_CHARS + 1)).is_err());
     let raw = STANDARD.decode(&one).unwrap();
     for at in 0..raw.len() {
         let mut broken = raw.clone();
@@ -440,6 +444,48 @@ async fn it_begins_when_the_other_one_can_and_does_not_end() {
     assert!(again.has(hers.server_id(), gus.id()));
     assert!(!again.has(hers.server_id(), olivia.id()));
     assert!(!again.has(gus.id(), gus.id()), "of another server");
+}
+
+/// On the real server, which is honest and lists no conversation nobody has
+/// written in: one is opened, the connection is lost, and the first message
+/// goes out after that. The program kept its state, as each of them does.
+#[tokio::test]
+async fn the_first_message_after_a_lost_connection_is_sealed() {
+    let server = start_with(&["--open"]).await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    let gus = Identity::generate("Gus").unwrap();
+    let options = Options {
+        pins: Pins::new(),
+        ..server.options()
+    };
+    let (his, _) = Session::connect(&gus, &server.options()).await.unwrap();
+    let mut his = Client::from(his);
+    let (hers, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let (mut hers, mut her) = (Client::from(hers), State::new(ready));
+    let dm = open_dm(&mut hers, gus.id()).await;
+    her.apply(&Frame::Dm { dm: dm.clone() });
+    drop(hers);
+
+    let (hers, ready) = Session::connect(&olivia, &options).await.unwrap();
+    assert!(ready.dms.is_empty(), "as every server does");
+    her.apply(&Frame::Ready(Box::new(ready)));
+    assert_eq!(her.dms.len(), 1);
+    assert_eq!(her.seals(&dm.channel), Some(true));
+    hers.say(&dm.channel, "the spare key is out", None)
+        .await
+        .unwrap();
+    let m = heard(&mut his).await;
+    assert_eq!((&*m.content, m.seal), ("the spare key is out", Seal::Open));
+    // Asked for and written in at once, before the server has answered.
+    let ida = Identity::generate("Ida").unwrap();
+    let (ida, _) = Session::connect(&ida, &server.options()).await.unwrap();
+    let channel = schatter_proto::dm_channel_id(ida.server_id(), ida.user_id(), gus.id());
+    let user = gus.id().to_owned();
+    ida.request(Request::DmOpen { user }).await.unwrap();
+    ida.say(&channel, "the spare key, too", None).await.unwrap();
+    let m = heard(&mut his).await;
+    assert_eq!((&*m.content, m.seal), ("the spare key, too", Seal::Open));
+    assert!(!holds(&on_disk(&server.dir), "the spare key"));
 }
 
 #[test]

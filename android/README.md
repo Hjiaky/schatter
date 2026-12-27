@@ -154,7 +154,7 @@ Direct messages are encrypted and opened by the core
 `seal` beside it, also while the app is in the background and a notification
 is made of it. Whom nothing is written to in the clear any more is in the file
 `sealed-dms` in the app's own folder, written by the core
-(`Config.keep`). It holds the starts of ids, and names nobody else; it is no
+(`Config.keep`). It holds the starts of people's ids and of conversations', and names nobody else; it is no
 secret and goes with the app.
 
 There is no link the app opens by itself. A server's address is anyone's, and

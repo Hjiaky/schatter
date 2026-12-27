@@ -28,6 +28,10 @@ pub enum Error {
     Identity(crate::idfile::Problem),
     /// What was to be sent cannot be: too long, wrong form.
     Invalid(&'static str),
+    /// Words that were to go into a conversation nothing goes into in the
+    /// clear any more, with nobody known to seal them for: they stay here
+    /// ([`crate::dm::Pins`]).
+    InDoubt,
     /// The voice engine.
     Voice(String),
     /// The operating system has no random numbers.
@@ -51,6 +55,10 @@ impl fmt::Display for Error {
             Error::Closed => write!(f, "the connection is closed"),
             Error::Identity(why) => write!(f, "{why}"),
             Error::Invalid(why) => write!(f, "cannot be sent: {why}"),
+            Error::InDoubt => write!(
+                f,
+                "not sent: this conversation is encrypted, and the server does not say who it is with"
+            ),
             Error::Voice(why) => write!(f, "voice: {why}"),
             Error::Random => write!(f, "the operating system has no random numbers"),
         }

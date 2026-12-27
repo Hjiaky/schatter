@@ -19,6 +19,7 @@ const de: Record<keyof typeof en, string> = {
   'chat.sealed.clearWhy': 'Diese Nachricht ging offen über den Server. Er konnte sie lesen.',
   'chat.sealed.shut': 'Diese Nachricht lässt sich hier nicht entschlüsseln.',
   'chat.sealed.shutWhy': 'Sie wurde mit einem anderen Schlüssel verschlüsselt oder unterwegs verändert.',
+  'chat.sealed.doubt': 'Nicht gesendet: Diese Unterhaltung ist verschlüsselt, und der Server sagt nicht, mit wem sie ist.',
   'chat.start': 'Hier beginnt #{name}.',
   'chat.startVoice': 'Hier beginnt, was in {name} geschrieben wird.',
   'chat.guest.start': 'Du siehst, was seit deinem Beitritt geschrieben wurde. Ältere Nachrichten sehen nur Mitglieder.',
