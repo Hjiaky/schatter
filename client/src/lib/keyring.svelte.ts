@@ -178,7 +178,13 @@ class Keyring {
    */
   private async renew(): Promise<void> {
     const all = Object.fromEntries(Object.keys(localStorage).map((k) => [k, localStorage.getItem(k) ?? '']));
-    if (await bridge()?.renewStorage?.(all)) this.putBack(all);
+    if (!(await bridge()?.renewStorage?.(all))) return;
+    try {
+      this.putBack(all);
+    } catch (e) {
+      // Not all of it went back: without the word that it did, the next start does it from the copy.
+      console.error('[schatter] the storage is not whole', e);
+    }
   }
 
   private putBack(all: Record<string, string>): void {

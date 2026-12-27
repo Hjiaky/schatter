@@ -881,8 +881,12 @@ async function runChecks(win) {
     return s === 'granted' ? '' : `microphone is ${s}`;
   });
   await check('booted', async () => {
-    const n = await run(`document.querySelector('#app')?.children.length`);
-    return n > 0 ? '' : 'the client did not render';
+    // The page is there before the client is: that loads once it is known who one is (main.ts).
+    for (let i = 0; i < 50; i++) {
+      if ((await run(`document.querySelector('#app')?.children.length`)) > 0) return '';
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return 'the client did not render';
   });
   await check('gpu-encoding', async () => {
     if (process.platform !== 'linux') return (await run(`schatterDesktop.gpuEncoding()`)) === null ? '' : 'offered where there is nothing to switch';
