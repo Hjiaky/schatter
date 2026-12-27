@@ -101,13 +101,22 @@ async function quit() {
  * As if the computer were started anew before the app's next start: whatever was sealed was sealed
  * before that. (What is stored names the start it was made in, and this one is the only one there is.)
  */
-const reboot = (page) =>
-  page.evaluate(() => {
+const reboot = async (page) => {
+  // The app may still be sealing (a name given is stored, and sealed, again) and would write the
+  // start there is over this one.
+  let [before, since] = [null, Date.now()];
+  await waitFor('the app to have stored it', async () => {
+    const now = await asIs(page);
+    if (now !== before) [before, since] = [now, Date.now()];
+    return Date.now() - since > 800;
+  });
+  await page.evaluate(() => {
     for (const k of Object.keys(localStorage).filter((k) => k.startsWith('schatter.identity'))) {
       const kept = JSON.parse(localStorage.getItem(k));
       if (kept.since) localStorage.setItem(k, JSON.stringify({ ...kept, since: `boot:${'0'.repeat(36)}` }));
     }
   });
+};
 const stored = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('schatter.identity')));
 const asIs = (page) => page.evaluate(() => localStorage.getItem('schatter.identity'));
 /** The files of a profile in which a piece of the key can be read. */
@@ -195,6 +204,8 @@ try {
   const { ed25519 } = await import('../client/node_modules/@noble/curves/ed25519.js');
   old.pub = Buffer.from(ed25519.getPublicKey(Buffer.from(old.secret, 'hex'))).toString('hex');
   page = await start('old');
+  // The one it made is being sealed, and would be written over what this puts there.
+  await waitFor('the new one to be sealed', async () => (await stored(page)).sealed);
   await page.evaluate((o) => (localStorage.setItem('schatter.identity', JSON.stringify({ ...o, name: 'Olivia' })), localStorage.setItem('schatter.identity.previous.aaaaaaaa', JSON.stringify({ ...o, name: 'Before' })), localStorage.setItem('schatter.note', 'kept')), old);
   await quit();
   page = await start('old');
@@ -204,7 +215,7 @@ try {
   await quit();
   page = await start('old');
   now = await stored(page);
-  must(!now.secret && now.pub === old.pub && now.name === 'Olivia', `stored: ${JSON.stringify(now)}`);
+  must(!now.secret && now.pub === old.pub && now.name === 'Olivia', `not ${old.pub}, stored: ${JSON.stringify(now)}`);
   must((await page.evaluate(() => localStorage.getItem('schatter.note'))) === 'kept', 'the rest of the storage was lost');
   await quit();
   must(!found('old', old.secret).length, `the key can still be read in ${found('old', old.secret)}`);
