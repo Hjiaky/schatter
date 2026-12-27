@@ -13,7 +13,7 @@ use std::time::Instant;
 use schatter_core::state::{self, State};
 use schatter_core::voice::{Output, VideoCodec, Voice, VoiceEvent};
 use schatter_core::wire::{CameraSlots, Frame, ScreenSlots};
-use schatter_core::{Address, Identity};
+use schatter_core::{Address, Identity, IdentityFile};
 use str0m::change::SdpOffer;
 use str0m::{Candidate, Rtc};
 
@@ -537,6 +537,22 @@ fn damaged_identities_and_addresses_are_refused() {
             let _ = other.id() == id.id();
         }
     }
+    // One in a box: whatever was done to it, it is quickly read or refused,
+    // asks no more work than a file may, and holds the same identity or
+    // none. (Opened with its key: a password would take minutes here.)
+    let key = [7u8; 32];
+    let file = id.sealed("secret-service", "0011", &key).unwrap();
+    let mut opened = 0;
+    for _ in 0..20_000 {
+        if let Ok(text) = String::from_utf8(damage(&mut rng, &file))
+            && let Ok(IdentityFile::Locked(locked)) = IdentityFile::read(&text)
+            && let Ok(other) = locked.open_with(&key)
+        {
+            assert_eq!(other.id(), id.id());
+            opened += 1;
+        }
+    }
+    assert!(opened < 20_000);
     for base in [
         "https://chat.example.org:4747/x",
         "http://[::1]:80",

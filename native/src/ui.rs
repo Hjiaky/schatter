@@ -21,6 +21,7 @@ pub mod film;
 pub mod game;
 pub mod i18n;
 pub mod icons;
+pub mod identity;
 pub mod inbox;
 pub mod markup;
 pub mod material;
@@ -63,6 +64,20 @@ use crate::stage::Stage;
 use crate::store::{Prefs, Store};
 use i18n::{t, tn, tp};
 use theme::{Look, Theme};
+
+/// The program's mark, as it stands over what is asked before there is a
+/// window to work in.
+fn mark_view() -> Option<El> {
+    thread_local! {
+        static MARK: Option<Pixels> = crate::icon::mark(96);
+    }
+    let mark = MARK.with(|m| m.clone())?;
+    Some(
+        rune::el()
+            .size(48.0, 48.0)
+            .pixels_fit(&mark, rune::SurfaceFit::Fit),
+    )
+}
 
 /// What the window starts with.
 #[derive(Debug, Clone, Default)]
@@ -1110,6 +1125,17 @@ pub enum Dialog {
     GiftCases(cases::GiftCases),
     /// The camera, before anyone else sees it.
     Camera(cameras::CameraAsk),
+    /// An identity goes out as a file; the password of one that comes in.
+    IdentityExport(identity::Export),
+    IdentityUnlock(identity::Unlock),
+}
+
+/// A dialog that waits under another, with what gets the keys when it
+/// closes, and the one that waits under it.
+pub struct Under {
+    dialog: Box<Dialog>,
+    opener: Option<String>,
+    below: Option<Box<Under>>,
 }
 
 impl Dialog {
@@ -1136,6 +1162,8 @@ impl Dialog {
             Dialog::Collection(_) => "collection",
             Dialog::GiftCases(_) => "gift-cases",
             Dialog::Camera(_) => "camera",
+            Dialog::IdentityExport(_) => "identity-export",
+            Dialog::IdentityUnlock(_) => "identity-unlock",
         }
     }
 }
@@ -1376,7 +1404,7 @@ pub struct Client {
     dialog_opener: Option<String>,
     /// The dialog the open one was opened over ([`Client::open_over`]),
     /// shown again when it closes, and that one's opener.
-    dialog_under: Option<(Box<Dialog>, Option<String>)>,
+    dialog_under: Option<Under>,
     /// Whose kept card was given the keys, so that it is given them once.
     card_focused: Option<String>,
     /// The button that copied last, which says so (`copied` of the web's
@@ -1458,6 +1486,15 @@ pub struct Client {
     welcome_to: Option<(String, String)>,
     /// What came of an identity's file at the welcome (`true`: why not).
     welcome_said: Option<(bool, String)>,
+    /// The first identity is sealed and does not open: this is shown and
+    /// nothing else.
+    shutter: Option<identity::Shutter>,
+    /// How the identities' keys lie on the disk, for the settings, and how
+    /// many beside the first do not open.
+    keeping: Option<crate::store::Keeping>,
+    unopened: usize,
+    /// They are being sealed.
+    sealing: bool,
     /// The invite typed where a server asks for one.
     join: TextEdit,
     /// When the clock of [`Client::second`] last struck, and when the wake
@@ -1780,6 +1817,10 @@ impl Client {
             welcome: TextEdit::new(start.name.clone()),
             welcome_to: None,
             welcome_said: None,
+            shutter: None,
+            keeping: None,
+            unopened: 0,
+            sealing: false,
             join: TextEdit::new(""),
             ticked: Instant::now(),
             read_told: None,
@@ -1849,9 +1890,25 @@ impl Client {
         }
     }
 
+    /// Before anything else, where the first identity does not open: the
+    /// window shows that, and starts once there is somebody to be.
+    pub fn shut(&mut self, shut: crate::store::Shut, boot: identity::Boot, start: Start) {
+        self.trace(|| format!("shut {}", shut.why.name()));
+        self.shutter = Some(identity::Shutter::new(shut, boot, start));
+    }
+
+    /// The window runs.
+    pub fn begin(&mut self, start: Start, tx: &mut Tx) {
+        if self.shutter.is_none() {
+            self.started(start, tx);
+        }
+    }
+
     /// Once the window runs: the server asked for at the start, and the
     /// keys to the field that asks for a name where there is none.
     pub fn started(&mut self, start: Start, tx: &mut Tx) {
+        self.keeping = self.store.keeping();
+        self.unopened = self.store.unopened();
         if let Some(r) = &self.moved {
             self.trace(|| {
                 format!(
@@ -4223,17 +4280,28 @@ impl Client {
         let opener = self.dialog_opener.take();
         // The one under comes back where it was left.
         let opened = self.dialog_opened;
+        let below = self.dialog_under.take().map(Box::new);
         self.open(dialog, tx);
         self.dialog_opened = opened;
-        self.dialog_under = under.map(|d| (Box::new(d), opener));
+        self.dialog_under = under.map(|d| Under {
+            dialog: Box::new(d),
+            opener,
+            below,
+        });
     }
 
     /// The dialog under the one closing, back, if there is one: true then.
     fn back_to_under(&mut self) -> bool {
-        let Some((under, opener)) = self.dialog_under.take() else {
+        let Some(Under {
+            dialog,
+            opener,
+            below,
+        }) = self.dialog_under.take()
+        else {
             return false;
         };
-        let mut under = *under;
+        self.dialog_under = below.map(|b| *b);
+        let mut under = *dialog;
         // Its file menu, which opened what closed, is shut.
         if let Dialog::Files(d) = &mut under {
             d.menu = None;
@@ -4645,8 +4713,15 @@ fn view_of(s: &Client, cx: &mut Cx<Client>) -> El {
             // and gives them to nothing, they go back to it (`poll`).
             s.focused = false;
         });
-    if s.my_name.trim().is_empty() {
-        return root.child(s.welcome_view(cx));
+    let nobody = s.shutter.is_some() || s.my_name.trim().is_empty();
+    if nobody {
+        let password = matches!(s.dialog, Some(Dialog::IdentityUnlock(_)));
+        return root
+            .child(match &s.shutter {
+                Some(shutter) => s.shutter_view(shutter),
+                None => s.welcome_view(cx),
+            })
+            .children(password.then(|| s.dialog_view(cx)).flatten());
     }
     let show_members = s.prefs.members_open
         && !s.dm_view
@@ -5190,6 +5265,10 @@ impl Client {
         if self.viewer_key(e) || self.film_key(e, tx) {
             return true;
         }
+        // Nobody to open anything for yet.
+        if self.shutter.is_some() && !matches!(e.key, Pressed::Escape) {
+            return false;
+        }
         match &e.key {
             Pressed::Escape if !m.cmd && !m.alt => return self.cancel(tx),
             // A question asked confirms with Enter, as its button has the
@@ -5292,18 +5371,9 @@ impl Client {
         };
         // As the web client's `Welcome.svelte`: on the surface, the mark
         // and the name, the question over its field, and the hint last.
-        thread_local! {
-            static MARK: Option<Pixels> = crate::icon::mark(96);
-        }
-        let mark = MARK.with(|m| m.clone());
-        let mut form = col().w(320.0).gap(theme::S4);
-        if let Some(mark) = mark {
-            form = form.child(
-                rune::el()
-                    .size(48.0, 48.0)
-                    .pixels_fit(&mark, rune::SurfaceFit::Fit),
-            );
-        }
+        let form = col().w(320.0).gap(theme::S4).children(mark_view());
+        // The desktop app is here, and its identity only it can open.
+        let sealed = self.moved.as_ref().and_then(|r| r.sealed.as_ref());
         let problem = if self.welcome.text.trim().is_empty() {
             None
         } else {
@@ -5353,6 +5423,20 @@ impl Client {
                 }
             })
             .child(parts::hint(t("sidebar.welcome.hint"), th).mt(theme::S2))
+            .children(sealed.map(|s| {
+                let name = if s.name.is_empty() {
+                    t("native.identity.unnamed")
+                } else {
+                    s.name.clone()
+                };
+                let key = parts::fingerprint(&s.id);
+                parts::small(
+                    tp("native.moved.sealed", &[("name", &name), ("key", &key)]),
+                    th.text_2,
+                )
+                .wrap()
+                .key("welcome-sealed")
+            }))
             // Or who one is already: a file exported here or from the
             // web client, which is the identity from now on.
             .child(

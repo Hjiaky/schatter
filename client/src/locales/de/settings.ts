@@ -45,6 +45,37 @@ const de: Record<keyof typeof en, string> = {
   'settings.identity.exportFirst': 'Zuerst exportieren',
   'settings.identity.neverSent': 'Eine Identitätsdatei wird nie gesendet: Sie enthält deinen Schlüssel.',
   'settings.identity.imported': 'Identität importiert. Verbindung wird als {name} neu aufgebaut.',
+  'settings.identity.exportTitle': '„{name}“ exportieren',
+  'settings.identity.exportBody':
+    'Wer diese Datei hat, kann sich auf jedem Server als du ausgeben. Mit einem Passwort nützt ihm die Datei allein nichts.',
+  'settings.identity.protect': 'Datei mit einem Passwort schützen (empfohlen)',
+  'settings.identity.password': 'Passwort',
+  'settings.identity.passwordAgain': 'Passwort wiederholen',
+  'settings.identity.passwordDiffers': 'Die beiden Passwörter sind nicht gleich.',
+  'settings.identity.passwordLost':
+    'Vergisst du dieses Passwort, gibt es keinen Weg zurück: Niemand kann die Datei ohne es öffnen oder ihr ein neues geben.',
+  'settings.identity.unprotected': 'Ohne Passwort ist, wer diese Datei findet, du. Bewahre sie so auf, dass nur du an sie herankommst.',
+  'settings.identity.save': 'Datei speichern',
+  'settings.identity.locking': 'Wird verschlossen…',
+  'settings.identity.unlockTitle': 'Passwort der Datei',
+  'settings.identity.unlockBody': 'Die Datei mit „{name}“ ist mit einem Passwort geschützt: dem, das beim Exportieren gewählt wurde.',
+  'settings.identity.unlockLost': 'Ohne dieses Passwort kann niemand die Datei öffnen.',
+  'settings.identity.unlock': 'Öffnen',
+  'settings.identity.unlocking': 'Wird geöffnet…',
+
+  // Where the desktop programs keep the key
+  'settings.keyring.sealed':
+    'Dein Schlüssel ist mit dem Schlüsselbund dieses Systems versiegelt. Ohne deine Anmeldung hier ist, was auf der Festplatte liegt, für niemanden zu gebrauchen.',
+  'settings.keyring.next':
+    'Dein Schlüssel wird mit dem Schlüsselbund dieses Systems versiegelt. Hat ihn der nächste Start so geöffnet, liegt er nicht mehr offen auf der Festplatte.',
+  'settings.keyring.none': 'Dieses System hat keinen Schlüsselbund, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.locked': 'Der Schlüsselbund dieses Systems ist gesperrt, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.late': 'Der Schlüsselbund dieses Systems antwortet nicht, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.wrong':
+    'Der Schlüsselbund dieses Systems hat nicht zurückgegeben, was er bekommen hat, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.backup':
+    'Bewahre eine exportierte Datei woanders auf: Sie ist der einzige Weg zurück, wenn dieser Computer oder sein Schlüsselbund verloren geht.',
+  'settings.keyring.seal': 'Jetzt versiegeln',
 
   'settings.voice.noBrowser': 'Dieser Browser unterstützt keinen Sprachchat.',
   'settings.voice.needsHttps':

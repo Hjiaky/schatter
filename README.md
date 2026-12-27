@@ -37,7 +37,9 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   One data directory: a SQLite file, and next to it the files people attach.
   One port number (TCP for the app, UDP for voice).
 - **No accounts.** Your identity is a key pair created on your device. No
-  e-mail, no password, nothing to register. The same identity works on every
+  e-mail, no password, nothing to register. The desktop programs and the
+  Android app keep it sealed by the system's keyring, and the file you take
+  it along in can have a password on it. The same identity works on every
   server, and you can back it up as a file.
 - **Many servers, one client.** Connect to as many servers as you like at
   once.

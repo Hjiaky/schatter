@@ -1,10 +1,11 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, net, Notification, powerMonitor, protocol, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, net, Notification, powerMonitor, protocol, safeStorage, session, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { keyring } from './keyring.js';
 import { keyOf, talkKey } from './talk.js';
 import { download, intact, newer, offerOk, placeAppImage, signedText } from './update.js';
 
@@ -638,6 +639,44 @@ function start() {
       return refused;
     });
     app.on('will-quit', () => globalShortcut.unregisterAll());
+    // The identity's key, sealed with the system's keyring (keyring.js). The page keeps what was sealed.
+    const ring = keyring({
+      crypt: safeStorage,
+      restart: () => {
+        app.relaunch({ execPath: appImage ?? process.execPath, args: process.argv.slice(1) });
+        app.quit();
+      },
+    });
+    ipc.handle('keyring-seal', (_e, text, ask) => ring.seal(text, ask));
+    ipc.handle('keyring-unseal', (_e, sealed, how) => ring.unseal(sealed, how ?? {}));
+    // Chromium writes the page's storage by adding to a file, and what was written over stays in
+    // it: the plain key too, after it was sealed. Emptying the storage makes a new file. The page
+    // hands over all of it first, which is kept beside it until a later start has it back.
+    const STORAGE_FILE = path.join(app.getPath('userData'), 'storage.json');
+    ipc.handle('storage-renew', async (_e, all) => {
+      if (!all || typeof all !== 'object' || !Object.values(all).every((v) => typeof v === 'string')) return false;
+      const text = JSON.stringify(all);
+      const beside = `${STORAGE_FILE}.new`;
+      try {
+        fs.writeFileSync(beside, text, { mode: 0o600, flush: true });
+        fs.renameSync(beside, STORAGE_FILE);
+        if (fs.readFileSync(STORAGE_FILE, 'utf8') !== text) throw new Error('not kept');
+      } catch {
+        fs.rmSync(STORAGE_FILE, { force: true });
+        return false;
+      }
+      // Whatever comes of it, the page writes everything again.
+      await ses.clearStorageData({ storages: ['localstorage'] }).catch(() => {});
+      return true;
+    });
+    ipc.sync('storage-left', () => {
+      try {
+        return JSON.parse(fs.readFileSync(STORAGE_FILE, 'utf8'));
+      } catch {
+        return null; // there is none
+      }
+    });
+    ipc.handle('storage-kept', () => fs.rmSync(STORAGE_FILE, { force: true }));
     // The key to talk while another program is in front (talk.js). The page says which key and
     // when it is needed; it is told what the key does.
     const talk = talkKey({
@@ -829,6 +868,16 @@ async function runChecks(win) {
     const languages = wc.session.getSpellCheckerLanguages();
     return languages.length || dictionariesAsked ? `spell check in ${JSON.stringify(languages)}, ${dictionariesAsked} dictionaries asked for` : '';
   });
+  await check('keyring', async () => {
+    // Sealed and opened again where this system has a keyring, and said why where it has none. The
+    // rules are keyring.check.mjs's, and starts with one that is locked or gone ../e2e/keyring.mjs's.
+    const key = '5a'.repeat(32);
+    const [bad, made] = await run(`Promise.all([schatterDesktop.seal('not a key'), schatterDesktop.seal('${key}')])`);
+    if (bad.why !== 'wrong') return `sealed what is no key: ${JSON.stringify(bad)}`;
+    if ('why' in made) return ['none', 'locked', 'late'].includes(made.why) ? '' : `not sealed: ${made.why}`;
+    const back = await run(`schatterDesktop.unseal(${JSON.stringify(made.sealed)})`);
+    return back.text === key && !made.sealed.includes(key) ? '' : `came back as ${JSON.stringify(back)}`;
+  });
   await check('ipc-sender', () => {
     // The page's own frame is heard; a frame inside it, a page from elsewhere and a frame that is gone are not.
     const ours = { parent: null, url: ORIGIN + '/' };
@@ -849,8 +898,12 @@ async function runChecks(win) {
     return s === 'granted' ? '' : `microphone is ${s}`;
   });
   await check('booted', async () => {
-    const n = await run(`document.querySelector('#app')?.children.length`);
-    return n > 0 ? '' : 'the client did not render';
+    // The page is there before the client is: that loads once it is known who one is (main.ts).
+    for (let i = 0; i < 50; i++) {
+      if ((await run(`document.querySelector('#app')?.children.length`)) > 0) return '';
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return 'the client did not render';
   });
   await check('gpu-encoding', async () => {
     if (process.platform !== 'linux') return (await run(`schatterDesktop.gpuEncoding()`)) === null ? '' : 'offered where there is nothing to switch';

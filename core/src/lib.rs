@@ -1,7 +1,8 @@
 //! The core of a Schatter client, for whatever is built around it: a
 //! desktop app, a bot, a command line.
 //!
-//! - [`Identity`]: the key a user is, and the file the web client shares it in.
+//! - [`Identity`]: the key a user is, and the file the clients share it in.
+//! - [`IdentityFile`]: that file, with a password on it or without.
 //! - [`Session`]: one connection to one server. It makes the server prove
 //!   its key, logs in, signs what is sent and checks every signature that
 //!   comes back.
@@ -21,6 +22,7 @@ pub mod ephemeral;
 mod error;
 pub mod http;
 mod identity;
+pub mod idfile;
 mod session;
 pub mod state;
 mod tls;
@@ -31,5 +33,6 @@ pub mod wire;
 pub use address::{Address, private_host};
 pub use error::{Error, Result};
 pub use identity::Identity;
+pub use idfile::IdentityFile;
 pub use session::{Closed, Event, Handle, Options, Session, Timeouts, new_id};
 pub use state::State;

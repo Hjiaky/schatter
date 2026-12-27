@@ -47,6 +47,7 @@ fn main() {
     write("voice_sdp", "offer-first", format!("x\n%%\nO{next}").as_bytes());
     // Addresses and identity files.
     for (n, a) in ["https://example.org", "http://[::1]:8080/x", "wss://a.b:443", "example.org:7",
+        r#"{"type":"schatter-identity","v":2,"name":"Mo","pub":"","kdf":{"alg":"argon2id","m":65536,"t":3,"p":1,"salt":"000102030405060708090a0b0c0d0e0f"},"nonce":"000102030405060708090a0b0c0d0e0f1011121314151617","box":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"}"#,
         r#"{"type":"schatter-identity","v":1,"secret":"0101010101010101010101010101010101010101010101010101010101010101","name":"Mo"}"#]
         .iter().enumerate()
     {

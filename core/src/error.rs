@@ -24,8 +24,8 @@ pub enum Error {
     Protocol(String),
     /// The connection is gone.
     Closed,
-    /// The identity file is not one.
-    Identity(&'static str),
+    /// The identity file is not one, or needs a key.
+    Identity(crate::idfile::Problem),
     /// What was to be sent cannot be: too long, wrong form.
     Invalid(&'static str),
     /// The voice engine.
@@ -49,7 +49,7 @@ impl fmt::Display for Error {
             Error::Refused { code, message } => write!(f, "refused ({code}): {message}"),
             Error::Protocol(why) => write!(f, "the server broke the protocol: {why}"),
             Error::Closed => write!(f, "the connection is closed"),
-            Error::Identity(why) => write!(f, "not an identity: {why}"),
+            Error::Identity(why) => write!(f, "{why}"),
             Error::Invalid(why) => write!(f, "cannot be sent: {why}"),
             Error::Voice(why) => write!(f, "voice: {why}"),
             Error::Random => write!(f, "the operating system has no random numbers"),

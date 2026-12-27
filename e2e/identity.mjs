@@ -1,0 +1,189 @@
+// Identity files in the browser, with a password on them and without: a real server and the real
+// client.
+//
+// Passes only if an exported file opens with its password in another browser, at the first start,
+// in the settings and dropped on the window, and with no other password; if the page goes on being
+// drawn while the key is worked out, and that takes no longer than a person waits; if a file that
+// asks for too much work, or is of a later version, is refused at once; and if a file without a
+// password is still written and read.
+//
+//   node e2e/identity.mjs
+//
+// Needs the same as e2e/smoke.mjs. IDENTITY_SHOTS=DIR keeps pictures.
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { lockIdFile } from '../client/src/lib/idfile.ts';
+import { askForHandle, chromium, enter, startServer, step, steps, waitFor } from './common.mjs';
+
+const shots = process.env.IDENTITY_SHOTS;
+if (shots) mkdirSync(shots, { recursive: true });
+const PASSWORD = 'a password of mine';
+const must = (ok, what) => {
+  if (!ok) throw new Error(what);
+};
+const asFile = (text) => ({ name: 'me.schatter-identity', mimeType: 'application/json', buffer: Buffer.from(text) });
+const picture = async (page, name) => {
+  if (!shots) return;
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: join(shots, `${name}.png`) });
+};
+
+const server = startServer(['--name', 'Quay']);
+let browser;
+try {
+  const claim = await waitFor('the claim link', () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0]);
+  const base = new URL(claim).origin;
+  browser = await chromium.launch();
+  const context = (look = {}, more = {}) =>
+    browser.newContext(more).then(async (c) => {
+      await c.addInitScript((l) => localStorage.getItem('schatter.settings') ?? localStorage.setItem('schatter.settings', JSON.stringify(l)), { theme: 'moss-dark', language: 'en', ...look });
+      return c;
+    });
+  const olivia = await enter(await context(), 'Olivia', claim);
+  const me = (page) => page.evaluate(() => window.__schatter.identity.pub);
+  const oliviaId = await me(olivia);
+
+  // ---- out
+  const openSettings = async (page) => {
+    await page.evaluate(() => (window.__schatter.dialog = { kind: 'settings' }));
+    await page.getByTestId('identity-export').waitFor();
+  };
+  await openSettings(olivia);
+  await olivia.getByTestId('identity-export').click();
+  await picture(olivia, 'export-en-dark');
+  must(await olivia.getByTestId('export-protect').isChecked(), 'a password is not what is suggested');
+  const refused = async (one, two, words) => {
+    await olivia.getByTestId('export-password').fill(one);
+    await olivia.getByTestId('export-again').fill(two);
+    await olivia.getByTestId('export-save').click();
+    must((await olivia.getByTestId('export-error').textContent()).includes(words), `no word on ${words}`);
+  };
+  await refused('short', 'short', 'at least 8');
+  await refused('x'.repeat(300), 'x'.repeat(300), 'at most 256');
+  await refused(PASSWORD, `${PASSWORD}.`, 'not the same');
+  await picture(olivia, 'export-differs-en-dark');
+  const exported = async (page) => {
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-save').click()]);
+    must(/^schatter-[0-9a-f]{8}\.schatter-identity$/.test(download.suggestedFilename()), download.suggestedFilename());
+    return readFileSync(await download.path(), 'utf8');
+  };
+  await olivia.getByTestId('export-again').fill(PASSWORD);
+  // How long it takes, and the longest the page stood still meanwhile.
+  await olivia.evaluate(() => {
+    let last = performance.now();
+    window.__gap = 0;
+    const look = () => {
+      window.__gap = Math.max(window.__gap, performance.now() - last);
+      last = performance.now();
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  const from = Date.now();
+  const locked = await exported(olivia);
+  const took = Date.now() - from;
+  const gap = await olivia.evaluate(() => Math.round(window.__gap));
+  const secret = await olivia.evaluate(() => window.__schatter.identity.secret);
+  const { v, pub, kdf } = JSON.parse(locked);
+  must(v === 2 && pub === oliviaId && kdf.m === 65536 && !locked.includes(secret), locked);
+  must(took < 15_000, `locking took ${took} ms`);
+  must(gap < 500, `the page stood still for ${gap} ms`);
+  must((await olivia.getByTestId('identity-export-form').count()) === 0, 'the form stays');
+  step(`a file goes out under a password (${took} ms, the page still for ${gap} ms at most)`);
+  await olivia.getByTestId('identity-export').click();
+  await olivia.getByTestId('export-protect').uncheck();
+  await picture(olivia, 'export-open-en-dark');
+  const open = await exported(olivia);
+  must(JSON.parse(open).v === 1 && JSON.parse(open).secret === secret, open);
+  step('and without one where that is wanted');
+
+  // ---- in, at the first start
+  const fresh = async (look, more) => {
+    const c = await context(look, more);
+    await askForHandle(c);
+    const page = await c.newPage();
+    await page.goto(base);
+    await page.getByTestId('welcome-file').waitFor();
+    return page;
+  };
+  const second = await fresh({ theme: 'moss-light', language: 'de' });
+  const made = await me(second);
+  await second.getByTestId('welcome-identity-file').setInputFiles(asFile(locked));
+  await second.getByTestId('unlock-password').waitFor();
+  await picture(second, 'welcome-password-de-light');
+  await second.getByTestId('unlock-password').fill('not that one');
+  await second.getByTestId('unlock-go').click();
+  await second.getByTestId('unlock-error').waitFor();
+  await picture(second, 'welcome-wrong-de-light');
+  must((await me(second)) === made, 'a wrong password changed who one is');
+  // The same letters, typed as another keyboard would.
+  await second.getByTestId('unlock-password').fill('ａ password of mine');
+  await second.getByTestId('unlock-go').click();
+  await second.getByTestId('composer').waitFor();
+  must((await me(second)) === oliviaId, 'not who was in the file');
+  step('it is taken at the first start, with its password and no other');
+
+  // ---- in, where someone is already: in the settings, and dropped on the window
+  const third = await fresh({ theme: 'moss-light', language: 'de' }, { viewport: { width: 390, height: 780 } });
+  await third.getByTestId('name-input').fill('Gus');
+  await third.getByTestId('name-submit').click();
+  const gus = await me(third);
+  await openSettings(third);
+  await third.getByTestId('identity-file').setInputFiles(asFile(locked));
+  await third.getByTestId('unlock-password').scrollIntoViewIfNeeded();
+  await picture(third, 'settings-password-de-light-narrow');
+  await third.getByTestId('unlock-password').fill(PASSWORD);
+  await third.getByTestId('unlock-password').press('Enter');
+  await third.getByTestId('identity-replace').waitFor();
+  must((await me(third)) === gus, 'taken without asking');
+  await picture(third, 'settings-replace-de-light-narrow');
+  await third.keyboard.press('Escape');
+  await third.evaluate((text) => {
+    const data = new DataTransfer();
+    data.items.add(new File([text], 'holiday.png'));
+    window.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+  }, locked);
+  await third.getByTestId('unlock-password').fill(PASSWORD);
+  await picture(third, 'dropped-password-de-light-narrow');
+  await third.getByTestId('unlock-go').click();
+  await third.getByTestId('confirm-action').waitFor();
+  // "Export first" comes back to the question.
+  await third.getByRole('button', { name: 'Zuerst exportieren' }).click();
+  await picture(third, 'export-first-de-light-narrow');
+  await third.getByTestId('export-protect').uncheck();
+  must(JSON.parse(await exported(third)).name === 'Gus', 'not the identity in use');
+  await third.getByTestId('confirm-action').click();
+  await waitFor('Olivia', async () => (await me(third)) === oliviaId);
+  step('in the settings and dropped on the window it asks for the password, and then whether to replace');
+
+  // ---- what a file may not ask
+  const file = JSON.parse(locked);
+  await openSettings(third);
+  const error = async (text, words) => {
+    const at = Date.now();
+    await third.getByTestId('identity-file').setInputFiles(asFile(text));
+    await third.getByText(words).waitFor();
+    must(Date.now() - at < 3000, 'refused, but not at once');
+    must((await third.getByTestId('unlock-password').count()) === 0, 'asked for a password');
+  };
+  await error(JSON.stringify({ ...file, kdf: { ...kdf, m: 4 * 1024 * 1024 } }), 'Die Identitätsdatei ist beschädigt.');
+  await error(JSON.stringify({ ...file, v: 3 }), 'aus einer neueren Version');
+  await error(JSON.stringify({ ...file, kdf: { alg: 'keyring', service: 'secret-service', entry: '00' } }), 'auf dem Computer öffnen, auf dem sie entstanden ist');
+  // One that costs all a file may: the page goes on, and leaving it ends the work.
+  const dear = lockIdFile({ secret: '5a'.repeat(32), pub: oliviaId, name: 'Dear' }, PASSWORD, { cost: { m: 256 * 1024, t: 2, p: 1 } });
+  await third.getByTestId('identity-file').setInputFiles(asFile(dear.replace('"t": 2', '"t": 10')));
+  await third.getByTestId('unlock-password').fill(PASSWORD);
+  await third.getByTestId('unlock-go').click();
+  await waitFor('the work', () => third.workers().length === 1);
+  await third.getByTestId('identity-unlock-form').getByRole('button', { name: 'Abbrechen' }).click();
+  await waitFor('its end', () => third.workers().length === 0, 3000);
+  step('a file that asks too much, of a later version or sealed by a keyring is refused, and work can be left');
+  console.log(`identity: ok, ${steps.length} steps`);
+} catch (e) {
+  console.error(e);
+  console.error(server.log.split('\n').slice(-5).join('\n'));
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+  server.stop();
+}

@@ -4,7 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import de.schatter.android.core.ChannelKind
+import de.schatter.android.core.InFile
 import de.schatter.android.core.Message
+import de.schatter.android.core.Own
 
 /** Where one is in the app. */
 class Nav {
@@ -104,6 +106,10 @@ sealed interface Place {
     data object Notify : Place
     /** Told once: what the app does while it is closed. */
     data object WhileAway : Place
+    /** How an identity goes into a file; [run] gets the file. */
+    data class ExportIdentity(val own: Own, val run: (file: String) -> Unit) : Place
+    /** The password of an identity's file; [run] gets what was in it. */
+    data class UnlockIdentity(val file: InFile.Locked, val run: (Own) -> Unit) : Place
     /** A question before something that cannot be taken back. */
     data class Confirm(val title: String, val body: String, val action: String, val danger: Boolean = true, val run: () -> Unit) : Place
 }

@@ -23,7 +23,7 @@ use schatter_server::config::Config;
 use tokio::sync::mpsc;
 
 use crate::fetch::{Progress, Upload};
-use crate::net::{Cmd, ConnStatus, Update, start};
+use crate::net::{Cmd, ConnStatus, Update, started};
 use crate::stage::Stage;
 use crate::store::{Saved, Store};
 
@@ -94,7 +94,7 @@ fn worker(store: &Arc<Store>) -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<Upd
     let identity = store.identity("Mo").unwrap();
     // SAFETY: every test of this binary that sets it sets it to this.
     unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
-    start(
+    started(
         identity,
         store.clone(),
         Stage::default(),

@@ -819,6 +819,74 @@ avatar and the name, which are not signed either; and an item is the
 server's word from the start (it rolled it), so no signature of a member
 could vouch for it.
 
+### Identity files
+
+An identity leaves a client as a file (`schatter-<first 8 of its key>.schatter-identity`,
+JSON, 4 KiB at most), which every client reads and writes alike: `core/src/idfile.rs`
+for the native client and Android, `client/src/lib/idfile.ts` for the web client and the
+desktop app. `core/tests/identity-files.json` holds both to the same bytes: files each has
+to open and to write again byte for byte, and files each has to refuse for the same reason.
+What a file is, is told by what is in it and never by its name.
+
+**Version 1** is the key as it is: `{"type":"schatter-identity","v":1,"secret","name"}`, the
+seed as 64 lowercase hex digits. Whoever has the file is that person.
+
+**Version 2** has the seed in a box:
+
+```json
+{"type":"schatter-identity","v":2,"name":"Mo","pub":"<64 hex>",
+ "kdf":{"alg":"argon2id","m":65536,"t":3,"p":1,"salt":"<32 hex>"},
+ "nonce":"<48 hex>","box":"<96 hex>"}
+```
+
+- `box` is XChaCha20-Poly1305 over the 32 bytes of the seed, with a random nonce of 24 bytes.
+- Its key, 32 bytes, is Argon2id (version 1.3) over the password in UTF-8 after NFKC, with a
+  random salt of 16 bytes. A new file costs 64 MiB, three passes, one lane: a tenth of a second
+  in Rust, 0.9 to 1 s in Chromium here, where it is JavaScript.
+- Everything beside the box is bound to it as associated data, in one form of its own and not
+  as the JSON happens to be written. It is these lines, joined by a line feed, in UTF-8:
+  `schatter-identity-v2`, `argon2id`, `m`, `t`, `p` (decimal), `salt`, `pub` (empty where the file
+  has none), `name`. The name is last and nothing before it can hold a line feed, so no two files
+  give the same bytes. A file with any of it changed does not open.
+- `pub` says whose file it is before it is opened. Once open, it has to be the key's own.
+- A password has 8 to 256 characters after NFKC, counted as code points. A longer one is refused
+  and never cut: cut on the way in, it would open nothing on another client.
+
+A file is input from anywhere. What it says of its cost is held to 19 to 256 MiB, 2 to 10
+passes and 1 to 4 lanes before anything is worked out; what it asks of memory is reserved first,
+and one that finds none is an error and not the end of the program. The work is done beside
+the window: in a worker of the page, which leaving the dialog ends, or on a thread. A wrong
+password and a changed file cannot be told apart, and the words say so much and no more. There
+is no way back from a forgotten password, which the dialog says before one is chosen. A
+password is never logged or kept, and wiped after use where the language lets a program do that:
+in Rust, not in a page or in Kotlin. A version this client does not know is said to be later.
+
+**Sealed with a keyring.** The desktop programs do not leave the key on the disk as it is where the
+system has a keyring. The native client's own files are version 2 with
+`"kdf":{"alg":"keyring","service","entry"}`: the box's key is a random one that the keyring keeps
+as `entry`, and the associated data has the lines `keyring`, `service`, `entry` in place of the five
+of Argon2id. Such a file opens on the computer it was made on and nowhere else, and every other client
+says so. The desktop app seals with Electron's `safeStorage` and keeps the result in the page's
+storage ([Desktop shell](#desktop-shell)). Android seals with its Keystore as before.
+
+What that protects is a disk, a backup, a folder that is synced or copied. It does not protect
+from a program that runs as the same person: that one can ask the keyring as Schatter does.
+And it makes the keyring part of who one is, so the rule before all others is that nobody loses
+their identity to it:
+
+- The plain key goes only once the sealed one is known to open: in the native client when the
+  keyring gave the new key back over a connection of its own, and the sealed file was written,
+  read back and opened; in the desktop app, whose Chromium asks the keyring once a run, when a
+  later start has opened it.
+- A sealed key that does not open is never written over and nobody new is made in its place. The
+  window says which it is: locked, not answering (after 3 seconds; the system may be asking the
+  person meanwhile, which is waited for), no keyring, or one without the key. It tries again when
+  asked, takes an exported file, or starts as someone new after a question. Either way the
+  sealed one is put aside as it is.
+- Without a keyring all stays as it was before there was one. The settings say which it is, that an
+  exported file is the only way back, and offer to seal where that may work now. Only then may the
+  system ask the person something for it.
+
 ### Desktop app download
 
 The operator puts `Schatter-<n.n.n>.AppImage` and `Schatter-<n.n.n>-setup.exe`
@@ -940,6 +1008,28 @@ debugging, so a packaged app started with `--remote-debugging-port` or
 checks all of this on the package; the release workflow does not run it.
 Pictures and media come from any http(s) host, as in the browser: each one
 tells its host the user's address.
+
+**The key in the system's keyring** (`desktop/keyring.js`,
+`client/src/lib/keyring.svelte.ts`; the rules are under
+[Identity files](#identity-files)). The page holds the identity and keeps it
+in its storage; main seals the secret with Electron's `safeStorage` and hands
+it back. Three things decide how. On Linux without a keyring `safeStorage`
+seals all the same, with a password that is in Chromium's source: what it made
+then starts with `v10` instead of `v11` and is refused, whatever it says of
+being available. It asks the keyring once a run and stays with what it got, so
+main asks the Secret Service first, over `desktop/dbus.js`, whether there is a
+default collection and whether it is open: one that is not there yet is not
+asked, and one that is locked is asked only for a key that is needed or when the
+person pressed for it. What was asked for once and refused can only be asked
+again by a new start, which "Try again" makes. And its calls wait for a person
+without an end, so each has one here. A new key is therefore stored plain and
+sealed at first; the next start opens the sealed one before the app is loaded,
+and drops the plain one. Chromium only adds to the file its storage is in, so what
+was written over could still be read there months later: once the plain key is
+dropped the page hands all of its storage to main, which keeps it in
+`storage.json`, empties the storage (that makes a new file), and the page writes it
+again. The copy goes when a later start has found everything in its place, and
+makes good a start that ended in between.
 
 **The key to talk while another program is in front** (`desktop/talk.js`;
 the native client does the same, `native/src/elsewhere.rs`). It is off until
@@ -1296,11 +1386,14 @@ There is one encoding for all who watch, as with screens; two or three are
 `core/` is what a client needs below its interface, for a desktop app, a
 bot or a command line: no window, no microphone, no codec.
 
-- **Identity.** The key, made on the device, and the file the web client
-  exports and imports, so one identity serves both. The copies of the
-  secret made on the way in and out are overwritten when done, as far as
-  that can be done; what `Identity::secret_hex` and `Identity::export`
-  return is the caller's to wipe.
+- **Identity.** The key, made on the device, and the file every client
+  exports and imports, with a password or without
+  ([Identity files](#identity-files)), so one identity serves all of them.
+  The copies of the secret, of a password and of what a key is made from
+  are overwritten when done (`zeroize`), as far as that can be done; what
+  `Identity::secret_hex` and `Identity::export` return is the caller's to
+  wipe. Opening a file under a password takes as long as the file costs,
+  up to some seconds: `Locked::open` is not for a thread that draws.
 - **Session.** One connection to one server. It makes the server prove its
   key over a number the server could not know, refuses a server whose key
   is not the one that was at this address before (the caller keeps the id
@@ -2543,8 +2636,11 @@ draw the pictures out of cases as Chromium does
   with `dm_archive` on the first `ready` of their server that offers it,
   what is unread left out (`migrate.rs`, `archived.json`). The desktop
   app keeps them in the page's `localStorage` (origin `app://schatter`),
-  which Chromium writes to `Local Storage/leveldb`; the key is not sealed
-  with `safeStorage`, so it can be read from outside. The directory is
+  which Chromium writes to `Local Storage/leveldb`. Where the desktop app
+  sealed its key with the system's keyring, only that app opens it: the
+  first start then says whose identity it is and that it moves as a file,
+  and once that file was chosen there, the servers and the picture come
+  along (`migrate::servers_after`). The directory is
   read and never written (`leveldb.rs`): `CURRENT` names the manifest,
   which names the tables and from which log on the logs count; every
   record and block is checked against its CRC-32C, Snappy blocks unpack
@@ -2587,7 +2683,8 @@ draw the pictures out of cases as Chromium does
   program on Windows, `share/doc/schatter-native` of its prefix on Linux,
   looked for once; where it is not found, as under `cargo run`, that the
   packages bring it).
-- **What is kept.** `identity.json` (the web client's format, readable by
+- **What is kept.** `identity.json` (an [identity file](#identity-files),
+  sealed with the system's keyring where there is one, and readable by
   its owner only on Unix; on Windows the profile's own permissions; one
   that cannot be read is moved as it is to `identity.unreadable.<ms>.json`,
   never over another, and a new identity is made, as the web client does,
@@ -2608,6 +2705,23 @@ draw the pictures out of cases as Chromium does
   through a temporary file of that write's own and renamed into place,
   and a server reached again with nothing changed is not written.
 
+- **The keyring.** `keyring.rs` keeps one random key per installation: on
+  Linux in the Secret Service (`keyring/linux.rs`, over zbus; the key
+  travels encrypted, by the specification's
+  `dh-ietf1024-sha256-aes128-cbc-pkcs7`, and plain only to a service
+  without that), on Windows with DPAPI, which keeps nothing: there the
+  `entry` in the file is the key, sealed for this user. `store/seal.rs`
+  seals with it `identity.json`, those of `identities/` and the ones put
+  aside (`identity.previous-…`), and holds the rules under
+  [Identity files](#identity-files). The session's own collection, which
+  ends with the session, counts as no keyring. The keyring is asked on
+  threads of its own; the window waits 3.5 seconds for it at the start and
+  then shows what it waits for (`ui/identity.rs`), and nothing goes to a
+  server until there is somebody to be (`net::ends`, `net::start`). One of
+  `identities/` whose key is not found stays where it is, is counted in
+  the settings, and its servers are gone to as the first, as with one that
+  is damaged. A folder named by `$SCHATTER_NATIVE_DIR` is not sealed: it
+  may be on a stick (`SCHATTER_KEYRING=on` seals there too, for the tests).
 - **Identities.** One per server: the first start asks for a name (a
   new identity) or takes a file; adding a server asks which identity goes
   there, or makes a new one for it alone. The worker connects each server
@@ -2770,7 +2884,9 @@ the whole is here.
   mixer and the call are the crates of `native/` and the core.
 - **The identity** is sealed with a key in the Android Keystore that never
   leaves the phone, and is left out of backups. It is exported and imported
-  as the same file as everywhere.
+  as the same file as everywhere, with a password or without. What is to
+  go into a file is held only until the system has asked where: an app that
+  was ended meanwhile writes nothing and says so.
 - **While the app is not in front** a call goes on by a foreground service.
   Messages reach a phone only while the app runs: there is no push server,
   since nothing here goes through a third party. Whoever wants to be
@@ -2864,7 +2980,9 @@ authority.
   a key (`lib/idfile.ts`: JSON that says it is one or carries a secret),
   held back and offered to be taken instead, after asking. An identity it
   replaces is kept in the browser beside it
-  (`schatter.identity.previous.<first 8 of its key>`).
+  (`schatter.identity.previous.<first 8 of its key>`). In a browser the key
+  lies in the site's storage as it is: a page has no keyring to ask. A file
+  with a password on it is the way to carry it around.
 - No cookies and no ambient credentials exist, so the WebSocket endpoint
   needs no origin checks: a connection is worth exactly the key that signed
   its handshake.
@@ -4127,6 +4245,25 @@ numbers:
     - The Android app shows others' cameras and sends none. No version of
       any client was tried with a camera on a phone, in Firefox or in
       Safari.
+40. The key in a keyring (see [Identity files](#identity-files)) leaves these
+    open. Any program that runs as the same person can ask the keyring for
+    it, or read it from the running program. Files that lay open before are
+    replaced and not wiped, so their blocks can be read from a disk until
+    something is written over them; so can files put aside as unreadable
+    (`identity.unreadable.…`), which are kept as they were. Copies in
+    backups made before stay what they were. An older version of a program
+    does not know a sealed key: started once more, it puts it aside as
+    unreadable and makes a new identity (nothing is lost, but one is someone
+    else until the file is put back). A second local account on Windows whose
+    password an administrator resets loses what DPAPI sealed, as it loses
+    every password Windows kept: the exported file is the way back. In the
+    desktop app an identity an import put aside, or a sealed one the person
+    began anew instead of, has no button that brings it back. The native
+    client does take its own `identity.previous-….json` as a file, where the
+    keyring still has its key. KWallet, KeePassXC and Windows itself were
+    not tried (DPAPI ran under Wine), nor was a Mac, where nothing seals.
+    A password's work in a phone's browser was not measured; the
+    64 MiB may take several seconds there.
 
 ## Encryption
 
@@ -4180,13 +4317,13 @@ Roughly in order. Each step is usable on its own.
 3. **Desktop and mobile apps.** A desktop app for Linux and Windows exists
    (`desktop/`, an Electron shell around the same client): a tray icon,
    keys for mute, deafen and push to talk that work in other programs, system
-   notifications, no code loaded from servers. Not built: the OS keychain for the identity
-   key, server keys verified directly instead of via certificate
+   notifications, the identity key sealed with the system's keyring, no code loaded from
+   servers. Not built: server keys verified directly instead of via certificate
    authorities, a macOS package, an app for iPhones. An app for Android
    exists (`android/`; [The Android app](#the-android-app)). A program that loads no
    code from servers and has no browser inside is begun as `native/` (Rust,
    Rune; 0.1.0 does what the web client does, in its design, on Linux
-   and built for Windows); still to come there: the OS keychain, server keys verified directly
+   and built for Windows); still to come there: server keys verified directly
    (Known gap 17), and macOS.
 4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel with a
    hybrid post-quantum ciphersuite; SFrame for voice so the SFU forwards

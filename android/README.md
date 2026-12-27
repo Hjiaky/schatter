@@ -138,6 +138,13 @@ does not open is said, never written over, and tried again at each start:
 `identity.aside` holds those another one took the place of, and a file Android
 cannot read is copied to `schatter.unreadable.<time>.xml` beside it.
 
+An identity goes into a file with a password on it or without
+(`ui/setup/IdentityFile.kt`; the form of it is the core's, `core/src/idfile.rs`),
+and the password is asked for at the first start and in the settings. A file with
+one costs the phone 64 MiB of memory and a moment to open. A password is held as
+long as its sheet is up. It cannot be wiped as in Rust: Java's texts stay in
+memory until the garbage collector takes them.
+
 There is no link the app opens by itself. A server's address is anyone's, and
 Android hands links of a site only to the app that site names; so an invite is
 shared to the app, pasted, or scanned.

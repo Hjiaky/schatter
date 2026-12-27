@@ -1,0 +1,419 @@
+{
+ "about": "Identity files every client reads and writes alike: core/tests/idfile.rs and client/scripts/idfile.check.mjs. password: opened by each password, and written again to the same bytes from the salt and nonce given. keyring: a box whose key a keyring keeps. refused: not read at all. shut: read, and not opened by the password.",
+ "password": [
+  {
+   "what": "what the clients write",
+   "password": "correct horse battery staple",
+   "also": [],
+   "secret": "0101010101010101010101010101010101010101010101010101010101010101",
+   "name": "Mo",
+   "m": 65536,
+   "t": 3,
+   "p": 1,
+   "salt": "0102030405060708090a0b0c0d0e0f10",
+   "nonce": "4142434445464748494a4b4c4d4e4f505152535455565758",
+   "file": {
+    "type": "schatter-identity",
+    "v": 2,
+    "name": "Mo",
+    "pub": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "kdf": {
+     "alg": "argon2id",
+     "m": 65536,
+     "t": 3,
+     "p": 1,
+     "salt": "0102030405060708090a0b0c0d0e0f10"
+    },
+    "nonce": "4142434445464748494a4b4c4d4e4f505152535455565758",
+    "box": "0257b668395521a76824932580f965ea4e970923c0ca68536be783d75021bcc5424e936062f56ce28b43a67d8d5632f2"
+   }
+  },
+  {
+   "what": "the least a file may ask",
+   "password": "12345678",
+   "also": [],
+   "secret": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+   "name": "Hedda",
+   "m": 19456,
+   "t": 2,
+   "p": 1,
+   "salt": "02030405060708090a0b0c0d0e0f1011",
+   "nonce": "42434445464748494a4b4c4d4e4f50515253545556575859",
+   "file": {
+    "type": "schatter-identity",
+    "v": 2,
+    "name": "Hedda",
+    "pub": "0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0",
+    "kdf": {
+     "alg": "argon2id",
+     "m": 19456,
+     "t": 2,
+     "p": 1,
+     "salt": "02030405060708090a0b0c0d0e0f1011"
+    },
+    "nonce": "42434445464748494a4b4c4d4e4f50515253545556575859",
+    "box": "79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f"
+   }
+  },
+  {
+   "what": "four lanes",
+   "password": "lanes lanes",
+   "also": [],
+   "secret": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+   "name": "",
+   "m": 19456,
+   "t": 2,
+   "p": 4,
+   "salt": "030405060708090a0b0c0d0e0f101112",
+   "nonce": "434445464748494a4b4c4d4e4f505152535455565758595a",
+   "file": {
+    "type": "schatter-identity",
+    "v": 2,
+    "name": "",
+    "pub": "0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0",
+    "kdf": {
+     "alg": "argon2id",
+     "m": 19456,
+     "t": 2,
+     "p": 4,
+     "salt": "030405060708090a0b0c0d0e0f101112"
+    },
+    "nonce": "434445464748494a4b4c4d4e4f505152535455565758595a",
+    "box": "21b5b47359baa9255cad2ab85d5ec09227f69dc209d2ef0f8fed48dcced85454c7f0a4feefb28dbaf79bbde77c261595"
+   }
+  },
+  {
+   "what": "letters with marks: as one character, or as two",
+   "password": "Schlüssel für Zoë",
+   "also": [
+    "Schlüssel für Zoë"
+   ],
+   "secret": "0101010101010101010101010101010101010101010101010101010101010101",
+   "name": "Jörg",
+   "m": 19456,
+   "t": 2,
+   "p": 1,
+   "salt": "0405060708090a0b0c0d0e0f10111213",
+   "nonce": "4445464748494a4b4c4d4e4f505152535455565758595a5b",
+   "file": {
+    "type": "schatter-identity",
+    "v": 2,
+    "name": "Jörg",
+    "pub": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "kdf": {
+     "alg": "argon2id",
+     "m": 19456,
+     "t": 2,
+     "p": 1,
+     "salt": "0405060708090a0b0c0d0e0f10111213"
+    },
+    "nonce": "4445464748494a4b4c4d4e4f505152535455565758595a5b",
+    "box": "9516506090d3d104165957f7ced529b9c3e983dccae7294e51f3d27b3543479c0231222ab56741cd6a207d1fce450747"
+   }
+  },
+  {
+   "what": "full-width letters and a ligature are the plain ones",
+   "password": "ABCD fine 1234",
+   "also": [
+    "ＡＢＣＤ ﬁne １２３４"
+   ],
+   "secret": "0101010101010101010101010101010101010101010101010101010101010101",
+   "name": "张伟",
+   "m": 19456,
+   "t": 2,
+   "p": 1,
+   "salt": "05060708090a0b0c0d0e0f1011121314",
+   "nonce": "45464748494a4b4c4d4e4f505152535455565758595a5b5c",
+   "file": {
+    "type": "schatter-identity",
+    "v": 2,
+    "name": "张伟",
+    "pub": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "kdf": {
+     "alg": "argon2id",
+     "m": 19456,
+     "t": 2,
+     "p": 1,
+     "salt": "05060708090a0b0c0d0e0f1011121314"
+    },
+    "nonce": "45464748494a4b4c4d4e4f505152535455565758595a5b5c",
+    "box": "495dfc1eedb8be90d8b36ada56eabb2bf13d6d418045ff90b49a665ec2501b035c0940eada9c129281bbdba30ca9899e"
+   }
+  },
+  {
+   "what": "a password of two bytes and more a character, and a name with quotes",
+   "password": "🔑🔑🔑🔑 пароль",
+   "also": [],
+   "secret": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+   "name": "\"Mo\" \\ 😀",
+   "m": 19456,
+   "t": 2,
+   "p": 1,
+   "salt": "060708090a0b0c0d0e0f101112131415",
+   "nonce": "464748494a4b4c4d4e4f505152535455565758595a5b5c5d",
+   "file": {
+    "type": "schatter-identity",
+    "v": 2,
+    "name": "\"Mo\" \\ 😀",
+    "pub": "0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0",
+    "kdf": {
+     "alg": "argon2id",
+     "m": 19456,
+     "t": 2,
+     "p": 1,
+     "salt": "060708090a0b0c0d0e0f101112131415"
+    },
+    "nonce": "464748494a4b4c4d4e4f505152535455565758595a5b5c5d",
+    "box": "10eddc4517b3cbeab1116f5aade629b55995e13ae26ac21ff18824e67696d51546baeea7790d11f047fb63d99bf51006"
+   }
+  }
+ ],
+ "keyring": [
+  {
+   "what": "kept by a Linux desktop",
+   "secret": "0101010101010101010101010101010101010101010101010101010101010101",
+   "name": "Mo",
+   "key": "6465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80818283",
+   "file": {
+    "type": "schatter-identity",
+    "v": 2,
+    "name": "Mo",
+    "pub": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "kdf": {
+     "alg": "keyring",
+     "service": "secret-service",
+     "entry": "00112233445566778899aabbccddeeff"
+    },
+    "nonce": "0708090a0b0c0d0e0f101112131415161718191a1b1c1d1e",
+    "box": "96585548d7daeaf17c5dfb0dcb9b92448df0c8f8c04e1052d24d75f881fc2a6353c5900fa72937a689f4233211d78134"
+   }
+  },
+  {
+   "what": "kept by Windows",
+   "secret": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+   "name": "",
+   "key": "090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728",
+   "file": {
+    "type": "schatter-identity",
+    "v": 2,
+    "name": "",
+    "pub": "0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0",
+    "kdf": {
+     "alg": "keyring",
+     "service": "dpapi",
+     "entry": "01000000d08c9ddf"
+    },
+    "nonce": "08090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "box": "3ab64ca739007563d3cd6388af492e39fc3226ce16a3ecbb6758b6dbb8a5119d7bf13f27e5a7a968a47e00d44678ee6a"
+   }
+  }
+ ],
+ "refused": [
+  {
+   "what": "no JSON",
+   "text": "not json",
+   "why": "core.identity.notFile"
+  },
+  {
+   "what": "no object",
+   "text": "[1,2,3]",
+   "why": "core.identity.notFile"
+  },
+  {
+   "what": "another kind",
+   "text": "{\"type\":\"other\",\"v\":1,\"secret\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"name\":\"Mo\"}",
+   "why": "core.identity.notFile"
+  },
+  {
+   "what": "no version",
+   "text": "{\"type\":\"schatter-identity\",\"secret\":\"0101010101010101010101010101010101010101010101010101010101010101\"}",
+   "why": "core.identity.notFile"
+  },
+  {
+   "what": "version 0",
+   "text": "{\"type\":\"schatter-identity\",\"v\":0,\"secret\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"name\":\"Mo\"}",
+   "why": "core.identity.notFile"
+  },
+  {
+   "what": "a version that is text",
+   "text": "{\"type\":\"schatter-identity\",\"v\":\"1\",\"secret\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"name\":\"Mo\"}",
+   "why": "core.identity.notFile"
+  },
+  {
+   "what": "a later version",
+   "text": "{\"type\":\"schatter-identity\",\"v\":3}",
+   "why": "core.identity.newer"
+  },
+  {
+   "what": "a secret that is none",
+   "text": "{\"type\":\"schatter-identity\",\"v\":1,\"secret\":\"zz\",\"name\":\"Mo\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "no kdf",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "no box",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "a key made another way",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"scrypt\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "too little memory",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19455,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "too much memory",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":262145,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "memory beyond every number",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":4294967296,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "memory below nothing",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":-1,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "memory as text",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":\"19456\",\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "memory in parts",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456.5,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "one pass",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":1,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "too many passes",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":11,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "no lane",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":0,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "five lanes",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":5,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "a short salt",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"00\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "a salt in capitals",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"ABABABABABABABABABABABABABABABAB\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "a short nonce",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"00\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "a short box",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "a long box",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "a key that is none",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"xyz\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "a name that is none",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":7,\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "an entry that is a path",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Mo\",\"pub\":\"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c\",\"kdf\":{\"alg\":\"keyring\",\"service\":\"secret-service\",\"entry\":\"../x\"},\"nonce\":\"0708090a0b0c0d0e0f101112131415161718191a1b1c1d1e\",\"box\":\"96585548d7daeaf17c5dfb0dcb9b92448df0c8f8c04e1052d24d75f881fc2a6353c5900fa72937a689f4233211d78134\"}",
+   "why": "core.identity.damaged"
+  },
+  {
+   "what": "too long",
+   "text": "{\"type\":\"schatter-identity\",\"v\":1,\"secret\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"name\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+   "why": "core.identity.notFile"
+  }
+ ],
+ "shut": [
+  {
+   "what": "another name",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda!\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "password": "12345678",
+   "why": "core.identity.wrongPassword"
+  },
+  {
+   "what": "no name",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "password": "12345678",
+   "why": "core.identity.wrongPassword"
+  },
+  {
+   "what": "another key",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "password": "12345678",
+   "why": "core.identity.wrongPassword"
+  },
+  {
+   "what": "no key",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "password": "12345678",
+   "why": "core.identity.wrongPassword"
+  },
+  {
+   "what": "another cost",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":3,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "password": "12345678",
+   "why": "core.identity.wrongPassword"
+  },
+  {
+   "what": "another salt",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"00000000000000000000000000000000\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "password": "12345678",
+   "why": "core.identity.wrongPassword"
+  },
+  {
+   "what": "another nonce",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"000000000000000000000000000000000000000000000000\",\"box\":\"79320ce05639e9c7a402b41340117b25e339d5a689fb74215d6785b8f3cbd5f3d049aee51db4f009631e7d6d4ad56f1f\"}",
+   "password": "12345678",
+   "why": "core.identity.wrongPassword"
+  },
+  {
+   "what": "another box",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Hedda\",\"pub\":\"0d7550754e0800a5d237eef5826035766b9b3e5a15868a940ab289958788e3b0\",\"kdf\":{\"alg\":\"argon2id\",\"m\":19456,\"t\":2,\"p\":1,\"salt\":\"02030405060708090a0b0c0d0e0f1011\"},\"nonce\":\"42434445464748494a4b4c4d4e4f50515253545556575859\",\"box\":\"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"}",
+   "password": "12345678",
+   "why": "core.identity.wrongPassword"
+  },
+  {
+   "what": "a keyring’s",
+   "text": "{\"type\":\"schatter-identity\",\"v\":2,\"name\":\"Mo\",\"pub\":\"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c\",\"kdf\":{\"alg\":\"keyring\",\"service\":\"secret-service\",\"entry\":\"00112233445566778899aabbccddeeff\"},\"nonce\":\"0708090a0b0c0d0e0f101112131415161718191a1b1c1d1e\",\"box\":\"96585548d7daeaf17c5dfb0dcb9b92448df0c8f8c04e1052d24d75f881fc2a6353c5900fa72937a689f4233211d78134\"}",
+   "password": "12345678",
+   "why": "core.identity.elsewhere"
+  }
+ ]
+}

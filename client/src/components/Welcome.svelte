@@ -3,7 +3,8 @@
   import { t } from '../lib/i18n.svelte';
   import { autofocus } from '../lib/actions';
   import { cleanName, fingerprint, nameError } from '../lib/util';
-  import { IDENTITY_EXT, IDENTITY_MOST } from '../lib/identity';
+  import { IDENTITY_EXT, IDENTITY_MOST, readIdentity, type Identity, type Locked } from '../lib/identity';
+  import IdentityUnlock from './IdentityUnlock.svelte';
 
   let name = $state('');
   // What a server would refuse is said here, while it can still be changed.
@@ -14,6 +15,12 @@
   let fileInput = $state<HTMLInputElement>();
   let taken = $state<string | null>(null);
   let fileError = $state<string | null>(null);
+  let locked = $state.raw<Locked | null>(null);
+  function take(id: Identity) {
+    locked = null;
+    app.takeIdentity(id);
+    taken = id.pub;
+  }
   async function takeFile(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
@@ -22,8 +29,9 @@
     fileError = null;
     try {
       if (file.size > IDENTITY_MOST) throw new Error(t('core.identity.notFile'));
-      app.importIdentity(await file.text());
-      taken = app.identity.pub;
+      const found = readIdentity(await file.text());
+      if ('locked' in found) locked = found.locked;
+      else take(found);
     } catch (err) {
       fileError = (err as Error).message;
     }
@@ -36,7 +44,13 @@
 </script>
 
 <div class="welcome">
-  <form onsubmit={submit}>
+  {#if locked}
+    <div class="column">
+      <h1>{t('settings.identity.unlockTitle')}</h1>
+      <IdentityUnlock {locked} onopen={take} oncancel={() => (locked = null)} />
+    </div>
+  {:else}
+  <form class="column" onsubmit={submit}>
     <img class="mark" src="/favicon.svg" alt="" width="48" height="48" draggable="false" />
     <h1>Schatter</h1>
     <label class="field">
@@ -62,6 +76,7 @@
     <input bind:this={fileInput} type="file" accept=".{IDENTITY_EXT},.json,application/json" hidden data-testid="welcome-identity-file" onchange={takeFile} />
     {#if fileError}<p class="error-text" role="alert">{fileError}</p>{/if}
   </form>
+  {/if}
 </div>
 
 <style>
@@ -73,7 +88,7 @@
     background: var(--surface);
   }
 
-  form {
+  .column {
     width: min(320px, 100%);
     display: grid;
     gap: var(--s4);

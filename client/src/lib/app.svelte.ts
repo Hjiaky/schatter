@@ -1,5 +1,5 @@
 import { BLINK_MS, shouldBlink, type AttentionTrigger } from './attention';
-import { downloadIdentity, holdsIdentity, identitySetAside, importIdentity, keepPrevious, loadIdentity, saveIdentity, type Identity } from './identity';
+import { holdsIdentity, identitySetAside, keepPrevious, loadIdentity, readIdentity, saveIdentity, type Identity, type Locked } from './identity';
 import { filesLabel, sha256Hex } from './files';
 import { SvelteMap } from 'svelte/reactivity';
 import { Inbox } from './inbox.svelte';
@@ -14,6 +14,7 @@ import { Settings } from './settings.svelte';
 import { cleanName, fingerprint, hasStored, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
 import { Voice } from './voice.svelte';
 import { createIdentity } from './identity';
+import { keyring } from './keyring.svelte';
 import { GameSession, loadModule } from './game/session.svelte';
 import { invitationIn, invitationTo, newTableId, playable, type Invitation } from './game/invitation';
 import { REPEATS, keyAction, keyTypes, type KeyAction } from './keys';
@@ -49,6 +50,10 @@ export type Dialog =
   | { kind: 'gift-cases'; conn: ServerConn; user: string }
   | { kind: 'files'; conn: ServerConn; channel?: string }
   /** `other`: a button beside the action that does something first and leaves the question open ("Export first"). */
+  /** Saves the identity as a file; `back` is what stands there again afterwards. */
+  | { kind: 'identity-export'; back: Dialog | null }
+  /** Asks for the password of a file; `done` gets what was in it. */
+  | { kind: 'identity-unlock'; locked: Locked; done: (id: Identity) => void }
   | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void; other?: { label: string; run: () => void } };
 
 const UPDATE_CHECK_MS = 5 * 60 * 1000;
@@ -233,6 +238,8 @@ export class App {
     setInterval(() => void this.checkUpdate(), UPDATE_CHECK_MS);
 
     if (this.identity.name) this.start();
+    // In the desktop app: the key is sealed with the system's keyring, once the window stands.
+    void keyring.settle(this.identity);
     // fix-10 (R11-5): a stored identity that could not be read was kept aside, not overwritten; the person is told where.
     if (identitySetAside) {
       this.dialog = {
@@ -1144,22 +1151,26 @@ export class App {
   /**
    * An identity file met where it was not asked for (dropped on the window, attached to a message,
    * put in a channel's files): it is never sent; it is offered to be taken instead, after asking,
-   * with the chance to save the one in use first. `done` runs once it was taken.
+   * with the chance to save the one in use first.
    */
-  offerIdentity(text: string, done?: () => void): void {
-    let next: Identity;
+  offerIdentity(text: string): void {
     try {
-      next = importIdentity(text);
+      const found = readIdentity(text);
+      if ('locked' in found) this.dialog = { kind: 'identity-unlock', locked: found.locked, done: (id) => this.askIdentity(id) };
+      else this.askIdentity(found);
     } catch (e) {
       this.say((e as Error).message);
-      return;
     }
+  }
+
+  /** Asks whether `next` is to take the place of the identity in use. */
+  private askIdentity(next: Identity): void {
     if (next.pub === this.identity.pub) {
       this.say(t('settings.identity.already'));
       return;
     }
     const current = this.identity;
-    this.dialog = {
+    const ask: Dialog = {
       kind: 'confirm',
       title: t('settings.identity.replaceTitle'),
       body: t('settings.identity.replaceBody', {
@@ -1169,12 +1180,10 @@ export class App {
       }),
       action: t('settings.identity.replace'),
       danger: true,
-      other: { label: t('settings.identity.exportFirst'), run: () => downloadIdentity(current) },
-      run: () => {
-        this.importIdentity(text);
-        done?.();
-      },
+      other: { label: t('settings.identity.exportFirst'), run: () => (this.dialog = { kind: 'identity-export', back: ask }) },
+      run: () => this.takeIdentity(next),
     };
+    this.dialog = ask;
   }
 
   /**
@@ -1338,9 +1347,8 @@ export class App {
   }
 
   /** Replace the identity with an imported one and reconnect everywhere. */
-  importIdentity(text: string): void {
-    const next = importIdentity(text);
-    if (!next.name) next.name = this.identity.name;
+  takeIdentity(found: Identity): void {
+    const next = { ...found, name: found.name || this.identity.name };
     this.voice.leave();
     if (next.pub !== this.identity.pub) {
       // The picture kept here was chosen for the identity that goes; it is not the new one's to wear.

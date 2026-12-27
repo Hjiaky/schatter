@@ -11,6 +11,8 @@
   import Collection from './Collection.svelte';
   import GiftCases from './GiftCases.svelte';
   import GuestMode from './GuestMode.svelte';
+  import IdentityExport from './IdentityExport.svelte';
+  import IdentityUnlock from './IdentityUnlock.svelte';
   import SubjectPicker from './SubjectPicker.svelte';
   import VisibleTo from './VisibleTo.svelte';
   import FileBrowser from './FileBrowser.svelte';
@@ -642,6 +644,23 @@
         </button>
       </div>
     </form>
+  </Modal>
+{:else if dialog?.kind === 'identity-export'}
+  {@const back = () => (app.dialog = dialog.back)}
+  <Modal title={t('settings.identity.exportTitle', { name: app.identity.name || t('settings.identity.unnamed') })} onclose={back}>
+    <IdentityExport identity={app.identity} onclose={back} />
+  </Modal>
+{:else if dialog?.kind === 'identity-unlock'}
+  <Modal title={t('settings.identity.unlockTitle')} onclose={close}>
+    <IdentityUnlock
+      locked={dialog.locked}
+      oncancel={close}
+      onopen={(id) => {
+        const { done } = dialog;
+        close();
+        done(id);
+      }}
+    />
   </Modal>
 {:else if dialog?.kind === 'confirm'}
   <Modal title={dialog.title} onclose={close}>
