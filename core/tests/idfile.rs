@@ -130,3 +130,25 @@ fn a_password_is_neither_too_short_nor_cut() {
     assert_eq!(idfile::password_ok("12345678"), Ok(()));
     assert_eq!(idfile::password_ok(&"x".repeat(256)), Ok(()));
 }
+
+/// However many are opened at once, one is worked out at a time: together
+/// they take the memory of one.
+#[cfg(target_os = "linux")]
+#[test]
+fn many_files_opened_at_once_take_the_memory_of_one() {
+    let most = || {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+        let kb = line.split_whitespace().nth(1).unwrap();
+        kb.parse::<u64>().unwrap() / 1024
+    };
+    let before = most();
+    let own = Identity::generate("Olivia").unwrap();
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| own.export_locked("a password of mine").unwrap());
+        }
+    });
+    let more = most().saturating_sub(before);
+    assert!(more < 200, "{more} MiB for eight of 64");
+}

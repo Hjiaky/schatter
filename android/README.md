@@ -141,7 +141,8 @@ cannot read is copied to `schatter.unreadable.<time>.xml` beside it.
 An identity goes into a file with a password on it or without
 (`ui/setup/IdentityFile.kt`; the form of it is the core's, `core/src/idfile.rs`),
 and the password is asked for at the first start and in the settings. A file with
-one costs the phone 64 MiB of memory and a moment to open. A password is held as
+one costs the phone 64 MiB of memory and a moment to open, and never more than
+one is worked out at a time. A password is held as
 long as its sheet is up. It cannot be wiped as in Rust: Java's texts stay in
 memory until the garbage collector takes them.
 

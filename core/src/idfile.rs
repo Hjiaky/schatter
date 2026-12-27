@@ -12,6 +12,7 @@
 //! limits before anything is worked out.
 
 use std::fmt;
+use std::sync::Mutex;
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -329,9 +330,16 @@ pub fn same_password(one: &str, two: &str) -> bool {
 }
 
 fn derive(password: &str, cost: Cost, salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>, Problem> {
+    /// One at a time in a program: whoever opens a file, leaves it and
+    /// opens the next has all of them worked out, and not all of their
+    /// memory at once.
+    static AT_WORK: Mutex<()> = Mutex::new(());
     let params = Params::new(cost.m, cost.t, cost.p, Some(32)).map_err(|_| Problem::Damaged)?;
-    // Asked for first: what a file wants is not there on every machine, and
-    // a `Vec` that finds none ends the program.
+    let _alone = AT_WORK.lock().unwrap_or_else(|e| e.into_inner());
+    // Asked for first, since a `Vec` that is given none ends the program.
+    // That is all it is good for: Linux and Android give what they do not
+    // have, and end a program once it is used. What keeps a file from doing
+    // that is the end of its cost.
     let mut memory: Vec<Block> = Vec::new();
     memory
         .try_reserve_exact(params.block_count())
