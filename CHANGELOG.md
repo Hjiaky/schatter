@@ -55,7 +55,8 @@ the server and gets the same changes as soon as the server is updated.
   before this cannot open a file with a password.
 - The app and the Rust client seal your key with your system's keyring, on
   Windows with your login. What lies on the disk is then of no use without
-  it. It happens by itself; under Profile you see whether it did. If the
+  it. It happens by itself at the second start; under Profile you see whether
+  it did. If the
   keyring is locked or gone nothing is lost: Schatter says so, tries again,
   and takes an exported file. So keep one.
 - Moving from the app to the Rust client now takes that exported file, since

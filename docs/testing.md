@@ -19,8 +19,8 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   frame read, honest and damaged, is applied to a `State` and every bound the state promises is
   checked, and a frame larger than any server sends is refused or not kept. The core's unit
   tests: 28; `proto`'s: 5.
-- `pnpm --dir client test`: the 19 checks in `client/scripts/` that are not part of `check`, in
-  the order `client/package.json` runs them: `markup` (how a message is formatted), `names`
+- `pnpm --dir client test`: the 28 checks in `client/scripts/` that are not part of `check`, in
+  the order `client/package.json` runs them, among them `markup` (how a message is formatted), `names`
   (which names are refused and why, as the server does), `files` (file names and what is taken
   out of a photo), `desktop` (the offer of the desktop app, its version rules, and which servers
   it reaches without HTTPS), `gate` (the voice gate with made-up sound), `game` (the game host:
@@ -32,7 +32,9 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   connection against a server that hands on what people signed in another shape or another
   place), `hostile-server` (the connection against a server that lies, 24 cases), `verify`
   (signatures by the rule `proto::verify` uses, with the small-order, torsion and non-canonical
-  vectors), `colour` (colours a server gives go into styles only as `#rrggbb`) and `commands`
+  vectors), `keyring` (how the desktop app keeps the key over many starts, with a keyring that is
+  late, locked, forgets or answers too late, and a storage that remembers all that was written
+  to it), `colour` (colours a server gives go into styles only as `#rrggbb`) and `commands`
   (what may stand on a bot's button, by the same list as the server's test, and what is listed
   while typing). Each is
   `client/scripts/<name>.check.mjs` and runs alone with `node`.
@@ -356,8 +358,8 @@ off a phone. What it could not:
   password, typed on the phone's keyboard as well. It takes a second or two at most, on an old
   phone's browser perhaps more: note how long. Firefox and Safari as well.
 - [ ] **A real GNOME login.** Update the desktop app and the native client over an installation
-  that is in use: nobody is asked anything, Settings → Profile says that the key is sealed (the
-  desktop app after a second start), and you are who you were on every server. `Passwords and Keys`
+  that is in use: nobody is asked anything, Settings → Profile says that the key is sealed (after
+  a second start, and that it will be until then), and you are who you were on every server. `Passwords and Keys`
   lists "Schatter: key to your identities".
 - [ ] **KDE Plasma** with KWallet, 5 and 6: the same. Without a wallet set up, neither program may
   open its wizard by itself; "Seal it now" may. KeePassXC as the Secret Service: locked, both say

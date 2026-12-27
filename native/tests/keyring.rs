@@ -2,8 +2,8 @@
 //! password: the real program, GNOME's real keyring on a session bus and
 //! in a home of their own, and a stand-in for the desktop's file window.
 //!
-//! Passes only if no key lies on the disk as it is, before and after an
-//! older version's files are taken in; if a keyring that is locked, gone
+//! Passes only if an older version's files stay as they are at the first
+//! start, and no key lies on the disk as it is from the second on; if a keyring that is locked, gone
 //! or set up anew leaves every file as it was and is said; and if the
 //! person gets in again by its password at the system's own question, by
 //! an exported file and its password, or as someone new when they ask for
@@ -145,23 +145,24 @@ impl Login {
                 .expect("gcr-prompter is there");
             login._on_it.push(Running(prompter));
         }
+        // The one that asks as well: a keyring that finds nobody to ask with
+        // takes the question for turned away, and says that it is locked. (In
+        // a desktop the bus would start it.)
+        let mut needed = vec!["org.freedesktop.secrets"];
+        if keyring == Keyring::Locked {
+            needed.push("org.gnome.keyring.SystemPrompter");
+        }
         let conn = Builder::address(login.address.as_str())
             .unwrap()
             .build()
             .unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
-        while conn
-            .call_method(
-                Some("org.freedesktop.secrets"),
-                "/org/freedesktop/secrets",
-                Some("org.freedesktop.DBus.Peer"),
-                "Ping",
-                &(),
-            )
-            .is_err()
-        {
-            assert!(Instant::now() < until, "no keyring came up");
-            sleep(100);
+        let bus = zbus::blocking::fdo::DBusProxy::new(&conn).unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        for name in needed {
+            while !bus.name_has_owner(name.try_into().unwrap()).unwrap() {
+                assert!(Instant::now() < until, "nobody came up as {name}");
+                sleep(100);
+            }
         }
         login
     }
@@ -230,8 +231,14 @@ struct App {
 
 impl App {
     fn start(login: &Login, dir: &Path, args: &[&str]) -> Self {
+        Self::start_beside(login, dir, args, Path::new("/nonexistent"))
+    }
+
+    /// Beside a desktop app whose folder is `desktop`.
+    fn start_beside(login: &Login, dir: &Path, args: &[&str], desktop: &Path) -> Self {
         let mut child = login
             .command(env!("CARGO_BIN_EXE_schatter-native"))
+            .env("SCHATTER_DESKTOP_DIR", desktop)
             .args(args)
             .arg("--trace")
             .env("SCHATTER_NATIVE_DIR", dir)
@@ -257,9 +264,9 @@ impl App {
         }
     }
 
-    /// Waits for a line that starts so, and gives the rest of it.
-    fn says(&self, start: &str) -> String {
-        let until = Instant::now() + Duration::from_secs(20);
+    /// The rest of the next line that starts so, if one comes in time.
+    fn hears(&self, start: &str, within: Duration) -> Option<String> {
+        let until = Instant::now() + within;
         while let Ok(line) = self
             .lines
             .recv_timeout(until.saturating_duration_since(Instant::now()))
@@ -268,18 +275,67 @@ impl App {
                 .strip_prefix("TRACE ")
                 .and_then(|l| l.strip_prefix(start))
             {
-                return rest.trim().to_owned();
+                return Some(rest.trim().to_owned());
             }
         }
-        picture("failed");
-        panic!("the program never said: {start}");
+        None
     }
 
-    /// The window stands and has been drawn.
+    /// The same for one that has to come. (A busy machine has its time:
+    /// what is waited for is what was done, never how long it takes.)
+    fn says(&self, start: &str) -> String {
+        self.hears(start, Duration::from_secs(60))
+            .unwrap_or_else(|| {
+                picture("failed");
+                panic!("the program never said: {start}")
+            })
+    }
+
+    /// The first identity does not open, for this reason. A keyring that
+    /// takes its time to say so is waited for by the window first.
+    fn is_shut(&self, why: &str) {
+        let mut said = self.says("shut");
+        if said == "late" && why != "late" {
+            said = self.says("keyring");
+        }
+        assert_eq!(said, why);
+        self.stands();
+    }
+
+    /// The window has been drawn, is in front and has the keys.
     fn stands(&self) {
         self.says("drawn");
-        sleep(1500);
+        let window = "^Schatter$";
+        xdotool(&["search", "--sync", "--onlyvisible", "--name", window]);
+        xdotool(&["search", "--name", window, "windowactivate", "--sync"]);
+        sleep(1000);
     }
+
+    /// A dialog is open and has the keys.
+    fn dialog(&self, name: &str) {
+        self.says(&format!("dialog-focus {name} true"));
+        sleep(500);
+    }
+}
+
+/// The system's own window that asks for the keyring's password.
+fn question() -> String {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let found = xdotool(&["search", "--onlyvisible", "--class", "gcr-prompter"]);
+        if let Some(window) = found.lines().next() {
+            return window.to_owned();
+        }
+        assert!(Instant::now() < until, "the system asked nothing");
+        sleep(200);
+    }
+}
+
+fn answer(question: &str, password: &str) {
+    xdotool(&["windowfocus", "--sync", question]);
+    sleep(500);
+    typed(password);
+    xdotool(&["key", "Return"]);
 }
 
 fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -307,8 +363,7 @@ fn no_open_key(dir: &Path) {
 /// The settings with the identity in view, whatever the window's size.
 fn settings(app: &App) {
     xdotool(&["key", "ctrl+comma"]);
-    app.says("dialog settings");
-    sleep(800);
+    app.dialog("settings");
     xdotool(&["mousemove", "900", "700"]);
     for _ in 0..12 {
         xdotool(&["click", "5"]);
@@ -340,8 +395,20 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     )
     .unwrap();
 
-    // Sealed at the first start, and the same person.
+    // At the first start all stays as it is, and the settings say that it
+    // is on its way: nobody has seen yet that the keyring keeps a key.
+    let older = files(&dir);
     let login = Login::new(&scratch, Keyring::Open);
+    let app = App::start(&login, &dir, &[]);
+    assert_eq!(app.says("identity"), own[0].id());
+    app.stands();
+    let now = files(&dir);
+    assert!(older.iter().all(|(path, was)| now[path] == *was));
+    settings(&app);
+    picture("0-settings-next");
+    drop(app);
+
+    // Sealed at the second, and the same person.
     let exported = scratch.join("me.schatter-identity");
     login.saves(&exported);
     let app = App::start(&login, &dir, &[]);
@@ -350,13 +417,15 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     no_open_key(&dir);
     settings(&app);
     picture("1-settings");
-    // Out as a file: under a password, typed twice.
-    xdotool(&["key", "Escape"]);
-    app.says("dialog closed");
-    settings(&app);
-    click(1072, if language == "de" { 592 } else { 632 });
-    app.says("dialog identity-export");
-    sleep(500);
+    // Out as a file: under a password, typed twice. (The button is where
+    // it is only once the settings have scrolled to their end.)
+    let export = |app: &App| {
+        click(1072, if language == "de" { 592 } else { 632 });
+        app.hears("dialog identity-export", Duration::from_secs(5))
+    };
+    let opened = (0..6).any(|_| export(&app).is_some());
+    assert!(opened, "the export's button is not where it was");
+    app.dialog("identity-export");
     picture("2-export");
     typed("a password of mine");
     xdotool(&["key", "Tab"]);
@@ -386,18 +455,39 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     // Locked: the system asks, and the window waits and says so.
     let login = Login::new(&scratch, Keyring::Locked);
     let app = App::start(&login, &dir, &[]);
-    assert_eq!(app.says("shut"), "late");
-    app.stands();
+    app.is_shut("late");
+    let question = question();
     picture("5-locked");
     assert_eq!(files(&dir), before);
-    let question = xdotool(&["search", "--onlyvisible", "--class", "gcr-prompter"]);
-    let question = question.lines().next().expect("the system's question");
-    xdotool(&["windowfocus", "--sync", question]);
-    sleep(500);
-    typed(PASSWORD);
-    xdotool(&["key", "Return"]);
+    answer(&question, PASSWORD);
     assert_eq!(app.says("keyring"), "opens");
     assert_eq!(app.says("identity"), own[0].id());
+    drop(app);
+    drop(login);
+    assert_eq!(files(&dir), before);
+
+    // The password of someone else's file was asked for while the keyring
+    // was locked: it is given once one's own is open, and replaces nobody.
+    let zoe = Identity::from_secret_hex(&"21".repeat(32), "Zoe").unwrap();
+    let hers = scratch.join("zoe.schatter-identity");
+    std::fs::write(&hers, zoe.export_locked("a password of hers").unwrap()).unwrap();
+    let login = Login::new(&scratch, Keyring::Locked);
+    let app = App::start(&login, &dir, &[]);
+    app.is_shut("late");
+    let asked = self::question();
+    let second = App::start(&login, &dir, &[&format!("file://{}", hers.display())]);
+    second.says("second");
+    app.dialog("identity-unlock");
+    answer(&asked, PASSWORD);
+    assert_eq!(app.says("keyring"), "opens");
+    assert_eq!(app.says("identity"), own[0].id());
+    xdotool(&["search", "--name", "^Schatter$", "windowactivate", "--sync"]);
+    sleep(500);
+    typed("a password of hers");
+    xdotool(&["key", "Return"]);
+    app.says("dialog confirm");
+    sleep(500);
+    picture("12-late-file");
     drop(app);
     drop(login);
     assert_eq!(files(&dir), before);
@@ -405,8 +495,7 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     // Gone: nothing changes, until the exported file is opened with it.
     let login = Login::new(&scratch, Keyring::None);
     let app = App::start(&login, &dir, &[]);
-    assert_eq!(app.says("shut"), "none");
-    app.stands();
+    app.is_shut("none");
     picture("6-none");
     // "Try again" has the keys first.
     xdotool(&["key", "Tab", "Return"]);
@@ -414,8 +503,7 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     assert_eq!(files(&dir), before);
     let second = App::start(&login, &dir, &[&format!("file://{}", exported.display())]);
     second.says("second");
-    app.says("dialog identity-unlock");
-    sleep(500);
+    app.dialog("identity-unlock");
     typed("not that one");
     xdotool(&["key", "Return"]);
     app.says("password wrong");
@@ -429,16 +517,20 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
         std::fs::read(&aside).unwrap(),
         before[&dir.join("identity.json")]
     );
-    sleep(500);
+    app.stands();
     settings(&app);
     picture("8-settings-none");
     drop(app);
     drop(login);
 
-    // Set up anew: sealed again, with what the new one keeps; and what the
-    // old one kept waits where it is.
+    // Set up anew: sealed again at the second start, with what the new one
+    // keeps; and what the old one kept waits where it is.
     std::fs::remove_dir_all(scratch.join("home/.local/share/keyrings")).unwrap();
     let login = Login::new(&scratch, Keyring::Open);
+    let app = App::start(&login, &dir, &[]);
+    assert_eq!(app.says("identity"), own[0].id());
+    app.stands();
+    drop(app);
     let app = App::start(&login, &dir, &[]);
     assert_eq!(app.says("identity"), own[0].id());
     app.stands();
@@ -451,8 +543,7 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     let before = files(&dir);
     let login = Login::new(&scratch, Keyring::Open);
     let app = App::start(&login, &dir, &[]);
-    assert_eq!(app.says("shut"), "wrong");
-    app.stands();
+    app.is_shut("wrong");
     // As someone new, which is asked first.
     xdotool(&["key", "Tab", "Tab", "Tab", "Return"]);
     sleep(500);
@@ -464,10 +555,50 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     sleep(1000);
     picture("11-welcome");
     let kept: Vec<_> = files(&dir).into_values().collect();
-    assert!(
-        before.values().all(|was| kept.contains(was)),
-        "all is still there"
-    );
+    // But for the one a new key was tried on, which is nobody's: that keyring
+    // is gone, and the new one gets a trial of its own.
+    let trial = dir.join("identity.keyring.json");
+    let of = |data: &[u8]| match IdentityFile::read(std::str::from_utf8(data).unwrap()) {
+        Ok(IdentityFile::Locked(file)) => file.id().unwrap().to_owned(),
+        _ => panic!("the trial is no sealed file"),
+    };
+    assert!(own.iter().all(|o| o.id() != of(&before[&trial])));
+    let gone: Vec<_> = before
+        .iter()
+        .filter(|(path, was)| **path != trial && !kept.contains(was))
+        .map(|(path, _)| path.strip_prefix(&dir).unwrap())
+        .collect();
+    assert!(gone.is_empty(), "no longer there: {gone:?}");
     drop(app);
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// The desktop app beside this one keeps its identity sealed, and the window
+/// is closed at the first start before anything was done: the next one says
+/// it again, and the servers come along with the file all the same.
+#[test]
+#[ignore = "needs a display with a window manager, xdotool and gnome-keyring: run ./e2e.sh"]
+fn what_the_desktop_app_keeps_sealed_is_named_until_it_came() {
+    let scratch = std::env::temp_dir().join(format!("schatter-moved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let dir = scratch.join("app");
+    std::fs::create_dir_all(&dir).unwrap();
+    let desktop = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/electron/sealed");
+    let olivia = Identity::from_secret_hex(&"1f".repeat(32), "Olivia").unwrap();
+    let file = scratch.join("olivia.schatter-identity");
+    std::fs::write(&file, olivia.export()).unwrap();
+    let login = Login::new(&scratch, Keyring::Open);
+    for _ in 0..3 {
+        let app = App::start_beside(&login, &dir, &[], &desktop);
+        assert_eq!(app.says("moves as a file"), olivia.id());
+        app.stands();
+    }
+    let app = App::start_beside(&login, &dir, &[], &desktop);
+    app.stands();
+    let second = App::start(&login, &dir, &[&format!("file://{}", file.display())]);
+    second.says("second");
+    assert_eq!(app.says("came along"), "[Servers(2)]");
+    drop(app);
+    drop(login);
     let _ = std::fs::remove_dir_all(&scratch);
 }

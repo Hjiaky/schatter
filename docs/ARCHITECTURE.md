@@ -853,9 +853,12 @@ seed as 64 lowercase hex digits. Whoever has the file is that person.
   and never cut: cut on the way in, it would open nothing on another client.
 
 A file is input from anywhere. What it says of its cost is held to 19 to 256 MiB, 2 to 10
-passes and 1 to 4 lanes before anything is worked out; what it asks of memory is reserved first,
-and one that finds none is an error and not the end of the program. The work is done beside
-the window: in a worker of the page, which leaving the dialog ends, or on a thread. A wrong
+passes and 1 to 4 lanes before anything is worked out. That is what keeps a file from taking a
+program's memory. The core also reserves it first and says so where there is none, but Linux and
+Android promise memory they do not have and end a program that uses it, so little can be made of
+that. The work is done beside the window: in a worker of the page, which leaving the dialog
+ends, or on a thread, which works to its end. In the core one is worked out at a time, however
+many are opened and left, so together they take the memory of one. A wrong
 password and a changed file cannot be told apart, and the words say so much and no more. There
 is no way back from a forgotten password, which the dialog says before one is chosen. A
 password is never logged or kept, and wiped after use where the language lets a program do that:
@@ -874,15 +877,22 @@ from a program that runs as the same person: that one can ask the keyring as Sch
 And it makes the keyring part of who one is, so the rule before all others is that nobody loses
 their identity to it:
 
-- The plain key goes only once the sealed one is known to open: in the native client when the
-  keyring gave the new key back over a connection of its own, and the sealed file was written,
-  read back and opened; in the desktop app, whose Chromium asks the keyring once a run, when a
-  later start has opened it.
+- The plain key goes only once a later start of the program has opened what was sealed. What a
+  keyring gives back in the same run it may hold in its memory only. The desktop app keeps the
+  plain key beside the sealed one until then, for every key that comes in: made new, imported or
+  put aside. The native client has one key for all its files, so it tries that one: at first it
+  seals an identity that is nobody's (`identity.keyring.json`), and only a start that opens this seals
+  one's own. From then on a new or imported identity is sealed at once, with a key known to be
+  kept. Until then the settings say that the key still lies there as it is.
+- A seal that opens is not given up for a new one either. Where the system wants a key sealed
+  anew, the desktop app keeps the old one beside it until a later start has opened the new one.
 - A sealed key that does not open is never written over and nobody new is made in its place. The
   window says which it is: locked, not answering (after 3 seconds; the system may be asking the
   person meanwhile, which is waited for), no keyring, or one without the key. It tries again when
   asked, takes an exported file, or starts as someone new after a question. Either way the
   sealed one is put aside as it is.
+- Someone else in their place does not get the picture of the one who did not open. Worn by both,
+  it would tell every server that they are one person.
 - Without a keyring all stays as it was before there was one. The settings say which it is, that an
   exported file is the only way back, and offer to seal where that may work now. Only then may the
   system ask the person something for it.
@@ -1025,11 +1035,14 @@ again by a new start, which "Try again" makes. And its calls wait for a person
 without an end, so each has one here. A new key is therefore stored plain and
 sealed at first; the next start opens the sealed one before the app is loaded,
 and drops the plain one. Chromium only adds to the file its storage is in, so what
-was written over could still be read there months later: once the plain key is
-dropped the page hands all of its storage to main, which keeps it in
-`storage.json`, empties the storage (that makes a new file), and the page writes it
-again. The copy goes when a later start has found everything in its place, and
-makes good a start that ended in between.
+was written over could still be read there months later. The first plain key
+written therefore marks the storage (`schatter.renew`), and once none is left in it
+the page hands all of its storage to main, which keeps it in `storage.json`,
+empties the storage (that makes a new file), and the page writes it again. Only
+then does the mark go; where anything of it failed, every start tries again, and
+the settings do not say "sealed" before. The copy goes when a later start has found
+everything in its place, and makes good a start that ended in between. An answer
+of the keyring that comes after another identity took the place counts for nothing.
 
 **The key to talk while another program is in front** (`desktop/talk.js`;
 the native client does the same, `native/src/elsewhere.rs`). It is off until
@@ -2640,7 +2653,8 @@ draw the pictures out of cases as Chromium does
   sealed its key with the system's keyring, only that app opens it: the
   first start then says whose identity it is and that it moves as a file,
   and once that file was chosen there, the servers and the picture come
-  along (`migrate::servers_after`). The directory is
+  along (`migrate::servers_after`). As long as nobody has a name here and
+  no server is in the rail, every start says so again. The directory is
   read and never written (`leveldb.rs`): `CURRENT` names the manifest,
   which names the tables and from which log on the logs count; every
   record and block is checked against its CRC-32C, Snappy blocks unpack
@@ -2713,7 +2727,12 @@ draw the pictures out of cases as Chromium does
   `entry` in the file is the key, sealed for this user. `store/seal.rs`
   seals with it `identity.json`, those of `identities/` and the ones put
   aside (`identity.previous-…`), and holds the rules under
-  [Identity files](#identity-files). The session's own collection, which
+  [Identity files](#identity-files). A file that cannot be written does not
+  keep the others open; those that still are, are counted in the
+  settings. What an end in the middle of a write left beside an identity's
+  file (`….tmp`) may hold a key as it is, and goes at the next start, if the
+  file itself is there and reads. A collection is made only for a key that is
+  to be kept, on the person's word, never to look for one. The session's own collection, which
   ends with the session, counts as no keyring. The keyring is asked on
   threads of its own; the window waits 3.5 seconds for it at the start and
   then shows what it waits for (`ui/identity.rs`), and nothing goes to a
@@ -4260,7 +4279,9 @@ numbers:
     desktop app an identity an import put aside, or a sealed one the person
     began anew instead of, has no button that brings it back. The native
     client does take its own `identity.previous-….json` as a file, where the
-    keyring still has its key. KWallet, KeePassXC and Windows itself were
+    keyring still has its key. With a keyring that forgets at every login
+    what it was given, a key stays on the disk as it is, and the settings
+    say each time that the next start will seal it. KWallet, KeePassXC and Windows itself were
     not tried (DPAPI ran under Wine), nor was a Mac, where nothing seals.
     A password's work in a phone's browser was not measured; the
     64 MiB may take several seconds there.

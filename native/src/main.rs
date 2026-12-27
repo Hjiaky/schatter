@@ -217,7 +217,7 @@ fn main() {
     let said = ring.recv_timeout(keyring::ANSWER + std::time::Duration::from_millis(500));
     // The first start: what the desktop app left on this machine is
     // taken over, if it left anything (`migrate.rs`).
-    let moved = if first {
+    let mut moved = if first {
         migrate::first_start(&store)
     } else {
         None
@@ -243,6 +243,14 @@ fn main() {
             }
         }
     };
+
+    // Begun before and left before there was a name: as at the first start.
+    if !first
+        && identity.as_ref().is_some_and(|i| i.name.trim().is_empty())
+        && store.list().is_empty()
+    {
+        moved = migrate::still_sealed();
+    }
 
     // A server asked for now; every server of the rail is connected to
     // in any case.

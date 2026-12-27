@@ -192,6 +192,9 @@ export default {
     '{count} weitere deiner Identitäten liegt hier und lässt sich nicht öffnen: Ihr Schlüssel ist mit einem Schlüsselbund versiegelt, der ihn nicht hat. Ihre Datei bleibt, wie sie ist.',
   'native.identity.unopened_other':
     '{count} weitere deiner Identitäten liegen hier und lassen sich nicht öffnen: Ihre Schlüssel sind mit einem Schlüsselbund versiegelt, der sie nicht hat. Ihre Dateien bleiben, wie sie sind.',
+  'native.keyring.unwritten': 'Die versiegelte Datei ließ sich nicht schreiben, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'native.keyring.beside_one': 'Der Schlüssel von {count} weiteren Identität hier ließ sich nicht versiegeln und liegt offen auf der Festplatte.',
+  'native.keyring.beside_other': 'Die Schlüssel von {count} weiteren Identitäten hier ließen sich nicht versiegeln und liegen offen auf der Festplatte.',
   'native.keyring.folder':
     'Dieses Programm legt alles in einen Ordner, den du gewählt hast und der auf einen anderen Computer wandern kann. Deshalb liegt dein Schlüssel dort offen, und kein Schlüsselbund versiegelt ihn.',
   'native.moved.sealed':

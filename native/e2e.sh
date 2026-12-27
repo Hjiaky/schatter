@@ -25,7 +25,7 @@ xvfb-run -a -s "-screen 0 1600x1000x24" bash -c '
   cargo test --bin schatter-native -- --ignored a_window_behind &&
   dbus-run-session -- cargo test --test shell -- --ignored --nocapture &&
   dbus-run-session -- cargo test --test elsewhere -- --ignored --nocapture --test-threads=1 &&
-  cargo test --test keyring -- --ignored --nocapture &&
+  cargo test --test keyring -- --ignored --nocapture --test-threads=1 &&
   cargo test --test e2e -- --ignored --nocapture &&
   cargo test --test look -- --ignored --nocapture &&
   cargo test --test bots -- --ignored --nocapture &&

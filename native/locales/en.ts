@@ -193,6 +193,9 @@ export default {
     '{count} more of your identities is kept here and does not open: its key is sealed with a keyring that does not have it. Its file stays as it is.',
   'native.identity.unopened_other':
     '{count} more of your identities are kept here and do not open: their keys are sealed with a keyring that does not have them. Their files stay as they are.',
+  'native.keyring.unwritten': 'The sealed file could not be written, so your key lies on the disk as it is.',
+  'native.keyring.beside_one': 'The key of {count} more identity kept here could not be sealed and lies on the disk as it is.',
+  'native.keyring.beside_other': 'The keys of {count} more identities kept here could not be sealed and lie on the disk as they are.',
   'native.keyring.folder':
     'This program keeps its things in a folder you chose, which may move to another computer. So your key lies there as it is, and no keyring seals it.',
   'native.moved.sealed':

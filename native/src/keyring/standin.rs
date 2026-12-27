@@ -23,6 +23,8 @@ pub struct Way {
     pub dismissed: bool,
     /// How often they were asked.
     pub asked: usize,
+    /// How often it made a collection.
+    pub made: usize,
     /// It says nothing of what is in a locked collection.
     pub hides: bool,
     /// It has the encrypted way.
@@ -47,6 +49,7 @@ impl Default for Way {
             locked: false,
             dismissed: false,
             asked: 0,
+            made: 0,
             hides: false,
             wraps: true,
             alias: HOME.into(),
@@ -159,6 +162,11 @@ impl Bus {
         self.kept.lock().unwrap().items.len()
     }
 
+    /// It forgets all it was given.
+    pub fn reset(&self) {
+        self.kept.lock().unwrap().items.clear();
+    }
+
     /// Whether `value` came over the bus as it is.
     pub fn seen_plain(&self, value: &[u8]) -> bool {
         self.kept.lock().unwrap().came.iter().any(|v| v == value)
@@ -201,6 +209,11 @@ fn answer(conn: &Connection, message: &zbus::Message, kept: &mut Kept) -> zbus::
             let wrap = mine.with(&Vec::<u8>::try_from(theirs).unwrap()).unwrap();
             kept.sessions.insert(session.clone(), Some(wrap));
             conn.reply(&head, &(Value::from(mine.public()), path(&session)))
+        }
+        "CreateCollection" => {
+            kept.way.made += 1;
+            kept.way.alias = HOME.into();
+            conn.reply(&head, &(path(HOME), path("/")))
         }
         "ReadAlias" => conn.reply(&head, &path(&kept.way.alias)),
         "Get" => conn.reply(&head, &Value::from(shut)),

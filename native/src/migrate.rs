@@ -135,6 +135,25 @@ pub fn first_start(store: &Store) -> Option<Report> {
     Some(report)
 }
 
+/// At a later start, while nobody has a name here yet and no server is in
+/// the rail: the identity the desktop app keeps sealed is named again, so
+/// that a window closed at the first start loses neither the word of it nor
+/// what comes along with it. Nothing is taken: the first start did that.
+pub fn still_sealed() -> Option<Report> {
+    let from = desktop_dirs()
+        .into_iter()
+        .find(|d| d.join("Local Storage").join("leveldb").is_dir())?;
+    let sealed = find(&from).ok()?.sealed?;
+    Some(Report {
+        from,
+        sealed: Some(sealed),
+        taken: Vec::new(),
+        failed: None,
+        sounds_left: 0,
+        sounds_failed: None,
+    })
+}
+
 /// Reads what the desktop app at `dir` (its `userData`) keeps.
 pub fn find(dir: &Path) -> Result<Found, String> {
     let db = dir.join("Local Storage").join("leveldb");

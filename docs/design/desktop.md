@@ -123,7 +123,7 @@ instead. Whether a taskbar shows the blinking is up to the system.
 - The page's Content-Security-Policy is the server's, set as a header by the `app://` handler.
 - Identity keys stay where the client keeps them (the page's storage, inside the app's profile
   directory), sealed with the system's keyring by `safeStorage` where there is one
-  (`keyring.js`). What has to hold, and why the plain key goes only at the second start, is in
+  (`keyring.js`). What has to hold, and why the plain key goes only at a later start, is in
   [ARCHITECTURE.md](../ARCHITECTURE.md), "Identity files" and "Desktop shell".
 - Screen share picker: on Wayland the portal's dialog picks (`desktopCapturer.getSources` shows
   it, and the one source it gives is taken); elsewhere the app shows its own menu of screens,

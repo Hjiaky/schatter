@@ -597,6 +597,7 @@ impl Client {
         self.welcome_said = Some((false, tp("native.welcome.taken", &[("short", &short)])));
         if let Some(from) = moved {
             let taken = crate::migrate::servers_after(&self.store, &from);
+            self.trace(|| format!("came along {taken:?}"));
             if let Some(report) = &mut self.moved {
                 report.sealed = None;
                 report.taken.extend(taken);

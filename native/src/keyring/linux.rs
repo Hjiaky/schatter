@@ -158,12 +158,13 @@ impl Talk {
         Ok(Self { bus, session, wrap })
     }
 
-    /// The collection keys go to, open.
-    fn home(&self, may_ask: bool) -> Result<OwnedObjectPath, Why> {
+    /// The collection keys go to, open. Only with `may_make`, for a key
+    /// that is to be kept on the person's word, is one made where none was
+    /// ever set up: that asks them to choose a password.
+    fn home(&self, may_ask: bool, may_make: bool) -> Result<OwnedObjectPath, Why> {
         let mut at: OwnedObjectPath = ask(&self.bus, AT, SERVICE, "ReadAlias", &("default",))?;
         if at.as_str() == "/" {
-            // None was ever set up: that asks the person for a password.
-            if !may_ask {
+            if !may_make {
                 return Err(Why::None);
             }
             let about: HashMap<&str, Value<'_>> = HashMap::from([(
@@ -263,7 +264,7 @@ impl Talk {
     }
 
     fn keep(&self, key: &Key, ask_person: bool) -> Result<String, Why> {
-        let home = self.home(ask_person)?;
+        let home = self.home(ask_person, ask_person)?;
         let entry = hex(random::<16>()?.as_ref());
         let attributes = named(&entry);
         let about: HashMap<&str, Value<'_>> = HashMap::from([
@@ -303,7 +304,7 @@ impl Talk {
         if open.is_empty() && locked.is_empty() {
             // Not there; or not said to be, by a service that says nothing
             // of what is in a locked collection.
-            self.home(ask_person)?;
+            self.home(ask_person, false)?;
             (open, locked) = self.items(entry)?;
         }
         if open.is_empty()
@@ -566,6 +567,15 @@ mod tests {
             bus.way(|w| w.alias = alias.into());
             assert_eq!(ring.keep(&key(1), false).err(), Some(Why::None));
         }
+        bus.way(|w| *w = Way::default());
+        // Only a key that is to be kept makes one, and only on the person's
+        // word: one that is looked for is not in a keyring made for it.
+        bus.way(|w| w.alias = "/".into());
+        assert_eq!(ring.find("00ff", true).err(), Some(Why::None));
+        assert_eq!(bus.way(|w| w.made), 0);
+        let there = ring.keep(&key(5), true).unwrap();
+        assert_eq!(bus.way(|w| w.made), 1);
+        assert_eq!(ring.find(&there, false).as_deref(), Ok(&[5; 32]));
         bus.way(|w| *w = Way::default());
         // It gives back something else, or nothing that is a key.
         for lie in [vec![9u8; 32], vec![7; 31], vec![], vec![7; 4096]] {

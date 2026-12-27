@@ -1489,10 +1489,12 @@ pub struct Client {
     /// The first identity is sealed and does not open: this is shown and
     /// nothing else.
     shutter: Option<identity::Shutter>,
-    /// How the identities' keys lie on the disk, for the settings, and how
-    /// many beside the first do not open.
+    /// How the identities' keys lie on the disk, for the settings, how many
+    /// beside the first do not open, and how many of those and of the ones
+    /// put aside lie there as they are.
     keeping: Option<crate::store::Keeping>,
     unopened: usize,
+    open_beside: usize,
     /// They are being sealed.
     sealing: bool,
     /// The invite typed where a server asks for one.
@@ -1820,6 +1822,7 @@ impl Client {
             shutter: None,
             keeping: None,
             unopened: 0,
+            open_beside: 0,
             sealing: false,
             join: TextEdit::new(""),
             ticked: Instant::now(),
@@ -1907,8 +1910,7 @@ impl Client {
     /// Once the window runs: the server asked for at the start, and the
     /// keys to the field that asks for a name where there is none.
     pub fn started(&mut self, start: Start, tx: &mut Tx) {
-        self.keeping = self.store.keeping();
-        self.unopened = self.store.unopened();
+        self.look_at_keys();
         if let Some(r) = &self.moved {
             self.trace(|| {
                 format!(
@@ -1916,6 +1918,9 @@ impl Client {
                     r.taken, r.failed, r.sounds_left, r.sounds_failed
                 )
             });
+            if let Some(sealed) = &r.sealed {
+                self.trace(|| format!("moves as a file {}", sealed.id));
+            }
         }
         if let Some(aside) = &start.set_aside {
             self.trace(|| format!("set aside {}", aside.file));

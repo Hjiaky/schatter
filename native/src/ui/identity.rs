@@ -86,6 +86,19 @@ impl Shutter {
             start,
         }
     }
+
+    /// An answer of the keyring: to the try `no`, or to the start's. Whether
+    /// the identity is to be looked at: a yes counts whenever it comes. A no
+    /// is of its own try, and does not end one that is still under way.
+    fn heard(&mut self, said: Result<(), Why>, no: Option<u64>) -> bool {
+        if let Err(why) = said
+            && self.busy == no
+        {
+            self.busy = None;
+            self.shut.why = why;
+        }
+        said.is_ok()
+    }
 }
 
 fn export_of(s: &mut Client) -> Option<&mut Export> {
@@ -379,6 +392,9 @@ impl Client {
         match then {
             Taken::Offer => self.offer_identity(identity, tx),
             Taken::First if self.shutter.is_some() => self.shutter_take(Some(identity), tx),
+            // Asked for while there was nobody, and the keyring opened
+            // meanwhile: who is there now is not replaced unasked.
+            Taken::First if !self.my_name.trim().is_empty() => self.offer_identity(identity, tx),
             Taken::First => self.welcome_identity(identity, tx),
         }
     }
@@ -386,6 +402,9 @@ impl Client {
     pub(super) fn not_taken(&mut self, why: String, then: Taken) {
         match (then, &mut self.shutter) {
             (Taken::First, Some(s)) => s.error = Some(why),
+            (Taken::First, None) if !self.my_name.trim().is_empty() => {
+                self.profile_say(NoteAbout::Identity, true, why);
+            }
             (Taken::First, None) => self.welcome_said = Some((true, why)),
             (Taken::Offer, _) => self.profile_say(NoteAbout::Identity, true, why),
         }
@@ -497,21 +516,29 @@ impl Client {
 
     /// What the keyring said to the start, after the window stood already.
     pub fn ring_said(&mut self, said: Result<(), Why>, tx: &mut Tx) {
-        self.keeping = self.store.keeping();
-        self.trace(|| format!("keyring {}", said.map_or_else(Why::name, |()| "opens")));
-        self.shutter_look(said, tx);
+        self.ring_answered(said, None, tx);
     }
 
-    fn shutter_look(&mut self, said: Result<(), Why>, tx: &mut Tx) {
+    /// The same, to the try `no` or to the start's.
+    fn ring_answered(&mut self, said: Result<(), Why>, no: Option<u64>, tx: &mut Tx) {
+        self.look_at_keys();
+        self.trace(|| format!("keyring {}", said.map_or_else(Why::name, |()| "opens")));
         let Some(s) = &mut self.shutter else {
             return;
         };
-        s.busy = None;
-        match said.map(|()| self.store.identity("")) {
-            Ok(Ok(identity)) => self.shutter_up(identity, tx),
-            Ok(Err(_)) => s.shut.why = Why::Wrong,
-            Err(why) => s.shut.why = why,
+        if !s.heard(said, no) {
+            return;
         }
+        match self.store.identity("") {
+            Ok(identity) => self.shutter_up(identity, tx),
+            Err(_) => _ = s.heard(Err(Why::Wrong), no),
+        }
+    }
+
+    pub(super) fn look_at_keys(&mut self) {
+        self.keeping = self.store.keeping();
+        self.unopened = self.store.unopened();
+        self.open_beside = self.store.open_beside();
     }
 
     fn shutter_again(&mut self, _tx: &mut Tx) {
@@ -522,7 +549,7 @@ impl Client {
         let no = next_no();
         s.busy = Some(no);
         s.error = None;
-        beside(
+        let begun = beside(
             self,
             move || {
                 let said = store.open_ring(true);
@@ -531,12 +558,11 @@ impl Client {
                 }
                 said
             },
-            move |c, said, tx| {
-                if c.shutter.as_ref().is_some_and(|s| s.busy == Some(no)) {
-                    c.ring_said(said, tx);
-                }
-            },
+            move |c, said, tx| c.ring_answered(said, Some(no), tx),
         );
+        if !begun && let Some(s) = &mut self.shutter {
+            s.busy = None;
+        }
     }
 
     /// `identity` out of a file, or somebody new, is the first from now
@@ -554,12 +580,7 @@ impl Client {
             if identity.id() == was.0 && identity.name.is_empty() {
                 identity.name.clone_from(&was.1);
             }
-            self.store.replace_identity(&identity)?;
-            if identity.id() != was.0 {
-                // Another person's picture is not theirs to wear.
-                self.store.save_avatar(None, None)?;
-                self.store.forget_card(None)?;
-            }
+            self.store.take_place(&identity, &was.0)?;
             Ok(identity)
         };
         match done() {
@@ -599,7 +620,7 @@ impl Client {
             move || store.seal_all(ask),
             |s, said, _| {
                 s.sealing = false;
-                s.keeping = s.store.keeping();
+                s.look_at_keys();
                 s.trace(|| format!("sealed {}", said.map_or_else(Why::name, |()| "all")));
             },
         );
@@ -713,6 +734,8 @@ impl Client {
         let keeping = self.keeping?;
         let mut said = match keeping {
             Keeping::Sealed => t("settings.keyring.sealed"),
+            Keeping::Next => t("settings.keyring.next"),
+            Keeping::Unwritten => t("native.keyring.unwritten"),
             Keeping::Folder => t("native.keyring.folder"),
             Keeping::Open(why) => t(&format!("settings.keyring.{}", why.name())),
         };
@@ -728,7 +751,19 @@ impl Client {
                     .key("set-id-unopened"),
             );
         }
-        if matches!(keeping, Keeping::Open(_)) {
+        // The first is sealed, and another could not be.
+        let beside = if keeping == Keeping::Sealed {
+            self.open_beside
+        } else {
+            0
+        };
+        if beside > 0 {
+            let count = i64::try_from(beside).unwrap_or(i64::MAX);
+            section = section.child(
+                parts::error_text(tn("native.keyring.beside", count, &[]), th).key("set-id-beside"),
+            );
+        }
+        if beside > 0 || matches!(keeping, Keeping::Open(_) | Keeping::Unwritten) {
             let seal = parts::btn("set-id-seal", t("settings.keyring.seal"), Kind::Plain, th);
             section = section.child(row().child(if self.sealing {
                 super::dialogs::faded(seal, th)
@@ -737,5 +772,31 @@ impl Client {
             }));
         }
         Some(section)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Asked twice at once, by the start and by the person: the first no
+    /// ends nothing, and a yes counts from whichever it comes.
+    #[test]
+    fn a_no_ends_its_own_try_and_a_yes_counts_from_any() {
+        let shut = Shut {
+            why: Why::Late,
+            id: "ab".repeat(32),
+            name: "Mo".into(),
+        };
+        let mut s = Shutter::new(shut, Box::new(drop), Start::default());
+        s.busy = Some(7);
+        assert!(!s.heard(Err(Why::Locked), None));
+        assert_eq!((s.busy, s.shut.why), (Some(7), Why::Late));
+        assert!(s.heard(Ok(()), Some(7)));
+        assert!(s.heard(Ok(()), None) && s.heard(Ok(()), Some(3)));
+        assert!(!s.heard(Err(Why::None), Some(7)));
+        assert_eq!((s.busy, s.shut.why), (None, Why::None));
+        assert!(!s.heard(Err(Why::Locked), None));
+        assert_eq!(s.shut.why, Why::Locked);
     }
 }

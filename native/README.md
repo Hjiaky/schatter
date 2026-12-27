@@ -50,6 +50,7 @@ elsewhere):
 |---|---|
 | `identity.json` | the first identity: the key, sealed with the system's keyring where there is one (the Secret Service on Linux, DPAPI on Windows), else in the file the web client exports and imports, readable by you only; to be the same person elsewhere, export it in Settings → Profile; it goes to every server no other identity was chosen for; one whose key the keyring does not give stays as it is, and the window says so; a file that cannot be read is moved to `identity.unreadable.<ms>.json` and a new identity is made; one replaced by a file at the first start is kept as `identity.previous-<first 8 of its key>.json` |
 | `identities/<first 16 of its key>/` | the other identities (16 at most), each with its `identity.json`, its picture and its card's: made new or imported in Settings → Profile, or made for a server when it is added; one is chosen per server (`server.json`'s `who`) |
+| `identity.keyring.json` | nobody's: an identity of no use, sealed with the key a keyring was given; a later start that opens it knows that the keyring keeps the key, and only then seals yours |
 | `opened/` | the last picture opened from the picture viewer in the system's own viewer: fetched again and checked, never an address with the file key; emptied before the next one is kept |
 | `server.json` | the servers in the rail, in their order, each with the key it had on the first visit, and which identity goes to each where it is not the first (`who`) |
 | `settings.json` | the settings: theme, accent (`hue` 0 to 360, `chroma` 0 to 0.3), language, sounds, notifications (also for reactions: `notify_reactions`), what makes the window ask to be looked at in the background (`attention`: `join`, `dm`, `poke`, `stream`, `leave`), less motion (`less_motion`), devices, keys, screen sharing, volumes, whether the members list and its guests are open |
@@ -76,14 +77,17 @@ identity then moves by hand: Settings → Profile → Export to a file in the
 desktop app, Settings → Profile → Replace with a file… here. The same goes
 for a desktop app that sealed its key with the system's keyring, which only
 that app can open: the first start says whose identity it is, and once its
-exported file is chosen there, the servers and the picture come along.
+exported file is chosen there, the servers and the picture come along. Until
+you have a name here, every start says so again.
 
 **The keyring.** One random key is kept by the system's keyring, and the
 files of your identities are sealed with it. What lies on the disk, or in a
 backup of it, is then of no use without your login; any program you run
 yourself can still ask the keyring as this one does. Files from before are
-sealed at the first start after the update, once the keyring has given the key
-back and the sealed file was read again. A folder named by
+sealed at the second start after the update: the first gives the keyring a key and
+seals nothing but an identity that is nobody's with it (`identity.keyring.json`), and only a later start
+that opens this knows that the keyring keeps what it is given. Until then
+the settings say that your key lies there as it is. A folder named by
 `SCHATTER_NATIVE_DIR` is not sealed, since it may go to another computer
 (`SCHATTER_KEYRING=on` seals there too). Keep an exported file with a
 password somewhere else: it is the only way back if this computer or its
@@ -492,7 +496,7 @@ x11-xkb-utils gnome-keyring imagemagick mesa-vulkan-drivers dbus` (xclip puts a 
 clipboard, to be pasted into a message). `keyring` (`tests/keyring.rs`) runs the
 program with GNOME's real keyring on a bus and in a home of its own: open,
 locked (the password is typed into the system's own question), gone and set up
-anew. Last, `bots` (`tests/bots.rs`): the
+anew; and beside a desktop app whose key is sealed. Last, `bots` (`tests/bots.rs`): the
 program marks a member as a bot from its menu, presses and types its
 commands, and what arrives is read at the bot.
 

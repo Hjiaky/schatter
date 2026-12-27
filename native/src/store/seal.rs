@@ -5,9 +5,14 @@
 //!
 //! The first rule is that nobody loses who they are:
 //!
-//! - A file is sealed only with a key the keyring gave back, over a new
-//!   connection, as it was given; and only a file that was written, read
-//!   back and opened takes the place of the one before.
+//! - No file is sealed with a key that only this run of the program has
+//!   seen. What a keyring gives back a moment later it may hold in its
+//!   memory and nowhere else. So a new key is on trial first: an identity
+//!   that is nobody's is sealed with it (`identity.keyring.json`), and only
+//!   once a later start has opened that are one's own sealed. Until then
+//!   they lie there as they are, and the settings say so.
+//! - Only a file that was written, read back and opened takes the place of
+//!   the one before.
 //! - A sealed file that does not open is never written over, and nobody
 //!   new is made in its place ([`Store::shut`]): the window says what is
 //!   wrong and what can be done.
@@ -31,6 +36,9 @@ use crate::keyring::{Key, Ring, Why};
 /// What a key is found by: the kind of keyring, and the entry in it.
 type At = (String, String);
 
+/// What a new key is tried on: an identity that is nobody's.
+const TRIAL: &str = "identity.keyring.json";
+
 #[derive(Default)]
 pub(super) struct Vault {
     ring: Option<Box<dyn Ring>>,
@@ -44,19 +52,30 @@ pub(super) struct Vault {
 
 #[derive(Default)]
 struct Held {
+    /// Each opened a file, or was made here and given back.
     keys: BTreeMap<At, Key>,
-    /// The key new files are sealed with, once there is one.
+    /// The key files are sealed with: one an earlier start has used.
     with: Option<At>,
+    /// There is a key made in this run: the next start sees whether the
+    /// keyring still has it.
+    on_trial: bool,
     /// Why there is none, once that is known.
     why: Option<Why>,
+    /// There is one, and a file sealed with it could not be written.
+    unwritten: bool,
 }
 
 /// How the first identity's key lies on the disk, for the settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Keeping {
     Sealed,
+    /// As it is, until the next start has seen that the keyring keeps what
+    /// it was given.
+    Next,
     /// As it is, and why.
     Open(Why),
+    /// As it is: the sealed file could not be written.
+    Unwritten,
     /// As it is, because the folder was chosen by hand
     /// (`SCHATTER_NATIVE_DIR`) and may go to another computer.
     Folder,
@@ -91,13 +110,36 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The keyring entry a file names, if it is sealed with one.
-fn sealed_with(text: &str) -> Option<At> {
-    let Ok(IdentityFile::Locked(file)) = IdentityFile::read(text) else {
-        return None;
-    };
+/// A file sealed with a keyring, if `text` is one.
+fn sealed(text: &str) -> Option<Locked> {
+    match IdentityFile::read(text) {
+        Ok(IdentityFile::Locked(file)) if file.keyring().is_some() => Some(file),
+        _ => None,
+    }
+}
+
+/// The keyring entry a file names.
+fn at_of(file: &Locked) -> Option<At> {
     let (service, entry) = file.keyring()?;
     Some((service.to_owned(), entry.to_owned()))
+}
+
+/// `identity….json.<process>.<number>.tmp`, as `write_over` names what it
+/// writes beside an identity's file.
+fn left_behind(name: &str) -> bool {
+    let number = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
+    name.starts_with("identity.")
+        && name
+            .strip_suffix(".tmp")
+            .and_then(|rest| rest.rsplit_once('.'))
+            .filter(|(_, n)| number(n))
+            .and_then(|(rest, _)| rest.rsplit_once('.'))
+            .is_some_and(|(file, process)| number(process) && file.ends_with(".json"))
+}
+
+/// Whether an identity's file has its key in it as it is.
+fn lies_open(path: &Path) -> bool {
+    matches!(read(path), Ok(Some(text)) if matches!(IdentityFile::read(&text), Ok(IdentityFile::Open(_))))
 }
 
 impl Store {
@@ -169,13 +211,27 @@ impl Store {
     /// asked yet.
     pub fn keeping(&self) -> Option<Keeping> {
         let text = read(&self.dir.join("identity.json")).ok()??;
-        if sealed_with(&text).is_some() {
+        if sealed(&text).is_some() {
             return Some(Keeping::Sealed);
         }
         if !self.vault.seals {
             return Some(Keeping::Folder);
         }
-        lock(&self.vault.held).why.map(Keeping::Open)
+        let held = lock(&self.vault.held);
+        if held.unwritten {
+            return Some(Keeping::Unwritten);
+        }
+        if held.on_trial {
+            return Some(Keeping::Next);
+        }
+        held.why.map(Keeping::Open)
+    }
+
+    /// Identities beside the first, and ones put aside, whose keys lie on
+    /// the disk as they are.
+    pub fn open_beside(&self) -> usize {
+        let all = self.slots().into_iter().chain(self.previous());
+        all.filter(|path| lies_open(path)).count()
     }
 
     /// Identities beside the first whose files are sealed and do not open.
@@ -216,20 +272,13 @@ impl Store {
             .collect()
     }
 
-    /// Finds the key of a sealed file, asking the keyring where it is not
-    /// known yet. Only with `ask` may the system ask the person.
+    /// The identity in a sealed file, its key asked of the keyring where it
+    /// is not known yet. Only with `ask` may the system ask the person.
     pub fn find_key(&self, file: &Locked, ask: bool) -> Result<Identity, Why> {
-        let (service, entry) = file.keyring().ok_or(Why::Wrong)?;
-        self.fetch(&(service.to_owned(), entry.to_owned()), ask)?;
-        let held = lock(&self.vault.held);
-        let key = held.keys.get(&(service.to_owned(), entry.to_owned()));
-        file.open_with(key.ok_or(Why::Wrong)?)
-            .map_err(|_| Why::Wrong)
-    }
-
-    fn fetch(&self, at: &At, ask: bool) -> Result<(), Why> {
-        if lock(&self.vault.held).keys.contains_key(at) {
-            return Ok(());
+        let at = at_of(file).ok_or(Why::Wrong)?;
+        let open = |key: &Key| file.open_with(key).map_err(|_| Why::Wrong);
+        if let Some(key) = lock(&self.vault.held).keys.get(&at) {
+            return open(key);
         }
         let ring = self.vault.ring.as_ref().ok_or(Why::None)?;
         // Sealed by another kind of system: this one's has no such entry.
@@ -237,31 +286,42 @@ impl Store {
             return Err(Why::Wrong);
         }
         let key = ring.find(&at.1, ask)?;
-        lock(&self.vault.held).keys.insert(at.clone(), key);
-        Ok(())
+        // Remembered only if it is the one: a wrong one is asked for again.
+        let identity = open(&key)?;
+        lock(&self.vault.held).keys.insert(at, key);
+        Ok(identity)
     }
 
     /// Finds the keys the identities here are sealed with. An error where
     /// the first one's is not found: then there is nobody to be.
     pub fn open_ring(&self, ask: bool) -> Result<(), Why> {
-        let at = |path: &Path| sealed_with(&read(path).ok()??);
+        let at = |path: &Path| sealed(&read(path).ok()??);
         let first = at(&self.dir.join("identity.json"));
-        if let Some(first) = &first {
-            let found = self.fetch(first, ask).and_then(|()| {
-                let text = read(&self.dir.join("identity.json")).ok().flatten();
-                match self.open_text(&text.unwrap_or_default()) {
-                    Ok(_) => Ok(()),
-                    Err(_) => Err(Why::Wrong),
+        // Where the first is not sealed, the key made by an earlier start.
+        // Nothing hangs on that one: the person is not asked for it.
+        let trial = || at(&self.dir.join(TRIAL)).filter(|_| self.vault.seals);
+        let found = match (&first, trial()) {
+            (Some(first), _) => Some((first, self.find_key(first, ask))),
+            (None, Some(ref trial)) if !lock(&self.vault.held).on_trial => {
+                let found = self.find_key(trial, false);
+                let mut held = lock(&self.vault.held);
+                held.why = found.as_ref().err().copied();
+                if found.is_ok() {
+                    held.with = at_of(trial);
                 }
-            });
+                None
+            }
+            _ => None,
+        };
+        if let Some((first, found)) = found {
             let mut held = lock(&self.vault.held);
-            held.why = found.err();
+            held.why = found.as_ref().err().copied();
             found?;
-            held.with = Some(first.clone());
+            held.with = at_of(first);
         }
         // The others where it goes without a question of its own.
         for other in self.slots().iter().filter_map(|path| at(path)) {
-            if let Err(why) = self.fetch(&other, false) {
+            if let Err(why) = self.find_key(&other, false) {
                 log::warn!(
                     "an identity beside the first is sealed: the keyring is {}",
                     why.name()
@@ -275,61 +335,130 @@ impl Store {
         Ok(())
     }
 
-    /// Seals every identity's file that is still open. An error says why
-    /// they stay as they are.
+    /// Seals every identity's file that is still open, or puts a new key on
+    /// trial for the next start. An error says why they stay as they are.
     pub fn seal_all(&self, ask: bool) -> Result<(), Why> {
         if !self.vault.seals {
             return Err(Why::None);
         }
-        let done = self.key_to_seal_with(ask).and_then(|()| {
-            let _held = self.identity_files();
-            let mut all = vec![self.dir.join("identity.json")];
-            all.extend(self.slots());
-            all.extend(self.previous());
-            for path in all {
-                let Ok(Some(text)) = read(&path) else {
-                    continue;
-                };
-                let text = zeroize::Zeroizing::new(text);
-                if let Ok(IdentityFile::Open(identity)) = IdentityFile::read(&text)
-                    && let Err(e) = self.write_identity(&path, &identity)
-                {
-                    log::warn!("not sealed: {e}");
-                    return Err(Why::Wrong);
-                }
+        lock(&self.vault.held).unwritten = false;
+        let known = self.key_to_seal_with(ask);
+        lock(&self.vault.held).why = known.err();
+        if !known? {
+            return Ok(());
+        }
+        let _files = self.identity_files();
+        let mut all = vec![self.dir.join("identity.json")];
+        all.extend(self.slots());
+        all.extend(self.previous());
+        let mut left = 0;
+        for path in all {
+            let Ok(Some(text)) = read(&path) else {
+                continue;
+            };
+            let text = zeroize::Zeroizing::new(text);
+            if let Ok(IdentityFile::Open(identity)) = IdentityFile::read(&text)
+                && let Err(e) = self.write_identity(&path, &identity)
+            {
+                // The others all the same.
+                log::warn!("not sealed: {e}");
+                left += 1;
             }
-            Ok(())
-        });
-        lock(&self.vault.held).why = done.err();
-        done
+        }
+        if left > 0 {
+            lock(&self.vault.held).unwritten = true;
+            return Err(Why::Wrong);
+        }
+        Ok(())
     }
 
-    /// The key in use, or a new one the keyring has kept and given back.
-    fn key_to_seal_with(&self, ask: bool) -> Result<(), Why> {
-        if lock(&self.vault.held).with.is_some() {
-            return Ok(());
+    /// Whether there is a key to seal with. If not there is one on trial
+    /// now: made, kept by the keyring and given back.
+    fn key_to_seal_with(&self, ask: bool) -> Result<bool, Why> {
+        let why = {
+            let held = lock(&self.vault.held);
+            if held.with.is_some() {
+                return Ok(true);
+            }
+            if held.on_trial {
+                return Ok(false);
+            }
+            held.why
+        };
+        let path = self.dir.join(TRIAL);
+        if let Some(trial) = read(&path).ok().flatten().and_then(|text| sealed(&text)) {
+            // Asked for at the start, and not to be had: only with the
+            // person's word is it asked for again.
+            if let Some(why) = why.filter(|why| !ask && *why != Why::Wrong) {
+                return Err(why);
+            }
+            match self.find_key(&trial, ask) {
+                Ok(_) => {
+                    lock(&self.vault.held).with = at_of(&trial);
+                    return Ok(true);
+                }
+                // The keyring did not keep it. Nothing was sealed with it.
+                Err(Why::Wrong) => {}
+                Err(why) => return Err(why),
+            }
         }
         let ring = self.vault.ring.as_ref().ok_or(Why::None)?;
         let key: Key = crate::keyring::random()?;
         let entry = ring.keep(&key, ask)?;
+        let useless = |why: Why| {
+            ring.forget(&entry);
+            Err(why)
+        };
         match ring.find(&entry, false) {
             Ok(back) if *back == *key => {}
-            back => {
-                ring.forget(&entry);
-                return Err(back.err().unwrap_or(Why::Wrong));
+            back => return useless(back.err().unwrap_or(Why::Wrong)),
+        }
+        let nobody = Identity::generate("").map_err(|_| Why::None)?;
+        let Ok(text) = nobody.sealed(ring.service(), &entry, &key) else {
+            return useless(Why::Wrong);
+        };
+        let opens = |back: &str| sealed(back).is_some_and(|f| f.open_with(&key).is_ok());
+        if let Err(e) = write_checked(&path, &text, opens) {
+            log::warn!("no key on trial: {e}");
+            lock(&self.vault.held).unwritten = true;
+            return useless(Why::Wrong);
+        }
+        let mut held = lock(&self.vault.held);
+        held.keys.insert((ring.service().to_owned(), entry), key);
+        held.on_trial = true;
+        Ok(false)
+    }
+
+    /// Removes what an end in the middle of a write left behind: files that
+    /// were to take the place of an identity's, which may have a key in
+    /// them as it is. Only beside an `identity.json` that is there and
+    /// reads (else one may be all there is), and never while an identity is
+    /// being written.
+    fn sweep(&self) {
+        let _files = self.identity_files();
+        let mut mains = vec![self.dir.join("identity.json")];
+        mains.extend(self.slots());
+        for main in mains {
+            let whole = matches!(read(&main), Ok(Some(text)) if IdentityFile::read(&text).is_ok());
+            let dir = main.parent().filter(|_| whole);
+            let Some(entries) = dir.and_then(|dir| std::fs::read_dir(dir).ok()) else {
+                continue;
+            };
+            for left in entries.filter_map(Result::ok).take(4096) {
+                if left_behind(&left.file_name().to_string_lossy())
+                    && let Err(e) = std::fs::remove_file(left.path())
+                {
+                    log::warn!("{}: {e}", left.path().display());
+                }
             }
         }
-        let at = (ring.service().to_owned(), entry);
-        let mut held = lock(&self.vault.held);
-        held.keys.insert(at.clone(), key);
-        held.with = Some(at);
-        Ok(())
     }
 
     /// What is done with the keyring at the start, beside the window's
     /// thread: the identities here are opened, for which the system may ask
     /// the person for the keyring's password, and what is still open is
-    /// sealed, for which it may not. Says when it is over.
+    /// sealed, for which it may not. Says when it is over. Called by the one
+    /// program there is for this folder (`rune::single_instance`).
     pub fn begin(self: &Arc<Self>, ask: bool) -> mpsc::Receiver<Result<(), Why>> {
         let (tx, rx) = mpsc::channel();
         let store = self.clone();
@@ -337,6 +466,7 @@ impl Store {
             .name("seal".into())
             .spawn(move || {
                 let opened = store.open_ring(ask);
+                store.sweep();
                 if opened.is_ok()
                     && store.vault.seals
                     && let Err(why) = store.seal_all(false)
@@ -349,6 +479,48 @@ impl Store {
             log::error!("no thread for the keyring: {e}");
         }
         rx
+    }
+
+    /// `identity`, out of a file or made new, takes the place of the first,
+    /// which did not open and said it is `was`. The sealed file is put
+    /// aside as it is. An error only while nothing was changed.
+    pub fn take_place(&self, identity: &Identity, was: &str) -> Result<(), String> {
+        self.replace_identity(identity)?;
+        let quietly = |what: Result<(), String>| {
+            if let Err(e) = what {
+                log::warn!("{e}");
+            }
+        };
+        if identity.id() != was {
+            // Another person's pictures are not theirs to wear.
+            quietly(self.save_avatar(None, None));
+            quietly(self.forget_card(None));
+        }
+        // Kept beside the first until now: it is the first, with what it
+        // looks like, and no longer there, where its next name would go.
+        let Some(slot) = self
+            .slot(identity.id())
+            .filter(|s| s.join("identity.json").is_file())
+        else {
+            return Ok(());
+        };
+        for picture in ["avatar", "card"] {
+            let (from, to) = (slot.join(picture), self.dir.join(picture));
+            if from.is_file() {
+                quietly(std::fs::rename(&from, &to).map_err(|e| e.to_string()));
+            }
+        }
+        let _files = self.identity_files();
+        // A seal of its own that does not open is kept, as any other.
+        let kept = match read(&slot.join("identity.json")) {
+            Ok(Some(text)) if self.open_text(&text).is_err() => {
+                self.keep_previous(&identity.id()[..8], &text).map(drop)
+            }
+            Ok(_) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
+        quietly(kept.and_then(|()| self.remove_identity(identity.id())));
+        Ok(())
     }
 
     /// Whose a file is that does not open, as far as it says: the start of
@@ -410,19 +582,44 @@ mod tests {
         [first, pia, before]
     }
 
+    /// Started as often as it takes for everything to be sealed.
+    fn settled(dir: &Path, bus: &Bus) -> Arc<Store> {
+        assert_eq!(start(dir, bus).begin(true).recv().unwrap(), Ok(()));
+        let store = start(dir, bus);
+        assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+        assert_eq!(store.keeping(), Some(Keeping::Sealed));
+        store
+    }
+
     #[test]
-    fn what_lay_open_is_sealed_and_opens_at_the_next_start() {
+    fn what_lay_open_is_sealed_once_a_later_start_has_the_key() {
         let (dir, bus) = (scratch("moves"), Bus::start());
         let own = older(&dir);
+        let was = files(&dir);
         let store = start(&dir, &bus);
         assert_eq!(store.keeping(), None, "not asked yet");
+        assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+        // The key is known to nothing but this run and the keyring's
+        // memory: all lies there as it did, and that is said.
+        assert_eq!(store.keeping(), Some(Keeping::Next));
+        for (path, data) in &was {
+            assert_eq!(&std::fs::read(path).unwrap(), data);
+        }
+        // Another identity, and one more try, change nothing of that.
+        let lu = Identity::generate("Lu").unwrap();
+        assert_eq!(store.add_identity(&lu), Ok(true));
+        assert_eq!(store.seal_all(true), Ok(()));
+        assert!(readable(&dir, &lu.secret_hex()));
+        store.remove_identity(lu.id()).unwrap();
+        assert_eq!(bus.count(), 1, "one key for all");
+        let store = start(&dir, &bus);
         assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
         // The thread is over once it has said so.
         assert_eq!(store.keeping(), Some(Keeping::Sealed));
         for identity in &own {
             assert!(!readable(&dir, &identity.secret_hex()), "{identity:?}");
         }
-        assert_eq!(bus.count(), 1, "one key for all");
+        assert_eq!((bus.count(), store.open_beside()), (1, 0));
         // The next start is who the last one was, all three.
         let store = start(&dir, &bus);
         assert!(store.shut().is_some());
@@ -435,7 +632,8 @@ mod tests {
         let aside = dir.join(format!("identity.previous-{}.json", &own[2].id()[..8]));
         let aside = std::fs::read_to_string(aside).unwrap();
         assert_eq!(store.open_text(&aside).unwrap().id(), own[2].id());
-        // A name changed, and one more made: sealed as well, with that key.
+        // A name changed, and one more made: sealed at once, with a key
+        // that starts before this one have used.
         let mut renamed = own[1].clone();
         renamed.name = "Pia B".into();
         store.save_identity(&renamed).unwrap();
@@ -450,14 +648,145 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A keyring that has a key only as long as it runs: what it was given
+    /// is gone at the next start, and nobody was sealed with it.
     #[test]
-    fn a_first_start_leaves_no_open_key_behind() {
+    fn a_keyring_that_forgets_costs_nobody_anything() {
+        let (dir, bus) = (scratch("forgets"), Bus::start());
+        let own = older(&dir);
+        for _ in 0..3 {
+            let store = start(&dir, &bus);
+            assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+            assert_eq!(store.keeping(), Some(Keeping::Next));
+            for identity in &own {
+                assert!(readable(&dir, &identity.secret_hex()));
+            }
+            assert_eq!(bus.count(), 1, "the one of now");
+            bus.reset();
+        }
+        // It learned to keep them.
+        settled(&dir, &bus);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_identity_is_sealed_from_the_second_start_on() {
         let (dir, bus) = (scratch("first"), Bus::start());
         let store = start(&dir, &bus);
         assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
         let made = store.identity("Mo").unwrap();
+        assert_eq!(store.keeping(), Some(Keeping::Next));
+        let store = start(&dir, &bus);
+        assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
         assert!(!readable(&dir, &made.secret_hex()));
         assert_eq!(store.keeping(), Some(Keeping::Sealed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One file that cannot be written does not keep the others open, and
+    /// is not passed over in silence.
+    #[test]
+    fn a_file_that_cannot_be_sealed_is_counted_and_the_others_are() {
+        let (dir, bus) = (scratch("unwritten"), Bus::start());
+        let own = older(&dir);
+        start(&dir, &bus).begin(true).recv().unwrap().unwrap();
+        // Nothing can take the place of a folder's file whose name is
+        // too long to have anything beside it. (Rights would not stop root.)
+        let long = format!("identity.previous-{}.json", "x".repeat(230));
+        std::fs::write(dir.join(&long), own[2].export()).unwrap();
+        let store = start(&dir, &bus);
+        assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+        assert_eq!(store.keeping(), Some(Keeping::Sealed), "the first is");
+        assert_eq!(store.open_beside(), 1);
+        assert!(!readable(&dir, &own[0].secret_hex()) && !readable(&dir, &own[1].secret_hex()));
+        assert_eq!(store.seal_all(true), Err(Why::Wrong));
+        std::fs::rename(dir.join(&long), dir.join("identity.previous-x.json")).unwrap();
+        assert_eq!(store.seal_all(true), Ok(()));
+        assert_eq!(store.open_beside(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a crash left beside an identity's file goes, and nothing else;
+    /// and not where it may be all there is.
+    #[test]
+    fn what_was_left_of_a_write_goes_once_the_file_is_there() {
+        let (dir, bus) = (scratch("left"), Bus::start());
+        let own = older(&dir);
+        let slot = dir.join(IDENTITIES).join(&own[1].id()[..16]);
+        let lone = dir.join(IDENTITIES).join("0".repeat(16));
+        std::fs::create_dir_all(&lone).unwrap();
+        let left = [
+            dir.join("identity.json.17.0.tmp"),
+            dir.join("identity.previous-aaaaaaaa-1.json.4242.13.tmp"),
+            slot.join("identity.json.17.2.tmp"),
+        ];
+        let stays = [
+            lone.join("identity.json.17.0.tmp"),
+            dir.join("identity.json.old.tmp"),
+            dir.join("identity.json.17.x.tmp"),
+            dir.join("server.json.17.0.tmp"),
+            dir.join("my-identity.json.17.0.tmp"),
+        ];
+        for path in left.iter().chain(&stays) {
+            std::fs::write(path, own[0].export()).unwrap();
+        }
+        start(&dir, &bus).begin(true).recv().unwrap().unwrap();
+        assert!(left.iter().all(|p| !p.exists()), "{left:?}");
+        assert!(stays.iter().all(|p| p.exists()), "{stays:?}");
+        // The first does not read: what lies beside it may be all there is.
+        std::fs::write(dir.join("identity.json"), "torn").unwrap();
+        std::fs::write(&left[0], own[0].export()).unwrap();
+        start(&dir, &bus).begin(true).recv().unwrap().unwrap();
+        assert!(left[0].exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One kept beside the first takes its place: with its pictures, and
+    /// not kept twice, so that its next name is there at the next start.
+    #[test]
+    fn one_kept_beside_the_first_that_takes_its_place_is_there_once() {
+        let (dir, bus) = (scratch("beside"), Bus::start());
+        let own = older(&dir);
+        let store = settled(&dir, &bus);
+        store.save_avatar(None, Some(b"mo")).unwrap();
+        store.save_card(None, Some(b"mo's")).unwrap();
+        store.save_avatar(Some(own[1].id()), Some(b"pia")).unwrap();
+        // The keyring is set up anew: neither opens any more.
+        let anew = Bus::start();
+        let store = start(&dir, &anew);
+        assert_eq!(store.begin(true).recv().unwrap(), Err(Why::Wrong));
+        let sealed = files(&dir);
+        store.take_place(&own[1], own[0].id()).unwrap();
+        assert_eq!(store.avatar(None).as_deref(), Some(&b"pia"[..]));
+        assert_eq!(store.card(None), None, "Mo's is not worn by Pia");
+        assert!(store.identities().is_empty() && store.unopened() == 0);
+        let mut renamed = own[1].clone();
+        renamed.name = "Pia B".into();
+        store.save_identity(&renamed).unwrap();
+        assert_eq!(start(&dir, &anew).identity("x").unwrap().name, "Pia B");
+        // Both seals are put aside as they were, for a keyring that is back.
+        let now: Vec<_> = files(&dir).into_values().collect();
+        for (path, data) in sealed {
+            let name = path.file_name().unwrap().to_string_lossy();
+            if name == "identity.json" {
+                assert!(now.contains(&data), "{}", path.display());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A key that opens nothing is not remembered: the next try asks again.
+    #[test]
+    fn a_wrong_key_is_asked_for_again() {
+        let (dir, bus) = (scratch("wrong-once"), Bus::start());
+        let own = older(&dir);
+        settled(&dir, &bus);
+        bus.way(|w| w.lies = Some(vec![9; 32]));
+        let store = start(&dir, &bus);
+        assert_eq!(store.begin(true).recv().unwrap(), Err(Why::Wrong));
+        bus.way(|w| w.lies = None);
+        assert_eq!(store.open_ring(true), Ok(()));
+        assert_eq!(store.identity("x").unwrap().id(), own[0].id());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -468,7 +797,7 @@ mod tests {
     fn a_keyring_that_does_not_open_changes_nothing() {
         let (dir, bus) = (scratch("shut"), Bus::start());
         let own = older(&dir);
-        start(&dir, &bus).begin(true).recv().unwrap().unwrap();
+        settled(&dir, &bus);
         let before = files(&dir);
         let shut = |bus: &Bus, why: Why| {
             let store = start(&dir, bus);
@@ -513,7 +842,7 @@ mod tests {
     fn another_identity_takes_the_place_only_beside_the_sealed_one() {
         let (dir, bus) = (scratch("replace"), Bus::start());
         let own = older(&dir);
-        start(&dir, &bus).begin(true).recv().unwrap().unwrap();
+        settled(&dir, &bus);
         let sealed = std::fs::read_to_string(dir.join("identity.json")).unwrap();
         let anew = Bus::start();
         let store = start(&dir, &anew);
@@ -530,10 +859,11 @@ mod tests {
         // Sealed again, with a key the new keyring has; the one beside it
         // still waits for the old one, and is not touched.
         assert_eq!(store.seal_all(false), Ok(()));
-        assert!(!readable(&dir, &own[0].secret_hex()));
+        assert_eq!(store.keeping(), Some(Keeping::Next));
         assert_eq!(store.unopened(), 1);
         let store = start(&dir, &anew);
         assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+        assert!(!readable(&dir, &own[0].secret_hex()));
         assert_eq!(store.identity("x").unwrap().id(), own[0].id());
         assert_eq!(store.unopened(), 1);
         // The old keyring, back: what was put aside opens.
@@ -578,7 +908,16 @@ mod tests {
         bus.way(|w| w.locked = true);
         let store = start(&dir, &bus);
         assert_eq!(store.seal_all(true), Ok(()));
+        assert_eq!(store.keeping(), Some(Keeping::Next));
+        // Locked at the next start too: the key on trial waits, and once
+        // the person opens the keyring it was opened by a later start.
+        bus.way(|w| w.locked = true);
+        let store = start(&dir, &bus);
+        assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+        assert_eq!(store.keeping(), Some(Keeping::Open(Why::Locked)));
+        assert_eq!(store.seal_all(true), Ok(()));
         assert_eq!(store.keeping(), Some(Keeping::Sealed));
+        assert_eq!(bus.count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -588,7 +927,7 @@ mod tests {
     fn a_sealed_file_that_was_changed_is_shut() {
         let (dir, bus) = (scratch("changed"), Bus::start());
         older(&dir);
-        start(&dir, &bus).begin(true).recv().unwrap().unwrap();
+        settled(&dir, &bus);
         let path = dir.join("identity.json");
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("\"Mo\"", "\"Eve\"")).unwrap();
