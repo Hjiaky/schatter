@@ -175,6 +175,20 @@ message with the signature attached. Clients verify signatures again on
 receipt, so a compromised or malicious server can withhold or reorder messages
 but not put words in anyone's mouth.
 
+A message that was not confirmed (the connection went, the server refused it
+or said nothing for fifteen seconds) stays where it was written, marked, with
+its text, to be sent again or let go of, until the program or the page is
+closed. That holds over a lost connection too, and its conversation stays in
+the list although the server names none that has no messages. It may have got
+through and only the confirmation not: it is known by its id. As the
+connection is back the client asks for such ids (`messages_get`), and takes
+one of its own that comes, by whichever way, for the one that waited, so that
+it does not stand there twice. Sent again it is a new message under a new id,
+sealed as any other: never in the clear where the first one was not. A client
+keeps 100 such messages a server; the oldest that failed makes room
+(`unsent.rs` in the native client, `makeRoom` in the web client's
+`server.svelte.ts`, `chat.rs` in the Android app).
+
 A message may carry `meta`: a compact JSON string with structured data next to
 the text (what it replies to, whom it pings, which files it carries). It is then
 signed as `schatter-msg-v2\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{meta}\n{content}`
@@ -1621,8 +1635,15 @@ since a decoder that sees them jump waits for pictures that never were. (A
 picture number may have 7 bits, which start over every few seconds; from the
 first change on it goes out in 15, so that it can go on from any other.)
 
-**Bounds.** A viewer is moved once a second at most, and the whole pictures
-asked for to move them are rationed as their own requests are, with a longest
+Whether a capture comes in sizes or as one without a name is said by its
+first packet, and what comes the other way after it is dropped: where an
+answer names no sizes the library takes both on one line, and packets of
+either kind in turn would move every viewer with each.
+
+**Bounds.** A viewer is moved once a second at most, and told so once a second
+at most for each picture (three times at once, as where a share starts again);
+what was held back is said when its time has come, and only the newest of it.
+The whole pictures asked for to move them are rationed as their own requests are, with a longest
 wait of eight seconds, since everyone else who watches pays for them. A size
 has a budget of its own, a quarter (`l`) and a half (`m`) of what the
 operator lets through of one picture and never less than 64 kB/s; all of
@@ -1641,6 +1662,8 @@ measured over the whole connection: 8 % of the packets lost, or 400 ms more
 there and back than at best in the last minute or two, for a second and a
 half, takes one step down; ten seconds with less than 2 % and 150 ms take one
 up, and twice as long each time that was too early, up to four minutes.
+Either has to hold for all of that time: a line that loses packets every other
+second stays where it is.
 Between two steps down lie four seconds. Which packets were lost the core
 knows from the numbers every packet of a connection has; a browser keeps
 those to itself and says only what is missing of each stream, which is also
@@ -1649,6 +1672,9 @@ browser acknowledges. A picture that is small because of the line says so,
 and so does one whose large size does not arrive from its sender, and one
 that comes large although the small one was chosen or is all the line
 carries.
+A size the server refuses for the moment (`rate_limited`) is asked for again
+after two seconds, and twice as long after each further refusal, up to thirty;
+until then nobody is said to be at fault.
 At the tile one can choose "always large", which the line has no say in, or
 "always small". The choice is kept until the program or the page is closed.
 

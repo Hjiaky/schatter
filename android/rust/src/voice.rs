@@ -497,7 +497,7 @@ impl Voice {
                 reference: Some(user),
                 ..
             } if here && code == "rate_limited" => {
-                self.sizes.refused(user);
+                self.sizes.refused(user, Instant::now());
                 false
             }
             Frame::VoiceState { .. } | Frame::Ready(_) => {

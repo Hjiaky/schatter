@@ -34,6 +34,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tracing::{debug, info};
 
+use crate::budget::TokenBucket;
 use crate::layers::{
     self, Heard, LEAST_RATE, LINGER, Layer, Layers, MOVE_EVERY, Vp8Counts, WAIT_FOR_WANTED,
 };
@@ -368,6 +369,14 @@ struct Engine {
 /// asks for it.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 
+/// A viewer is told of the size of one picture as often as they may be moved
+/// ([`MOVE_EVERY`]), and this often at once (a share that starts again right
+/// after they were moved). [`TrackOut::takes_layer`] and [`VideoIn::comes`]
+/// already see to that; this holds whatever they overlook. A frame that a
+/// packet of media sets off is on no budget of a member's, and there are
+/// thousands of packets a second.
+const SHOWN_AT_ONCE: f64 = 3.0;
+
 struct Peer {
     stats: Arc<Mutex<HashMap<SessionId, Link>>>,
     session: SessionId,
@@ -687,6 +696,11 @@ struct VideoIn {
     /// The layers this video comes in, as its owner said; `None` for one
     /// that is as it is.
     layers: Option<Layers>,
+    /// Whether what comes on its slots comes under the names of the layers,
+    /// or as one that has none (a client may answer an offer of several
+    /// without them); `None` before its first packet, which says so for the
+    /// whole of the capture ([`VideoIn::comes`]).
+    named: Option<bool>,
     /// When each layer last arrived, was last looked at, was last asked for
     /// a whole picture, and what it may take.
     heard: Heard,
@@ -721,6 +735,7 @@ impl VideoIn {
             state: InState::Off,
             last_keyframe_request: None,
             layers: None,
+            named: None,
             heard: Heard::default(),
             wanted: [None; 3],
             asked: [None; 3],
@@ -735,10 +750,19 @@ impl VideoIn {
     /// they were told of the last one may still be on its way.)
     fn begin(&mut self, layers: Option<Layers>) {
         self.layers = layers.filter(|l| *l != Layers::HIGH);
+        self.named = None;
         self.heard = Heard::default();
         self.wanted = [None; 3];
         self.asked = [None; 3];
         self.told = Layers::default();
+    }
+
+    /// Whether a packet that comes under a name (`named`), or under none,
+    /// is of this capture. The library takes both on one line where the
+    /// answer named no layers, and a video that is one thing and the other
+    /// in turn would move everyone who watches it with every packet.
+    fn comes(&mut self, named: bool) -> bool {
+        *self.named.get_or_insert(named) == named
     }
 
     /// Whether it is to have slots and has none yet.
@@ -811,8 +835,13 @@ struct TrackOut {
     /// Of a video in several layers, the one this viewer is sent; `None`
     /// before the first whole picture of one.
     layer: Option<Layer>,
-    /// Its viewer was told so ([`Event::Shown`]).
+    /// The video came in several when something last went out on this track:
+    /// its viewer was told of sizes.
     sized: bool,
+    /// What its viewer is still to be told of that ([`Event::Shown`]), and
+    /// how often they are told anything.
+    news: Option<(Layer, Layers)>,
+    says: TokenBucket,
     /// When it was last moved to another, or since when it waits for the
     /// first.
     moved: Option<Instant>,
@@ -910,6 +939,8 @@ impl TrackOut {
         self.seq_last = None;
         self.seq_floor = 0;
         self.layer = None;
+        // What is to be said of the last one is not so any more.
+        self.news = None;
         self.moved = None;
         self.pt = None;
         self.told = false;
@@ -1356,6 +1387,8 @@ impl Engine {
             }
         }
         let mut news = Vec::new();
+        // What a viewer was told too often to be told at once.
+        let mut late = Vec::new();
         for peer in &mut self.peers {
             let (session, tag) = (peer.session, peer.tag);
             // Whoever watches nothing has no use for it.
@@ -1368,6 +1401,15 @@ impl Engine {
                     tag,
                     lost: peer.lost,
                 });
+            }
+            for out in &mut peer.outs {
+                if let Some(video) = out.kind.of()
+                    && !out.over
+                    && peer.watching.contains_key(&(out.origin, video))
+                    && let Some(size) = out.tells()
+                {
+                    late.push((session, tag, out.origin, video, size));
+                }
             }
             for shown in [&mut peer.screen, &mut peer.camera] {
                 let Some(all) = shown.layers.filter(|_| shown.want) else {
@@ -1402,6 +1444,18 @@ impl Engine {
                         layers,
                     });
                 }
+            }
+        }
+        for (session, tag, origin, video, (layer, layers)) in late {
+            if let Some(of) = self.peers.iter().find(|p| p.session == origin) {
+                news.push(Event::Shown {
+                    session,
+                    tag,
+                    of: of.user.clone(),
+                    video,
+                    layer,
+                    layers,
+                });
             }
         }
         for event in news {
@@ -1637,9 +1691,9 @@ impl Engine {
                         vp8: codec == Codec::Vp8,
                     })
                 });
-                // Viewers now sent another layer, and whether one needs a
-                // whole picture for it.
-                let (mut moved, mut waits) = (Vec::new(), false);
+                // Viewers to be told that they are sent another layer, and
+                // whether one needs a whole picture for it.
+                let (mut tells, mut waits) = (Vec::new(), false);
                 // Viewers that turn out unable to show this codec.
                 let mut stuck = Vec::new();
                 for (idx, peer) in self.peers.iter_mut().enumerate() {
@@ -1658,7 +1712,9 @@ impl Engine {
                     });
                     match forwarded {
                         Some(Forwarded::Stuck(mid)) => stuck.push((idx, mid)),
-                        Some(Forwarded::Moved) => moved.push((peer.session, peer.tag)),
+                        Some(Forwarded::Tells(layer, layers)) => {
+                            tells.push((peer.session, peer.tag, layer, layers));
+                        }
                         Some(Forwarded::Waits) => waits = true,
                         Some(Forwarded::Done) | None => {}
                     }
@@ -1671,10 +1727,7 @@ impl Engine {
                     }
                     let of = self.peers.iter().find(|p| p.session == session);
                     let of = of.map(|p| p.user.as_str()).unwrap_or_default();
-                    let (layer, layers) = sizes
-                        .as_ref()
-                        .map_or((Layer::High, Layers::HIGH), |s| (s.layer, s.all));
-                    for (session, tag) in moved {
+                    for (session, tag, layer, layers) in tells {
                         self.emit(Event::Shown {
                             session,
                             tag,
@@ -1840,6 +1893,8 @@ impl TrackOut {
             asks: Asks::default(),
             layer: None,
             sized: false,
+            news: None,
+            says: TokenBucket::new(SHOWN_AT_ONCE, 1.0 / MOVE_EVERY.as_secs_f64()),
             moved: None,
             moves: Asks::default(),
             counts: Vp8Counts::default(),
@@ -1900,8 +1955,9 @@ impl TrackOut {
         self.counts.move_on();
         self.layer = Some(sizes.layer);
         self.sized = true;
+        self.news = Some((sizes.layer, sizes.all));
         self.moved = Some(now);
-        Takes::Moves
+        Takes::Goes
     }
 
     /// Nothing was sent on this track for a while: it begins anew with the
@@ -1909,7 +1965,15 @@ impl TrackOut {
     fn stand_by(&mut self) {
         if self.layer.take().is_some() {
             self.moved = None;
+            self.news = None;
         }
+    }
+
+    /// What its viewer is to be told now of the size they are sent. What
+    /// they were told too often for waits ([`Engine::look_through`]), and
+    /// what comes after it takes its place.
+    fn tells(&mut self) -> Option<(Layer, Layers)> {
+        self.news.take_if(|_| self.says.take())
     }
 
     /// What comes next counts from somewhere else, and goes out after what
@@ -2204,7 +2268,8 @@ impl Peer {
         if !shown.want {
             return None;
         }
-        let picture = match shown.video {
+        let which = shown.video;
+        let picture = match which {
             Video::Screen => Kind::ScreenVideo,
             Video::Camera => Kind::Camera,
         };
@@ -2215,6 +2280,7 @@ impl Peer {
                 (Some(all), Some(rid)) => Some(Layer::named(&rid).filter(|layer| all.has(*layer))?),
                 _ => None,
             };
+            let several = shown.layers.is_some();
             let pt = packet.header.payload_type;
             let params = self
                 .rtc
@@ -2223,6 +2289,11 @@ impl Peer {
                 .iter()
                 .find(|p| p.pt() == pt)
                 .copied()?;
+            // Which it does is said by the first packet, and what comes the
+            // other way after that is not of it.
+            if several && !self.video(which).comes(layer.is_some()) {
+                return None;
+            }
             Some((picture, layer, Some(params)))
         } else if Some(mid) == audio {
             Some((Kind::ScreenAudio, None, None))
@@ -2492,6 +2563,8 @@ impl Peer {
                     if !shown.restart && std::mem::take(&mut shown.carried) {
                         carried.push(shown.video);
                     }
+                    // What came until now came on the slots of the last one.
+                    shown.named = None;
                     InState::Open(video, audio)
                 }
                 InState::Stopping => InState::Off,
@@ -2560,18 +2633,16 @@ impl Peer {
             }
         };
 
-        let mut done = Forwarded::Done;
         let mut payload = packet.payload.clone();
         // It came in several and comes in one from here on: whoever was told
         // which they are sent is told that too.
         if sizes.is_none() && std::mem::take(&mut out.sized) {
             out.layer = None;
-            done = Forwarded::Moved;
+            out.news = Some((Layer::High, Layers::HIGH));
         }
         if let Some(sizes) = sizes {
             match out.takes_layer(sizes, want, now) {
                 Takes::Goes => {}
-                Takes::Moves => done = Forwarded::Moved,
                 Takes::Waits => return Forwarded::Waits,
                 Takes::No => return Forwarded::Done,
             }
@@ -2582,6 +2653,10 @@ impl Peer {
             }
         }
 
+        let done = match out.tells() {
+            Some((layer, layers)) => Forwarded::Tells(layer, layers),
+            None => Forwarded::Done,
+        };
         let Some(seq_no) = out.number(*packet.seq_no) else {
             return done;
         };
@@ -2638,8 +2713,6 @@ struct Sizes {
 enum Takes {
     /// It goes out.
     Goes,
-    /// It goes out, and with it its layer takes the place of the last.
-    Moves,
     /// The viewer is to have this layer and needs a whole picture of it.
     Waits,
     No,
@@ -2651,8 +2724,8 @@ enum Forwarded {
     Done,
     /// They cannot take the codec it is in; said once of the m-line.
     Stuck(Mid),
-    /// From here on they are sent the layer it is of.
-    Moved,
+    /// They are to be told which layer they are sent from here on, of which.
+    Tells(Layer, Layers),
     /// A whole picture of its layer is needed for them.
     Waits,
 }

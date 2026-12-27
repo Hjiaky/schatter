@@ -120,6 +120,9 @@ export interface UiMessage extends Heard {
   reactionsChecked?: boolean;
 }
 
+/** Whether a message of ours is on its way or did not get through: the server is not known to have it. */
+const waits = (m: UiMessage): boolean => !!m.pending || !!m.failed;
+
 /** One emoji under a message: how many, and from whom once that was checked. */
 export interface ShownReaction extends ReactionCount {
   by?: string[];
@@ -274,6 +277,8 @@ export interface ChannelLog {
   loading: boolean;
 }
 
+const emptyLog = (): ChannelLog => ({ items: [], more: false, moreAfter: false, loaded: false, loading: false });
+
 export type ConnStatus = 'connecting' | 'ready' | 'offline' | 'needs_invite' | 'error';
 
 const REFUSED_IN_VOICE = { voice_join: 'join', screen_start: 'share', screen_title: 'title', camera_start: 'camera' } as const;
@@ -402,6 +407,8 @@ const PINS_KEY = 'schatter.pins';
 export const LOG_MAX = MAX_LOG;
 /** Channels whose logs are kept at once; the one used longest ago goes first. */
 export const LOGS_MAX = 24;
+/** Messages of ours that may wait to be confirmed or sent again, over all channels, as on the phone. */
+export const UNSENT_MAX = 100;
 /** Names of former members held at once (fix-10: R16-6). */
 const FORMER_MAX = 10000;
 /** Members a server may list (`ready` and `member` frames alike). */
@@ -1511,6 +1518,7 @@ export class ServerConn {
         else delete this.prefs[msg.scope];
         break;
       case 'messages':
+        for (const m of msg.messages) if (m.author === this.me?.id) this.gotThrough(msg.channel, m.id);
         // Shown as the author's words, so each is checked like a message in the log first; until
         // then the reply shows that its original is on the way. Only what was asked for is taken,
         // and only for the channel it was asked in.
@@ -2144,6 +2152,8 @@ export class ServerConn {
       saveJson(PINS_KEY, pins);
     }
 
+    // Written by somebody else, or to another server: none of theirs.
+    const unsent = resync || this.peersOf === `${proven} ${msg.me.id}` ? this.unsent() : {};
     if (!resync) {
       const at = (key: string) => ({ read: () => loadJson<unknown>(key, null), write: (text: string) => void saveJson(key, text) });
       // Not anew for the same server: where the storage is full or blocked, this page is all that knows.
@@ -2185,8 +2195,12 @@ export class ServerConn {
     const people = new Set([...msg.members.map((m) => m?.id), ...dms.map((d) => d.peer)]);
     this.pins.add([...people].filter((id): id is string => typeof id === 'string' && this.pins.names(id)).map((id) => [id, dmChannelId(proven, msg.me.id, id)]));
     // A conversation just opened has no messages yet and is not listed by
-    // the server; it stays if the connection never dropped.
-    const fresh = resync ? this.channels.filter((c) => c.kind === 'dm' && !listed.has(c.id)).slice(0, MAX_DMS - dms.length) : [];
+    // the server; it stays if the connection never dropped. One in which a
+    // message did not get through stays in any case: it is shown nowhere else.
+    const fresh = this.channels
+      .filter((c) => c.kind === 'dm' && !listed.has(c.id) && (resync || Object.hasOwn(unsent, c.id)))
+      .slice(0, MAX_DMS - dms.length)
+      .map((c) => (resync ? c : { ...c, read_seq: this.lastRead[c.id] ?? c.read_seq }));
     const rooms = msg.channels.filter((c) => c.kind !== 'dm' && this.isRoom(c.id)).slice(0, MAX_CHANNELS);
     this.channels = sortChannels([...rooms, ...dms, ...fresh]);
     this.blocked = msg.blocked ?? [];
@@ -2217,8 +2231,9 @@ export class ServerConn {
       for (const id of Object.keys(this.logs)) if (!this.channel(id)) delete this.logs[id];
       if (this.listedAsGuest !== this.isGuest) this.forgetLogs();
     } else {
-      // History is refetched on demand after a (re)connect.
+      // History is refetched on demand after a (re)connect. What did not get through is in none.
       this.logs = {};
+      for (const [id, items] of Object.entries(unsent)) if (this.channel(id)) this.logs[id] = { ...emptyLog(), items };
       this.buffered.clear();
       this.historyCursor.clear();
       this.verifyQueue = [];
@@ -2292,6 +2307,7 @@ export class ServerConn {
       this.activeChannel = (this.textChannels[0] ?? this.voiceChannels.find((c) => this.hasChat(c)))?.id ?? null;
     }
     this.status = 'ready';
+    if (!resync) this.askForUnsent();
     if (this.activeChannel) {
       this.ensureHistory(this.activeChannel);
       if (this.hooks.isViewing(this, this.activeChannel)) this.markRead(this.activeChannel);
@@ -2419,6 +2435,9 @@ export class ServerConn {
       // A page that never comes is not waited for with more than a log holds.
       if (buf.push(m) > MAX_LOG) buf.shift();
       this.buffered.set(m.channel, buf);
+    } else {
+      // Read when the channel is opened.
+      this.gotThrough(m.channel, m.id);
     }
     if (m.author === this.me?.id) {
       // Remembered as ours only as we signed it (R16-11).
@@ -2522,7 +2541,7 @@ export class ServerConn {
   private insertLive(log: ChannelLog, m: Message): void {
     const existing = log.items.findIndex((x) => x.id === m.id);
     if (existing >= 0) {
-      if (!log.items[existing].pending) return; // duplicate delivery
+      if (!waits(log.items[existing])) return; // duplicate delivery
       log.items.splice(existing, 1);
     }
     // Confirmed messages stay in seq order, ahead of anything still pending.
@@ -2554,7 +2573,8 @@ export class ServerConn {
     if (cursor === 'around') {
       const items = messages.map((m) => this.toUi(m));
       this.buffered.delete(channel);
-      log.items = items;
+      const there = new Set(items.map((m) => m.id));
+      log.items = [...items, ...log.items.filter((x) => waits(x) && !there.has(x.id))];
       log.more = more;
       log.moreAfter = moreAfter;
       log.loaded = true;
@@ -2589,6 +2609,9 @@ export class ServerConn {
       return;
     }
 
+    // One of ours that did get through, further back than was looked: it takes the place of what waits.
+    const came = new Set(messages.map((m) => m.id));
+    log.items = log.items.filter((x) => !waits(x) || !came.has(x.id));
     const have = new Set(log.items.map((x) => x.id));
     const fresh = messages.filter((m) => !have.has(m.id)).map((m) => this.toUi(m));
     fresh.sort((a, b) => a.seq - b.seq);
@@ -2632,10 +2655,59 @@ export class ServerConn {
       const old = this.logUse.find((c) => c !== this.activeChannel && c !== channelId);
       if (old === undefined) break;
       this.logUse = this.logUse.filter((c) => c !== old);
-      delete this.logs[old];
+      this.letGo(old);
       this.buffered.delete(old);
       this.historyCursor.delete(old);
     }
+  }
+
+  /** What of ours waits in a channel. */
+  private unsentIn(channelId: string): UiMessage[] {
+    return this.logs[channelId]?.items.filter(waits) ?? [];
+  }
+
+  /** The same of all channels in which anything does. */
+  private unsent(): Record<string, UiMessage[]> {
+    const all = Object.keys(this.logs).map((id) => [id, this.unsentIn(id)] as const);
+    return Object.fromEntries(all.filter(([, items]) => items.length > 0));
+  }
+
+  /** Lets go of a channel's log, to be fetched again: all but what waits, which is nowhere else. */
+  private letGo(channelId: string): void {
+    const items = this.unsentIn(channelId);
+    if (items.length) this.logs[channelId] = { ...emptyLog(), items };
+    else delete this.logs[channelId];
+  }
+
+  /**
+   * One more message is to wait: the oldest that failed goes where there are too many. Throws where all
+   * are on their way: the server is not keeping up, and is not given more.
+   */
+  private makeRoom(): void {
+    const all = Object.values(this.unsent()).flat();
+    if (all.length < UNSENT_MAX) return;
+    const failed = all.filter((m) => m.failed);
+    if (!failed.length) throw new Error(t('chat.message.notSent'));
+    const oldest = failed.reduce((a, b) => (b.ts < a.ts ? b : a));
+    this.discardMessage(oldest.channel, oldest.id);
+  }
+
+  /**
+   * Connected again: what was on its way when the connection went may have got through although nobody
+   * said so. It is asked for by its id; what did not get through is not among the answers.
+   */
+  private askForUnsent(): void {
+    if (!this.has('reply')) return;
+    for (const [channel, items] of Object.entries(this.unsent())) {
+      const ids = items.map((m) => m.id);
+      while (ids.length > 0) this.send({ t: 'messages_get', channel, ids: ids.splice(0, 50) });
+    }
+  }
+
+  /** The server has this message of ours: it is not offered to be sent again beside itself. */
+  private gotThrough(channelId: string, id: string): void {
+    const log = this.logs[channelId];
+    if (log?.items.some((x) => x.id === id && waits(x))) log.items = log.items.filter((x) => x.id !== id);
   }
 
   /** Load the newest page of a channel if it has not been loaded yet. */
@@ -2696,7 +2768,7 @@ export class ServerConn {
     }
     if (!this.connected || log?.loading) return;
     this.useLog(channelId);
-    this.logs[channelId] = { items: [], more: false, moreAfter: false, loaded: false, loading: true };
+    this.logs[channelId] = { ...emptyLog(), items: this.unsentIn(channelId), loading: true };
     this.historyCursor.set(channelId, 'around');
     this.jumpTarget = id;
     this.send({ t: 'history', channel: channelId, around: id, limit: HISTORY_PAGE });
@@ -2704,7 +2776,7 @@ export class ServerConn {
 
   /** Back to the newest messages after a jump. */
   present(channelId: string): void {
-    delete this.logs[channelId];
+    this.letGo(channelId);
     this.historyCursor.delete(channelId);
     this.ensureHistory(channelId);
   }
@@ -2748,9 +2820,10 @@ export class ServerConn {
       verified: true,
       ...(wire ? { seal: 'open' as const, wire } : {}),
     };
+    this.makeRoom();
     let log = this.logs[channelId];
     if (!log) {
-      this.logs[channelId] = { items: [], more: false, moreAfter: false, loaded: false, loading: false };
+      this.logs[channelId] = emptyLog();
       log = this.logs[channelId];
     }
     log.items.push(item);
@@ -3382,6 +3455,8 @@ export class ServerConn {
     if (!log || idx < 0) return;
     // Taken out once it went: what is refused here stays where it can be tried again.
     const old = log.items[idx];
+    // What was sealed once does not go out in the clear, whatever became of the conversation.
+    if (old.seal && !this.seals(channelId)) throw new Error(t('chat.message.notSent'));
     this.sendMessage(channelId, old.content, decodeMeta(old.meta));
     this.discardMessage(channelId, id);
   }

@@ -521,7 +521,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | "Connecting to {name}" | ConnState.svelte:60-62 | ui/dialogs.rs:2970 | present | | |
 | "Add a server to begin" + button | ConnState.svelte:31-33 | ui/dialogs.rs:2954-2962 | present | | |
 | "Remove from list" offered on every state but ready | ConnState.svelte:63-68 | ui/dialogs.rs:3624 (`remove`, on every state but online; also the rail menu ui/sidebar.rs) | present | - |  |
-| Messages still pending when the connection drops are marked failed (`core.conn.lostMessage`) | srv:990, 2908 | ui.rs:1190-1195 (at the next `Online`, not at the drop) | present | | |
+| Messages still pending when the connection drops are marked failed (`core.conn.lostMessage`) and wait, with their conversation, to be sent again; one that got through is found out by its id | server.svelte.ts (`failPending`, `unsent`, `askForUnsent`, `gotThrough`) | ui/unsent.rs (at the next `Online`, not at the drop) | present | | |
 | Message not confirmed in 15 s is marked failed | srv:2308-2314 (`core.conn.noResponse`) | ui.rs:2158-2162 (`core.msg.sendingFailed`) | present | Other words | |
 | Sending while not connected: `core.conn.notConnected` | srv:2305 | net.rs:2261, 2596, 2717 (`core.conn.notConnected`) | present | - | S |
 | **Error and notice words** | | | | | |

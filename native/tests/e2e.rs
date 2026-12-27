@@ -1933,6 +1933,25 @@ async fn the_program_from_the_outside() {
     })
     .await;
 
+    // ---- a message the server does not take: Mo wrote too much, elsewhere
+    app.forget();
+    let (twin_session, _) = Session::connect(&twin, &Options::new(&server.url()))
+        .await
+        .unwrap();
+    click(800, 887);
+    xdotool(&["type", "--delay", "20", "said into the void"]);
+    for _ in 0..20 {
+        twin_session.say(&second, "too much", None).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    xdotool(&["key", "Return"]);
+    app.expect(&mut bot, "the message refused", |l| {
+        l.starts_with("TRACE error rate_limited")
+    })
+    .await;
+    drop(twin_session);
+    screenshot("7-not-sent");
+
     // ---- the server goes away and comes back
     app.forget();
     drop(bot);
@@ -1943,6 +1962,8 @@ async fn the_program_from_the_outside() {
         l.starts_with("TRACE online")
     })
     .await;
+    // What the server did not take waits to be sent again.
+    app_expect_alone(&mut app, "what was not sent", |l| l == "TRACE unsent 1").await;
     // It is in voice again without being asked, and what it knew is there.
     app_expect_alone(&mut app, "voice again", |l| l == "TRACE voice connected").await;
     let (session, ready) = Session::connect(&olivia, &Options::new(&server.url()))
@@ -1964,6 +1985,14 @@ async fn the_program_from_the_outside() {
     })
     .await;
     screenshot("7-after-restart");
+    click(799, 842);
+    let again: Message = bot
+        .wait("what is sent again", |f| match f {
+            Frame::Message { m } if m.author == mo && m.channel == general => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(again.content, "said into the void");
 
     // ---- the next start goes where the last one went, as the same person
     drop(app);

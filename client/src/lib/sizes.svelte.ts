@@ -1,5 +1,5 @@
 import type { ServerConn } from './server.svelte';
-import { type Choice, type Layer, type Line, layerFor, layerToAsk, newLine, type Picture, readLine, type Why, whyNot } from './layers';
+import { type Choice, type Layer, type Line, layerFor, layerToAsk, newLine, nextRefused, type Picture, readLine, type Refused, type Why, whyNot } from './layers';
 
 /** How often is measured what the line carries, and looked at why a picture is small: as often as the server says what it lost. */
 const MEASURE_EVERY_MS = 1000;
@@ -34,11 +34,17 @@ export class Sizes {
   private line: Line = newLine();
   private fits = new Map<string, Layer>();
   private asked = new Map<string, { layer: Layer; at: number }>();
+  /**
+   * Another size was refused, and is asked for again after a while (`pending`). Until then it is not
+   * known which one the server holds to, as it does not say which of several requests it refused.
+   */
+  private refusals = new Map<string, Refused & { pending: boolean }>();
   private waits = new Map<string, ReturnType<typeof setTimeout>>();
   private timer: ReturnType<typeof setInterval> | null = null;
-  /** Of the packets sent to us, which part the server says was lost; and the least it said since we last looked. */
+  /** Of the packets sent to us, which part the server says was lost; and the least and the most it said since we last looked. */
   private lost = 0;
   private lostLeast = 0;
+  private lostMost = 0;
 
   constructor(call: SizesCall) {
     this.call = call;
@@ -116,13 +122,20 @@ export class Sizes {
   onLine(lost: number): void {
     this.lost = lost / 100;
     this.lostLeast = Math.min(this.lostLeast, this.lost);
+    this.lostMost = Math.max(this.lostMost, this.lost);
   }
 
-  /** The server would not hear of another size just now: it is asked for again a little later. */
+  /**
+   * The server would not hear of another size just now: it is asked for again a little later, whether
+   * it already said what we are sent or not.
+   */
   refused(kind: Picture, user: string): void {
-    const asked = this.asked.get(keyOf(kind, user));
-    const shown = this.shown[keyOf(kind, user)];
-    if (asked && shown) this.asked.set(keyOf(kind, user), { layer: shown.layer, at: asked.at });
+    const key = keyOf(kind, user);
+    const last = this.refusals.get(key);
+    // Asked for before the last refusal came, and refused with it.
+    if (!this.asked.has(key) || last?.pending) return;
+    this.refusals.set(key, { ...nextRefused(last, Date.now()), pending: true });
+    this.explain();
   }
 
   /** Not watched any more. What was chosen for it stays. */
@@ -132,6 +145,7 @@ export class Sizes {
     this.waits.delete(key);
     this.fits.delete(key);
     this.asked.delete(key);
+    this.refusals.delete(key);
     delete this.shown[key];
     delete this.why[key];
     if (!this.asked.size) this.rest();
@@ -143,6 +157,7 @@ export class Sizes {
     this.waits.clear();
     this.fits.clear();
     this.asked.clear();
+    this.refusals.clear();
     this.shown = {};
     this.why = {};
     this.line = newLine();
@@ -152,7 +167,7 @@ export class Sizes {
   private rest(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    this.lost = this.lostLeast = 0;
+    this.lost = this.lostLeast = this.lostMost = 0;
   }
 
   private wish(kind: Picture, key: string): Layer {
@@ -164,8 +179,11 @@ export class Sizes {
     const key = keyOf(kind, user);
     if (!conn || !this.on || !this.call.watches(kind, user)) return;
     const layer = this.wish(kind, key);
-    if (this.asked.get(key)?.layer === layer) return;
-    if (conn.send({ t: 'watch', user, kind, on: true, layer })) this.asked.set(key, { layer, at: Date.now() });
+    const refused = this.refusals.get(key);
+    if (refused?.pending ? Date.now() - refused.at < refused.wait : this.asked.get(key)?.layer === layer) return;
+    if (!conn.send({ t: 'watch', user, kind, on: true, layer })) return;
+    this.asked.set(key, { layer, at: Date.now() });
+    if (refused) refused.pending = false;
   }
 
   private async measure(): Promise<void> {
@@ -176,9 +194,10 @@ export class Sizes {
     report.forEach((s) => {
       if (s.type === 'candidate-pair' && s.nominated && typeof s.currentRoundTripTime === 'number') rtt = s.currentRoundTripTime * 1000;
     });
-    // One bad second is no line that is short: it has to be so for all of the time.
-    this.line = readLine(this.line, performance.now(), this.lostLeast, rtt);
-    this.lostLeast = this.lost;
+    // One bad second is no line that is short, and one good one between two bad ones no line that is
+    // fine: either has to be so for all of the time.
+    this.line = readLine(this.line, performance.now(), this.lostLeast, rtt, this.lostMost);
+    this.lostLeast = this.lostMost = this.lost;
     for (const { kind, user } of this.call.watched) this.ask(kind, user);
     this.explain();
   }
@@ -195,7 +214,8 @@ export class Sizes {
 
   private reason(kind: Picture, key: string): Why | null {
     const shown = this.shown[key];
-    if (!shown) return null;
+    // Of what the server would not hear of nobody's line is to blame.
+    if (!shown || this.refusals.get(key)?.pending) return null;
     const asked = this.asked.get(key);
     const fits = this.fits.get(key) ?? 'h';
     return whyNot({ shown: shown.layer, layers: shown.layers, choice: this.choice(kind, key.slice(kind.length + 1)), fits, asked: asked?.layer ?? fits, since: asked ? Date.now() - asked.at : 0 });

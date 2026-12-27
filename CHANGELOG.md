@@ -39,6 +39,13 @@ the server and gets the same changes as soon as the server is updated.
   "Always small"; should only the large one come, since the connection of
   who sends it carries no more, the picture says so. In the browser, the
   app, the Rust client and on Android; the server has to be updated first.
+- Where the server was asked for too much at once, a picture could stay small
+  for good and its sender be blamed for it. It is asked for again now. In the
+  browser, the app, the Rust client and on Android.
+- In the browser and the app, a line that loses packets every other second no
+  longer gets the large picture back every ten seconds.
+- A viewer's connection can no longer be flooded by somebody who sends their
+  picture in two ways at once. The server has to be updated.
 - A screen shared from a browser or the app after a camera, or after another
   screen, no longer sometimes stays blurred or nearly still. The server has
   to be updated.
@@ -58,6 +65,10 @@ the server and gets the same changes as soon as the server is updated.
   once when you look at the window. Before, the app stayed offline until
   you pressed "Try again". In the browser, the app, the Rust client and on
   Android.
+- A message that was on its way when the connection broke no longer vanishes
+  as it comes back, in the browser and the app: it stays with its text, to be
+  sent again or discarded, also in a conversation that has no other message.
+  One that did arrive is not offered again, in the Rust client neither.
 
 - Going to another channel while someone there turned a camera or a screen on
   could end the call that was just being made. In the browser, the app, the

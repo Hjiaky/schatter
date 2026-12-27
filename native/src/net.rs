@@ -2681,7 +2681,7 @@ impl Worker {
                     } if code == "rate_limited"
                         && self.call.as_ref().is_some_and(|c| c.server == server) =>
                     {
-                        self.sizes.refused(user);
+                        self.sizes.refused(user, Instant::now());
                     }
                     Frame::Error {
                         reference, message, ..

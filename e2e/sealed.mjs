@@ -263,6 +263,55 @@ try {
   }
   step('after a lost connection, with the page open, a conversation is no channel and still encrypted');
 
+  // ---- what was on its way as the connection was lost: one that never went out, one that arrived and
+  // of which only the confirmation did not, and one that was to begin a conversation
+  await gus.setViewportSize({ width: 1280, height: 800 });
+  const nell = await enter(await context(), 'Nell', `${base}/`);
+  const nellId = await me(nell);
+  await openDm(gus, nellId);
+  await waitFor('the conversation with Nell', () => gus.evaluate((id) => !!window.__schatter.servers[0].dmWith(id), nellId));
+  await gus.evaluate(() => {
+    const conn = window.__schatter.servers[0];
+    const { ws } = conn;
+    const [send, handle] = [ws.send.bind(ws), Object.getPrototypeOf(conn).handle];
+    ws.send = (text) => (window.__holds && JSON.parse(text).t === 'send' ? undefined : send(text));
+    conn.handle = (m) => (m.t === 'message' ? undefined : handle.call(conn, m));
+    conn.lost = ws;
+  });
+  const holdBack = (on) => gus.evaluate((on) => (window.__holds = on), on);
+  await holdBack(true);
+  await say(gus, 'The first word to Nell.');
+  await openDm(gus, oliviaId);
+  await say(gus, 'This one never left.');
+  await holdBack(false);
+  await say(gus, 'This one arrived.');
+  await row(olivia, 'This one arrived.').waitFor();
+  gus.sent.length = 0;
+  await server.stop(true);
+  server = startServer(['--name', 'Quay', '--open', ...older], server);
+  await waitFor('the page to be back', () => gus.evaluate(() => window.__schatter.servers[0].ws !== window.__schatter.servers[0].lost && window.__schatter.servers[0].status === 'ready'), 60_000);
+  await gus.evaluate(() => delete window.__schatter.servers[0].handle);
+  await row(gus, 'And typed after it.').waitFor();
+  const failed = gus.locator('[data-testid="message"].failed');
+  await waitFor('only the one that never left to be marked', async () => (await failed.allTextContents()).length === 1);
+  await row(gus, 'This one never left.').and(failed).waitFor();
+  must((await row(gus, 'This one arrived.').count()) === 1, 'what arrived is there twice, or not at all');
+  await verified(gus, 'This one arrived.');
+  await looks(gus, 'unsent');
+  await failed.getByRole('button', { name: 'Send again' }).click();
+  await row(olivia, 'This one never left.').waitFor();
+  await waitFor('nothing to be marked', async () => (await failed.count()) === 0);
+  must((await row(gus, 'This one never left.').count()) === 1, 'what was sent again is there twice');
+  await openDm(gus, nellId);
+  await row(gus, 'The first word to Nell.').and(failed).waitFor();
+  await picture(gus, 'unsent-first-word');
+  await failed.getByRole('button', { name: 'Send again' }).click();
+  await openDm(nell, gusId);
+  await row(nell, 'The first word to Nell.').waitFor();
+  // (Nell came to a server that does not let her say that she can open what is sealed.)
+  must(!gus.sent.some((f) => f.includes('never left')), 'sent again it went out in the clear');
+  step('what did not get through is still there after a lost connection, goes sealed when sent again, and what arrived is there once');
+
   // ---- what comes in the clear, and what does not open
   await olivia.evaluate((peer) => {
     const conn = window.__schatter.servers[0];

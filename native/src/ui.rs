@@ -39,6 +39,7 @@ mod sizes;
 pub mod soundboard;
 pub mod theme;
 pub mod time;
+mod unsent;
 pub mod viewer;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -2303,24 +2304,12 @@ impl Client {
                     // Who reacted is asked again: what was given and taken
                     // back meanwhile did not arrive.
                     s.reacted = reacted::Reacted::default();
-                    // The same server again after a lost connection: what
-                    // was read stays. Another one: from nothing.
-                    match &mut s.state {
-                        Some(state) if state.server.id == ready.server.id => {
-                            state.apply(&Frame::Ready(ready));
-                        }
-                        _ => s.state = Some(State::new(*ready)),
-                    }
+                    s.take_ready(*ready);
                     if let Some(state) = &mut s.state {
                         reads = settle_reads(&store, state, &before);
                         reads.extend(move_archive(&store, state, &server, &s.eph_unseen));
                     }
-                    // Messages that were waiting for the connection.
-                    for p in &mut s.pending {
-                        if p.failed.is_none() {
-                            p.failed = Some(t("core.conn.lostMessage"));
-                        }
-                    }
+                    reads.extend(s.ask_for_unsent());
                 }
                 for request in reads {
                     self.send(Cmd::Request {
@@ -2338,6 +2327,9 @@ impl Client {
                             state.channels.len()
                         )
                     });
+                    if !s.pending.is_empty() {
+                        self.trace(|| format!("unsent {}", s.pending.len()));
+                    }
                 }
                 if self.active.as_deref() == Some(server.as_str()) {
                     self.after_ready(tx);
@@ -2809,8 +2801,16 @@ impl Client {
             }
             _ => None,
         };
+        if matches!(frame, Frame::Ready(_)) {
+            state.hold(s.pending.iter().map(|p| p.channel.clone()));
+        }
         let was_guest = state.is_guest();
         let changed = state.apply(&frame);
+        // Whether it was asked for or is read again: what is there did get
+        // through.
+        if let Frame::History { messages, .. } | Frame::Messages { messages, .. } = &frame {
+            unsent::got_through(&mut s.pending, &me, messages);
+        }
         // What a guest was told is not there may be there for a member.
         if state.is_guest() != was_guest {
             s.previews.clear();

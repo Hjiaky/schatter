@@ -851,6 +851,7 @@ impl Worker {
         // The logs of a server that was only away are kept.
         match &mut conn.state {
             Some(state) if state.me.id == ready.me.id && state.server.id == ready.server.id => {
+                conn.chat.hold(state);
                 state.apply(&Frame::Ready(Box::new(ready)));
             }
             state => *state = Some(State::new(ready)),
@@ -1020,6 +1021,9 @@ impl Worker {
             conn.removed = Some(message.clone());
         }
         let Some(state) = &mut conn.state else { return };
+        if matches!(frame, Frame::Ready(_)) {
+            conn.chat.hold(state);
+        }
         let changed = state.apply(&frame);
         conn.dirty.all |= changed.all;
         conn.dirty.server |= changed.server;
