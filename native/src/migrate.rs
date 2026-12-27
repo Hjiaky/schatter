@@ -484,6 +484,9 @@ pub fn prefs_from(web: &Value, base: Prefs) -> Prefs {
     if let Some(key) = text("pttKey").as_deref().and_then(key_name) {
         p.ptt_key = key;
     }
+    if let Some(Value::Bool(on)) = web.get("pttElsewhere") {
+        p.ptt_elsewhere = *on;
+    }
     if let Some(keys) = web.get("desktopKeys") {
         let key = |k: &str| keys.get(k).and_then(Value::as_str).map(str::to_owned);
         p.global_mute = key("mute");
@@ -924,7 +927,7 @@ mod tests {
             "theme": "no such theme", "language": "xx", "cueVolume": 99, "mode": "open",
             "gateHold": 100000, "pttKey": "Backquote", "screenFps": 7, "screenMbit": 12,
             "volumes": {"short": 1, ("ef".repeat(32)): 5},
-            "noiseSuppression": false, "desktopKeys": {"mute": "Control+Alt+M", "deafen": null},
+            "noiseSuppression": false, "pttElsewhere": true, "desktopKeys": {"mute": "Control+Alt+M", "deafen": null},
         });
         let p = prefs_from(&web, Prefs::default());
         assert_eq!(
@@ -933,6 +936,14 @@ mod tests {
         );
         assert_eq!(p.cue_volume, 1.0);
         assert_eq!(p.ptt_key, "`");
+        assert!(p.ptt_elsewhere);
+        // Off unless it was switched on, and nothing but a yes does that.
+        for odd in [
+            serde_json::json!({}),
+            serde_json::json!({"pttElsewhere": "true"}),
+        ] {
+            assert!(!prefs_from(&odd, Prefs::default()).ptt_elsewhere);
+        }
         assert_eq!((p.screen_fps, p.screen_mbit), (30, 12));
         assert_eq!(p.volumes.len(), 1);
         assert_eq!(p.volumes.values().next(), Some(&2.0));

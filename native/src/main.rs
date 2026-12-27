@@ -19,6 +19,7 @@ mod cases;
 mod changelog;
 mod desktop;
 mod effects;
+mod elsewhere;
 mod fetch;
 mod film;
 mod icon;

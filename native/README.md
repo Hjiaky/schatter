@@ -320,7 +320,11 @@ not; the uninstaller inside the installer stays unsigned either way.
 Push to talk takes a key of one's choice, and mute and deafen can have keys
 that work while another program is in front (Settings → Voice): a letter,
 a digit or the space bar with Ctrl, Alt or Super, or F1 to F24; they act
-only while in a call, as the desktop app's do. Everything is also a
+only while in a call, as the desktop app's do. The key to talk can work
+there as well ("Also while another program is in front"), and any key can
+be it: it is looked at and not taken, so a game still gets it. Under
+Wayland the desktop has to hand it on (the GlobalShortcuts portal), and
+then keeps it from other programs during the call. Everything is also a
 button.
 
 **Games** are behind the Games button in the channel's header, here as in
@@ -454,7 +458,11 @@ a second start on the same directory, which ends and shows the window of
 the first (also one that was minimised), a start on another directory,
 which runs beside it, and a start after the first was killed; and a window
 closed to the tray, which the tray's icon shows and hides and a second
-start shows. On the way it tests the microphone in the settings, mutes and
+start shows. `elsewhere` (`tests/elsewhere.rs`) then holds the key to talk
+in a terminal in front of the window: the other in the call hears it, the
+terminal gets it, and it is let go of with the window, the lock of the
+screen, another layout and the end of the call; then the same as a
+stand-in for a Wayland desktop's portal says it. On the way it tests the microphone in the settings, mutes and
 turns down the sound of a watched screen, and checks the words a closed
 call is explained in. Then `look` (`tests/look.rs`) fills two servers and
 goes through the window: formatted messages, a reply, a mention, editing,
@@ -465,8 +473,8 @@ away), a guest in the lobby who is made a member and the owner's switch for
 guest mode, and a film in a message (`tests/films/look.mp4`): played, its
 pictures counted as they move on, paused and played on, shown large and
 over by itself. A click on a notification is tested against a stand-in notification
-daemon on a bus of its own. It needs `xvfb openbox xdotool xclip
-imagemagick mesa-vulkan-drivers dbus` (xclip puts a picture on the
+daemon on a bus of its own. It needs `xvfb openbox xdotool xclip xterm
+x11-xkb-utils imagemagick mesa-vulkan-drivers dbus` (xclip puts a picture on the
 clipboard, to be pasted into a message). Last, `bots` (`tests/bots.rs`): the
 program marks a member as a bot from its menu, presses and types its
 commands, and what arrives is read at the bot.

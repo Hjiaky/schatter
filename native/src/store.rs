@@ -147,6 +147,9 @@ pub struct Prefs {
     pub push_to_talk: bool,
     /// The key for push to talk, as the window names keys (`settings::key_name`) (`` ` ``, `f8`, …).
     pub ptt_key: String,
+    /// The key talks in a call also while another program is in front
+    /// (`elsewhere.rs`).
+    pub ptt_elsewhere: bool,
     /// Keys that work while other programs have the focus (Linux, X11).
     pub global_mute: Option<String>,
     pub global_deafen: Option<String>,
@@ -286,6 +289,7 @@ impl Default for Prefs {
             screen_volumes: BTreeMap::new(),
             push_to_talk: false,
             ptt_key: "`".into(),
+            ptt_elsewhere: false,
             global_mute: None,
             global_deafen: None,
             input_device: String::new(),

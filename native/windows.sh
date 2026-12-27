@@ -83,6 +83,10 @@ for name in windows_window windows_shell; do
   run xvfb-run -a -s "-screen 0 1600x1000x24" wine "$(exe $name)" --ignored --nocapture
 done
 
+# The key to talk in other programs: a key pressed is seen down.
+wineserver -k 2>/dev/null || true
+run xvfb-run -a -s "-screen 0 1280x720x24" wine "$(exe schatter-native)" --ignored --nocapture elsewhere::windows
+
 # The program itself: its window is drawn (the trace counts the frames).
 cargo build --locked --target $target --bin schatter-native 2>&1 | tail -1
 program=$PWD/target/$target/debug/schatter-native.exe

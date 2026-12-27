@@ -45,7 +45,7 @@ jobs:
             libwayland-dev libvulkan-dev libfontconfig-dev libxcb1-dev libasound2-dev \
             libpipewire-0.3-dev clang dbus pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils \
             xdg-desktop-portal xdg-desktop-portal-wlr gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools \
-            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool xclip xterm imagemagick mesa-vulkan-drivers \
+            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool xclip xterm x11-xkb-utils imagemagick mesa-vulkan-drivers \
             rpm cpio desktop-file-utils appstream
       - run: cargo fmt --all -- --check
         working-directory: native
@@ -192,6 +192,9 @@ jobs:
       # the tray's icon and menu taking every change. A runner shows
       # nothing to anyone: what Windows answers is printed.
       - run: cargo test --bin schatter-native --locked -- --ignored --nocapture desktop::windows
+        working-directory: native
+      # The key to talk in other programs: a key pressed is seen down.
+      - run: cargo test --bin schatter-native --locked -- --ignored --nocapture elsewhere::windows
         working-directory: native
       # A second start hands over to the first and ends, a start on another
       # directory runs beside it, and the identity is written where Windows

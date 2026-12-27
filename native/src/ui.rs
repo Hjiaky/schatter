@@ -55,6 +55,7 @@ use schatter_core::wire::{
 use tokio::sync::mpsc;
 
 use crate::attention::Trigger;
+use crate::elsewhere::{Standing, Told, Watch, Way};
 use crate::fetch::{self, Progress, Wanted};
 use crate::net::{Cmd, ConnStatus, Key, Update, VoiceStatus};
 use crate::stage::Stage;
@@ -1289,6 +1290,18 @@ pub struct Client {
     muted_before_deafen: bool,
     gate: schatter_gate::Settings,
     talk_held: bool,
+    /// How the key to talk can be heard while another program is in front;
+    /// `None` until that is known, which is asked once it matters.
+    pub elsewhere_way: Option<Way>,
+    elsewhere_asked: bool,
+    /// What listens for it, while something does, and how that stands.
+    /// Each has a number, by which what an ended one said is told apart.
+    elsewhere: Option<Watch>,
+    elsewhere_no: u64,
+    pub elsewhere_stands: Option<Standing>,
+    /// The key last asked about, and whether this keyboard has it: for the
+    /// settings, which are looked at while nothing listens.
+    pub elsewhere_known: (String, bool),
     want_share: bool,
     /// What the share sends right now, while there is one.
     share_stats: Option<crate::net::ShareStats>,
@@ -1658,6 +1671,12 @@ impl Client {
             muted_before_deafen: false,
             gate: start.gate,
             talk_held: false,
+            elsewhere_way: None,
+            elsewhere_asked: false,
+            elsewhere: None,
+            elsewhere_no: 0,
+            elsewhere_stands: None,
+            elsewhere_known: (String::new(), true),
             want_share: false,
             share_stats: None,
             share_window: None,
@@ -4012,6 +4031,84 @@ impl Client {
         }
     }
 
+    /// Listens for the key to talk while another program is in front, for
+    /// as long as all of it holds: push to talk, switched on for that, in
+    /// a call, and, where the key is looked at, the window not in front.
+    /// Anything else ends it, which lets go of the key.
+    fn tend_elsewhere(&mut self) {
+        if self.prefs.push_to_talk && !self.elsewhere_asked {
+            // The desktop may take its time to say.
+            self.elsewhere_asked = true;
+            let app = self.app.clone();
+            let _ = std::thread::Builder::new()
+                .name("talk-way".into())
+                .spawn(move || {
+                    let way = crate::elsewhere::way();
+                    app.update(move |s: &mut Client, _| {
+                        s.trace(|| format!("elsewhere way {way:?}"));
+                        s.elsewhere_way = Some(way);
+                    });
+                });
+        }
+        if self.elsewhere_way == Some(Way::Look)
+            && self.prefs.push_to_talk
+            && self.prefs.ptt_elsewhere
+            && self.elsewhere_known.0 != self.prefs.ptt_key
+        {
+            let (key, app) = (self.prefs.ptt_key.clone(), self.app.clone());
+            self.elsewhere_known = (key.clone(), true);
+            let _ = std::thread::Builder::new()
+                .name("talk-way".into())
+                .spawn(move || {
+                    let known = crate::elsewhere::known(&key);
+                    app.update(move |s: &mut Client, _| {
+                        if s.elsewhere_known.0 == key {
+                            s.elsewhere_known.1 = known;
+                        }
+                    });
+                });
+        }
+        let wanted = self.elsewhere_way.filter(|way| {
+            self.prefs.push_to_talk
+                && self.prefs.ptt_elsewhere
+                && self.voice.channel.is_some()
+                && match way {
+                    Way::Look => !self.window_active,
+                    // The desktop keeps the key from this window too, and
+                    // says what it does whichever is in front.
+                    Way::Portal => true,
+                    Way::Nowhere => false,
+                }
+        });
+        let key = &self.prefs.ptt_key;
+        match (wanted, &self.elsewhere) {
+            (None, None) => return,
+            (Some(way), Some(watch)) if watch.is_for(way, key) => return,
+            _ => {}
+        }
+        // The one before is over before the next begins.
+        self.elsewhere = None;
+        self.elsewhere_stands = None;
+        self.elsewhere_no += 1;
+        self.trace(|| format!("elsewhere {wanted:?}"));
+        if let Some(way) = wanted {
+            let (net, app, no) = (self.net.clone(), self.app.clone(), self.elsewhere_no);
+            self.elsewhere = Some(Watch::start(way, key, move |told| match told {
+                // Not by way of the window, which may be busy or not drawn:
+                // the microphone is the network thread's.
+                Told::Held(held) => {
+                    let _ = net.send(Cmd::TalkElsewhere(held));
+                }
+                Told::Stands(standing) => app.update(move |s: &mut Client, _| {
+                    if s.elsewhere_no == no {
+                        s.trace(|| format!("elsewhere {standing:?}"));
+                        s.elsewhere_stands = Some(standing);
+                    }
+                }),
+            }));
+        }
+    }
+
     fn next_server(&mut self, tx: &mut Tx) {
         let keys: Vec<Key> = self.servers.iter().map(|s| s.key.clone()).collect();
         let at = keys.iter().position(|k| Some(k) == self.active.as_ref());
@@ -4763,6 +4860,7 @@ impl Client {
             self.talk(held);
             tx.wake_after(Duration::from_millis(25));
         }
+        self.tend_elsewhere();
         // The title says how many mentions wait, as the web client's tab.
         let waiting = total(self.servers.iter().map(Server::mentions));
         if waiting != self.title_count {
@@ -4890,6 +4988,12 @@ impl Client {
     /// The window came to the front, or left it.
     pub fn fronted(&mut self, active: bool, _tx: &mut Tx) {
         self.window_active = active;
+        // What was held for another program is not held on for this one, nor
+        // the other way round. At once, not on the next turn.
+        if let Some(watch) = &self.elsewhere {
+            watch.let_go();
+        }
+        self.tend_elsewhere();
         if active {
             if self.asking.replace(false) {
                 crate::attention::flash(&self.app, false);

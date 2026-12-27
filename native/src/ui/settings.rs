@@ -12,6 +12,7 @@ use super::i18n::{LOCALES, t, tn, tp};
 use super::parts::{self, Kind, Named, Reach};
 use super::theme::*;
 use super::{Client, Dialog, cut};
+use crate::elsewhere::{Standing, Way};
 use crate::net::{Cmd, Key};
 use crate::store::Accent;
 
@@ -1170,6 +1171,70 @@ impl Client {
         })
     }
 
+    /// Whether the key talks while another program is in front as well: the
+    /// switch, what it means on this desktop, and how it stands with the
+    /// key (`SettingsDialog.svelte`, `ptt-elsewhere`). Nothing until the
+    /// desktop said how it can.
+    fn elsewhere_rows(&self) -> Vec<El> {
+        let th = &self.th;
+        let Some(way) = self.elsewhere_way else {
+            return Vec::new();
+        };
+        let on = self.prefs.ptt_elsewhere;
+        let label = t("settings.voice.elsewhere");
+        let hint = |key: &str| parts::hint(t(key), th);
+        if way == Way::Nowhere {
+            return vec![
+                parts::check_disabled("set-ptt-elsewhere", label, false, th),
+                hint("settings.voice.elsewhereNone"),
+            ];
+        }
+        let portal = way == Way::Portal;
+        let mut rows = vec![
+            parts::check("set-ptt-elsewhere", label, on, th).on_press(|this: &mut Client| {
+                this.prefs.ptt_elsewhere = !this.prefs.ptt_elsewhere;
+                this.save_prefs();
+            }),
+            hint(if portal {
+                "settings.voice.elsewherePortal"
+            } else {
+                "settings.voice.elsewhereLook"
+            }),
+        ];
+        if !on {
+            return rows;
+        }
+        let stands = if way == Way::Look && !self.elsewhere_known.1 {
+            Some(&Standing::Refused)
+        } else {
+            self.elsewhere_stands.as_ref()
+        };
+        if stands != Some(&Standing::Refused) && crate::elsewhere::writes(&self.prefs.ptt_key) {
+            rows.push(hint(if portal {
+                "settings.voice.elsewhereWritesPortal"
+            } else {
+                "settings.voice.elsewhereWrites"
+            }));
+        }
+        match stands {
+            Some(Standing::Asked) => rows.push(hint("settings.voice.elsewhereAsked")),
+            Some(Standing::Heard(Some(called))) => rows.push(parts::hint(
+                tp("settings.voice.elsewhereKey", &[("key", called)]),
+                th,
+            )),
+            Some(Standing::Refused) => rows.push(parts::error_text(
+                t(if portal {
+                    "settings.voice.elsewhereRefusedPortal"
+                } else {
+                    "settings.voice.elsewhereRefused"
+                }),
+                th,
+            )),
+            Some(Standing::Heard(None)) | None => {}
+        }
+        rows
+    }
+
     fn voice_tab(&self, d: &SettingsDialog, list: &mut Option<El>, cx: &mut Cx<Client>) -> El {
         use schatter_gate::Mode;
         let th = &self.th;
@@ -1259,6 +1324,8 @@ impl Client {
             .child(parts::field(t("settings.voice.microphone"), input, th))
             .child(parts::field(t("settings.voice.othersHearMe"), modes, th));
         if ptt {
+            let elsewhere = self.prefs.ptt_elsewhere
+                && matches!(self.elsewhere_way, Some(Way::Look | Way::Portal));
             let key_label = if d.capturing {
                 t("settings.pressKey")
             } else {
@@ -1269,10 +1336,17 @@ impl Client {
                     .items_end()
                     .gap(S2)
                     .child(
-                        parts::hint(t("settings.voice.pttHint"), th)
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0),
+                        parts::hint(
+                            t(if elsewhere {
+                                "settings.voice.pttHintAlso"
+                            } else {
+                                "settings.voice.pttHint"
+                            }),
+                            th,
+                        )
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
                     )
                     .child(
                         parts::btn("set-ptt-key", key_label, Kind::Plain, th)
@@ -1292,6 +1366,7 @@ impl Client {
                             ),
                     ),
             );
+            hear = hear.children(self.elsewhere_rows());
             // Where the system cannot say what Caps Lock does (a Wayland
             // desktop), it is said so.
             if !crate::capslock::available() {

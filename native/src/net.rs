@@ -220,6 +220,9 @@ pub enum Cmd {
     SetDeafened(bool),
     /// What of the microphone is sent; kept for the next start.
     SetGate(Settings),
+    /// The key to talk as it is heard while another program is in front
+    /// (`elsewhere.rs`): held, which is said again while it is, or let go.
+    TalkElsewhere(bool),
     /// Push to talk on or off, and whether its key is held.
     PushToTalk {
         on: bool,
@@ -1403,6 +1406,9 @@ struct Worker {
     deafened: bool,
     push_to_talk: bool,
     talk_held: bool,
+    /// When the key was last said to be held while another program is in
+    /// front; `None` once it is let go.
+    talk_elsewhere: Option<Instant>,
     want_share: bool,
     /// Whether the server was asked to end the screen and has not said
     /// yet that it did.
@@ -1595,6 +1601,7 @@ impl Worker {
             deafened: false,
             push_to_talk: false,
             talk_held: false,
+            talk_elsewhere: None,
             want_share: false,
             share_stopping: false,
             rejoin_at: None,
@@ -1907,6 +1914,7 @@ impl Worker {
                 _ = levels.tick() => {
                     self.levels();
                     self.tend();
+                    self.elsewhere_due();
                 }
                 _ = looking.tick() => {
                     if route.back(crate::online::route()) {
@@ -3015,7 +3023,18 @@ impl Worker {
                 self.deafened = deafened;
                 self.voice_state().await;
             }
+            Cmd::TalkElsewhere(held) => {
+                let was = self.talk_elsewhere.is_some();
+                self.talk_elsewhere = held.then(Instant::now);
+                if was != held {
+                    self.trace(|| format!("talk elsewhere {held}"));
+                    self.capture();
+                }
+            }
             Cmd::PushToTalk { on, held } => {
+                if !on {
+                    self.talk_elsewhere = None;
+                }
                 self.push_to_talk = on;
                 self.talk_held = held;
                 self.capture();
@@ -4463,13 +4482,27 @@ impl Worker {
         }
     }
 
+    /// A key held while another program is in front is said to be held again
+    /// and again: once it no longer is, whatever became of what looks at it,
+    /// it is held no more.
+    fn elsewhere_due(&mut self) {
+        if self
+            .talk_elsewhere
+            .is_some_and(|said| said.elapsed() >= crate::elsewhere::STALE)
+        {
+            self.talk_elsewhere = None;
+            self.trace(|| "talk elsewhere stale".into());
+            self.capture();
+        }
+    }
+
     /// Whether the microphone is taken: not while muted or deafened, and
     /// with push to talk only while its key is held.
     fn capture(&self) {
         let mic = !self.muted
             && !self.deafened
             && !self.silenced
-            && (!self.push_to_talk || self.talk_held);
+            && (!self.push_to_talk || self.talk_held || self.talk_elsewhere.is_some());
         self.mic_on.store(mic, Ordering::Relaxed);
         // A sound of the soundboard keeps capture going: it is sent with
         // what is captured, and the microphone itself is left out.
@@ -4818,6 +4851,9 @@ impl Worker {
 
     async fn end_call(&mut self) {
         self.share_stopping = false;
+        // A key held through the end of a call does not talk in the next.
+        self.talk_elsewhere = None;
+        self.capture();
         if let Some(mut call) = self.call.take() {
             for track in call.tracks.values() {
                 track.live.store(false, Ordering::Relaxed);
@@ -6173,6 +6209,46 @@ mod tests {
             updates_tx,
         );
         (worker, updates, dir)
+    }
+
+    /// The key to talk as it is heard while another program is in front
+    /// opens the microphone for as long as it is said to be held, and no
+    /// longer: not when nothing is said any more, not past push to talk,
+    /// not into the next call.
+    #[tokio::test]
+    async fn a_key_held_elsewhere_is_let_go_when_it_is_no_longer_said() {
+        let (mut worker, _updates, dir) = worker("elsewhere");
+        let open = |w: &Worker| w.mic_on.load(Ordering::Relaxed);
+        let ptt = |on| Cmd::PushToTalk { on, held: false };
+        worker.command(ptt(true)).await;
+        assert!(!open(&worker));
+        worker.command(Cmd::TalkElsewhere(true)).await;
+        assert!(open(&worker));
+        // Muted, the key opens nothing.
+        worker.command(Cmd::SetMuted(true)).await;
+        assert!(!open(&worker));
+        worker.command(Cmd::SetMuted(false)).await;
+        assert!(open(&worker));
+        worker.elsewhere_due();
+        assert!(open(&worker), "said a moment ago");
+        // What looked at the key is gone without a word.
+        worker.talk_elsewhere = Instant::now().checked_sub(crate::elsewhere::STALE);
+        worker.elsewhere_due();
+        assert!(!open(&worker));
+        worker.command(Cmd::TalkElsewhere(true)).await;
+        worker.command(Cmd::TalkElsewhere(false)).await;
+        assert!(!open(&worker));
+        // Another way of talking, and back: the key is not held any more.
+        worker.command(Cmd::TalkElsewhere(true)).await;
+        worker.command(ptt(false)).await;
+        assert!(open(&worker), "without push to talk it is open");
+        worker.command(ptt(true)).await;
+        assert!(!open(&worker));
+        // The end of a call lets go as well.
+        worker.command(Cmd::TalkElsewhere(true)).await;
+        worker.command(Cmd::LeaveVoice).await;
+        assert!(!open(&worker));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Something that takes every upload piece whole, and counts the
