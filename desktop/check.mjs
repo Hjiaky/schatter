@@ -89,7 +89,7 @@ async function packaged() {
   say('run-as-node', node.out.includes('RAN AS NODE') ? 'the binary ran a script as Node' : '');
 
   // Remote debugging: refused at start, since no fuse covers it.
-  const port = 20000 + Math.floor(Math.random() * 20000);
+  const port = 20000 + Math.floor(Math.random() * 12000);
   const debug = await run([...sandbox, `--remote-debugging-port=${port}`], {}, 15_000);
   const answered = await fetch(`http://127.0.0.1:${port}/json/version`).then(() => true, () => false);
   say('remote-debugging', debug.running || debug.code !== 1 || answered ? `running ${debug.running}, ended ${debug.code}, port answered ${answered}` : '');

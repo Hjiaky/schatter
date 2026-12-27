@@ -479,6 +479,23 @@ try {
   }
   step('a call someone ended is not made anew');
 
+  // A share given up while its call is being made anew: what it sent is not shown any more.
+  await joinVoice(nora);
+  await nora.evaluate(() => window.__schatter.voice.startShare());
+  await waitFor('what the share sends', () => nora.evaluate(() => !!window.__schatter.voice.shareStats));
+  await nora.evaluate(() => {
+    const v = window.__schatter.voice;
+    void v.recover(true, 'test');
+    if (!v.parked) throw new Error('the share does not wait for its call');
+    v.stopShare();
+  });
+  await connected(nora);
+  await nora.waitForTimeout(2300);
+  const measured = await nora.evaluate(() => [window.__schatter.voice.sharing, window.__schatter.voice.shareStats, window.__schatter.voice.statsTimer]);
+  if (measured.some(Boolean)) throw new Error(`still measured: ${JSON.stringify(measured)}`);
+  await leaveVoice(nora);
+  step('a share given up while its call was away is not measured any more');
+
   // A server from before calls had names: only what is in another channel is surely another device.
   await phone.getByTestId('channel-Second').waitFor();
   await phone.evaluate(() => window.__schatter.voice.leave());

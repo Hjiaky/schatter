@@ -939,8 +939,11 @@ impl TrackOut {
         self.seq_last = None;
         self.seq_floor = 0;
         self.layer = None;
-        // What is to be said of the last one is not so any more.
-        self.news = None;
+        // Which size of the last one they are sent is not so any more. That
+        // it comes in one still is, and is said no second time.
+        if self.sized {
+            self.news = None;
+        }
         self.moved = None;
         self.pt = None;
         self.told = false;
@@ -1339,15 +1342,23 @@ impl Engine {
                 self.dirty |= changed;
                 let now = Instant::now();
                 if kept {
+                    // The others pay for it with sharpness: rationed like a
+                    // viewer who is moved, or whoever looks away and back
+                    // without end would order one after the other.
+                    let mut asks = false;
                     if let Some(peer) = self.peer(session) {
                         for out in &mut peer.outs {
                             if out.origin == origin && out.kind.of() == Some(video) {
                                 // Nothing was sent on it meanwhile.
                                 out.stand_by();
+                                asks |= out.kind.is_picture()
+                                    && out.moves.allow_within(now, Asks::LONGEST_MOVE);
                             }
                         }
                     }
-                    self.fresh_picture(origin, video, layer, now);
+                    if asks || self.alone(session, origin, video) {
+                        self.fresh_picture(origin, video, layer, now);
+                    }
                 }
                 // What is not looked at yet has to be asked for before it
                 // can come.
@@ -1356,6 +1367,13 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Whether nobody but `viewer` looks at this video, or would pay for a
+    /// whole picture of it.
+    fn alone(&self, viewer: SessionId, origin: SessionId, video: Video) -> bool {
+        let looks = |p: &Peer| p.watching.contains_key(&(origin, video));
+        !self.peers.iter().any(|p| p.session != viewer && looks(p))
     }
 
     /// Asks for the whole picture with which `origin`'s video begins for
@@ -1775,10 +1793,7 @@ impl Engine {
                 rationed,
             } => {
                 let now = Instant::now();
-                let alone = !self
-                    .peers
-                    .iter()
-                    .any(|p| p.session != viewer && p.watching.contains_key(&(origin, video)));
+                let alone = self.alone(viewer, origin, video);
                 if let Some(peer) = self.peer(origin) {
                     let shown = peer.video(video);
                     let other = shown.last_ask.filter(|(s, _)| *s != viewer).map(|(_, t)| t);

@@ -28,9 +28,10 @@ export const askForHandle = (context) =>
 // it has written so far; `stop` ends it and removes what it kept. A new server starts in guest
 // mode, in which whoever joins sees next to nothing; the tests here are about everything else, so
 // it is off unless `args` say otherwise (e2e/guests.mjs). `before` is a server that was stopped
-// with `keep`: this one goes on where it was, at its address and with what it kept.
+// with `keep`: this one goes on where it was, at its address and with what it kept. The port is
+// below those the system hands out itself (from 32768 on Linux), one of which may be taken.
 export function startServer(args, before) {
-  const port = before?.port ?? 20000 + Math.floor(Math.random() * 20000);
+  const port = before?.port ?? 20000 + Math.floor(Math.random() * 12000);
   const dataDir = before?.dataDir ?? mkdtempSync(join(tmpdir(), 'schatter-e2e-'));
   const server = spawn(
     binary,

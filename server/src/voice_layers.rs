@@ -568,6 +568,40 @@ async fn changing_ones_mind_all_the_time_costs_the_others_little() {
     assert_eq!(b.seen(2).len(), 201);
 }
 
+/// Nor does one who looks away and back without end, on the track that
+/// stays: in one size as in several.
+#[tokio::test]
+async fn looking_away_and_back_all_the_time_costs_the_others_little() {
+    for layers in [None, all(Video::Camera)] {
+        let mut b = Bench::new(3).await;
+        b.shows(Video::Camera, layers);
+        b.run(200).await;
+        b.watch_camera(2, 1, true);
+        b.watch_camera(3, 1, true);
+        b.run(200).await;
+        let mut sender = Sender::new(b.slot(1, Video::Camera));
+        let sent = layers.map_or(&LAYERS[..0], |_| &LAYERS[..]);
+        b.film(&mut sender, sent, WHOLE, 1).await;
+        b.clients[0].asked.clear();
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_millis(3600) {
+            b.watch_camera(3, 1, false);
+            b.step().await;
+            b.watch_camera(3, 1, true);
+            b.film(&mut sender, sent, PART, 1).await;
+        }
+        // At once, after two seconds, and after four more: by looking again,
+        // and by what waits for it to begin.
+        let most = if begun.elapsed() < Duration::from_secs(5) {
+            4
+        } else {
+            6
+        };
+        let asked = &b.clients[0].asked;
+        assert!(!asked.is_empty() && asked.len() <= most, "{asked:?}");
+    }
+}
+
 /// A browser hears nothing of its line once the server names a stream of a
 /// video that has ended, and then sends the next one as if it had no line.
 #[tokio::test]

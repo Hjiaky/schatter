@@ -619,9 +619,7 @@ export class Voice {
     this.sharing = false;
     this.shareConfirmed = false;
     this.shareTitle = '';
-    if (this.statsTimer) clearInterval(this.statsTimer);
-    this.statsTimer = null;
-    this.shareStats = null;
+    this.endStats();
     // Who could not show this share may not watch the next.
     this.screenAccepts = null;
     stream?.getTracks().forEach((t) => t.stop());
@@ -673,7 +671,16 @@ export class Voice {
     this.parked?.getTracks().forEach((t) => t.stop());
     if (this.parked) void window.schatterDesktop?.shareAudio(false);
     this.parked = null;
-    if (!this.sharing) this.shareTitle = '';
+    if (this.sharing) return;
+    this.shareTitle = '';
+    this.endStats();
+  }
+
+  /** What our share sends is not measured any more, nor shown. */
+  private endStats(): void {
+    if (this.statsTimer) clearInterval(this.statsTimer);
+    this.statsTimer = null;
+    this.shareStats = null;
   }
 
   /** Back in voice after an automatic rejoin: the share that was running goes on. */
@@ -685,6 +692,7 @@ export class Voice {
     if (stream.getVideoTracks()[0]?.readyState !== 'live') {
       stream.getTracks().forEach((t) => t.stop());
       this.shareTitle = '';
+      this.endStats();
       return;
     }
     this.capture = stream;

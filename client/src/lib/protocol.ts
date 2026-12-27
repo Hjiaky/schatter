@@ -1080,10 +1080,11 @@ export interface DesktopBridge {
   /**
    * Empties this page's storage so that nothing written over stays in its file, once `all` of it is
    * kept aside; the page writes it back. False where there is no new file. `storageLeft` is that
-   * copy at the next start, null where there is none, and `storageKept` drops it.
+   * copy at the next start, null where there is none, false where there is one that could not be
+   * read this time, and `storageKept` drops it.
    */
   renewStorage?(all: Record<string, string>): Promise<boolean>;
-  storageLeft?: Record<string, string> | null;
+  storageLeft?: Record<string, string> | false | null;
   storageKept?(): Promise<void>;
   setVoiceState(s: 'off' | 'live' | 'muted' | 'deaf'): void;
   setUnread(n: number): void;

@@ -446,6 +446,7 @@ try {
     }
     const picked = (seen, patterns) => [...seen].filter((id) => patterns.some((r) => r.test(id)));
 
+    server.stop();
     for (const left of [null, ...all]) {
       const listed = all.filter((f) => f !== left);
       const claimLink = await serverListing(listed);

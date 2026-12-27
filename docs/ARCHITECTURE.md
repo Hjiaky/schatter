@@ -1172,7 +1172,10 @@ the settings do not say "sealed" before. That is only done before the app is loa
 when nothing else writes to the storage. The storage may be full at any point of this:
 then what was there stays, the start goes on, and the settings say that the sealed key
 found no room. The copy goes when a later start has found
-everything in its place, and makes good a start that ended in between. An answer
+everything in its place, and makes good a start that ended in between: with what is
+missing, never over what is there. A copy that is there and cannot be read this time is
+not taken for none: nothing is written back or made anew then, and a start that finds
+nobody without it ends and says so. An answer
 of the keyring that comes after another identity took the place counts for nothing.
 
 **The key to talk while another program is in front** (`desktop/talk.js`;
@@ -1414,6 +1417,9 @@ these differences:
   nobody else watches, or where another viewer asked within two seconds:
   then the loss is on the sharer's side and all would wait. That happens at
   most once in two seconds.
+  Whoever looks away from a camera and back has their track
+  kept, and gets a new keyframe for it from the ration of those who are moved to
+  another size.
 - **Retransmission.** Lost video packets are resent on request; lost audio
   is not, because late audio is worthless.
 - **Codec.** The server never transcodes, so a viewer must be able to decode

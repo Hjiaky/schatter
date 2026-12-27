@@ -381,11 +381,19 @@ class Keyring {
     // The storage was made anew (`renew`). Found back as it was written, the copy may go; a start
     // that ended before that is made good from it.
     const left = desktop.storageLeft;
-    if (left && localStorage.getItem(RENEWED_KEY) === null) {
-      // Nobody new is made because the one there is did not come back.
-      if (!(await this.putBack(left)) && !this.there) throw new Error('the storage could not be written back');
-    }
-    else if (left) await desktop.storageKept?.();
+    const back = localStorage.getItem(RENEWED_KEY) !== null;
+    // Nobody new is made because the one there is did not come back.
+    const lost = () => new Error('the storage could not be written back');
+    if (left === false) {
+      // There is a copy that could not be read this time. The word stays, if it was said: without it
+      // a later start would put what is old by then over what is here.
+      if (!back) this.whole = false;
+      if (!back && !this.there) throw lost();
+    } else if (left && !back) {
+      // What is here was written after the copy was made, and stays.
+      const missing = Object.entries(left).filter(([k]) => localStorage.getItem(k) === null);
+      if (!(await this.putBack(Object.fromEntries(missing))) && !this.there) throw lost();
+    } else if (left) await desktop.storageKept?.();
     else localStorage.removeItem(RENEWED_KEY);
     const kept = stored();
     if (this.shut) {

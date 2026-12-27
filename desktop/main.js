@@ -676,8 +676,10 @@ function start() {
     ipc.sync('storage-left', () => {
       try {
         return JSON.parse(fs.readFileSync(STORAGE_FILE, 'utf8'));
-      } catch {
-        return null; // there is none
+      } catch (e) {
+        // There is none, or nothing in it. One that is there and could not be read just now, held by
+        // a virus scanner say, is not the same: the page would take it for gone.
+        return e.code === 'ENOENT' || e instanceof SyntaxError ? null : false;
       }
     });
     ipc.handle('storage-kept', () => {

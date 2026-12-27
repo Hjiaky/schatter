@@ -1205,6 +1205,18 @@ try {
     assert.deepEqual(waiting(c, MODS), ['mine']);
   });
 
+  await check('unsent: one confirmed while an older place is on its way does not wait there', async () => {
+    const c = await connect();
+    await load(c, GENERAL, []);
+    c.conn.sendMessage(GENERAL, 'mine');
+    c.conn.sendMessage(GENERAL, 'not yet');
+    const [first] = sent(c, 'send');
+    c.conn.jump(GENERAL, newId());
+    c.ws.deliver({ t: 'message', m: taken(first) });
+    c.ws.deliver({ t: 'history', channel: GENERAL, messages: [message(OLIVIA, GENERAL, 'old')], more: false, more_after: true });
+    assert.deepEqual(texts(c, GENERAL), ['old', 'not yet']);
+  });
+
   await check('unsent: its conversation stays, and it goes sealed again', async () => {
     clearSealed();
     const c = await connect({ ready: withHer(statement(OLIVIA), able()) });
@@ -1239,6 +1251,11 @@ try {
     assert.equal(waiting(c, MODS).length + waiting(c, GENERAL).length, UNSENT_MAX);
     assert.equal(waiting(c, MODS).at(-1), 'more');
     assert.ok(waiting(c, MODS).includes('98') && waiting(c, GENERAL).includes('99'), 'an old one made room');
+    // One sent again takes its own place, and nobody else's.
+    const all = () => [...waiting(c, MODS), ...waiting(c, GENERAL)].sort();
+    const before = all();
+    c.conn.retryMessage(GENERAL, c.conn.logs[GENERAL].items.find((m) => m.content === '99').id);
+    assert.deepEqual(all(), before);
     // Channels whose logs make room for others keep it.
     const channels = Array.from({ length: 40 }, (_, i) => channel(`${i}`.padStart(24, 'd'), `c${i}`, i));
     await again(c, { channels: [channel(GENERAL, 'general', 0), channel(MODS, 'mods', 1), ...channels] });

@@ -2572,8 +2572,10 @@ export class ServerConn {
     log.loading = false;
     if (cursor === 'around') {
       const items = messages.map((m) => this.toUi(m));
+      // What arrived meanwhile is fetched on the way back; one of ours among it does not wait any more.
+      const came = (this.buffered.get(channel) ?? []).filter((m) => m.author === this.me?.id);
       this.buffered.delete(channel);
-      const there = new Set(items.map((m) => m.id));
+      const there = new Set([...items, ...came].map((m) => m.id));
       log.items = [...items, ...log.items.filter((x) => waits(x) && !there.has(x.id))];
       log.more = more;
       log.moreAfter = moreAfter;
@@ -2681,10 +2683,11 @@ export class ServerConn {
 
   /**
    * One more message is to wait: the oldest that failed goes where there are too many. Throws where all
-   * are on their way: the server is not keeping up, and is not given more.
+   * are on their way: the server is not keeping up, and is not given more. One that takes the place of
+   * another (`instead`) needs none.
    */
-  private makeRoom(): void {
-    const all = Object.values(this.unsent()).flat();
+  private makeRoom(instead?: string): void {
+    const all = Object.values(this.unsent()).flat().filter((m) => m.id !== instead);
     if (all.length < UNSENT_MAX) return;
     const failed = all.filter((m) => m.failed);
     if (!failed.length) throw new Error(t('chat.message.notSent'));
@@ -2781,7 +2784,7 @@ export class ServerConn {
     this.ensureHistory(channelId);
   }
 
-  sendMessage(channelId: string, content: string, fields: MetaFields = {}): void {
+  sendMessage(channelId: string, content: string, fields: MetaFields = {}, instead?: string): void {
     const text = content.trim();
     if ((!text && !fields.files?.length) || !this.info || !this.me) return;
     const identity = this.hooks.identity();
@@ -2820,7 +2823,7 @@ export class ServerConn {
       verified: true,
       ...(wire ? { seal: 'open' as const, wire } : {}),
     };
-    this.makeRoom();
+    this.makeRoom(instead);
     let log = this.logs[channelId];
     if (!log) {
       this.logs[channelId] = emptyLog();
@@ -3457,7 +3460,7 @@ export class ServerConn {
     const old = log.items[idx];
     // What was sealed once does not go out in the clear, whatever became of the conversation.
     if (old.seal && !this.seals(channelId)) throw new Error(t('chat.message.notSent'));
-    this.sendMessage(channelId, old.content, decodeMeta(old.meta));
+    this.sendMessage(channelId, old.content, decodeMeta(old.meta), id);
     this.discardMessage(channelId, id);
   }
 

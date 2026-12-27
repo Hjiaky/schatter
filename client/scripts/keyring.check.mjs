@@ -80,7 +80,7 @@ class Profile {
           return true;
         },
         keyringSince,
-        storageLeft: this.copy,
+        storageLeft: as.unreadable && this.copy ? false : this.copy,
         storageKept: async () => void (this.copy = null),
       },
     };
@@ -601,6 +601,31 @@ const cases = {
       assert.deepEqual([life.data['schatter.servers'], life.me.secret], ['"mine"', b.secret]);
     }
   },
+  async 'a copy that cannot be read once is not put over what came after it'() {
+    const { profile, ring, id: a } = await settled();
+    assert.ok(profile.copy, 'the copy stays until a start found all of it back');
+    let k = await profile.start(ring, { unreadable: true });
+    assert.equal(k.me.pub, a.pub);
+    const b = person('B');
+    assert.ok(k.keepPrevious({ ...a }) && k.keep({ ...b }));
+    await k.settle(b);
+    for (let i = 0; i < 4; i++) {
+      k = await profile.start(ring);
+      assert.deepEqual([k.said, k.me.pub], [null, b.pub]);
+      assert.ok(profile.has(a, ring), 'who was there before is still put aside');
+    }
+    assert.equal(profile.copy, null);
+  },
+  async 'where only a copy that cannot be read has who one is, nobody new is made'() {
+    const { profile, ring, id: a } = await settled();
+    const all = { ...profile.storage };
+    for (const k of Object.keys(profile.storage)) delete profile.storage[k];
+    delete all['schatter.renewed'];
+    profile.copy = all;
+    await assert.rejects(profile.start(ring, { unreadable: true }), /could not be written back/);
+    assert.ok(profile.copy);
+    assert.equal((await profile.start(ring)).me.pub, a.pub);
+  },
   async 'whatever happens in whatever order, nobody is lost and nothing said that is not so'() {
     // It says so in the console each time it ends while it writes the storage back.
     const { error } = console;
@@ -637,7 +662,7 @@ const turns = async (n = 12) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r));
 };
 const DAYS = [
-  {}, {}, {}, { again: true }, { again: true }, { forgets: true }, { forgets: true, again: true }, { full: true }, { notEmptied: true }, { sealWhy: 'locked', unsealWhy: 'locked' },
+  {}, {}, {}, { unreadable: true }, { unreadable: true, again: true }, { again: true }, { again: true }, { forgets: true }, { forgets: true, again: true }, { full: true }, { notEmptied: true }, { sealWhy: 'locked', unsealWhy: 'locked' },
   { sealWhy: 'late' }, { unsealWhy: 'late' }, { sealWhy: 'none', unsealWhy: 'none', askWhy: 'none' }, { sealWhy: 'locked' }, { since: null }, { since: undefined }, { sealWhy: 'locked', unsealWhy: 'locked', ask: true }, { sealWhy: 'locked', unsealWhy: 'locked', ask: true, dismissed: true },
 ];
 
@@ -739,7 +764,7 @@ class Life {
           life.file = [];
           return true;
         }),
-        storageLeft: this.copy && { ...this.copy },
+        storageLeft: as.unreadable && this.copy ? false : this.copy && { ...this.copy },
         storageKept: main(() => (step('the copy goes'), (life.copy = null))),
       },
     };
@@ -751,7 +776,7 @@ class Life {
     );
     for (let i = 0; i < 300 && !done && !run.dead; i++) await turns(1);
     // Without who was there it does not start, and says so. The copy has them.
-    if ('failsAt' in as && this.threw?.message === 'the storage could not be written back' && !this.data[KEY] && this.copy?.[KEY]) {
+    if (('failsAt' in as || as.unreadable) && this.threw?.message === 'the storage could not be written back' && !this.data[KEY] && this.copy?.[KEY]) {
       this.threw = null;
       return false;
     }
