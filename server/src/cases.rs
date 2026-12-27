@@ -1,5 +1,6 @@
 //! Cases: what a member earns by being in a voice channel, opens, and
-//! gets a picture for their card out of (features `cases`, `cases_switch`).
+//! gets a picture for their card out of (features `cases`, `cases_switch`),
+//! and fuses ten of a tier into one of the next (`case_craft`).
 //!
 //! The rules, all of them the server's:
 //!
@@ -41,6 +42,8 @@ pub const MAX_CASES: u32 = 200;
 pub const MAX_ITEMS: usize = 640;
 /// Cases the owner gives with one action at most.
 pub const MAX_GIFT: u32 = 10;
+/// Items of one tier that are fused into one of the next.
+pub const CRAFT: usize = 10;
 /// The highest heat, in per mille.
 pub const MAX_HEAT: u32 = 1000;
 
@@ -104,8 +107,14 @@ fn below(n: u32) -> u32 {
 /// Rolls an item. Nothing a client sent goes into it, and nothing of it
 /// follows from what a client can see.
 pub fn roll() -> Roll {
+    roll_of(tier_at(below(100)))
+}
+
+/// Rolls an item of `tier`, which is given: what [`CRAFT`] items are fused
+/// into. The rest of it is thrown as for one out of a case.
+pub fn roll_of(tier: u32) -> Roll {
     Roll {
-        tier: tier_at(below(100)),
+        tier: tier.min(MAX_TIER),
         seed: u32::from_le_bytes(crate::auth::random_bytes::<4>()),
         heat: below(MAX_HEAT + 1),
     }
@@ -221,6 +230,12 @@ mod tests {
         let commonest = rolls.iter().filter(|r| r.tier == 0).count();
         assert!((1000..1400).contains(&commonest), "{commonest}");
         assert!(rolls.iter().any(|r| r.tier != 0));
+        // Of a tier that is given: that tier, and no two alike.
+        let given: Vec<Roll> = (0..200).map(|_| roll_of(3)).collect();
+        assert!(given.iter().all(|r| r.tier == 3 && r.heat <= MAX_HEAT));
+        let seeds: HashSet<u32> = given.iter().map(|r| r.seed).collect();
+        assert!(seeds.len() > 190, "{}", seeds.len());
+        assert_eq!(roll_of(u32::MAX).tier, MAX_TIER);
         for n in [1, 2, 3, 100, 1001] {
             assert!((0..200).all(|_| below(n) < n));
         }

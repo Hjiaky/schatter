@@ -1341,6 +1341,56 @@ impl Conn {
                 }
             }
 
+            // As with opening, whatever refuses it names the request.
+            ClientMsg::CaseCraft { ids } => (|| -> Reply {
+                self.limit(&self.budgets.cases)?;
+                active(&me)?;
+                self.cases_on()?;
+                let takes = crate::cases::CRAFT;
+                if ids.len() != takes {
+                    return Err(Reject::bad(format!("It takes exactly {takes} items.")));
+                }
+                // What can be no item's id is refused like one that is
+                // not there, or is someone else's.
+                if ids.iter().any(|id| !auth::is_hex(id, 16)) {
+                    return Err(Reject::not_found("Item"));
+                }
+                if ids.iter().collect::<std::collections::HashSet<_>>().len() != takes {
+                    return Err(Reject::bad("An item counts once."));
+                }
+                let new = auth::random_hex::<8>();
+                match app
+                    .db
+                    .fuse_items(&self.user, &ids, &new, crate::cases::roll_of)?
+                {
+                    db::Fused::Item(item) => {
+                        // What came of it, to the one that asked; to every
+                        // device of theirs what changed, one item to a
+                        // frame: that is all a frame says, also to a
+                        // client that knows nothing of fusing.
+                        let made = ServerMsg::CaseCrafted { item: item.clone() };
+                        app.send_to(self.session, &made);
+                        let mut ids = ids;
+                        let last = ids.pop();
+                        for id in ids {
+                            app.tell_cases(&self.user, today(), CaseChange::Drop(id));
+                        }
+                        if let Some(last) = last {
+                            app.tell_cases(&self.user, today(), CaseChange::Fused(last, item));
+                        }
+                        Ok(())
+                    }
+                    db::Fused::Missing => Err(Reject::not_found("Item")),
+                    db::Fused::Worn => Err(Reject::new(
+                        "worn",
+                        "You wear one of them. Take it off your card first.",
+                    )),
+                    db::Fused::Mixed => Err(Reject::bad("They are not all of one tier.")),
+                    db::Fused::Top => Err(Reject::bad("There is no tier above theirs.")),
+                }
+            })()
+            .map_err(|r: Reject| r.with_ref("case_craft")),
+
             ClientMsg::SoundAdd {
                 name,
                 color,

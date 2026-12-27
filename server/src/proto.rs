@@ -48,7 +48,8 @@ pub const MAX_FRAME_LEN: usize = MAX_AVATAR_LEN / 3 * 4 + 4096;
 /// unless the operator keeps tables off, since only then can the `tables`
 /// action switch anything; `cases` while cases are on (the owner's
 /// setting), next to `cases_switch`, which says that this server has
-/// cases to switch.
+/// cases to switch. `case_craft` is listed with it, cases on or off: a
+/// client says why it cannot be done then, rather than not offer it.
 pub const FEATURES: &[&str] = &[
     "msg2",
     "act",
@@ -74,6 +75,7 @@ pub const FEATURES: &[&str] = &[
     "card",
     "cases",
     "cases_switch",
+    "case_craft",
     "regular",
     "screen_title",
     "guests",
@@ -310,6 +312,9 @@ pub struct Limits {
     pub cases_daily: u32,
     /// Cases the owner gives with one action at most.
     pub case_gift: u32,
+    /// Items of one tier that are fused into one of the next (feature
+    /// `case_craft`): exactly so many.
+    pub case_craft: usize,
     /// Commands one message of a bot offers at most, and the characters of
     /// one.
     pub commands: usize,
@@ -357,6 +362,7 @@ pub fn limits(cfg: &Config) -> Limits {
         case_minutes: (crate::cases::CASE_MS / 60_000) as u32,
         cases_daily: crate::cases::DAILY_CASES,
         case_gift: crate::cases::MAX_GIFT,
+        case_craft: crate::cases::CRAFT,
         commands: MAX_COMMANDS,
         command: MAX_COMMAND_LEN,
     }
@@ -897,6 +903,13 @@ pub enum ClientMsg {
     /// Throw the item `id` of mine away.
     CaseDrop {
         id: String,
+    },
+    /// Fuse the items `ids` of mine, exactly `limits.case_craft` of one
+    /// tier and none of them worn, into one of the next tier (feature
+    /// `case_craft`). The server rolls it. Answered with `case_crafted` to
+    /// this connection, and with `cases` to all of mine.
+    CaseCraft {
+        ids: Vec<String>,
     },
     /// A new button on the server's soundboard; `data` is base64 of a sound
     /// file. Admins.
@@ -1664,8 +1677,8 @@ pub enum ServerMsg {
     },
     /// What the user has of cases changed, to all their devices and to
     /// nobody else. It says what changed, never the items they hold:
-    /// `add` is an item that is new (out of a case), `drop` the id of one
-    /// that is gone. `gained`: so many cases are new, `by` time in voice
+    /// `add` is an item that is new (out of a case, or fused), `drop` the id
+    /// of one that is gone. `gained`: so many cases are new, `by` time in voice
     /// (`time`) or from the owner (`gift`).
     Cases {
         cases: CaseCounts,
@@ -1682,6 +1695,12 @@ pub enum ServerMsg {
     /// what was in the case. The `cases` frame that follows adds the item
     /// to what they hold, on this device as on their others.
     CaseOpened {
+        item: Item,
+    },
+    /// To the connection that asked with `case_craft`, and to no other:
+    /// what the items were fused into. The `cases` frames that follow take
+    /// those away one by one, and the last of them adds this.
+    CaseCrafted {
         item: Item,
     },
 }

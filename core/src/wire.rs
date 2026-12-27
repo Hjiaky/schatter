@@ -393,6 +393,13 @@ pub enum Request {
     CaseDrop {
         id: String,
     },
+    /// Fuse `limits.case_craft` own items of one tier, none of them worn,
+    /// into one of the next (feature `case_craft`). Answered with
+    /// `case_crafted` and as many `cases`, each of which takes one of them
+    /// away and the last of which adds the new one.
+    CaseCraft {
+        ids: Vec<String>,
+    },
     /// Sit down at a table (feature `table`); easier made with
     /// [`crate::Handle::table_join`], which the session then keeps track of.
     TableJoin {
@@ -655,6 +662,9 @@ pub struct Limits {
     pub case_minutes: u32,
     pub cases_daily: u32,
     pub case_gift: u32,
+    /// Items of one tier that are fused into one of the next; 0 where the
+    /// server fuses none.
+    pub case_craft: usize,
     /// Commands a bot's message offers at most, and the characters of one;
     /// 0 where the server knows no bots.
     pub commands: usize,
@@ -688,6 +698,7 @@ impl Default for Limits {
             case_minutes: 0,
             cases_daily: 0,
             case_gift: 0,
+            case_craft: 0,
             commands: 0,
             command: 0,
         }
@@ -1733,7 +1744,7 @@ pub enum Frame {
     },
     /// What this member has of cases changed: the counts and what is
     /// worn as they are now, and at most one item that is new (`add`, out
-    /// of a case) and the id of one that is gone (`drop`). The items held
+    /// of a case or fused) and the id of one that is gone (`drop`). The items held
     /// are those of the last `ready` with every such change since. Only
     /// passed on when that can be: `add` is [`Item::sound`] and not held,
     /// `drop` is held, no more than [`MAX_ITEMS`] are held after it, and
@@ -1754,6 +1765,12 @@ pub enum Frame {
     /// when it is [`Item::sound`]. It changes nothing held: the `cases`
     /// frame with the same item as `add` does.
     CaseOpened {
+        item: Item,
+    },
+    /// What the items this session asked to fuse were made into. Only
+    /// passed on when it is [`Item::sound`]. As with [`Frame::CaseOpened`],
+    /// what is held changes with the `cases` frames, not with this.
+    CaseCrafted {
         item: Item,
     },
     /// A frame of a type this version does not know. Skipped, not an

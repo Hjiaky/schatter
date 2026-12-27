@@ -5230,6 +5230,7 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
                         json!({"t": "case_open"}),
                         json!({"t": "case_wear", "id": "0".repeat(16)}),
                         json!({"t": "case_drop", "id": "0".repeat(16)}),
+                        json!({"t": "case_craft", "ids": vec!["0".repeat(16); 10]}),
                     ])
                     .clone(),
                 _ => rng
@@ -8879,7 +8880,8 @@ async fn a_voice_channel_is_written_in_by_those_who_may_and_by_nobody_else() {
 }
 
 // Cases and the pictures behind a card (features `card`, `cases`,
-// `cases_switch`). What a client that does not behave gets of them.
+// `cases_switch`, `case_craft`). What a client that does not behave gets of
+// them.
 
 /// A PNG as wide as a card's picture wants it.
 fn band(width: u32, height: u32) -> Vec<u8> {
@@ -9592,6 +9594,286 @@ async fn an_item_is_worn_by_its_owner_alone_and_told_when_it_changes() {
     mo.send(json!({"t": "case_drop", "id": "bad0bad0bad0bad0"}))
         .await;
     assert_eq!(mo.recv_t("error").await["code"], "not_found");
+}
+
+impl Client {
+    /// Asks to fuse `ids`: what came of it, or the refusal, which names the
+    /// request.
+    async fn fuse(&mut self, ids: &[String]) -> Value {
+        self.send(json!({"t": "case_craft", "ids": ids})).await;
+        self.fused().await
+    }
+
+    /// The next answer to a request to fuse items.
+    async fn fused(&mut self) -> Value {
+        loop {
+            let frame = self.recv().await;
+            if frame["t"] == "case_crafted" {
+                return frame;
+            }
+            if frame["t"] == "error" {
+                assert_eq!(frame["ref"], "case_craft", "{frame}");
+                return frame;
+            }
+        }
+    }
+}
+
+/// How many items it takes to make one of the next tier.
+const CRAFT: usize = schatter_server::cases::CRAFT;
+
+/// Puts `n` items of `tier` on the shelf of `user`; their ids, which say
+/// whose and which they are (`mark`).
+fn stock_of(server: &TestServer, user: &str, mark: u32, tier: u32, n: usize) -> Vec<String> {
+    let mut db = database(server);
+    let tx = db.transaction().unwrap();
+    let ids: Vec<String> = (0..n).map(|at| format!("{mark:08x}{at:08x}")).collect();
+    for id in &ids {
+        tx.execute(
+            "INSERT INTO items (id, user, tier, seed, heat, at) VALUES (?1, ?2, ?3, 7, 5, 1)",
+            rusqlite::params![id, user, tier],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    ids
+}
+
+/// What a client holds that applies `cases` frames one after another as
+/// every client from before `case_craft` does: at most one item gone and
+/// one new in a frame, each held against what it has.
+fn apply(held: &mut Vec<Value>, frame: &Value) {
+    assert!(is_change(frame), "{frame}");
+    if let Some(drop) = frame["drop"].as_str() {
+        let at = held.iter().position(|i| i["id"] == drop);
+        held.remove(at.unwrap_or_else(|| panic!("not held: {frame}")));
+    }
+    if !frame["add"].is_null() {
+        assert!(!held.iter().any(|i| i["id"] == frame["add"]["id"]));
+        held.push(frame["add"].clone());
+    }
+    let worn = &frame["cases"]["worn"];
+    assert!(worn.is_null() || held.iter().any(|i| i["id"] == *worn));
+}
+
+/// Ten items of a tier make one of the next, thrown by the server: ten
+/// that are the member's own, each named once, none of them worn, of one
+/// tier that has a tier above it, while cases are on. Whatever else is
+/// asked for is refused with the request named, and takes nothing. The
+/// one that asked is answered; the member's devices are told in changes
+/// that a client from before this can follow; nobody else is told.
+#[tokio::test]
+async fn ten_items_of_a_tier_make_one_of_the_next_or_nothing_happens() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Mo", "Ada"]).await;
+    let dir = server.dir.clone();
+    let mut ada = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let mia = others.pop().unwrap();
+    assert!(lists(&ready["server"], "case_craft"));
+    assert_eq!(ready["server"]["limits"]["case_craft"], CRAFT);
+    assert_eq!(CRAFT, 10);
+
+    let grey = stock_of(&server, &mia.id, 1, 0, 25);
+    let green = stock_of(&server, &mia.id, 2, 1, 3);
+    let gold = stock_of(&server, &mia.id, 3, 4, 10);
+    let theirs = stock_of(&server, &mo.id, 4, 0, 10);
+    let (mut mia, on_shelf) = again(&server, &mia.key, "Mia").await;
+    let (mut phone, _) = again(&server, &mia.key, "Mia").await;
+    let mut held = on_shelf["cases"]["items"].as_array().unwrap().clone();
+    assert_eq!(held.len(), 38);
+
+    // How many, and each once. (Requests about cases are on a budget, so
+    // two people share the attempts.)
+    let ten = &grey[..CRAFT];
+    let mut twice = ten[..9].to_vec();
+    twice.push(grey[0].clone());
+    for (ids, why) in [
+        (Vec::new(), "none"),
+        (ten[..9].to_vec(), "one too few"),
+        (grey[..11].to_vec(), "one too many"),
+        (vec!["f".repeat(16); 5000], "far too many"),
+        (twice, "one of them twice"),
+        (vec![grey[0].clone(); 10], "ten times the same"),
+    ] {
+        assert_eq!(ada.fuse(&ids).await["code"], "bad_request", "{why}");
+    }
+    // Someone else's, one that is not there and what is no id at all:
+    // refused alike, also where the nine others would not do either.
+    let with = |nine: &[String], last: &str| -> Vec<String> {
+        nine.iter().cloned().chain([last.to_owned()]).collect()
+    };
+    let huge = "f".repeat(50_000);
+    for last in [&*theirs[0], "0123456789abcdef", "", "' OR 1=1 --", &huge] {
+        let refused = mia.fuse(&with(&grey[..9], last)).await;
+        assert_eq!(refused["code"], "not_found");
+        assert_eq!(refused["message"], "Item not found.");
+    }
+    let mixed_and_theirs = [&grey[..8], &green[..1], &theirs[..1]].concat();
+    assert_eq!(mia.fuse(&mixed_and_theirs).await["code"], "not_found");
+    assert_eq!(mia.fuse(&theirs).await["code"], "not_found");
+
+    // Not of one tier; and of the rarest, above which there is none.
+    let refused = mia.fuse(&with(&grey[..9], &green[0])).await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    assert_eq!(mo.fuse(&gold).await["code"], "not_found");
+    let refused = mia.fuse(&gold).await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+
+    // What is no list of ids is no request, whatever else is in it.
+    for ids in [
+        json!(null),
+        json!("all"),
+        json!({"0": grey[0]}),
+        json!([1, 2, 3]),
+    ] {
+        ada.send(json!({"t": "case_craft", "ids": ids})).await;
+        assert_eq!(ada.recv_t("error").await["code"], "bad_request");
+    }
+
+    // One she wears is refused, not taken off her card.
+    phone.send(json!({"t": "case_wear", "id": grey[4]})).await;
+    while owner.member(&mia.id).await["skin"].is_null() {}
+    apply(&mut held, &phone.recv_t("cases").await);
+    mia.recv_t("cases").await;
+    assert_eq!(phone.fuse(ten).await["code"], "worn");
+    owner.expect_no("member").await;
+
+    // Nothing of all that took anything, and nobody was told anything.
+    mia.expect_no("cases").await;
+    let (_, now) = again(&server, &mia.key, "Mia").await;
+    assert_eq!(now["cases"]["items"], json!(held));
+
+    // Ten that will do, asked for with what the client would like to have
+    // back: one new item of the next tier, and it is the server's.
+    let ten = grey[5..15].to_vec();
+    phone
+        .send(json!({
+            "t": "case_craft", "ids": ten, "tier": 4, "seed": 7, "heat": 1000,
+            "id": "feedfacefeedface", "item": {"tier": 4, "seed": 7, "heat": 1000},
+        }))
+        .await;
+    let made = phone.fused().await;
+    assert_eq!(made["t"], "case_crafted", "{made}");
+    let item = made["item"].clone();
+    assert!(is_item(&item), "{item}");
+    assert_eq!(item["tier"], 1);
+    assert_ne!(item["id"], "feedfacefeedface");
+    assert!(item["seed"] != 7 || item["heat"] != 1000, "{item}");
+    // Both her devices are told the same: ten items gone, one to a frame,
+    // and with the last of them the new one. A client that knows nothing
+    // of fusing holds what the server does afterwards.
+    let mut also = held.clone();
+    for (device, shelf) in [(&mut phone, &mut held), (&mut mia, &mut also)] {
+        for (at, id) in ten.iter().enumerate() {
+            let told = device.recv_t("cases").await;
+            assert_eq!(told["drop"], id.as_str(), "{told}");
+            assert_eq!(told["cases"]["worn"], grey[4].as_str(), "{told}");
+            assert_eq!(told["add"].is_null(), at + 1 < CRAFT, "{told}");
+            assert!(told["gained"].is_null() && told["by"].is_null());
+            apply(shelf, &told);
+        }
+    }
+    assert_eq!(held, also);
+    assert_eq!(held.last(), Some(&item));
+    assert_eq!(held.len(), 38 - 9);
+    let (_, now) = again(&server, &mia.key, "Mia").await;
+    assert_eq!(now["cases"]["items"], json!(held));
+    assert_eq!(now["cases"]["worn"], grey[4].as_str());
+    // The answer went to the device that asked and to nobody else.
+    mia.expect_no("case_crafted").await;
+    for other in [&mut owner, &mut mo, &mut ada] {
+        other.expect_no("case_crafted").await;
+        other.expect_no("cases").await;
+        other.expect_no("member").await;
+    }
+
+    // Asked again: those ten are gone, and there is no second item.
+    assert_eq!(phone.fuse(&ten).await["code"], "not_found");
+    // As with opening, it is nobody's business but hers: the log of the
+    // moderators does not speak of it.
+    owner.send(json!({"t": "audit_get"})).await;
+    assert!(!owner.recv_t("audit").await.to_string().contains("craft"));
+
+    // Timed out, or with cases off, she keeps what she has.
+    let rest = grey[15..].to_vec();
+    owner
+        .acted(json!({"k": "timeout", "user": mia.id, "until": db_now() + 600_000}))
+        .await;
+    assert_eq!(mia.fuse(&rest).await["code"], "timed_out");
+    owner
+        .acted(json!({"k": "timeout", "user": mia.id, "until": null}))
+        .await;
+    owner.acted(json!({"k": "cases", "on": false})).await;
+    let told = mia.recv_t("server").await;
+    assert!(!lists(&told["server"], "cases") && lists(&told["server"], "case_craft"));
+    assert_eq!(mia.fuse(&rest).await["code"], "cases_off");
+    owner.acted(json!({"k": "cases", "on": true})).await;
+
+    // What was made is in the database: a restart keeps it, and the ten
+    // stay gone. The rest still makes another one.
+    let key = mia.key.clone();
+    let server = restart_in(&dir, &[]).await;
+    let (mut mia, now) = Client::connect(&server, key, Join::default()).await;
+    assert_eq!(now["cases"]["items"], json!(held));
+    assert_eq!(mia.fuse(&ten).await["code"], "not_found");
+    let made = mia.fuse(&rest).await;
+    assert_eq!(made["item"]["tier"], 1, "{made}");
+}
+
+/// The same ten asked for at the same moment from two devices, and tens
+/// that share an item, make one item and never two; what is told adds up
+/// on every device to what the database holds.
+#[tokio::test]
+async fn the_same_items_are_never_fused_twice() {
+    let (server, _owner, _, mut others) = server_with(&["Mia"]).await;
+    let mia = others.pop().unwrap();
+    const ROUNDS: usize = 8;
+    let ids = stock_of(&server, &mia.id, 1, 2, ROUNDS * 11);
+    let (mut one, ready) = again(&server, &mia.key, "Mia").await;
+    let (mut two, _) = again(&server, &mia.key, "Mia").await;
+    let mut held = ready["cases"]["items"].as_array().unwrap().clone();
+    let mut also = held.clone();
+    for (round, eleven) in ids.chunks(11).enumerate() {
+        // Every other time the second device asks for another ten that
+        // has nine of the same.
+        let first = eleven[..10].to_vec();
+        let second = eleven[round % 2..][..10].to_vec();
+        tokio::join!(
+            one.send(json!({"t": "case_craft", "ids": first})),
+            two.send(json!({"t": "case_craft", "ids": second})),
+        );
+        // Each reads its answer and the ten changes, in whatever order
+        // they come to it.
+        let mut made = 0;
+        for (device, shelf) in [(&mut one, &mut held), (&mut two, &mut also)] {
+            let (mut answered, mut changes) = (false, 0);
+            while !answered || changes < CRAFT {
+                let frame = device.recv().await;
+                match frame["t"].as_str().unwrap_or_default() {
+                    "case_crafted" => {
+                        assert_eq!(frame["item"]["tier"], 3, "{frame}");
+                        made += 1;
+                        answered = true;
+                    }
+                    "error" => {
+                        assert_eq!(frame["code"], "not_found", "{frame}");
+                        answered = true;
+                    }
+                    "cases" => {
+                        apply(shelf, &frame);
+                        changes += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(made, 1, "round {round}");
+    }
+    assert_eq!(held, also);
+    let (_, now) = again(&server, &mia.key, "Mia").await;
+    assert_eq!(now["cases"]["items"], json!(held));
+    let made = held.iter().filter(|i| i["tier"] == 3).count();
+    assert_eq!((made, held.len()), (ROUNDS, ROUNDS * 2));
 }
 
 /// The owner, and nobody else, switches cases off and on and names the
@@ -13256,6 +13538,13 @@ mod fix14 {
             next(),
             "cases: case_open",
             |_, _| json!({"t": "case_open"}),
+        )
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "cases: case_craft",
+            |_, _| json!({"t": "case_craft", "ids": ["no id"]}),
         )
         .await;
         runs_out(

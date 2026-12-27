@@ -513,8 +513,10 @@ pub enum CaseChange {
     Gained(u32, &'static str),
     /// An item came out of a case.
     Add(crate::proto::Item),
-    /// The item of this id was thrown away.
+    /// The item of this id is gone: thrown away, or fused with others.
     Drop(String),
+    /// The last of the items that were fused is gone, and this is new.
+    Fused(String, crate::proto::Item),
 }
 
 pub struct App {
@@ -2201,6 +2203,7 @@ impl App {
             CaseChange::Gained(n, from) => (gained, by) = (Some(n), Some(from)),
             CaseChange::Add(item) => add = Some(item),
             CaseChange::Drop(id) => drop = Some(id),
+            CaseChange::Fused(id, item) => (drop, add) = (Some(id), Some(item)),
         }
         self.send_to_user(
             user,

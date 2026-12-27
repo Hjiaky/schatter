@@ -57,6 +57,7 @@ frames = [
     {"t": "set_avatar", "data": b64(png)}, {"t": "set_avatar", "data": None},
     {"t": "set_card", "data": b64(gif)}, {"t": "set_icon", "data": b64(jpeg)},
     {"t": "case_open"}, {"t": "case_wear", "id": "x"}, {"t": "case_drop", "id": "x"},
+    {"t": "case_craft", "ids": ["x"] * 10},
     {"t": "sound_add", "name": "s", "color": "#fff000", "role": "member", "data": b64(b"OggS\0\0")},
     {"t": "sound_update", "id": "x", "name": "s", "color": None, "role": "mod"},
     {"t": "sound_delete", "id": "x"}, {"t": "sound_slots", "member": 1, "mod": 2, "admin": 3},
