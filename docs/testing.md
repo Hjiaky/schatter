@@ -50,8 +50,9 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   `node e2e/render.mjs` (5 steps: what a hostile server's colours, links and marks can make the
   page draw); `node e2e/camera.mjs` (12 steps, with Chromium's drawn camera: nobody sees it before the
   question is answered, the still, watching and stopping, a camera beside a screen, a smaller
-  size, off by the owner, by leaving, by losing the camera and by a moderator; `--shots DIR`
-  saves pictures of the stage with one to nine people); `node e2e/voice-local.mjs` (9 steps: microphones and the share's sound stopped
+  size, another codec, how many can be watched, off by leaving and by a moderator, on again with
+  a connection made anew, the look at it in the settings; `--shots DIR` saves pictures of the
+  stage with one to nine people); `node e2e/voice-local.mjs` (9 steps: microphones and the share's sound stopped
   when a call no longer uses them, voice offers of the wrong type, streams named after no
   member); `node e2e/guests.mjs` (15 steps, against a server in guest mode, which the others
   switch off: a guest is shown the lobby and nothing else, by name or in a frame, talks and
@@ -667,7 +668,8 @@ participant: text, voice, mute, the microphone test, watching and sharing a scre
 sound's volume, a server restart, a second start; then `tests/look.rs`: formatting, replies,
 mentions, reactions, editing, settings, a second server, the file browser and the soundboard;
 `tests/bots.rs`: a member marked as a bot from its menu, its commands pressed and typed, and what
-arrives at the bot; and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
+arrives at the bot; `tests/camera.rs`: a drawn camera looked at, turned on, seen as a still and
+watched, the other's watched and let go of, and off with the call; and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
 the web client in a browser). Neither has a sound card, a graphics card or a person. Among
 `cargo test --workspace` there, the game host's tests in `crates/game/tests/hostile.rs` stop or
 refuse modules and messages that break the rules, with no panic and no hang (an import called in a loop is stopped as soon as a plain
