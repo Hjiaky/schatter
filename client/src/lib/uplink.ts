@@ -8,13 +8,13 @@ const LOOK_EVERY_MS = 2000;
 interface Sent {
   layers: readonly Layer[];
   wanted: readonly Layer[];
-  of: { side: number; most: number };
+  of: { side: number; most: number; room: number };
 }
 
 export class Uplink {
   private room = newRoom();
   private sender: RTCRtpSender | null = null;
-  private sent: Sent = { layers: [], wanted: [], of: { side: 0, most: 0 } };
+  private sent: Sent = { layers: [], wanted: [], of: { side: 0, most: 0, room: 0 } };
   private timer: ReturnType<typeof setInterval> | null = null;
   /** Pictures made so far, by size, when it was last looked at. */
   private made: Map<string, number> | null = null;

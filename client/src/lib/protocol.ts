@@ -673,6 +673,8 @@ export type ServerMsg =
   | { t: 'layers_wanted'; kind: 'camera' | 'screen'; layers: Layer[] }
   /** We are now sent this size of the picture of `user`, of those it comes in. */
   | { t: 'layer_shown'; user: string; kind: 'camera' | 'screen'; layer: Layer; layers: Layer[] }
+  /** Of a hundred packets the server sent us in the last second, how many were lost on the way. */
+  | { t: 'line'; lost: number }
   /** The latest still of the camera of `user`, who is in our call. */
   | { t: 'camera_snap'; user: string; data: string }
   | { t: 'voice_closed'; reason: string }

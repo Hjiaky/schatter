@@ -303,6 +303,8 @@ export interface ConnHooks {
   onCameraStill(conn: ServerConn, user: string, data: string): void;
   onLayersWanted(conn: ServerConn, kind: Picture, layers: Layer[]): void;
   onLayerShown(conn: ServerConn, kind: Picture, user: string, layer: Layer, layers: Layer[]): void;
+  /** Of a hundred packets the server sent us in the last second, how many were lost. */
+  onLine(conn: ServerConn, lost: number): void;
   onVoiceClosed(conn: ServerConn, reason: string): void;
   /** The server would not let us into voice (`join`), share a screen or turn the camera on. */
   onVoiceRefused(conn: ServerConn, what: 'join' | 'share' | 'title' | 'camera', message: string): void;
@@ -1733,6 +1735,9 @@ export class ServerConn {
         break;
       case 'layer_shown':
         this.hooks.onLayerShown(this, msg.kind, msg.user, msg.layer, msg.layers);
+        break;
+      case 'line':
+        this.hooks.onLine(this, msg.lost);
         break;
       case 'camera_snap':
         this.hooks.onCameraStill(this, msg.user, msg.data);
