@@ -403,13 +403,8 @@
     if (onFoot && (!foot?.contains(now) || now?.matches(':disabled'))) foot?.querySelector<HTMLElement>('button:not(:disabled)')?.focus({ preventScroll: true });
   });
 
-  /** Escape leaves what is being picked, and closes the dialog from there. */
-  function leave(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || !fusing || melting !== 'choose') return;
-    e.preventDefault();
-    e.stopPropagation();
-    stopFusing();
-  }
+  /** Escape, or a press beside the dialog: out of what is being picked first, and the collection stays. */
+  const away = () => (fusing && melting === 'choose' ? stopFusing() : onclose());
 
   // News of new cases is seen by whoever looks at this.
   $effect(() => {
@@ -431,9 +426,7 @@
   const wearing = $derived(!!conn.cases.worn);
 </script>
 
-<svelte:window onkeydowncapture={leave} />
-
-<Modal title={t('cases.title')} {onclose} huge>
+<Modal title={t('cases.title')} {onclose} onaway={away} huge>
   <div class="collection" class:picking data-testid="collection">
     <div class="main">
       {#if fusing}{@render fusingStage()}{:else}
@@ -500,12 +493,8 @@
           <h3 data-testid="items-count">
             {room !== null ? t('cases.items.titleOf', { count: items.length, max: room }) : t('cases.items.title', { count: items.length })}
           </h3>
-          {#if items.length > 1 || takes > 0}
+          {#if items.length > 1}
             <div class="sift">
-              {#if takes > 0 && !fusing}
-                <button class="btn" data-testid="fuse-start" disabled={busy} onclick={startFusing}>{t('cases.fuse.start')}</button>
-              {/if}
-              {#if items.length > 1}
               <select class="select" data-testid="items-tier" aria-label={t('cases.items.show')} bind:value={only}>
                 <option value="">{t('cases.items.all')}</option>
                 {#each tiersHeld as tier (tier)}
@@ -516,18 +505,22 @@
                 <option value="new">{t('cases.items.newest')}</option>
                 <option value="rare">{t('cases.items.rarest')}</option>
               </select>
-              {/if}
             </div>
           {/if}
         </header>
         {/if}
+        <div class="lead">
+          <p class="hint" data-testid={items.length === 0 ? 'items-none' : undefined}>
+            {t(items.length === 0 ? 'cases.items.none' : picking ? 'cases.fuse.hint' : 'cases.items.hint')}
+          </p>
+          {#if takes > 0 && !fusing}
+            <button class="btn" data-testid="fuse-start" disabled={busy} onclick={startFusing}>{t('cases.fuse.start')}</button>
+          {/if}
+        </div>
         {#if explain && !fusing}
           <p class="why" role="status" data-testid="fuse-why">{conn.casesOn ? tooFew() : t('cases.refused.off')}</p>
         {/if}
-        {#if items.length === 0}
-          <p class="hint" data-testid="items-none">{t('cases.items.none')}</p>
-        {:else}
-          <p class="hint">{t(picking ? 'cases.fuse.hint' : 'cases.items.hint')}</p>
+        {#if items.length > 0}
           <ItemGrid items={shelf} bind:chosen worn={conn.cases.worn} picking={picking ? { taken, toggle, locked: melting !== 'choose' } : undefined} />
         {/if}
       </section>
@@ -870,8 +863,18 @@
     gap: var(--s2);
   }
 
-  .sift .btn {
+  /* What the shelf is for, and the other thing one can do with it. */
+  .lead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s2) var(--s3);
+  }
+
+  .lead .btn {
     min-height: var(--h-icon);
+    padding-inline: var(--s3);
   }
 
   .sift .select {

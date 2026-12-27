@@ -292,6 +292,9 @@ pub enum Cmd {
     /// The sound of a case being opened (`crate::unbox`), played here
     /// after what plays here already; `None` stops what plays here.
     Unbox(Option<Vec<f32>>),
+    /// A short sound of this side's own, heard at once over what plays: a
+    /// piece laid into the crucible (`crate::unbox::laid_sound`).
+    Tap(Vec<f32>),
     /// Plays a sound file of a message of the chat (`id` names it for the
     /// window): fetched, held to the hash its author signed, decoded and
     /// played here, up to [`schatter_audio::FILES`] at once (the one that
@@ -3378,6 +3381,10 @@ impl Worker {
                 self.open_playback().await;
             }
             Cmd::Unbox(None) => self.mixer.stop_local(),
+            Cmd::Tap(sound) => {
+                self.mixer.play_cue(sound.into());
+                self.open_playback().await;
+            }
             Cmd::PlayFile(Some(file)) => self.play_file(file),
             Cmd::PlayFile(None) => self.stop_files(),
             Cmd::StopFile(id) => self.stop_file(&id),

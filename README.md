@@ -103,7 +103,8 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   only passes the moves on; an admin switches tables on.
 - **Cards and cases.** Everyone has a card with a background of their own.
   Members someone vouched for, and everyone above them, earn cases by time
-  in voice and open them for backgrounds to wear; the owner can give cases or switch them off.
+  in voice and open them for backgrounds to wear; ten of one tier can be fused into one of the
+  next. The owner can give cases or switch them off.
 - **A desktop app** for Linux and Windows around the same client: a tray
   icon, keys for mute, deafen and push to talk that work in other programs, notifications.
   A server can hand it out; see [below](#desktop-app-releases).
@@ -464,8 +465,8 @@ lies: `node e2e/hostile.mjs` (what nobody signed is not used),
 `node e2e/render.mjs` (what a server's colours, links and marks can make the
 page draw) and `node e2e/voice-local.mjs` (what the browser's voice keeps
 running, and what it takes from a server). `node e2e/bots.mjs` goes through
-what bots can and cannot do, `node e2e/camera.mjs` through what a camera
-shows, and to whom. What each test covers, and what CI
+what bots can and cannot do, `node e2e/fuse.mjs` through fusing ten items
+into one, `node e2e/camera.mjs` through what a camera shows, and to whom. What each test covers, and what CI
 runs, is in [docs/testing.md](docs/testing.md).
 
 ## How it works

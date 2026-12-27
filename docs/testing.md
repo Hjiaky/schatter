@@ -79,7 +79,10 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   writes there, is offered nothing the server would refuse, and sees everything the moment a
   moderator makes them a member); `node e2e/bots.mjs` (5 steps: only a member the owner marked is
   a robot and offers commands; a press says exactly what is on the button, once and signed; typing
-  `/` lists the commands, and choosing one sends nothing); `node e2e/sealed.mjs` (10 steps: a direct
+  `/` lists the commands, and choosing one sends nothing); `node e2e/fuse.mjs` (7 steps: ten items
+  fused into one: too few, picked by pointer and keyboard, one that another window gave away,
+  a refusal that lays everything back, what is shown against what the server sent, skipped, with
+  less motion, with cases off; `--shots DIR`); `node e2e/sealed.mjs` (10 steps: a direct
   message on a server from before they were encrypted, on that server made newer, on it gone
   back, and after a lost connection with the page open, when the server calls the conversation a
   channel: what is said in the head, what is marked, and that no text, file name or file is in a frame
@@ -132,7 +135,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   card's encoder may do wrong is done by a stand-in on both systems
   (`crates/video/src/card_stand_in.rs`).
 
-Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `keyring.mjs`, `guests.mjs`, `bots.mjs`, `camera.mjs` and `simulcast.mjs`; `desktop/check.mjs
+Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `keyring.mjs`, `guests.mjs`, `bots.mjs`, `fuse.mjs`, `camera.mjs` and `simulcast.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
 
 ## What the client costs
@@ -141,7 +144,8 @@ Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `keyr
 what the browser's processes used of a processor core, how often the page was drawn in a second
 and what it holds in memory: the window at rest, a person's card open on a picture of every
 finish, a card picture of one's own (still and moving), the collection with 200 items, an item
-picked, a case being opened, and a call in which eight people have their cameras on: their stills,
+picked, the crucible full and at rest, items being fused one time after another, a case being
+opened, and a call in which eight people have their cameras on: their stills,
 one live, all eight live in the size of their tiles, and all eight in their large size, which is
 what they cost before there were several. (The eight run in a browser of their own that is not
 counted.) `--cameras` takes those alone. It runs in headless Chromium, which draws with the processor,
@@ -156,7 +160,7 @@ line to `docs/perf/runs.jsonl`, with the commit, and printed beside the last run
 kind on the same processor; a scene that took half as much again is marked `MORE`. Commit the
 line with the change. The numbers are no check, since they differ from machine to machine. What
 fails the run is a rule that holds anywhere: a window nobody touches, a card on a picture that
-does not move and the settings draw nothing again (`RULES` in the script; the mark in the
+does not move, a crucible that is full and the settings draw nothing again (`RULES` in the script; the mark in the
 message box blinks, which is two pictures a second).
 
 `--rest` measures only the window at rest. With `--desktop` and `SCHATTER_CLIENT=DIR` (the
@@ -433,6 +437,15 @@ Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
   right. Leave the keyboard alone for two minutes: "Idle for" counts up for the others. Speaking
   in voice counts as active. On someone in voice: ping, loss and data rates are there and change
   every few seconds. No network address anywhere.
+
+- [ ] **Fusing.** Built 2026-12-27, seen in pictures and films of a machine without a graphics card
+  or loudspeakers. Ten items of one tier in the collection → "Fuse…" → pick some by hand, "Fill
+  up", "Fuse them", in the browser, the desktop app, the native client and on a phone. The pieces
+  fly without a hitch, also with a full shelf and on the slowest computer there is. With the
+  sound on: each piece a step higher and never shrill; the air rises and stops with the
+  picture; the silence is one; the notes fall on the flash, not beside it. Purple into gold is
+  plainly the largest of them. On the phone every piece is felt lightly, the result more, and it
+  does not buzz. TalkBack, NVDA and Orca say how many are chosen and what came of it.
 
 ## Soundboard
 

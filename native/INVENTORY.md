@@ -31,17 +31,17 @@ The words in the tables:
 
 ## Summary
 
-1179 lines in all: 1145 present, 2 partial, none absent, none that differs on purpose, none in work, 32 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The partial lines are the sound of a share on Windows, written and never run there, and who sees a new channel, of which one choice of four waits for its settings. (Before several sizes of a picture, the keyring and the encrypted conversations: 1167 lines, 1134 present. Before cameras: 1153 lines, 1120 present, 1 that differed. Before guest mode and the list of all channels' files, seven lines more: 1114 present, 1 partial. Before the motion of cases and the film's controls, three lines more, and the four differences closed with it: 1110 present, 31 only for a browser. Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1189 lines in all: 1155 present, 2 partial, none absent, none that differs on purpose, none in work, 32 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The partial lines are the sound of a share on Windows, written and never run there, and who sees a new channel, of which one choice of four waits for its settings. (Before items were fused: 1179 lines, 1145 present. Before several sizes of a picture, the keyring and the encrypted conversations: 1167 lines, 1134 present. Before cameras: 1153 lines, 1120 present, 1 that differed. Before guest mode and the list of all channels' files, seven lines more: 1114 present, 1 partial. Before the motion of cases and the film's controls, three lines more, and the four differences closed with it: 1110 present, 31 only for a browser. Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | differs | in work | n/a | lines |
 |---|---|---|---|---|---|---|---|
 | The Electron shell | 29 | 1 | 0 | 0 | 0 | 7 | 37 |
-| The app and the protocol | 285 | 0 | 0 | 0 | 0 | 16 | 301 |
+| The app and the protocol | 288 | 0 | 0 | 0 | 0 | 16 | 304 |
 | The chat | 195 | 0 | 0 | 0 | 0 | 0 | 195 |
 | Sidebar, voice, screens, cameras, soundboard | 205 | 0 | 0 | 0 | 0 | 5 | 210 |
-| People, files, games | 231 | 0 | 0 | 0 | 0 | 0 | 231 |
+| People, files, games | 238 | 0 | 0 | 0 | 0 | 0 | 238 |
 | Settings and dialogs | 200 | 1 | 0 | 0 | 0 | 4 | 205 |
-| **In all** | **1145** | **2** | **0** | **0** | **0** | **32** | **1179** |
+| **In all** | **1155** | **2** | **0** | **0** | **0** | **32** | **1189** |
 
 How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens, the small items, the last rows, the four differences closed after them (the archive of conversations a browser kept, counted until then as nothing the native client needs, is taken over now) and the motion of cases and films. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
@@ -309,6 +309,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `case_open` | srv:1586 | core/wire.rs:310 | ui/cases.rs:746 | present | - |  |
 | `case_wear` | srv:1602 | core/wire.rs:312 | ui/cases.rs:775 | present | - |  |
 | `case_drop` | srv:1608 | core/wire.rs:317 | ui/cases.rs:788 | present | - |  |
+| `case_craft` | srv (`fuse`) | core/wire.rs (`Request::CaseCraft`) | ui/fuse.rs (`fuse_ask`) | present | - |  |
 | `presence_get` | srv:3184, a member's card open | core/wire.rs:206 | ui/members.rs:333, ui.rs:2953 (every 4 s while the card is open) | present |  |  |
 | `active` | srv:3189, any key or pointer press or speaking, at most every 30 s (app:835-840, App.svelte:49-52, 69) | core/wire.rs:202 (variant exists) | ui.rs:3962 (`note_active`, on a key or a click) | present | keys, clicks and speaking into an open microphone (ui.rs `speaking_is_activity`), twice a minute at most |  |
 | `member_info` | srv:3355, moderation dialog | core/wire.rs:209 | ui/dialogs.rs:189 | present |  |  |
@@ -392,6 +393,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `error` after login, by `ref`: message not sent | srv:1472 (`markFailed`) | — | ui.rs:1876-1878 | present | | |
 | `error` ref = ephemeral / upload ticket | srv:1424-1431 | net.rs:1755-1767 | ui.rs:1879-1885 | present | | |
 | `error` ref = `case_open` | srv:1432-1437 | — | ui/cases.rs:542 | present | - |  |
+| `error` ref = `case_craft` | srv (`onFrame`, `error`) | — | ui/cases.rs (`cases_frame`), ui/fuse.rs (`fuse_refused`) | present | - |  |
 | `error` ref = leave act | srv:1438 | — | ui.rs:1886 (`acting.remove`) | present | | |
 | `error` ref = table | srv:1439-1443 | net.rs:1682-1693 | game panel | present | | |
 | `error` ref = poke | srv:1444-1449 (`people.poke.failed`) | — | ui.rs:1851-1866 | present | | |
@@ -451,6 +453,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `table_data` | srv:1672-1692 | core/session.rs:772; net.rs:1654 | game | present | | |
 | `cases` | srv:1506-1515 | core/session.rs:1133 (mended), not used | ui/cases.rs:459 | present | - |  |
 | `case_opened` | srv:1516-1523 | core/session.rs:1148, not used | ui/cases.rs:485 | present | - |  |
+| `case_crafted` | srv (`onFrame`) | core/session.rs, wire.rs (`Frame::CaseCrafted`) | ui/fuse.rs (`fuse_answered`) | present | - |  |
 
 ### Table B — app-level behaviour
 
@@ -586,7 +589,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `presence` | srv:3184, 3189 | ui/members.rs:208, ui.rs:2189 | present | | |
 | `avatar` | srv:3153 | net.rs:1556, 1907 | present | | |
 | `react`, `edit`, `reply`, `mention`, `eph`, `files`, `sound`, `poke`, `dm`, `table`, `table_switch` | Chat / Sidebar / PersonCard / GameMenu | ui/chat.rs:482-484, 852-868, 1907; ui/sidebar.rs:166, 591, 754; ui/members.rs:238-239; ui/game.rs:51-430 | present | | |
-| `voice_text`, `archive`, `card`, `cases`, `cases_switch`, `regular` | srv:674, 1869, 1579, 1552, 1557, 857 | ui.rs:546 (`voice_text`), ui/inbox.rs:285 (`archive`), ui/cases.rs:586, 764, 908 (`cases`, `cases_switch`, `card`), ui/members.rs:62 (`regular`) | present | - |  |
+| `voice_text`, `archive`, `card`, `cases`, `cases_switch`, `case_craft`, `regular` | srv:674, 1869, 1579, 1552, 1557, 857 | ui.rs:546 (`voice_text`), ui/inbox.rs:285 (`archive`), ui/cases.rs:586, 764, 908 (`cases`, `cases_switch`, `card`), ui/members.rs:62 (`regular`) | present | - |  |
 | `codecs` | voice:971, 1538 | net.rs (`share_codec`, `screen_codecs`), core voice.rs (`first_video`, `ScreenReady::first`) | present | with `codecs` a share starts in H.264 and follows `screen_codecs`, as the web client's choice put first in the offer; without it, in the first codec of the server's offer that this client sends (VP8 there), as a browser sends where the web client leaves the order to it. Only constrained baseline is sent, so there is no ranking of H.264 profiles to do; tests `a_share_starts_in_the_offers_first_codec_where_the_server_ranks_none`, core `the_first_codec_of_a_screen_line_is_one_that_can_be_sent` |  |
 | Limits the server states (`limits.*`) with fallbacks for older servers | proto:604-617 (`limitOf`), srv:804, 1571 | core/wire.rs:513-570, net.rs:1634 | present | | |
 | Games switched off while at a table / a game: said and ended | app:123-133 | net.rs:1637-1650 | present | `games.ended.off` and the other `games.ended.*` (net.rs `games_off`, `table_gone`) |  |
@@ -1529,6 +1532,13 @@ Native has all of it: the UI in `native/src/ui/cases.rs` (dialog, scene, gift, n
 | Gift cases (owner): member select (or fixed member from the person menu), count 1..limit, Give, result/refusal text | GiftCases.svelte:17-74; Dlg:363, 396-398 | native/src/ui/cases.rs:804-860, 1117-1250; native/src/ui/members.rs:1025-1028 | present | The count is a number field (`dialogs::number_box`); where it is none or above the limit the button says "Give cases" and does nothing, as the web's | - |
 | Skin band on every card: generated picture by seed/tier/heat (5 tiers, finishes, foil/glare) | SkinBand.svelte; skin.ts:7-103, 487; UC:62 | native/src/ui/cases.rs:860-930 (`band`, `card_picture`); native/crates/skin | present | - | - |
 | What moves over a band: the gloss under the pointer, the foil drifting and following the pointer, the stars of gold twinkling; still under less motion | SkinBand.svelte:27-34, 36-44, 80-140; skin.ts:38-52 | native/src/ui/sheen.rs (live values, one tick ten times a second, eight bands at most); native/src/ui/cases.rs (`band`) | present | laid over, not blended (`overlay`, `color-dodge`): LOOK.md; still too while the window is behind others | - |
+| "Fuse…" beside the shelf where the server lists `case_craft`; with too few of a tier, or cases off, it says why instead | Collection.svelte (`startFusing`, `tooFew`) | native/src/ui/fuse.rs (`fuse_start`, `fuse_too_few`) | present | - | - |
+| The tiers that can be fused, with how many of each; the shelf shows the chosen one alone, the oldest first, the item on the card barred | Collection.svelte (`fusingStage`); ItemGrid.svelte (`picking`) | native/src/ui/fuse.rs (`fuse_stage`); native/src/ui/cases.rs (`shelf_row`) | present | - | - |
+| Pieces picked and taken out, flying between the shelf and their place; "Fill up" with the oldest one after another; what another device gave away falls out | Crucible.svelte (`put`, `take`); Collection.svelte (`fill`) | native/src/ui/fuse.rs (`fuse_toggle`, `fuse_flights`, `fuse_poll`) | present | - | - |
+| The crucible: mould, glow and fire grow with every piece, "7 of 10", what becomes what and that it is for good | Crucible.svelte; Collection.svelte (`recipe`) | native/src/ui/fuse.rs (`fuse_mould`, `fuse_stage`) | present | - | - |
+| Fused: leaning in while the server is asked, running together, the silence, the strike; "Skip"; a fade under less motion; its sounds | Crucible.svelte (`ask`, `run`, `skip`); unbox.ts (`fusing`, `laid`) | native/src/ui/fuse.rs (`fuse_bowl`, `fuse_made`); native/src/unbox.rs (`fuse_sound`, `laid_sound`) | present | - | - |
+| Refused (gone, worn, off, other) or not answered: said, and every piece back in its place | Collection.svelte (`notFused`); Crucible.svelte (`back`) | native/src/ui/fuse.rs (`fuse_refused`); native/src/cases.rs (`not_fused`) | present | - | - |
+| What came of it: tier, finish, pattern, heat, from what; "Put it on your card", "Fuse more", "Done" | Collection.svelte (`fusingStage`) | native/src/ui/fuse.rs (`fuse_made`, `fuse_stage`) | present | - | - |
 | Case news notice at the top (time / gift), Show / Dismiss | Pk:22-47 | native/src/ui/cases.rs:1022-1080 | present | - | - |
 ## Inventory: settings, dialogs, channel settings, moderation, changelog
 

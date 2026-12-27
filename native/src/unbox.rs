@@ -1,5 +1,5 @@
-//! Opening a case, as the web client lays it out (`client/src/lib/unbox.ts`):
-//! when what happens, and how it sounds. The picture and the sound are both
+//! Opening a case, and fusing ten items into one, as the web client lays
+//! them out (`client/src/lib/unbox.ts`): when what happens, and how it sounds. The picture and the sound are both
 //! laid out from one plan before anything moves, so that a tick falls on
 //! the tile it belongs to.
 //!
@@ -874,6 +874,91 @@ pub fn reveal_sound(won: &Look, volume: f64) -> Vec<f32> {
     mix.done(volume)
 }
 
+/// Seconds that what is fused takes to run together, and the silence
+/// before it is struck into its new colour, by the tier of what comes of
+/// it: the rarer, the longer it is waited for (`melt`, `hush`).
+pub fn melt(rank: u32) -> f64 {
+    1.15 + 0.12 * f64::from(rank.min(4))
+}
+
+pub fn hush(rank: u32) -> f64 {
+    0.28 + 0.05 * f64::from(rank.min(4))
+}
+
+/// What the pieces sound, in the order they are laid down (`LADDER`).
+const LADDER: [f64; 10] = [C3, C3, G3, G3, C4, C4, E4, E4, G4, G4];
+
+/// The note of the `n`th piece (from 0) of `of`.
+fn rung(n: usize, of: usize) -> f64 {
+    LADDER[(n.saturating_mul(LADDER.len()) / of.max(1)).min(LADDER.len() - 1)]
+}
+
+const STRAIGHT: To = To {
+    dry: 1.0,
+    room: None,
+};
+
+/// A piece laid into the crucible, the `n`th (from 0) of `of`, or taken
+/// out of it again (`laid`): wood on wood, a step higher with every one,
+/// and the last answered by a drum.
+pub fn laid_sound(n: usize, of: usize, out: bool, volume: f64) -> Vec<f32> {
+    let ready = !out && n + 1 >= of;
+    let mut mix = Mix::new(if ready { 1.2 } else { 0.5 });
+    let small = mix.room(0.55);
+    let near = To {
+        dry: 0.0,
+        room: Some((small, 0.35)),
+    };
+    let both = [STRAIGHT, near];
+    let hz = rung(n, of);
+    let sine = Wave::Sine;
+    if out {
+        mix.burst(0.0, 900.0, 2.0, 0.08, 0.014, Pass::Band, &both);
+        mix.tone(0.0, hz / 2.0, 0.12, 0.16, &both, sine, None, 0.004);
+    } else {
+        mix.burst(0.0, 1700.0, 2.0, 0.16, 0.014, Pass::Band, &both);
+        mix.tone(0.0, hz, 0.18, 0.34, &both, sine, None, 0.004);
+    }
+    if ready {
+        mix.tone(0.12, C3, 0.2, 0.9, &both, sine, None, 0.008);
+        mix.tone(0.12, G3, 0.12, 0.9, &both, sine, None, 0.008);
+        let fall = Some((C2 * 2.0, 0.05));
+        mix.tone(0.12, C2, 0.26, 0.4, &[STRAIGHT], sine, fall, 0.008);
+    }
+    mix.done(volume)
+}
+
+/// `of` pieces that run together into `made`, and the silence after them
+/// (`fusing` up to `reveal`): what came of it is [`reveal_sound`].
+pub fn fuse_sound(made: &Look, of: usize, volume: f64) -> Vec<f32> {
+    let of = of.clamp(1, 64);
+    let long = melt(made.tier);
+    let mut mix = Mix::new(long + hush(made.tier));
+    let small = mix.room(0.55);
+    let near = To {
+        dry: 0.0,
+        room: Some((small, 0.4)),
+    };
+    let both = [STRAIGHT, near];
+    let sine = Wave::Sine;
+    // The fire takes hold: air that rises until all of it is one, and a
+    // low note under it.
+    let band = [170.0, 760.0, 500.0];
+    mix.swell(0.0, long - 0.04, 0.34, 0.05, band, 0.8, &both);
+    let grown = long * 0.85;
+    mix.tone(0.0, G2, 0.16, long + 0.02, &[STRAIGHT], sine, None, grown);
+    mix.tone(0.0, G3, 0.07, long + 0.02, &both, sine, None, grown);
+    // Each piece as it goes in, closer and closer.
+    let mut vary = Noise::new(hash(&made.seed));
+    for i in 0..of {
+        let at = 0.06 + (long - 0.2) * (i as f64 / of as f64).powf(0.72);
+        let hz = 1500.0 + vary.next() * 250.0;
+        mix.burst(at, hz, 2.0, 0.13, 0.012, Pass::Band, &both);
+        mix.tone(at, rung(i, of), 0.15, 0.3, &both, sine, None, 0.004);
+    }
+    mix.done(volume)
+}
+
 /// Throws for a strip: the operating system's dice, for what means nothing.
 pub fn chance() -> impl FnMut() -> f64 {
     let mut chance = Chance::new();
@@ -965,5 +1050,28 @@ mod tests {
             );
             assert!(roll_sound(&p, 0.0).iter().all(|s| *s == 0.0));
         }
+        // Fusing: heard, within bounds, and over before what came of it.
+        for tier in 1..5 {
+            let made = Look::of_item(tier, 78, 500).unwrap();
+            let fused = fuse_sound(&made, 10, 1.0);
+            let whole = melt(tier) + hush(tier);
+            assert!((fused.len() as f64 / RATE - whole).abs() < 0.001);
+            assert!(whole < 2.3);
+            assert!(fused.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+            let loudest = |part: &[f32]| part.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            let still = ((melt(tier) + 0.15) * RATE) as usize;
+            assert!(loudest(&fused) > 0.1, "{tier}");
+            assert!(loudest(&fused[still..]) < 0.06, "{tier}: no silence");
+        }
+        for n in 0..10 {
+            let (put, taken) = (laid_sound(n, 10, false, 1.0), laid_sound(n, 10, true, 1.0));
+            assert!(put.len() as f64 / RATE <= 1.2 && taken.len() as f64 / RATE <= 0.5);
+            for s in put.iter().chain(&taken) {
+                assert!(s.is_finite() && s.abs() <= 1.0);
+            }
+        }
+        // Counts that cannot be are no panic.
+        assert!(!laid_sound(usize::MAX, 0, false, 1.0).is_empty());
+        assert!(!fuse_sound(&Look::of_item(1, 1, 1).unwrap(), 0, 1.0).is_empty());
     }
 }

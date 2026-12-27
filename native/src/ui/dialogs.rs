@@ -2336,7 +2336,12 @@ impl Client {
             .on_focus_within_change(move |s: &mut Client, within, _tx| {
                 s.trace(|| format!("dialog-focus {name} {within}"));
             })
-            .modal_tx(true, |s: &mut Client, tx| s.close(tx));
+            // (Out of what is picked to be fused first: the collection stays.)
+            .modal_tx(true, |s: &mut Client, tx| {
+                if !s.fuse_escape(tx) {
+                    s.close(tx);
+                }
+            });
         let veil = row()
             .key("veil")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
