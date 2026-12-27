@@ -338,6 +338,7 @@ impl Store {
             .spawn(move || {
                 let opened = store.open_ring(ask);
                 if opened.is_ok()
+                    && store.vault.seals
                     && let Err(why) = store.seal_all(false)
                 {
                     log::info!("the identities are not sealed: {}", why.name());
