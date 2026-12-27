@@ -395,7 +395,10 @@ impl Stage {
     /// Puts up a still of `user`'s camera, in the place of the last.
     pub fn put_still(&self, user: &str, still: Picture) {
         let (width, height) = (still.width, still.height);
-        if u64::from(width) * u64::from(height) * 4 != still.bgra.len() as u64 || width == 0 {
+        let bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4));
+        if bytes != Some(still.bgra.len()) || width == 0 || height == 0 {
             return;
         }
         let mut rgba = still.bgra;
