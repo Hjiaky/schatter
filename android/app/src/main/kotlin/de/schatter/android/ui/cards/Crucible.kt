@@ -47,7 +47,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -105,6 +104,8 @@ private const val FLIGHT = 300
 private const val DROP = 108f
 /** How long the light over the crucible takes to go out, and to come back (`DIM` in fuse.ts), in milliseconds; and what it is dark like (`--night`). */
 private const val DIM = 350
+/** From here on (a share of the way) the middle grows white: before it, all that is seen is colours (`HOT` in fuse.ts). */
+private const val HOT = 0.74f
 private val NIGHT = Color(0xFF0C0D12)
 
 private val SETTLE: Easing = CubicBezierEasing(0.2f, 0.7f, 0.3f, 1f)
@@ -164,10 +165,10 @@ class Rim(width: Float, n: Int) {
         val going = at(way((v + 0.01f).coerceAtMost(1f))) - at(way((v - 0.01f).coerceAtLeast(0f)))
         return Drop(
             at(w), atan2(going.y, going.x),
-            // In a narrow crucible they are smaller, as all in it is, and closer: each gives less.
+            // In a narrow crucible they are smaller, as all in it is.
             (0.42f + 0.5f * sin(PI.toFloat() * (w * 0.86f).coerceAtMost(1f))) * (1 - c * 0.1f) * (0.5f + 0.5f * mould.width / 224),
-            // Thirty of them lie on each other in the end: each gives less, or all is one white spot.
-            0.62f * ((w - 0.08f) / 0.3f).coerceIn(0f, 1f) * (1 - 0.72f * w.pow(5)) * (0.6f + 0.4f * mould.width / 224),
+            // Their colours stay full until they meet; there each gives way to what all of them become.
+            0.95f * ((w - 0.08f) / 0.3f).coerceIn(0f, 1f) * (1 - 0.5f * w.pow(8)),
             sin(PI.toFloat() * w.pow(1.4f)).coerceAtLeast(0f),
         )
     }
@@ -443,7 +444,11 @@ private fun DrawScope.drop(colour: Color, core: Float, at: Offset, size: Float, 
     drawCircle(Brush.radialGradient(0f to colour, core to colour, 1f to colour.copy(alpha = 0f), center = at, radius = r), r, at, alpha)
 }
 
-/** A drop that glows, a core and its light round it; and the tail behind the first of a piece. They add up. */
+/**
+ * A drop that glows, a small hot core and its light round it; and the tail behind the first of a
+ * piece. They lie over one another and do not add up: added, ten times three colours are white
+ * long before they meet, and it is the colours of one's own pieces that are to be seen.
+ */
 private fun DrawScope.glow(colour: Color, d: Drop, at: Offset, size: Float, tail: Boolean) {
     if (d.seen <= 0) return
     val r = DROP / 2 * size * density
@@ -455,12 +460,15 @@ private fun DrawScope.glow(colour: Color, d: Drop, at: Offset, size: Float, tail
         val h = 18 * size * density
         drawRect(
             Brush.radialGradient(0f to colour, 0.45f to colour.copy(alpha = 0.3f), 1f to colour.copy(alpha = 0f), center = Offset.Zero, radius = h.coerceAtLeast(0.5f)),
-            Offset(-h, -h), Size(h, 2 * h), d.seen * d.tail, blendMode = BlendMode.Plus,
+            Offset(-h, -h), Size(h, 2 * h), d.seen * d.tail,
         )
     }
     if (r > 0.5f) drawCircle(
-        Brush.radialGradient(0f to colour, 0.14f to colour, 0.3f to colour.copy(alpha = 0.46f), 0.6f to colour.copy(alpha = 0.13f), 1f to colour.copy(alpha = 0f), center = at, radius = r),
-        r, at, d.seen, blendMode = BlendMode.Plus,
+        Brush.radialGradient(
+            0f to lerp(colour, Color.White, 0.55f), 0.06f to lerp(colour, Color.White, 0.55f), 0.16f to colour,
+            0.33f to colour.copy(alpha = 0.52f), 0.62f to colour.copy(alpha = 0.15f), 1f to colour.copy(alpha = 0f), center = at, radius = r,
+        ),
+        r, at, d.seen,
     )
 }
 
@@ -512,7 +520,7 @@ fun CrucibleScene(crucible: Crucible, modifier: Modifier = Modifier, said: (Piec
         val rim = remember(maxWidth, crucible.takes) { Rim(maxWidth.value, crucible.takes) }
         if (made != null) {
             // What is written there is light, in every theme.
-            val lit = remember(l) { Look(l.palette.copy(text = Color.White, text2 = Color.White.copy(alpha = 0.78f), text3 = Color.White.copy(alpha = 0.78f))) }
+            val lit = remember(l) { Look(l.palette.copy(text = Color.White, text2 = Color.White.copy(alpha = 0.86f), text3 = Color.White.copy(alpha = 0.86f))) }
             CompositionLocalProvider(LocalLook provides lit) { Made(crucible, made, rim.height.dp, about) }
             return@BoxWithConstraints
         }
@@ -602,8 +610,8 @@ private fun Melting(crucible: Crucible, rim: Rim, modifier: Modifier) {
                 }
             }
             // White hot where all of them meet.
-            val core = part(run, 0.38f, 0.62f)
-            glow(Color.White, Drop(Offset.Zero, 0f, 0f, 0.95f * core, 0f), center, (0.25f + 0.5f * core) * pull, tail = false)
+            val core = part(run, 1 - HOT, HOT)
+            glow(Color.White, Drop(Offset.Zero, 0f, 0f, core, 0f), center, (0.32f + 0.7f * core) * pull, tail = false)
         }
     })
 }
@@ -618,6 +626,25 @@ private fun Made(crucible: Crucible, made: Art, least: Dp, about: @Composable Co
     var words by remember { mutableIntStateOf(0) }
     Box(Modifier.fillMaxWidth().heightIn(min = least), Alignment.Center) {
         val hard = strike(rank)
+        Box(
+            // What came of it is what lights the crucible from then on, and it stands still: round
+            // the piece, on the ground under it and on the walls. It is what the strike leaves.
+            Modifier.matchParentSize().drawBehind {
+                val seen = if (calm) 1f else part(crucible.shown, 700f)
+                if (seen <= 0) return@drawBehind
+                fun light(at: Offset, rx: Float, ry: Float, share: Float) = scale(rx / ry, 1f, at) {
+                    drawCircle(Brush.radialGradient(listOf(colour.copy(alpha = share), colour.copy(alpha = 0f)), at, ry), ry, at, seen)
+                }
+                light(Offset(center.x, 0.3f * size.height), 0.64f * size.width, 0.66f * size.height, 0.32f)
+                light(Offset(center.x, size.height), 0.58f * size.width, 0.2f * size.height, 0.46f)
+                val (deep, wall) = 26.dp.toPx() to listOf(colour.copy(alpha = 0.22f), colour.copy(alpha = 0.07f), colour.copy(alpha = 0f))
+                drawRect(Brush.verticalGradient(wall, 0f, deep), size = Size(size.width, deep), alpha = seen)
+                drawRect(Brush.verticalGradient(wall, size.height, size.height - deep), Offset(0f, size.height - deep), Size(size.width, deep), seen)
+                drawRect(Brush.horizontalGradient(wall, 0f, deep), size = Size(deep, size.height), alpha = seen)
+                drawRect(Brush.horizontalGradient(wall, size.width, size.width - deep), Offset(size.width - deep, 0f), Size(deep, size.height), seen)
+                drawRoundRect(colour, cornerRadius = CornerRadius(RadiusS.toPx()), style = Stroke(4.dp.toPx()), alpha = 0.34f * seen)
+            },
+        )
         if (!calm) Box(
             // The whole crucible is lit in the colour of what came of it: once, and it only fades from there.
             Modifier.matchParentSize().drawBehind {
@@ -667,7 +694,13 @@ private fun Made(crucible: Crucible, made: Art, least: Dp, about: @Composable Co
                 })
             }
             Column(
-                Modifier.onGloballyPositioned { words = it.size.height }.padding(top = S3).graphicsLayer { alpha = up() },
+                Modifier.onGloballyPositioned { words = it.size.height }.padding(top = S3).graphicsLayer { alpha = up() }.drawBehind {
+                    // What the piece shines on is dimmed where something is written.
+                    val r = size.height / 2 + 6.dp.toPx()
+                    scale((size.width / 2 + 24.dp.toPx()) / r, 1f, center) {
+                        drawCircle(Brush.radialGradient(0f to NIGHT.copy(alpha = 0.62f), 0.55f to NIGHT.copy(alpha = 0.62f), 1f to NIGHT.copy(alpha = 0f), center = center, radius = r), r, center)
+                    }
+                },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) { about(made) }
         }

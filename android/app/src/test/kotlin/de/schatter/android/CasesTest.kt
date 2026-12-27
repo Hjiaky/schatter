@@ -422,7 +422,8 @@ class CasesTest {
         assertEquals("\"new\"", door.asked("case_wear").single()["id"].toString())
         compose.onNodeWithText("Done").performScrollTo().performClick()
         settle(3)
-        compose.onNodeWithText("Open a case").assertExists()
+        compose.onNodeWithTag("crucible").assertDoesNotExist()
+        compose.onNodeWithText("Fuse…").assertExists()
         app.core.stop()
     }
 
@@ -468,6 +469,39 @@ class CasesTest {
     }
 
     @Test
+    fun theSecondTapOfADoubleOneIsNotForWhatTookItsPlace() {
+        val door = ScriptDoor()
+        val many = (0..24).map { item("g$it", 0, (it + 1) * 0x9e3779b9L % 0x1_0000_0000L, (it * 137) % 1001) }
+        val app = app(door, items = many, worn = null, settings = { it.copy(theme = "moss-light", language = "en", sounds = false, lessMotion = true) })
+        show(app)
+        grid().performScrollToNode(hasText("Fuse…"))
+        compose.onNodeWithText("Fuse…").performClick()
+        settle(3)
+        compose.onNodeWithText("Fill up").performClick()
+        pour()
+        compose.onNodeWithText("Fuse them").performClick()
+        await { compose.waitForIdle(); door.asked("case_craft").isNotEmpty() }
+        door.tell(frame("""{"t":"case_crafted","item":${item("new", 1, 0x2a1f09b3, 480)}}"""))
+        settle()
+        // What it said it would do is done, and is not said any more.
+        compose.onNodeWithText("This cannot be undone.").assertDoesNotExist()
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("Fuse more").performClick()
+        compose.mainClock.advanceTimeBy(100)
+        for (text in listOf("Fill up", "Cancel")) compose.onNodeWithText(text).performClick()
+        compose.mainClock.advanceTimeBy(400)
+        compose.mainClock.autoAdvance = true
+        settle(3)
+        compose.onNodeWithContentDescription("0 of 10 items chosen").assertExists()
+        // Left by the keys: on from the button that led in.
+        compose.runOnUiThread { modes.requestInputMode(InputMode.Keyboard) }
+        compose.onNodeWithText("Cancel").performSemanticsAction(SemanticsActions.OnClick)
+        settle(3)
+        compose.onNodeWithText("Fuse…").assertIsFocused()
+        app.core.stop()
+    }
+
+    @Test
     fun itBurnsInTheDarkWhateverTheTheme() = burn("moss-light", 0, item("new", 1, 0x2a1f09b3, 480), "burn-green")
 
     @Test
@@ -506,7 +540,7 @@ class CasesTest {
         assertTrue(all[0].light >= 0.6f && all[0].sparks >= 16)
         // Where the web client has it (client/scripts/look.check.mjs).
         val d = Rim(548f, 10).drop(3, 1, 0.5f, 0.87f)
-        for ((mine, web) in listOf(d.at.x to 54.674f, d.at.y to 67.905f, d.size to 0.798f, d.seen to 0.612f, d.tail to 0.847f)) assertEquals(web, mine, 0.002f)
+        for ((mine, web) in listOf(d.at.x to 54.674f, d.at.y to 67.905f, d.size to 0.798f, d.seen to 0.949f, d.tail to 0.847f)) assertEquals(web, mine, 0.002f)
     }
 
     @Test

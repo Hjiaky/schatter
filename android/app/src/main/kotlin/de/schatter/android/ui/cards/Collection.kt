@@ -63,6 +63,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.input.InputMode
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.geometry.Size
 import androidx.compose.runtime.mutableIntStateOf
@@ -228,7 +231,14 @@ private fun BoxScope.Collection(server: Server) {
     /** What is held at this moment, not what was when the button was drawn. */
     fun heldNow() = core.server(server.address)?.cases ?: CaseState()
 
+    /** The buttons under the crucible were just put there by a tap on "Fuse more": the second of a double one is not for them. */
+    var fresh by remember { mutableStateOf(false) }
+    /** The crucible was left: whoever goes by the keys goes on from the button that led in. */
+    var left by remember { mutableStateOf(false) }
+    val modes = LocalInputModeManager.current
+
     fun leave() {
+        left = crucible != null
         pouring?.cancel()
         heating?.cancel()
         crucible = null
@@ -238,7 +248,14 @@ private fun BoxScope.Collection(server: Server) {
     fun fuseTier(rank: Int) {
         // From what came of the last ones: the light comes back.
         val dark = if (calm) 0f else crucible?.night ?: 0f
+        val again = crucible?.heat == Heat.REVEAL
         leave()
+        left = false
+        fresh = again
+        if (again) scope.launch {
+            delay(300)
+            fresh = false
+        }
         madeId = null
         val fresh = Crucible(takes, rank, dark)
         crucible = fresh
@@ -338,7 +355,7 @@ private fun BoxScope.Collection(server: Server) {
         val there = frozen ?: cases.items
         // What is given does not change the numbers before it is shown what came of it.
         val before = if (frozen == null) counts else (0 until MAX_TIER).map { cases.copy(items = there).fusable(it).size }
-        Fusing(server, current, there, before, places, refusal, calm, tooMany, ::fuseTier, ::leave, ::fill, ::fuse, { takeOut(current, it) }) { item ->
+        Fusing(server, current, there, before, places, refusal, calm, tooMany, { if (!fresh) fuseTier(it) }, { if (!fresh) leave() }, { if (!fresh) fill(it) }, { if (!fresh) fuse(it) }, { takeOut(current, it) }) { item ->
             pouring?.cancel()
             refusal = null
             val i = current.slots.indexOfFirst { it?.id == item.id }
@@ -352,8 +369,21 @@ private fun BoxScope.Collection(server: Server) {
     LaunchedEffect(around) { around.animateTo(1f, tween(300)) }
     val seen = Modifier.graphicsLayer { alpha = around.value }
 
+    val page = rememberLazyGridState()
+    val entry = remember { FocusRequester() }
+    LaunchedEffect(left) {
+        if (!left) return@LaunchedEffect
+        if (modes.inputMode == InputMode.Keyboard) {
+            // The shelf's own row, after the case, how cases are earned and one's card.
+            page.scrollToItem(3)
+            withFrameNanos { }
+            runCatching { entry.requestFocus() }
+        }
+        left = false
+    }
+
     Column(Modifier.fillMaxSize()) { Top(); LazyVerticalGrid(
-        GridCells.Adaptive(132.dp), Modifier.fillMaxSize(),
+        GridCells.Adaptive(132.dp), Modifier.fillMaxSize(), page,
         contentPadding = PaddingValues(S4, S2, S4, S5 + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
         horizontalArrangement = Arrangement.spacedBy(S2), verticalArrangement = Arrangement.spacedBy(S2),
     ) {
@@ -392,7 +422,7 @@ private fun BoxScope.Collection(server: Server) {
             Column(seen.fillMaxWidth().padding(top = S4), Arrangement.spacedBy(S2)) {
                 Heading(if (room != null) t("cases.items.titleOf", "count" to items.size, "max" to room) else t("cases.items.title", "count" to items.size))
                 Say(t(if (items.isEmpty()) "cases.items.none" else "cases.items.hint"), style = Small, color = look.text2)
-                if (takes > 0 && current == null) Button(t("cases.fuse.start"), { startFusing() }, Modifier.fillMaxWidth(), enabled = !busy)
+                if (takes > 0 && current == null) Button(t("cases.fuse.start"), { startFusing() }, Modifier.fillMaxWidth().focusRequester(entry), enabled = !busy)
                 val why = remember { BringIntoViewRequester() }
                 // It stands under the button, which may be the last thing in view.
                 LaunchedEffect(explain) { if (explain) why.bringIntoView() }
@@ -453,7 +483,7 @@ private fun Fusing(
             else t("cases.fuse.countSaid", "count" to c.pieces.size, "n" to c.takes) + if (c.full) ". " + t("cases.fuse.full") + if (tooMany % 2 == 1) "\u00a0" else "" else ""
             CrucibleScene(c, said = said, onTake = onTake, onEmpty = filling) { MadeOf(c, it) }
             Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite; contentDescription = told })
-            Recipe(c, counts, choosing) { if (it != c.rank) onTier(it) }
+            Recipe(c, counts, choosing, done = false) { if (it != c.rank) onTier(it) }
             if (choosing) FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(S2), Arrangement.spacedBy(S2)) {
                 Button(t("cases.fuse.do"), { onFuse(c) }, Modifier.weight(1.2f), Kind.PRIMARY, enabled = c.full && server.casesOn && server.ready)
                 Button(t("cases.fuse.fill"), { onFill(c) }, Modifier.weight(1f).focusRequester(filling), enabled = !c.full && counts[c.rank] > c.pieces.size)
@@ -505,10 +535,11 @@ private fun Fusing(
 /**
  * The tiers to fuse, with how many there are of each, and what comes of what. It stays as it is
  * when what came of it is there, so that nothing under the crucible moves; a tier is the way to
- * the next while it is [live].
+ * the next while it is [live]. Once it is [done] the recipe says what is no more: it goes, and its
+ * place stays.
  */
 @Composable
-private fun Recipe(c: Crucible, counts: List<Int>, live: Boolean, onTier: (Int) -> Unit) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(S2)) {
+private fun Recipe(c: Crucible, counts: List<Int>, live: Boolean, done: Boolean, onTier: (Int) -> Unit) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(S2)) {
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).semantics { contentDescription = t("cases.fuse.tiers") }, Arrangement.spacedBy(S2)) {
         counts.forEachIndexed { tier, n ->
             val on = tier == c.rank
@@ -525,7 +556,7 @@ private fun Recipe(c: Crucible, counts: List<Int>, live: Boolean, onTier: (Int) 
             }
         }
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(S2), itemVerticalAlignment = Alignment.CenterVertically) {
+    FlowRow(if (done) Modifier.alpha(0f).clearAndSetSemantics { } else Modifier, horizontalArrangement = Arrangement.spacedBy(S2), itemVerticalAlignment = Alignment.CenterVertically) {
         for (part in listOf(c.takes to c.rank, 1 to c.rank + 1)) {
             Row(horizontalArrangement = Arrangement.spacedBy(S2), verticalAlignment = Alignment.CenterVertically) {
                 Swatch(Tiers[part.second])
@@ -560,7 +591,7 @@ private fun Fused(server: Server, c: Crucible, counts: List<Int>, id: String?, m
         fun acts(what: () -> Unit) = { if (around() >= 1f) what() }
         // One that nobody sees, as while it is filled: the buttons stand where they stood.
         Box(Modifier)
-        Recipe(c, counts, more) { acts { if (counts[it] >= c.takes) onMore(it) }() }
+        Recipe(c, counts, more, done = true) { acts { if (counts[it] >= c.takes) onMore(it) }() }
         Column(Modifier.graphicsLayer { alpha = around() }.focusRequester(first).focusGroup(), Arrangement.spacedBy(S2)) {
             if (id != null && cases.worn == id) Say(t("cases.onCard"), Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, Small, look.text2, TextAlign.Center)
             else if (cases.items.any { it.id == id }) Button(t("cases.wear"), acts { core.cases.wear(server.address, id) }, Modifier.fillMaxWidth(), Kind.PRIMARY, enabled = server.ready)

@@ -83,10 +83,10 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   writes there, is offered nothing the server would refuse, and sees everything the moment a
   moderator makes them a member); `node e2e/bots.mjs` (5 steps: only a member the owner marked is
   a robot and offers commands; a press says exactly what is on the button, once and signed; typing
-  `/` lists the commands, and choosing one sends nothing); `node e2e/fuse.mjs` (10 steps: ten items
+  `/` lists the commands, and choosing one sends nothing); `node e2e/fuse.mjs` (11 steps: ten items
   fused into one: too few, picked by pointer and keyboard, one that another window gave away,
   a refusal that lays everything back, what is shown against what the server sent, skipped, with
-  less motion, by the keyboard and with a full crucible, in low windows, over a lost connection,
+  less motion, by the keyboard and with a full crucible, in low windows, by a double click, over a lost connection,
   with cases off; `--shots DIR`); `node e2e/sealed.mjs` (10 steps: a direct
   message on a server from before they were encrypted, on that server made newer, on it gone
   back, and after a lost connection with the page open, when the server calls the conversation a

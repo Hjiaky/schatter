@@ -553,8 +553,14 @@ of one tier, it says what there is and what it takes, and does nothing else.
 - **It burns in the dark.** From the press on, the light over the crucible is out in every theme
   (`--night`, tinted a little by the tier to come), and it comes back when the result is left, or
   at once after a refusal. On a pale ground ten times three colours only soil each other; in the
-  dark they add up to light. What is written there is white. The pieces melt to colours of their
-  pictures made as bright as a light (`glowing`), each a drop with a hot core and a short tail.
+  dark they glow. What is written there is white. The pieces melt to colours of their pictures
+  made as bright as a light (`glowing`), each a drop with a small hot core and a short tail. They
+  lie over one another and are not added up: added they are white long before they meet, and it is
+  the colours of one's own pieces that are to be seen. White is only the one drop (`HOT`).
+- **What came of it lights the crucible.** When the strike has faded its colour stays, still, as
+  if the piece shone: round it, on the ground under it, on the walls, and a little on the page. So
+  the dark is the inside of something, on a pale page too. Where something is written it is dimmed
+  (4.5:1 at the least, also on gold).
 - **What moves, and when.** The press: the pieces lean in and the fire flickers, for as long as
   the server takes (that is the waiting indicator here). Its answer: they run round the middle and
   into it, their pictures fading into three colours of their own (`molten` in `lib/skin.ts`: what
@@ -568,11 +574,13 @@ of one tier, it says what there is and what it takes, and does nothing else.
   press on the picture goes past it. A refusal lays every piece back where it was.
 - **It is seen in the crucible first.** Until it makes room for its words, nothing round the
   crucible tells of it. Then the shelf fades in with it marked, and the buttons change in their
-  place. It stands there once: large in the crucible, not a second time beside the shelf, where
-  one's card stays as it was until the result is left. The tiers and the recipe stay too, so
-  nothing under the crucible moves, and a tier is the way to the next. At that moment, and not before, a screen reader is told
+  place, one row gone before the next comes. It stands there once: large in the crucible, not a second time beside the shelf, where
+  one's card stays as it was until the result is left. The tiers stay too, and
+  the recipe, now done, goes and leaves its place: nothing under the crucible moves, and a tier is
+  the way to the next. At that moment, and not before, a screen reader is told
   what came of it, and the focus goes from "Skip" to the first of the new buttons; a press meant
-  for "Skip" that comes a moment late does nothing there.
+  for "Skip" that comes a moment late does nothing there, nor does the second of a double click on
+  "Fuse more". Whoever leaves goes on from the button that led in.
 - **Nothing is out of reach.** In a low window the crucible goes by with the shelf, and is brought
   into view when it burns. A full crucible says so, shakes its head at an eleventh, and dims what
   has no place in it. By the keyboard the focus stops short of the crucible that stays in view,
