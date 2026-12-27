@@ -1010,7 +1010,7 @@ impl Conn {
     /// may make it too: it is about reading.
     fn dm_key(&self, key: DmKey) -> Reply {
         let app = &self.app;
-        self.limit(&self.budgets.profile)?;
+        self.limit(&self.budgets.dm_key)?;
         if key.enc != DM_ENC {
             return Err(Reject::bad("This server knows no such form of sealing."));
         }

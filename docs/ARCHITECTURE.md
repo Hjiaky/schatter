@@ -415,8 +415,8 @@ not do is in [design/dm-encryption.md](design/dm-encryption.md); in short:
   but `re`, and `content` only as base64 in its one spelling that decodes to
   one of the nine sizes. It counts the bytes as they are. A statement has to
   be signed for this server, newer than the one there is and not from more
-  than ten minutes ahead, and is paid for like a new name, since everyone is
-  told. What is inside it cannot check; whoever opens it does (its form, no
+  than ten minutes ahead, and has a budget of its own (three, then one a
+  minute), since everyone is told. What is inside it cannot check; whoever opens it does (its form, no
   NUL, not empty, no file and no mention from inside).
 
 It has no forward secrecy: whoever gets one of the two identity keys, at any
@@ -3186,7 +3186,8 @@ What the rules above amount to today:
   the server stops reading from them, so a flood backs up into the sender's
   own buffers. Stricter budgets apply to what is stored or fans out to
   everyone: messages, reactions, renames, voice joins, muting, actions, new
-  conversations, pokes (three, then one every twenty seconds), what a screen share is called
+  conversations, pokes (three, then one every twenty seconds), saying that one
+  can open sealed messages (three, then one a minute), what a screen share is called
   (five changes, then one every five seconds), the stills of a camera
   (three, then one every twenty seconds); and to what is large to put together: pages of history,
   messages by id, lists, the audit log, the files of a channel, who

@@ -16006,6 +16006,23 @@ async fn who_can_open_sealed_messages_says_so_and_is_passed_on() {
     assert_eq!(ready["me"]["dm_key"]["ts"], now);
 }
 
+/// A client makes its statement by itself as it joins. What the person then
+/// does to their name and picture has all of its own budget left.
+#[tokio::test]
+async fn a_statement_takes_nothing_from_a_persons_name() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    for ts in 0..3 {
+        mia.dm_key(1, now_ms() + ts).await;
+    }
+    for name in ["Mia A", "Mia B", "Mia C"] {
+        mia.send(json!({"t": "set_name", "name": name})).await;
+        owner
+            .member_like(&mia.id.clone(), |m| m["name"] == name)
+            .await;
+    }
+}
+
 #[tokio::test]
 async fn a_statement_that_is_none_is_refused() {
     let names = ["Mia", "Max", "Ida", "Ben"];
@@ -16018,7 +16035,7 @@ async fn a_statement_that_is_none_is_refused() {
     let frame =
         |enc: u32, ts: i64, sig: String| json!({"t": "dm_key", "enc": enc, "ts": ts, "sig": sig});
     let day = 86_400_000;
-    // Three each: the budget is that of a name, three at once.
+    // Three each: that is how many there are at once.
     for (n, who) in others.iter_mut().enumerate() {
         let bad = match n {
             // Signed by nobody, by someone else, for another server.

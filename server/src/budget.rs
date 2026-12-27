@@ -138,6 +138,10 @@ pub struct Budgets {
     /// Stills of a camera: each goes to everyone in the call.
     pub stills: TokenBucket,
     pub profile: TokenBucket,
+    /// Stating that one can open sealed messages: told to everyone. A
+    /// client does it once, by itself and as it joins, so it must not eat
+    /// into what the person then does to their name and picture.
+    pub dm_key: TokenBucket,
     /// Settings that are told to nobody else: notifications, blocks, who
     /// may start a conversation, which conversations are put away. Changing
     /// a handful in a row is ordinary.
@@ -207,6 +211,7 @@ impl Budgets {
             // around, is shown at once.
             stills: TokenBucket::new(3.0, 1.0 / f64::from(STILL_EVERY_SECS)),
             profile: TokenBucket::new(3.0, 0.2),
+            dm_key: TokenBucket::new(3.0, 1.0 / 60.0),
             prefs: TokenBucket::new(30.0, 1.0),
             uploads: TokenBucket::new(60.0, 2.0),
             actions: TokenBucket::new(30.0, 1.0),
@@ -262,6 +267,7 @@ impl Budgets {
             &self.screen_title,
             &self.stills,
             &self.profile,
+            &self.dm_key,
             &self.prefs,
             &self.uploads,
             &self.actions,

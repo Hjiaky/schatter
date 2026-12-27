@@ -175,8 +175,10 @@ from falling back meanwhile.
 It never sees a text and holds no key. It takes `enc` only in conversations and refuses it in
 channels; only `re` may stand beside it; `content` must be base64 in its one spelling and decode to
 exactly one of the nine sizes. The bytes as they are count against the budgets. A statement is
-checked like everything signed, must be newer than the one there is and not from the future, and is
-paid for from the budget of the profile, because everyone is told.
+checked like everything signed, must be newer than the one there is and not from the future, and has
+a budget of its own, three and then one a minute, because everyone is told. Not that of the profile:
+a client makes its statement by itself as it joins, and would take from what the person then does to
+their name and picture.
 
 It cannot check what is inside: that a text has at most 4000 characters, that a bot's commands are
 commands. Whoever opens it does ([Clients are not trusted](../ARCHITECTURE.md#clients-are-not-trusted)
