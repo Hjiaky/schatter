@@ -9,6 +9,7 @@
   // docs/design/identity.md, section 9.3.
   import { onDestroy, tick, type Snippet } from 'svelte';
   import { calm } from '../lib/calm';
+  import { cssColour } from '../lib/colour';
   import { EMBERS, HIGH, LOW } from '../lib/fire';
   import { LEAN, drawn, rim } from '../lib/fuse';
   import { t } from '../lib/i18n.svelte';
@@ -68,7 +69,7 @@
   let coming = $state<Record<number, boolean>>({});
   let flights = $state.raw<{ id: number; look: Item; to: DOMRect; from: DOMRect; lands: number | null }[]>([]);
   let serial = 0;
-  let blobs = $state.raw<{ colour: string; frames: Keyframe[] }[]>([]);
+  let blobs = $state.raw<{ colour?: string; frames: Keyframe[] }[]>([]);
   let motion = $state(true);
 
   const speaker = new Speaker();
@@ -236,9 +237,8 @@
         });
       });
     });
-    // Where all of them meet it grows white hot.
+    // Where all of them meet it grows white hot (no colour of a piece: the style's own).
     melts.push({
-      colour: 'var(--on-media)',
       frames: steps.map((u) => {
         const v = Math.max(0, (u - 0.62) / 0.38);
         return { transform: shift({ x: 0, y: 0 }, 0.25 + 0.45 * v), opacity: 0.95 * v };
@@ -390,7 +390,7 @@
     {/each}
     <div class="pool" bind:this={pool} aria-hidden="true">
       {#each blobs as b, i (i)}
-        <i class="blob" style:--melt={b.colour} use:pour={b}></i>
+        <i class="blob" style:--melt={cssColour(b.colour)} use:pour={b}></i>
       {/each}
     </div>
   {/if}
@@ -557,7 +557,7 @@
     width: 108px;
     height: 108px;
     border-radius: 50%;
-    background: radial-gradient(closest-side, var(--melt) 18%, transparent);
+    background: radial-gradient(closest-side, var(--melt, var(--on-media)) 18%, transparent);
     opacity: 0;
   }
 

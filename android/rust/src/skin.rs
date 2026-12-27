@@ -333,7 +333,12 @@ mod tests {
         let ahead = ((unbox::melt(3) + unbox::hush(3)) * 48_000.0) as usize;
         assert_eq!(run.len() - calm.len(), ahead);
         assert!(calm.iter().any(|s| s.unsigned_abs() > 1000));
-        let piece = sound(r#"{"fused":"laid","n":3,"of":10,"out":false}"#, "", true, 1.0);
+        let piece = sound(
+            r#"{"fused":"laid","n":3,"of":10,"out":false}"#,
+            "",
+            true,
+            1.0,
+        );
         assert!(piece.is_some_and(|p| p.len() < 48_000));
         // What came of it that is no item, and what is no request.
         assert!(sound(r#"{"fused":"run","of":10}"#, r#"{"tier":9}"#, true, 1.0).is_none());
