@@ -90,6 +90,8 @@ export default {
   'voice.camera.notYet': 'Nobody sees this yet.',
   'voice.camera.go': 'Turn camera on',
   'voice.camera.lost': 'The camera went away and is off.',
+  'voice.camera.away': 'The connection was lost, so your camera is off.',
+  'voice.share.away': 'The connection was lost, so your screen is no longer shared.',
   'voice.camera.denied': 'Camera access was denied. Allow it in your browser or system to be seen.',
   'voice.camera.none': 'No camera was found.',
   'voice.camera.inUse': 'The camera is in use by another application.',

@@ -625,36 +625,38 @@
               aria-label={cameraLabel}
               aria-pressed={on}
               title={cameraLabel}
-              disabled={voice.status !== 'connected' || (!on && !voice.mayShare)}
+              disabled={!on && (voice.status !== 'connected' || !voice.mayShare)}
               onclick={() => voice.camera.press()}
             >
               <Icon name="camera" />
             </button>
           {/if}
           {#if voice.canShare && !voice.conn?.isGuest}
-            {@const noShare = !voice.sharing && !voice.mayShare}
+            <!-- One that waits for its call to be back is on, and can be ended. -->
+            {@const shared = voice.shareOn}
+            {@const noShare = !shared && !voice.mayShare}
             <button
               class="icon-btn"
-              class:sharing={voice.sharing}
+              class:sharing={shared}
               class:on={shareMenu}
               bind:this={shareButton}
               data-testid="screen-share"
-              aria-label={voice.sharing
+              aria-label={shared
                 ? t('sidebar.voice.stopShare')
                 : noShare
                   ? t('sidebar.voice.noShare')
                   : t('sidebar.voice.share')}
-              aria-pressed={voice.sharing}
-              aria-haspopup={voice.sharing ? undefined : 'menu'}
-              aria-expanded={voice.sharing ? undefined : shareMenu}
-              title={voice.sharing
+              aria-pressed={shared}
+              aria-haspopup={shared ? undefined : 'menu'}
+              aria-expanded={shared ? undefined : shareMenu}
+              title={shared
                 ? t('sidebar.voice.stopShareShort')
                 : noShare
                   ? t('sidebar.voice.noShare')
                   : t('sidebar.voice.share')}
-              disabled={voice.status !== 'connected' || noShare}
+              disabled={!shared && (voice.status !== 'connected' || noShare)}
               onclick={() => {
-                if (voice.sharing) voice.stopShare();
+                if (shared) voice.stopShare();
                 else shareMenu = !shareMenu;
               }}
             >

@@ -22,7 +22,7 @@
   $effect(() => {
     // What they are called is only known once one was opened.
     void camera.preview;
-    void camera.capture;
+    void camera.own;
     list();
   });
   $effect(() => {
@@ -41,7 +41,7 @@
   $effect(() => () => {
     if (!short && !camera.asking) camera.lookAway();
   });
-  const shown = $derived(camera.capture ?? camera.preview);
+  const shown = $derived(camera.own ?? camera.preview);
 </script>
 
 <label class="field">
@@ -77,7 +77,7 @@
   {:else if camera.error}
     <p class="hint" role="alert">{camera.error}</p>
   {/if}
-  {#if !camera.capture}
+  {#if !camera.on}
     <button class="btn" data-testid="camera-look-toggle" onclick={() => (camera.preview ? camera.lookAway() : void camera.look())}>
       {camera.preview ? t('settings.camera.lookAway') : t('settings.camera.look')}
     </button>

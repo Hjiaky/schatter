@@ -330,7 +330,7 @@ export class Voice {
   /** The server has announced our share (so a later `screen: false` means it ended). */
   private shareConfirmed = false;
   /** A capture kept through an automatic rejoin, to be shared again once back in. */
-  private parked: MediaStream | null = null;
+  private parked = $state.raw<MediaStream | null>(null);
   /** Asks again, after an automatic rejoin, for the screens and cameras that were watched. */
   private rewatch: (() => void)[] = [];
   /** Every screen stream the connection has delivered, watched or not. */
@@ -447,6 +447,11 @@ export class Voice {
     return !!this.conn && !!this.channelId && this.conn.can(this.channelId, 'share') && !this.silenced;
   }
 
+  /** Our screen is shared, or will be again once the call that is being made anew is back. */
+  get shareOn(): boolean {
+    return this.sharing || !!this.parked;
+  }
+
   isIn(conn: ServerConn, channelId: string): boolean {
     return this.conn === conn && this.channelId === channelId && this.status !== 'idle';
   }
@@ -545,7 +550,7 @@ export class Voice {
   async startShare(kind?: ScreenHint): Promise<void> {
     const conn = this.conn;
     if (!conn || !this.pc || this.status !== 'connected') return;
-    if (this.sharing || this.sharePending || !this.canShare || !this.mayShare) return;
+    if (this.shareOn || this.sharePending || !this.canShare || !this.mayShare) return;
     if (kind && kind !== this.settings.data.screenHint) {
       this.settings.data.screenHint = kind;
       this.settings.save();
@@ -595,6 +600,8 @@ export class Voice {
 
   stopShare(notify = true): void {
     const stream = this.capture;
+    // One that waits for its call ends with the same press, and nobody is to be told.
+    if (this.parked) this.dropParked();
     if (!stream && !this.sharing) return;
     this.capture = null;
     this.sharing = false;
@@ -634,7 +641,6 @@ export class Voice {
     // Set aside already, by the step before this one.
     if (this.parked && !this.capture) return;
     const stream = this.capture;
-    this.dropParked();
     if (!stream || !this.sharing || !this.shareConfirmed) {
       this.stopShare(false);
       return;
@@ -646,12 +652,16 @@ export class Voice {
     this.screenAudio = null;
     this.uplink.stop();
     this.parked = stream;
+    stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+      if (this.parked === stream) this.dropParked();
+    });
   }
 
   private dropParked(): void {
     this.parked?.getTracks().forEach((t) => t.stop());
     if (this.parked) void window.schatterDesktop?.shareAudio(false);
     this.parked = null;
+    if (!this.sharing) this.shareTitle = '';
   }
 
   /** Back in voice after an automatic rejoin: the share that was running goes on. */
@@ -1109,12 +1119,14 @@ export class Voice {
     if (conn !== this.conn || !this.pc || !isSdp(sdp) || !isSlots(screen) || !isSlots(camera)) return;
     const pc = this.pc;
     this.enqueue(async () => {
+      // Of the call before this one, on its way when that was left: this one was not answered yet.
+      if (!this.answered) return;
       // The slots only matter while we hold a capture to put into them.
       const slots = screen && this.capture ? screen : null;
       let remote = tuneOpus(sdp);
       // On every offer while we share, or the next one would change the codec back.
       if (slots && conn.has('codecs')) remote = preferPayloads(remote, slots.video, videoOrder(this.screenCodec, this.screenAccepts));
-      const lens = camera && this.camera.on ? camera : null;
+      const lens = camera && this.camera.capture ? camera : null;
       if (lens) remote = this.camera.prefer(remote, lens, conn.has('codecs'));
       await pc.setRemoteDescription({ type: 'offer', sdp: remote });
       if (slots) await this.attachCapture(pc, slots, sdp);
@@ -1284,15 +1296,27 @@ export class Voice {
       return;
     }
     this.rewatch = this.toWatchAgain();
-    this.release(false);
+    this.lost(false);
     this.status = 'reconnecting';
+  }
+
+  /**
+   * The way to the server is gone, and nobody knows for how long: our camera and our screen do not
+   * run meanwhile, and are not turned on by the way coming back. Who had one on is told.
+   */
+  private lost(sendLeave: boolean): void {
+    const said = [this.camera.on && t('voice.camera.away'), this.shareOn && t('voice.share.away')].filter(Boolean);
+    this.release(sendLeave);
+    if (said.length) this.notice = said.join(' ');
   }
 
   onConnReady(conn: ServerConn): void {
     if (conn !== this.conn || this.status !== 'reconnecting' || this.pc) return;
     const channel = this.channelId;
     if (channel && conn.channel(channel)) {
+      const said = this.notice;
       void this.start(conn, channel);
+      this.notice = said;
     } else {
       this.conn = null;
       this.channelId = null;
@@ -1305,7 +1329,12 @@ export class Voice {
     if (conn === this.conn) this.leave();
   }
 
-  private async start(conn: ServerConn, channelId: string, staleCloses = 0): Promise<void> {
+  /**
+   * Enters `channelId`. Only `recover` says `again`: the call we are in is made anew at once, and
+   * what we were sending waits for that. Whoever comes here any other way, the person to another
+   * channel or a server that is back, sends nothing but the microphone.
+   */
+  private async start(conn: ServerConn, channelId: string, again = false, staleCloses = 0): Promise<void> {
     if (!this.supported) {
       this.conn = conn;
       this.channelId = channelId;
@@ -1315,7 +1344,7 @@ export class Voice {
         : t('voice.unsupported.secure');
       return;
     }
-    this.release(true, this.parked !== null || this.camera.waits);
+    this.release(true, again && conn === this.conn && channelId === this.channelId);
     this.staleCloses = staleCloses;
     const gen = this.gen;
     this.conn = conn;
@@ -1418,11 +1447,12 @@ export class Voice {
     const watched = this.toWatchAgain();
     if (watched.length > 0) this.rewatch = watched;
     if (this.rejoinUsed || !conn.connected) {
-      this.release(sendLeave);
       if (!conn.connected) {
+        this.lost(sendLeave);
         this.status = 'reconnecting'; // rejoined once the server is back
         return;
       }
+      this.release(sendLeave);
       this.rewatch = [];
       this.status = 'failed';
       this.error = why;
@@ -1432,11 +1462,15 @@ export class Voice {
     const stale = sendLeave && this.pc ? 1 : 0;
     this.release(sendLeave, true);
     this.status = 'reconnecting';
-    await this.start(conn, channel, stale);
+    await this.start(conn, channel, true, stale);
   }
 
-  /** Free all media resources. Keeps `conn` / `channelId` for the caller to decide. */
-  private release(sendLeave: boolean, keepShare = false): void {
+  /**
+   * Free all media resources. Keeps `conn` / `channelId` for the caller to decide. Every end of a
+   * call comes through here, and here alone is decided whether our camera and our screen go on:
+   * they end, unless `keep` says that this very call is made anew at once (`start`, `recover`).
+   */
+  private release(sendLeave: boolean, keep = false): void {
     this.gen++;
     this.queue = Promise.resolve();
     this.staleCloses = 0;
@@ -1445,14 +1479,14 @@ export class Voice {
     if (sendLeave && this.pc && this.conn) this.conn.send({ t: 'voice_leave' });
     // Leaving voice ends our share and every watch. A connection that is only being made
     // anew keeps the share for when it is back.
-    if (keepShare) this.parkShare();
+    if (keep) this.parkShare();
     else {
       this.stopShare(false);
       this.dropParked();
       // Also of a share that was only set aside.
       this.shareTitle = '';
     }
-    this.camera.release(keepShare);
+    this.camera.release(keep);
     this.sizes.release();
     this.sharePending = false;
     this.watching = {};

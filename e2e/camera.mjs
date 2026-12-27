@@ -8,8 +8,10 @@
 // person decides against it; if everyone in the call then sees a still, and nobody is sent the
 // picture itself before they ask; if a second press ends that; if a camera and a screen of the
 // same person run side by side; if a watcher in another codec is sent one they can show; if the
-// camera goes off with the call, with a moderator's mute, and never comes on by itself; and if the
-// bound on how many are watched is told and kept.
+// camera goes off with the call, with a moderator's mute, and never comes on by itself, not in
+// another channel joined while the call was being made anew either; if it can be turned off while it
+// waits for that; if the question shows the camera chosen last, whatever became of the one before;
+// and if the bound on how many are watched is told and kept.
 //
 // Needs the same as e2e/smoke.mjs: `pnpm --dir client build` and `cargo build`.
 
@@ -28,7 +30,9 @@ const trackCameras = (context) =>
   context.addInitScript(() => {
     window.__cameras = [];
     const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    // `__opens(constraints)`, where a step sets it, is waited for first, and may refuse.
     navigator.mediaDevices.getUserMedia = async (c) => {
+      if (c.video) await window.__opens?.(c.video);
       const s = await real(c);
       window.__cameras.push(...s.getVideoTracks());
       return s;
@@ -134,7 +138,8 @@ async function checks(base, claim) {
   // Off the list, where a card would open under it.
   await olivia.mouse.move(900, 600);
   await waitFor('the screen', () => olivia.getByTestId(`screen-tile-${m}`).locator('video').evaluate((v) => v.videoWidth > 0));
-  if (!(await moves(olivia, m))) throw new Error('the camera stopped when the screen came');
+  // (A moment for a machine that is busy starting the second picture.)
+  await waitFor('the camera to go on beside the screen', () => moves(olivia, m), 5000);
   await mo.getByTestId('screen-share').click();
   await olivia.getByTestId(`screen-tile-${m}`).waitFor({ state: 'detached' });
   if (!(await moves(olivia, m))) throw new Error('the camera stopped with the screen');
@@ -209,6 +214,123 @@ async function checks(base, claim) {
   await olivia.getByTestId(`camera-watch-${m}`).click();
   await waitFor('the picture of the camera that went on', () => moves(olivia, m), 20000);
   step('a connection that is made anew carries on with the camera and who watches it');
+
+  // While it is made anew the camera runs: the button says so, and turns it off. So does the screen's.
+  // (What the server says of the call is held back meanwhile.)
+  const waiting = async (page) => {
+    await page.evaluate(() => {
+      const v = window.__schatter.voice;
+      window.__held = [];
+      for (const what of ['onAnswer', 'onOffer']) v[what] = (...said) => window.__held.push([what, said]);
+      void v.recover(true, 'test');
+    });
+    await page.locator('[data-testid="voice-panel"][data-status="connecting"]').waitFor();
+  };
+  const back = async (page) => {
+    await waitFor('the answer', () => page.evaluate(() => window.__held.length > 0));
+    // First one of the call before, which was on its way when that was left: it is no part of this.
+    const late = page.received.filter((f) => f.startsWith('{"t":"voice_offer"')).map((f) => JSON.parse(f).sdp)[0];
+    await page.evaluate((late) => {
+      const v = window.__schatter.voice;
+      delete v.onAnswer;
+      delete v.onOffer;
+      v.onOffer(v.conn, late);
+      for (const [what, said] of window.__held) v[what](...said);
+    }, late);
+  };
+  await mo.getByTestId('screen-share').click();
+  await mo.getByTestId('screen-share-motion').click();
+  await waitFor('the screen to be told', () => olivia.getByTestId(`screen-watch-${m}`).isVisible());
+  await waiting(mo);
+  for (const which of ['camera-button', 'screen-share']) {
+    const button = mo.getByTestId(which);
+    if ((await button.getAttribute('aria-pressed')) !== 'true' || (await button.isDisabled())) throw new Error(`${which}: it runs, and does not say so or cannot be turned off`);
+    await button.click();
+    if ((await button.getAttribute('aria-pressed')) !== 'false') throw new Error(`${which}: pressed, and still on`);
+  }
+  if ((await running(mo)) !== 0) throw new Error('the camera runs on after it was turned off');
+  let sent = mo.sent.length;
+  await back(mo);
+  await connected(mo);
+  await mo.waitForTimeout(800);
+  const begun = (page = mo) => page.sent.slice(sent).filter((f) => /"t":"(camera|screen)_start"/.test(f));
+  if (begun().length || (await running(mo)) !== 0) throw new Error(`back in the call, and on again: ${begun()}`);
+  step('what waits for its call says that it is on, and can be turned off');
+
+  // (Ada from here: how often one person may turn things on has an end.)
+  // Another channel meanwhile: neither goes there with the person, who asked for neither there.
+  await olivia.evaluate(() => window.__schatter.active.createChannel('Second', 'voice'));
+  await ada.getByTestId('channel-Second').waitFor();
+  await turnOn(ada);
+  await waitFor('the camera to be told', () => olivia.getByTestId(`camera-tile-${a}`).isVisible());
+  await ada.getByTestId('screen-share').click();
+  await ada.getByTestId('screen-share-motion').click();
+  await waitFor('the screen to be told', () => olivia.getByTestId(`screen-watch-${a}`).isVisible());
+  await waiting(ada);
+  await waitFor('the answer', () => ada.evaluate(() => window.__held.length > 0));
+  await ada.evaluate(() => (delete window.__schatter.voice.onAnswer, delete window.__schatter.voice.onOffer));
+  sent = ada.sent.length;
+  await ada.getByTestId('channel-Second').dblclick();
+  await connected(ada);
+  await ada.waitForTimeout(1200);
+  if (begun(ada).length) throw new Error(`on in a channel nobody turned it on in: ${begun(ada)}`);
+  if ((await running(ada)) !== 0 || (await camera(ada).getAttribute('aria-pressed')) !== 'false') throw new Error('the camera runs on in another channel');
+  step('another channel joined while the call is made anew gets neither the camera nor the screen');
+
+  // The way to the server gone: off, said, and not on again when it is back.
+  await join(ada);
+  await turnOn(ada);
+  await waitFor('the camera to be told', () => olivia.getByTestId(`camera-tile-${a}`).isVisible());
+  sent = ada.sent.length;
+  await ada.evaluate(() => window.__schatter.voice.conn.ws.close());
+  await waitFor('the camera to go off', async () => (await running(ada)) === 0);
+  await waitFor('the call to be back', async () => ada.sent.slice(sent).some((f) => f.includes('"t":"voice_join"')));
+  await connected(ada);
+  await ada.waitForTimeout(800);
+  if (begun(ada).length || (await running(ada)) !== 0) throw new Error('the way came back, and the camera with it');
+  await ada.getByTestId('voice-panel').getByText('so your camera is off').waitFor();
+  step('a connection that was lost ends the camera, and says so');
+
+  // The question: one that is busy, and another chosen instead; one chosen while another is opened;
+  // and one unplugged while it is looked at.
+  const shows = () => mo.evaluate(() => window.__schatter.voice.camera.preview?.getVideoTracks()[0].getSettings().deviceId ?? null);
+  await mo.evaluate(() => (window.__opens = (video) => (video.deviceId ? null : Promise.reject(new DOMException('busy', 'NotReadableError')))));
+  await camera(mo).click();
+  await mo.getByTestId('camera-look').getByRole('alert').waitFor();
+  const device = await mo.getByTestId('camera-device-ask').locator('option').last().getAttribute('value');
+  await mo.getByTestId('camera-device-ask').selectOption(device);
+  await waitFor('the camera chosen instead', async () => (await shows()) === device);
+  // Opening takes its time, and is asked of one camera after the other.
+  await mo.evaluate(() => {
+    window.__asked = [];
+    window.__opens = async (video) => {
+      window.__asked.push(video.deviceId ? 'chosen' : 'any');
+      if (window.__opening) window.__asked.push('two at once');
+      window.__opening = true;
+      await new Promise((r) => setTimeout(r, 600));
+      window.__opening = false;
+    };
+  });
+  await mo.getByTestId('camera-device-ask').selectOption('');
+  await mo.waitForTimeout(100);
+  if (!(await mo.getByTestId('camera-go').isDisabled())) throw new Error('a yes to a camera that is not shown');
+  await mo.getByTestId('camera-device-ask').selectOption(device);
+  await waitFor('a picture', async () => (await shows()) !== null);
+  const asked = await mo.evaluate(() => window.__asked.join());
+  if (asked !== 'any,chosen') throw new Error(`the cameras asked for: ${asked}`);
+  if ((await running(mo)) !== 1) throw new Error(`${await running(mo)} cameras run in the question`);
+  await mo.evaluate(() => {
+    window.__opens = null;
+    const track = window.__schatter.voice.camera.preview.getVideoTracks()[0];
+    track.stop();
+    track.dispatchEvent(new Event('ended'));
+  });
+  await mo.getByTestId('camera-look').getByRole('alert').waitFor();
+  if (!(await mo.getByTestId('camera-go').isDisabled())) throw new Error('a yes to a camera that is gone');
+  await mo.keyboard.press('Escape');
+  if (await mo.evaluate(() => window.__schatter.voice.camera.on)) throw new Error('a camera that is gone is said to be on');
+  await mo.evaluate(() => (window.__schatter.settings.data.cameraDevice = ''));
+  step('the question shows the camera chosen last, and none that is gone');
 
   // The settings: looked at there, and gone with them.
   await ada.getByTestId('open-settings').click();

@@ -78,7 +78,13 @@ export class Camera {
   /** Every camera the connection has delivered, watched or not. */
   private known = new Map<string, MediaStream>();
   /** A capture kept through an automatic rejoin. */
-  private parked: MediaStream | null = null;
+  parked = $state.raw<MediaStream | null>(null);
+  /** The question or the settings show our camera, or why they cannot. */
+  private looking = false;
+  /** Another camera or size was chosen while the one to send was still being fetched. */
+  private chosen = false;
+  /** The camera being opened now: a phone opens one at a time, and so do most systems. */
+  private opening: Promise<unknown> = Promise.resolve();
   /** The sender whose large picture is new, and until when it holds its size; whether one is sent. */
   private settling: { sender: RTCRtpSender; until: number; large: boolean } | null = null;
   /** Whether our line carries small sizes beside the large one. */
@@ -92,9 +98,17 @@ export class Camera {
     this.call = call;
   }
 
-  /** Our camera is on, for others to see. */
+  /**
+   * Our camera is on: others see it, or will again as soon as the call that is being made anew is
+   * back. It runs in both, so it is said to be on in both, and can be turned off.
+   */
   get on(): boolean {
-    return !!this.capture;
+    return !!this.own;
+  }
+
+  /** What our camera shows, whether it reaches anyone just now or not. */
+  get own(): MediaStream | null {
+    return this.capture ?? this.parked;
   }
 
   get profile(): CameraProfile {
@@ -129,13 +143,21 @@ export class Camera {
   /** Shows us our own camera; nothing is sent. */
   async look(): Promise<void> {
     this.error = null;
+    this.looking = true;
     const turn = ++this.turn;
     this.drop(this.preview);
     this.preview = null;
     let stream: MediaStream | null = null;
     try {
-      stream = await this.acquire();
-      if (turn === this.turn) this.preview = stream;
+      const got = (stream = await this.acquire(turn));
+      if (turn !== this.turn) return;
+      this.preview = got;
+      // Unplugged while it was looked at: there is nothing to send.
+      got.getVideoTracks()[0]?.addEventListener('ended', () => {
+        if (this.preview !== got) return;
+        this.preview = null;
+        this.error = t('voice.camera.lost');
+      });
     } catch (err) {
       if (turn === this.turn) this.error = describe(err);
     } finally {
@@ -146,6 +168,7 @@ export class Camera {
   /** Lets go of the picture that was only looked at. */
   lookAway(): void {
     this.asking = false;
+    this.looking = false;
     this.error = null;
     if (!this.preview) {
       // One that is still being fetched is not wanted any more.
@@ -160,22 +183,27 @@ export class Camera {
   /** Sends our camera: what was looked at, or a picture fetched now. Must run in a press. */
   async go(): Promise<void> {
     const { conn } = this.call;
-    if (!conn || this.on || !this.canShow || !this.call.connected || !this.call.mayShare) return;
+    if (!conn || this.on || !this.canShow || !this.call.connected) return;
+    // Not allowed any more since it was asked: nothing to say yes to.
+    if (!this.call.mayShare) return this.lookAway();
     let stream = this.preview;
     this.preview = null;
     this.asking = false;
+    this.looking = false;
+    this.chosen = false;
     this.call.notice = null;
     const turn = ++this.turn;
     try {
-      stream ??= await this.acquire();
+      stream ??= await this.acquire(turn);
       const p = this.profile;
       const codec = await pickCodec(Math.round((p.height * 16) / 9), p.height, p.maxBitrate, p.fps);
       // Left, or pressed again, while it was fetched.
       if (turn !== this.turn || conn !== this.call.conn || !this.call.connected) return;
       this.codec = codec;
       this.confirmed = false;
-      this.take(stream);
+      if (!this.take(stream)) return;
       if (!conn.send(this.starts())) this.stop(false);
+      else if (this.chosen) void this.refresh();
     } catch (err) {
       if (turn === this.turn) this.call.notice = describe(err);
     } finally {
@@ -184,6 +212,11 @@ export class Camera {
   }
 
   stop(notify = true): void {
+    if (this.parked) {
+      this.turn++;
+      this.drop(this.parked);
+      this.parked = null;
+    }
     if (!this.capture) return;
     this.turn++;
     this.drop(this.capture);
@@ -210,17 +243,19 @@ export class Camera {
   /** Another camera, size or rate was chosen: what is looked at and what is sent follow. */
   async refresh(): Promise<void> {
     if (!this.capture) {
-      if (this.preview) await this.look();
+      if (this.looking) await this.look();
+      // One that is being fetched, or waits for its call, follows once it is sent.
+      else this.chosen = true;
       return;
     }
     const turn = ++this.turn;
+    this.chosen = false;
     // A phone opens one camera at a time: the one that runs goes first.
     this.drop(this.capture);
     let stream: MediaStream | null = null;
     try {
-      stream = await this.acquire();
-      if (turn !== this.turn || !this.capture) return;
-      this.take(stream);
+      stream = await this.acquire(turn);
+      if (turn !== this.turn || !this.capture || !this.take(stream)) return;
       this.stillSoon();
       // Another resolution may be worth other sizes: those are in what the server offers, so it is
       // started again and goes into the slot that comes with that.
@@ -386,21 +421,20 @@ export class Camera {
     if (this.watching[user]) this.show(user);
   }
 
-  /** A camera waits for the call to be made anew. */
-  get waits(): boolean {
-    return !!this.parked;
-  }
-
   get held(): ReadonlyMap<string, unknown> {
     return this.known;
   }
 
-  /** The connection is over. `keep`: it is only made anew, and what we send goes on after it. */
+  /**
+   * The connection is over, and with it our camera. `keep`: the same call is made anew at once, and
+   * the camera waits for that. Who says so is `Voice.release`, and nobody else.
+   */
   release(keep: boolean): void {
     if (keep) {
       const running = this.confirmed ? this.capture : null;
       if (running) {
         this.parked = running;
+        this.chosen = false;
         this.capture = null;
         this.sender = null;
         this.confirmed = false;
@@ -409,11 +443,8 @@ export class Camera {
         this.uplink.stop();
         this.clearTimers();
       }
-    } else {
-      this.drop(this.parked);
-      this.parked = null;
-    }
-    this.stop(false);
+    } else this.stop(false);
+    if (this.capture) this.stop(false);
     this.lookAway();
     this.watching = {};
     this.streams = {};
@@ -425,29 +456,58 @@ export class Camera {
   resume(): void {
     const stream = this.parked;
     this.parked = null;
-    if (!stream) return;
-    if (stream.getVideoTracks()[0]?.readyState !== 'live') return this.drop(stream);
-    this.take(stream);
+    if (!stream || !this.take(stream)) return;
     if (!this.call.conn?.send(this.starts())) this.stop(false);
+    else if (this.chosen) void this.refresh();
   }
 
   // ------------------------------------------------------------------------------------------
 
-  private take(stream: MediaStream): void {
-    this.capture = stream;
-    // Unplugged, or taken away by the system: off for everyone, not a picture that stands.
-    stream.getVideoTracks()[0]?.addEventListener('ended', () => {
-      if (this.capture !== stream) return;
+  /** Sends `stream` from here on, unless its camera is gone already: then ours is off, and says so. */
+  private take(stream: MediaStream): boolean {
+    if (stream.getVideoTracks()[0]?.readyState !== 'live') {
       this.stop();
+      this.drop(stream);
       this.call.notice = t('voice.camera.lost');
-    });
+      return false;
+    }
+    this.capture = this.heard(stream);
+    return true;
+  }
+
+  /** Unplugged, or taken away by the system: off for everyone, not a picture that stands. */
+  private heard(stream: MediaStream): MediaStream {
+    const track = stream.getVideoTracks()[0];
+    if (track) {
+      track.onended = () => {
+        if (this.own !== stream) return;
+        this.stop();
+        this.call.notice = t('voice.camera.lost');
+      };
+    }
+    return stream;
   }
 
   private drop(stream: MediaStream | null): void {
     stream?.getTracks().forEach((track) => track.stop());
   }
 
-  private async acquire(): Promise<MediaStream> {
+  /** Opens the camera, once the one before is open or was refused; for nobody if that is over by then. */
+  private async acquire(turn: number): Promise<MediaStream> {
+    const before = this.opening;
+    const got = (async () => {
+      await before;
+      if (turn !== this.turn) throw new DOMException('no longer wanted', 'AbortError');
+      const stream = await this.open();
+      if (turn === this.turn) return stream;
+      this.drop(stream);
+      throw new DOMException('no longer wanted', 'AbortError');
+    })();
+    this.opening = got.catch(() => {});
+    return got;
+  }
+
+  private async open(): Promise<MediaStream> {
     // The desktop app opens a camera only for a press, and only once for each.
     await window.schatterDesktop?.allowCamera?.();
     const s = this.call.settings.data;

@@ -71,7 +71,7 @@
 <figure class="tile" class:big class:full class:speaking bind:this={tile} data-testid="camera-tile-{user}" data-live={live ? 'true' : 'false'}>
   {#if self}
     <div class="picture">
-      {#if camera.capture}<CameraPicture stream={camera.capture} />{/if}
+      {#if camera.own}<CameraPicture stream={camera.own} />{/if}
       {@render label()}
     </div>
   {:else}
@@ -230,6 +230,7 @@
     top: var(--s1);
     left: var(--s1);
     display: flex;
+    gap: var(--s1);
     opacity: 0;
     transition: opacity var(--dur) var(--ease);
   }

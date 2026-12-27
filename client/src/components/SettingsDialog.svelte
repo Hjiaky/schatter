@@ -631,7 +631,7 @@
           {#if s.mode === 'ptt'}
             <div class="line">
               <span class="grow hint" data-testid="mode-says">
-                {t(elsewhere ? 'settings.voice.pttHintAlso' : 'settings.voice.pttHint')}
+                {t(!elsewhere ? 'settings.voice.pttHint' : app.talkWay !== 'portal' ? 'settings.voice.pttHintAlso' : voice.pttElsewhere.state === 'refused' ? 'settings.voice.pttHint' : 'settings.voice.pttHintPortal')}
               </span>
               <button class="btn" data-testid="ptt-key" onclick={() => (capturing = true)}>
                 {capturing ? t('settings.pressKey') : keyLabel(s.pttKey)}

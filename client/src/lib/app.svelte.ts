@@ -377,7 +377,7 @@ export class App {
     });
     $effect(() => {
       const on = s.mode === 'ptt' && s.pttElsewhere && typed.code === s.pttKey;
-      desktop.setTalkKey?.(on ? { ...$state.snapshot(typed), call: this.voice.active, words: t('settings.voice.ptt') } : null);
+      desktop.setTalkKey?.(on ? { ...$state.snapshot(typed), call: this.voice.active && this.voice.status !== 'failed', words: t('settings.voice.ptt') } : null);
     });
     desktop.onTalk?.((k) => this.voice.heldElsewhere(k));
   }

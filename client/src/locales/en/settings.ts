@@ -88,6 +88,7 @@ export default {
     'Others hear you only while you hold this key. It works while this window has the focus. In a text field, a key that writes only writes; one like F8 works there too.',
   'settings.voice.pttHintAlso':
     'Others hear you only while you hold this key. In Schatter’s own text fields, a key that writes only writes; one like F8 works there too.',
+  'settings.voice.pttHintPortal': 'Others hear you only while you hold this key, whichever program is in front.',
   'settings.voice.elsewhere': 'Also while another program is in front, a game for instance',
   'settings.voice.elsewhereLook':
     'Only in a call and only this one key: Schatter looks whether it is held down, and keeps nothing of it. The other program still gets the key.',

@@ -56,10 +56,10 @@
     if (app.voice.micOpen && app.voice.status === 'connected' && !app.voice.muted) app.noteActive();
   });
 
-  // The tab icon gets a red dot while this tab sends your microphone or your screen.
+  // The tab icon gets a red dot while this tab sends your microphone, your screen or your camera.
   $effect(() => {
     const voice = app.voice;
-    const live = voice.status === 'connected' && ((!voice.muted && !voice.silenced) || voice.sharing);
+    const live = voice.status === 'connected' && ((!voice.muted && !voice.silenced) || voice.sharing || voice.camera.on);
     document.getElementById('favicon')?.setAttribute('href', live ? '/favicon-live.svg' : '/favicon.svg');
   });
 </script>

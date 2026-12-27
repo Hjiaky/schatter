@@ -90,6 +90,8 @@ const de: Record<keyof typeof en, string> = {
   'voice.camera.notYet': 'Das sieht noch niemand.',
   'voice.camera.go': 'Kamera einschalten',
   'voice.camera.lost': 'Die Kamera ist weg und jetzt aus.',
+  'voice.camera.away': 'Die Verbindung ist abgerissen, deshalb ist deine Kamera aus.',
+  'voice.share.away': 'Die Verbindung ist abgerissen, deshalb wird dein Bildschirm nicht mehr geteilt.',
   'voice.camera.denied': 'Der Zugriff auf die Kamera wurde verweigert. Erlaube ihn im Browser oder im System, um gesehen zu werden.',
   'voice.camera.none': 'Keine Kamera gefunden.',
   'voice.camera.inUse': 'Die Kamera wird von einem anderen Programm benutzt.',

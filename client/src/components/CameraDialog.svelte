@@ -32,7 +32,7 @@
     <p class="hint" data-testid="camera-stills-hint">{t('voice.camera.stills')}</p>
     <div class="row">
       <button class="btn" onclick={() => camera.lookAway()}>{t('common.cancel')}</button>
-      <button class="btn primary" data-testid="camera-go" disabled={!camera.preview} onclick={() => void camera.go()}>
+      <button class="btn primary" data-testid="camera-go" disabled={!camera.preview || !app.voice.connected} onclick={() => void camera.go()}>
         {t('voice.camera.go')}
       </button>
     </div>
