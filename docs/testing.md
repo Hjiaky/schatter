@@ -108,7 +108,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   card's encoder may do wrong is done by a stand-in on both systems
   (`crates/video/src/card_stand_in.rs`).
 
-Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `guests.mjs` and `bots.mjs`; `desktop/check.mjs
+Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `guests.mjs`, `bots.mjs` and `camera.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
 
 ## What the client costs
