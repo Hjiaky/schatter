@@ -1185,7 +1185,9 @@ export class App {
       action: t('settings.identity.replace'),
       danger: true,
       other: { label: t('settings.identity.exportFirst'), run: () => (this.dialog = { kind: 'identity-export', back: ask }) },
-      run: () => this.takeIdentity(next),
+      run: () => {
+        if (!this.takeIdentity(next)) this.say(t('core.keyring.notKept'));
+      },
     };
     this.dialog = ask;
   }
@@ -1350,11 +1352,17 @@ export class App {
     }
   }
 
-  /** Replace the identity with an imported one and reconnect everywhere. */
-  takeIdentity(found: Identity): void {
+  /** Replace the identity with an imported one and reconnect everywhere. False, and nothing changed, where it could not be stored. */
+  takeIdentity(found: Identity): boolean {
     const next = { ...found, name: found.name || this.identity.name };
+    const other = next.pub !== this.identity.pub;
+    // The one that goes is kept beside it, as the native client keeps `identity.previous-<key>.json`:
+    // an import does not lose a key that was never exported. Where there is no room for either, it
+    // stays who it was.
+    if (other && this.identity.name && !keyring.keepPrevious(this.identity)) return false;
+    if (!saveIdentity(next)) return false;
     this.voice.leave();
-    if (next.pub !== this.identity.pub) {
+    if (other) {
       // The picture kept here was chosen for the identity that goes; it is not the new one's to wear.
       this.avatar = null;
       saveJson(AVATAR_KEY, null);
@@ -1367,17 +1375,14 @@ export class App {
         /* storage blocked: nothing was kept anyway */
       }
     }
-    // The one that goes is kept beside it, as the native client keeps `identity.previous-<key>.json`:
-    // an import does not lose a key that was never exported.
-    if (next.pub !== this.identity.pub && this.identity.name) keyring.keepPrevious(this.identity);
     this.identity = next;
-    saveIdentity(next);
     this.inbox.setUser(next.pub);
     if (this.started) {
       for (const s of this.servers) s.reconnect();
     } else if (next.name) {
       this.start();
     }
+    return true;
   }
 }
 

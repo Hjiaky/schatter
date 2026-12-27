@@ -22,15 +22,17 @@
   let error = $state<string | null>(null);
   let fileInput = $state<HTMLInputElement>();
   let gone = false;
+  /** An answer that may take as long as a person does is waited for, by one at a time. */
+  let waiting = false;
   const whose = keyring.whose;
 
   followTheme();
 
   async function look(again: boolean) {
-    busy = again;
+    if (again) busy = true;
     // The system may be asking the person right now: that takes as long as it takes.
     const now = await keyring.open({ ms: again ? 3000 : 60_000, again });
-    busy = false;
+    if (again) busy = false;
     if (gone) return;
     if (!now) {
       // Who was asked for is there: a file still being opened replaces nobody.
@@ -39,10 +41,16 @@
       return onopen();
     }
     why = now;
-    if (now === 'late') void look(false);
+    if (now === 'late') void wait();
+  }
+  async function wait() {
+    if (waiting) return;
+    waiting = true;
+    while (why === 'late' && !gone) await look(false);
+    waiting = false;
   }
   // svelte-ignore state_referenced_locally
-  if (first === 'late') void look(false);
+  if (first === 'late') void wait();
   onDestroy(() => (gone = true));
 
   async function takeFile(e: Event) {

@@ -291,9 +291,9 @@
 
   function replaceIdentity() {
     if (!offered) return;
-    app.takeIdentity(offered);
+    imported = app.takeIdentity(offered);
+    if (!imported) importError = t('core.keyring.notKept');
     name = app.identity.name;
-    imported = true;
     offered = null;
   }
 
@@ -543,7 +543,7 @@
           {#if keyring.how}
             {@const how = keyring.how}
             <p class="hint" data-testid="keyring" data-how={how}>{t(`settings.keyring.${how}`)} {t('settings.keyring.backup')}</p>
-            {#if how !== 'sealed' && how !== 'next'}
+            {#if how !== 'sealed' && how !== 'next' && how !== 'boot' && how !== 'unsure'}
               <div class="line">
                 <button class="btn" disabled={sealing} data-testid="keyring-seal" onclick={sealNow}>{t('settings.keyring.seal')}</button>
               </div>

@@ -68,8 +68,9 @@ export function loadIdentity(): Identity {
   return fresh;
 }
 
-export function saveIdentity(id: Identity): void {
-  keyring.keep(id);
+/** False where it could not be stored: then what was stored before still is. */
+export function saveIdentity(id: Identity): boolean {
+  return keyring.keep(id);
 }
 
 export function sign(id: Identity, text: string): string {

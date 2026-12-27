@@ -34,7 +34,8 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   (signatures by the rule `proto::verify` uses, with the small-order, torsion and non-canonical
   vectors), `keyring` (how the desktop app keeps the key over many starts, with a keyring that is
   late, locked, forgets or answers too late, and a storage that remembers all that was written
-  to it), `colour` (colours a server gives go into styles only as `#rrggbb`) and `commands`
+  to it; and 500 lives at random from a fixed beginning, more with `LIVES=8000`, each of which may
+  end at any write), `colour` (colours a server gives go into styles only as `#rrggbb`) and `commands`
   (what may stand on a bot's button, by the same list as the server's test, and what is listed
   while typing). Each is
   `client/scripts/<name>.check.mjs` and runs alone with `node`.
@@ -65,11 +66,13 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   nothing more of); `node e2e/talk.mjs` (7 steps: the desktop app in a call with a terminal in front; the key to
   talk held there is heard and typed, and let go of with the key, the window, the switch and the
   call; then the same as a Wayland desktop's portal says it; it needs an X display with a window
-  manager, `xdotool` and `xterm`); `node e2e/identity.mjs` (5 steps: an identity file under a password goes
+  manager, `xdotool` and `xterm`); `node e2e/identity.mjs` (7 steps: an identity file under a password goes
   out and comes in at the first start, in the settings and dropped on the window, the page not
-  standing still meanwhile; what asks too much or is of a later version is refused);
-  `node e2e/keyring.mjs` (6 steps: the desktop app with GNOME's real keyring, open, locked,
-  gone and set up anew; it needs an X display, `dbus-daemon`, `gnome-keyring-daemon`,
+  standing still meanwhile; what asks too much or is of a later version is refused; without room to store another identity
+  nobody is replaced; a keyring that does not answer is waited for once);
+  `node e2e/keyring.mjs` (7 steps: the desktop app with GNOME's real keyring, open, locked,
+  gone, set up anew and forgetting with the login; that the computer was started anew is made
+  believe, by the number stored beside the sealed key; it needs an X display, `dbus-daemon`, `gnome-keyring-daemon`,
   `gcr-prompter` and `xdotool`); `node e2e/guests.mjs` (15 steps, against a server in guest mode, which the others
   switch off: a guest is shown the lobby and nothing else, by name or in a frame, talks and
   writes there, is offered nothing the server would refuse, and sees everything the moment a
@@ -381,8 +384,8 @@ off a phone. What it could not:
   password, typed on the phone's keyboard as well. It takes a second or two at most, on an old
   phone's browser perhaps more: note how long. Firefox and Safari as well.
 - [ ] **A real GNOME login.** Update the desktop app and the native client over an installation
-  that is in use: nobody is asked anything, Settings → Profile says that the key is sealed (after
-  a second start, and that it will be until then), and you are who you were on every server. `Passwords and Keys`
+  that is in use: nobody is asked anything, Settings → Profile says that the key waits for a restart
+  of the computer, also after logging out and in, and after one that it is sealed; and you are who you were on every server. `Passwords and Keys`
   lists "Schatter: key to your identities".
 - [ ] **KDE Plasma** with KWallet, 5 and 6: the same. Without a wallet set up, neither program may
   open its wizard by itself; "Seal it now" may. KeePassXC as the Secret Service: locked, both say

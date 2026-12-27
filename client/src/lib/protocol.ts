@@ -1057,9 +1057,15 @@ export interface DesktopBridge {
    */
   unseal?(sealed: string, how?: { ms?: number; quiet?: boolean; again?: boolean }): Promise<{ text: string; again: boolean } | { why: KeyringWhy }>;
   /**
+   * What has to be over before a keyring that gives something back is known to have kept it: on
+   * Linux, where some have it in their memory only, this run of the computer (`boot:…`); elsewhere
+   * this run of the app (`run:…`). Null where the system does not say.
+   */
+  keyringSince?: string | null;
+  /**
    * Empties this page's storage so that nothing written over stays in its file, once `all` of it is
-   * kept aside; the page writes it back. False where there is no new file. `storageLeft` is that copy at the next start, null where
-   * there is none, and `storageKept` drops it.
+   * kept aside; the page writes it back. False where there is no new file. `storageLeft` is that
+   * copy at the next start, null where there is none, and `storageKept` drops it.
    */
   renewStorage?(all: Record<string, string>): Promise<boolean>;
   storageLeft?: Record<string, string> | null;

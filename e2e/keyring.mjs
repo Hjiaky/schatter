@@ -1,8 +1,9 @@
 // The key of the desktop app's identity in the system's keyring: the real app, GNOME's real keyring
 // on a session bus and in a home of their own.
 //
-// Passes only if the plain key goes from the disk once a second start has opened the sealed one, and
-// not before; if an app that kept its key as it is moves over by itself; if a keyring that is
+// Passes only if the plain key goes from the disk once a start after the computer's own has opened the
+// sealed one, and not before, whatever the app itself is started again; if a keyring that keeps its
+// things only until then costs nobody anything; if an app that kept its key as it is moves over by itself; if a keyring that is
 // locked, gone or reset leaves everything as it was, makes nobody new and says so; if the person
 // gets in again by unlocking it, by an exported file, or as someone new when they ask for that; and
 // if a system without a keyring keeps the key as before and says so.
@@ -96,6 +97,17 @@ async function quit() {
   await app.close().catch(() => {});
   app = null;
 }
+/**
+ * As if the computer were started anew before the app's next start: whatever was sealed was sealed
+ * before that. (What is stored names the start it was made in, and this one is the only one there is.)
+ */
+const reboot = (page) =>
+  page.evaluate(() => {
+    for (const k of Object.keys(localStorage).filter((k) => k.startsWith('schatter.identity'))) {
+      const kept = JSON.parse(localStorage.getItem(k));
+      if (kept.since) localStorage.setItem(k, JSON.stringify({ ...kept, since: `boot:${'0'.repeat(36)}` }));
+    }
+  });
 const stored = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('schatter.identity')));
 const asIs = (page) => page.evaluate(() => localStorage.getItem('schatter.identity'));
 /** The files of a profile in which a piece of the key can be read. */
@@ -130,11 +142,18 @@ try {
   await page.getByTestId('name-submit').click();
   await waitFor('the key to be sealed', async () => (await stored(page)).sealed);
   const gus = await stored(page);
-  must(gus.secret && gus.pub, 'the plain key went before a second start had opened the sealed one');
-  must((await settings(page)) === 'next', 'the settings do not say that it is on its way');
-  await picture(page, 'settings-next-en-dark');
+  must(gus.secret && gus.pub, 'the plain key went before the sealed one was known to last');
+  must((await settings(page)) === 'boot', 'the settings do not say that it is on its way');
+  await picture(page, 'settings-boot-en-light');
   await quit();
   must(found('gus', gus.secret).length, 'this script does not find a key that is there');
+  page = await start('gus', { language: 'de', theme: 'moss-light' });
+  await quit();
+  page = await start('gus', { language: 'en', theme: 'moss-dark' });
+  must((await settings(page)) === 'boot' && (await stored(page)).secret === gus.secret, 'the app started again was enough');
+  await picture(page, 'settings-boot-de-light');
+  await reboot(page);
+  await quit();
   page = await start('gus');
   must((await settings(page)) === 'sealed', 'the settings do not say that it is sealed');
   await picture(page, 'settings-sealed-en-dark');
@@ -151,7 +170,7 @@ try {
   await settings(page);
   await picture(page, 'settings-sealed-de-light');
   await quit();
-  step('a new key is sealed, and the plain one goes from the disk once a second start has opened it');
+  step('a new key is sealed, and the plain one goes from the disk once the computer was started anew');
 
   // ---- an app from before there was a keyring in it
   const old = { secret: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex') };
@@ -162,6 +181,8 @@ try {
   await quit();
   page = await start('old');
   await waitFor('the key to be sealed', async () => (await stored(page)).sealed);
+  await waitFor('the one put aside to be', () => page.evaluate(() => JSON.parse(localStorage.getItem('schatter.identity.previous.aaaaaaaa')).sealed));
+  await reboot(page);
   await quit();
   page = await start('old');
   now = await stored(page);
@@ -242,6 +263,26 @@ try {
   must((await page.evaluate((p) => localStorage.getItem(`schatter.identity.previous.${p}`), old.pub.slice(0, 8))) === sealed, 'the sealed one was not put aside');
   await quit();
   step('a keyring that was reset makes nobody new unless the person says so');
+
+  // ---- one that keeps things only as long as somebody is logged in, and an app started twice in that
+  await logIn('open');
+  page = await start('ida');
+  await page.getByTestId('name-input').fill('Ida');
+  await page.getByTestId('name-submit').click();
+  await waitFor('the key to be sealed', async () => (await stored(page)).sealed);
+  const ida = await stored(page);
+  await quit();
+  page = await start('ida');
+  await reboot(page);
+  await quit();
+  logOut();
+  rmSync(join(home, '.local/share/keyrings'), { recursive: true });
+  await logIn('open');
+  page = await start('ida');
+  await page.getByTestId('add-server').waitFor();
+  must((await stored(page)).secret === ida.secret, 'the key went with the keyring');
+  await quit();
+  step('a keyring that forgets with the login costs nobody who they are');
 
   // ---- never had one
   await logIn('none');

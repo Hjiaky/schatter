@@ -68,6 +68,10 @@ const de: Record<keyof typeof en, string> = {
     'Dein Schlüssel ist mit dem Schlüsselbund dieses Systems versiegelt. Ohne deine Anmeldung hier ist, was auf der Festplatte liegt, für niemanden zu gebrauchen.',
   'settings.keyring.next':
     'Dein Schlüssel wird mit dem Schlüsselbund dieses Systems versiegelt. Hat ihn der nächste Start so geöffnet, liegt er nicht mehr offen auf der Festplatte.',
+  'settings.keyring.boot':
+    'Dein Schlüssel wird mit dem Schlüsselbund dieses Systems versiegelt. Er liegt noch offen auf der Festplatte, bis dieser Computer neu gestartet wurde und der Schlüsselbund ihn wieder öffnet.',
+  'settings.keyring.unsure':
+    'Dieses System sagt nicht, ob es neu gestartet wurde, seit dein Schlüssel versiegelt ist. Der Schlüsselbund könnte ihn noch vergessen, deshalb liegt dein Schlüssel offen auf der Festplatte.',
   'settings.keyring.none': 'Dieses System hat keinen Schlüsselbund, deshalb liegt dein Schlüssel offen auf der Festplatte.',
   'settings.keyring.locked': 'Der Schlüsselbund dieses Systems ist gesperrt, deshalb liegt dein Schlüssel offen auf der Festplatte.',
   'settings.keyring.late': 'Der Schlüsselbund dieses Systems antwortet nicht, deshalb liegt dein Schlüssel offen auf der Festplatte.',

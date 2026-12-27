@@ -10,6 +10,8 @@
 //   is asked for itself first (dbus.js), and one that is not up yet can still be tried again.
 // - Where the keyring is locked its own calls wait for a person. So each has an end here, and what
 //   is still being waited for is picked up by the next call instead of asked for twice.
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { connect } from './dbus.js';
 
 const SECRETS = 'org.freedesktop.secrets';
@@ -48,6 +50,22 @@ export async function probe(env = process.env, ms = PROBE_MS) {
   } finally {
     over = true;
     bus?.close();
+  }
+}
+
+/**
+ * What has to be over before a key the keyring gives back is known to be kept: null where that
+ * cannot be told. A keyring on Linux may have it in its memory only, and that may outlive the app
+ * and even the login (a login that is let linger keeps its services), but never the computer's
+ * being started anew. DPAPI on Windows remembers nothing that could be forgotten.
+ */
+export function since(platform = process.platform, file = '/proc/sys/kernel/random/boot_id') {
+  if (platform !== 'linux') return `run:${randomUUID()}`;
+  try {
+    const id = readFileSync(file, 'utf8').trim();
+    return /^[0-9a-f-]{36}$/.test(id) ? `boot:${id}` : null;
+  } catch {
+    return null;
   }
 }
 

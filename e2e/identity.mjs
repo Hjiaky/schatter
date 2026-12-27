@@ -178,6 +178,57 @@ try {
   await third.getByTestId('identity-unlock-form').getByRole('button', { name: 'Abbrechen' }).click();
   await waitFor('its end', () => third.workers().length === 0, 3000);
   step('a file that asks too much, of a later version or sealed by a keyring is refused, and work can be left');
+
+  // ---- no room: who one is stays, picture and all, and it is said
+  const full = (page) =>
+    page.evaluate(() => {
+      const { setItem } = Storage.prototype;
+      Storage.prototype.setItem = function (key, value) {
+        if (key.startsWith('schatter.identity')) throw new DOMException('full', 'QuotaExceededError');
+        setItem.call(this, key, value);
+      };
+      window.__schatter.avatar = 'data:image/png;base64,AAAA';
+    });
+  const other = JSON.stringify({ type: 'schatter-identity', v: 1, secret: '5a'.repeat(32), name: 'Pia' });
+  await full(third);
+  await third.getByTestId('identity-file').setInputFiles(asFile(other));
+  await third.getByTestId('identity-replace').click();
+  await third.getByText('Das ließ sich hier nicht speichern').waitFor();
+  await third.getByText('Das ließ sich hier nicht speichern').scrollIntoViewIfNeeded();
+  await picture(third, 'settings-no-room-de-light-narrow');
+  must((await third.evaluate(() => window.__schatter.avatar)) === 'data:image/png;base64,AAAA', 'the picture went');
+  must((await me(third)) === oliviaId, 'someone else, who is not stored');
+  must((await third.evaluate(() => JSON.parse(localStorage.getItem('schatter.identity')).pub)) === oliviaId, 'not stored any more');
+  const fourth = await fresh({});
+  const nobody = await me(fourth);
+  await full(fourth);
+  await fourth.getByTestId('welcome-identity-file').setInputFiles(asFile(other));
+  await fourth.getByText('That could not be stored here').waitFor();
+  must((await me(fourth)) === nobody, 'someone who is not stored');
+  step('without room for it nobody is replaced, and it is said');
+
+  // ---- the desktop app's window while the keyring does not answer: one waits, however often it is asked
+  const shut = await context({ theme: 'moss-dark' });
+  await shut.addInitScript(() => {
+    localStorage.setItem('schatter.identity', JSON.stringify({ sealed: 'djEx', pub: 'ab'.repeat(32), name: 'Mo' }));
+    window.__asked = { now: 0, most: 0 };
+    window.schatterDesktop = {
+      unseal: async () => {
+        window.__asked.most = Math.max(window.__asked.most, ++window.__asked.now);
+        await new Promise((r) => setTimeout(r, 300));
+        window.__asked.now--;
+        return { why: 'late' };
+      },
+    };
+  });
+  const waits = await shut.newPage();
+  await waits.goto(base);
+  for (let i = 0; i < 5; i++) await waits.getByTestId('locked-again').click();
+  await waits.waitForTimeout(1000);
+  // The one that waits, and the one just asked for.
+  const { most } = await waits.evaluate(() => window.__asked);
+  must(most > 0 && most <= 2, `${most} at once`);
+  step('a keyring that does not answer is waited for once, however often it is tried again');
   console.log(`identity: ok, ${steps.length} steps`);
 } catch (e) {
   console.error(e);

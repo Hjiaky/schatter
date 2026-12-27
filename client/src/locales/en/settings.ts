@@ -66,6 +66,10 @@ export default {
   'settings.keyring.sealed': 'Your key is sealed with this system’s keyring. Without your login here, what lies on the disk is of no use to anyone.',
   'settings.keyring.next':
     'Your key is being sealed with this system’s keyring. Once the next start has opened it that way, it no longer lies on the disk as it is.',
+  'settings.keyring.boot':
+    'Your key is being sealed with this system’s keyring. It still lies on the disk as it is, until this computer has been restarted and the keyring opens it again.',
+  'settings.keyring.unsure':
+    'This system does not say whether it was restarted since your key was sealed. The keyring might still forget it, so your key lies on the disk as it is.',
   'settings.keyring.none': 'This system has no keyring, so your key lies on the disk as it is.',
   'settings.keyring.locked': 'This system’s keyring is locked, so your key lies on the disk as it is.',
   'settings.keyring.late': 'This system’s keyring does not answer, so your key lies on the disk as it is.',

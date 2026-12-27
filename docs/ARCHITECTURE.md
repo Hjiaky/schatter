@@ -937,15 +937,24 @@ from a program that runs as the same person: that one can ask the keyring as Sch
 And it makes the keyring part of who one is, so the rule before all others is that nobody loses
 their identity to it:
 
-- The plain key goes only once a later start of the program has opened what was sealed. What a
-  keyring gives back in the same run it may hold in its memory only. The desktop app keeps the
-  plain key beside the sealed one until then, for every key that comes in: made new, imported or
-  put aside. The native client has one key for all its files, so it tries that one: at first it
-  seals an identity that is nobody's (`identity.keyring.json`), and only a start that opens this seals
-  one's own. From then on a new or imported identity is sealed at once, with a key known to be
-  kept. Until then the settings say that the key still lies there as it is.
+- The plain key goes only once what was sealed was opened again after everything a keyring may
+  have had in its memory only was gone. On Linux that is a start of the program after the
+  computer's own: the kernel's `boot_id` is written down beside what is sealed, and has to be
+  another one. The program started again proves nothing, since the keyring still runs. Nor does
+  another login: a login that is let linger keeps its services, the keyring among them, so the
+  session's number may change while its memory does not. On Windows a later start of the program is
+  enough, since DPAPI keeps nothing it could forget. Where `boot_id` cannot be read, the key stays
+  as it is, and the settings say so.
+- The desktop app keeps the plain key beside the sealed one until then, for every key that comes
+  in: made new, imported or put aside. The native client has one key for all its files, so it
+  tries that one: at first it seals an identity that is nobody's (`identity.keyring.json`), and only
+  once that has passed seals one's own. From then on a new or imported identity is sealed at
+  once, with a key known to be kept. Until then the settings say that the key still lies there as
+  it is. What an earlier version sealed for good stays sealed.
 - A seal that opens is not given up for a new one either. Where the system wants a key sealed
-  anew, the desktop app keeps the old one beside it until a later start has opened the new one.
+  anew, the desktop app keeps the old one beside it until the new one has passed in the same way.
+- Another identity takes the place of the one in use only once that one is put aside and the new
+  one is stored. Without room for both nothing changes, the picture included, and it is said.
 - A sealed key that does not open is never written over and nobody new is made in its place. The
   window says which it is: locked, not answering (after 3 seconds; the system may be asking the
   person meanwhile, which is waited for), no keyring, or one without the key. It tries again when
@@ -1093,8 +1102,8 @@ asked, and one that is locked is asked only for a key that is needed or when the
 person pressed for it. What was asked for once and refused can only be asked
 again by a new start, which "Try again" makes. And its calls wait for a person
 without an end, so each has one here. A new key is therefore stored plain and
-sealed at first; the next start opens the sealed one before the app is loaded,
-and drops the plain one. Chromium only adds to the file its storage is in, so what
+sealed at first, with the run of the computer it was sealed in (`keyringSince`); a
+start in a later one opens the sealed key before the app is loaded, and drops the plain one. Chromium only adds to the file its storage is in, so what
 was written over could still be read there months later. The first plain key
 written therefore marks the storage (`schatter.renew`), and once none is left in it
 the page hands all of its storage to main, which keeps it in `storage.json`,
@@ -4474,9 +4483,11 @@ numbers:
     desktop app an identity an import put aside, or a sealed one the person
     began anew instead of, has no button that brings it back. The native
     client does take its own `identity.previous-….json` as a file, where the
-    keyring still has its key. With a keyring that forgets at every login
-    what it was given, a key stays on the disk as it is, and the settings
-    say each time that the next start will seal it. KWallet, KeePassXC and Windows itself were
+    keyring still has its key. On Linux the plain key stays on the disk
+    until the computer was started anew, however long that takes; with a
+    keyring that forgets at every login what it was given, it stays for
+    good, and the settings say each time that it waits for a restart. KWallet,
+    KeePassXC and Windows itself were
     not tried (DPAPI ran under Wine), nor was a Mac, where nothing seals.
     A password's work in a phone's browser was not measured; the
     64 MiB may take several seconds there.
