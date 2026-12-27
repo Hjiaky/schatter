@@ -52,6 +52,32 @@ export default {
   // Identity files
   'core.identity.notFile': 'This is not a Schatter identity file.',
   'core.identity.damaged': 'The identity file is damaged.',
+  'core.identity.newer': 'This identity file is from a newer version of Schatter. Update this one to read it.',
+  'core.identity.elsewhere':
+    'This file only opens on the computer it was made on: the keyring there has its key. Export the identity there, and import that file here.',
+  'core.identity.wrongPassword': 'This password does not open the file.',
+  'core.identity.passwordShort': 'A password needs at least 8 characters.',
+  'core.identity.passwordLong': 'A password can have at most 256 characters.',
+  'core.identity.memory': 'There is not enough memory here to open the file.',
+
+  // The identity is sealed with the system's keyring, and that does not open it
+  'core.keyring.title': 'Your identity is locked',
+  'core.keyring.whose': '“{name}”, key {key}',
+  'core.keyring.locked':
+    'Its key is sealed with this system’s keyring, and the keyring is locked. If the system asks for its password, enter it there.',
+  'core.keyring.late':
+    'Its key is sealed with this system’s keyring, and the keyring has not answered yet. If the system asks for a password, enter it there.',
+  'core.keyring.none':
+    'Its key is sealed with this system’s keyring, and no keyring answers. Perhaps it is not running yet, or you are logged in as someone else than when it was sealed.',
+  'core.keyring.wrong':
+    'Its key is sealed with this system’s keyring, and the keyring does not have what opens it. That happens after the keyring was reset, or when the files came here from another computer.',
+  'core.keyring.kept': 'Nothing was changed: the sealed identity is still here.',
+  'core.keyring.file': 'Use an exported file…',
+  'core.keyring.fresh': 'Start as someone new…',
+  'core.keyring.freshAsk':
+    'To every server the new identity is another person: you are no member there, and some want an invite. The sealed identity is put aside, not deleted.',
+  'core.keyring.notKept': 'That could not be stored here, so nothing was changed.',
+  'core.keyring.freshGo': 'Start as someone new',
   'core.view.failed': 'This part could not be shown: the server sent something it cannot be drawn from.',
   'core.view.again': 'Try again',
   'core.identity.setAsideTitle': 'Your saved identity could not be read',

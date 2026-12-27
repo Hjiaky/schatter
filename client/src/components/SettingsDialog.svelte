@@ -7,7 +7,10 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import type { AttentionTrigger } from '../lib/attention';
-  import { IDENTITY_EXT, IDENTITY_MOST, downloadIdentity, importIdentity, type Identity } from '../lib/identity';
+  import { IDENTITY_EXT, IDENTITY_MOST, readIdentity, type Identity, type Locked } from '../lib/identity';
+  import { keyring } from '../lib/keyring.svelte';
+  import IdentityExport from './IdentityExport.svelte';
+  import IdentityUnlock from './IdentityUnlock.svelte';
   import type { DesktopKey } from '../lib/protocol';
   import { canChooseOutput, choosable } from '../lib/devices';
   import { GATE_MAX_DB, GATE_MIN_DB, SCREEN_MBIT, type ScreenFps, keyLabel } from '../lib/settings.svelte';
@@ -246,12 +249,17 @@
     copied = await copyText(app.identity.pub);
   }
 
-  function doExport() {
-    downloadIdentity(app.identity);
-  }
-
+  // Saving it as a file, and taking one: one of the two at a time, under the buttons.
+  let exporting = $state(false);
+  let locked = $state.raw<Locked | null>(null);
   // An identity from a file is asked about before it takes the place of the one in use.
-  let offered = $state<{ text: string; next: Identity } | null>(null);
+  let offered = $state.raw<Identity | null>(null);
+
+  function doExport() {
+    exporting = true;
+    locked = null;
+    imported = false;
+  }
 
   async function doImport(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
@@ -261,27 +269,38 @@
     importError = null;
     imported = false;
     offered = null;
+    locked = null;
+    exporting = false;
     try {
       if (file.size > IDENTITY_MOST) throw new Error(t('core.identity.notFile'));
-      const text = await file.text();
-      const next = importIdentity(text);
-      if (next.pub === app.identity.pub) importError = t('settings.identity.already');
-      else offered = { text, next };
+      const found = readIdentity(await file.text());
+      if ('locked' in found) locked = found.locked;
+      else offer(found);
     } catch (err) {
       importError = (err as Error).message;
     }
   }
 
+  function offer(next: Identity) {
+    locked = null;
+    if (next.pub === app.identity.pub) importError = t('settings.identity.already');
+    else offered = next;
+  }
+
   function replaceIdentity() {
     if (!offered) return;
-    try {
-      app.importIdentity(offered.text);
-      name = app.identity.name;
-      imported = true;
-    } catch (err) {
-      importError = (err as Error).message;
-    }
+    app.takeIdentity(offered);
+    name = app.identity.name;
+    imported = true;
     offered = null;
+  }
+
+  let sealing = $state(false);
+  /** Asked for here, so the system may ask back: for its password, or for a new one. */
+  async function sealNow() {
+    sealing = true;
+    await keyring.seal(app.identity, true);
+    sealing = false;
   }
 
   /** The window's keys where this page runs (lib/keys.ts), named in its language: "Strg+Umschalt+S". */
@@ -493,12 +512,20 @@
               onchange={doImport}
             />
           </div>
-          {#if offered}
+          {#if exporting}
+            <div class="tray">
+              <IdentityExport identity={app.identity} onclose={() => (exporting = false)} />
+            </div>
+          {:else if locked}
+            <div class="tray">
+              <IdentityUnlock {locked} onopen={offer} oncancel={() => (locked = null)} />
+            </div>
+          {:else if offered}
             <div class="ask" role="alertdialog" aria-labelledby="identity-ask">
               <p id="identity-ask">
                 {t('settings.identity.replaceBody', {
-                  name: offered.next.name || t('settings.identity.unnamed'),
-                  key: fingerprint(offered.next.pub),
+                  name: offered.name || t('settings.identity.unnamed'),
+                  key: fingerprint(offered.pub),
                   current: app.identity.name || t('settings.identity.unnamed'),
                 })}
               </p>
@@ -511,6 +538,15 @@
           {/if}
           {#if importError}<p class="error-text" role="alert">{importError}</p>{/if}
           {#if imported}<p class="hint" role="status">{t('settings.identity.imported', { name: app.identity.name })}</p>{/if}
+          {#if keyring.how}
+            {@const how = keyring.how}
+            <p class="hint" data-testid="keyring" data-how={how}>{t(`settings.keyring.${how}`)} {t('settings.keyring.backup')}</p>
+            {#if how !== 'sealed' && how !== 'next'}
+              <div class="line">
+                <button class="btn" disabled={sealing} data-testid="keyring-seal" onclick={sealNow}>{t('settings.keyring.seal')}</button>
+              </div>
+            {/if}
+          {/if}
         </section>
       {:else if tab === 'voice'}
         <section>
@@ -1211,6 +1247,13 @@
     padding: var(--s3);
     border-radius: var(--radius-s);
     background: var(--danger-soft);
+  }
+
+  /* What a button above opened, set off from the page. */
+  .tray {
+    padding: var(--s4);
+    border-radius: var(--radius-s);
+    background: var(--surface-side);
   }
 
   .line {

@@ -43,6 +43,34 @@ export default {
   'settings.identity.exportFirst': 'Export first',
   'settings.identity.neverSent': 'An identity file is never sent: it holds your key.',
   'settings.identity.imported': 'Identity imported. Reconnecting as {name}.',
+  'settings.identity.exportTitle': 'Export “{name}”',
+  'settings.identity.exportBody':
+    'Whoever has this file can be you on every server. With a password on it, the file alone is of no use to them.',
+  'settings.identity.protect': 'Protect the file with a password (recommended)',
+  'settings.identity.password': 'Password',
+  'settings.identity.passwordAgain': 'Password again',
+  'settings.identity.passwordDiffers': 'The two passwords are not the same.',
+  'settings.identity.passwordLost':
+    'If you forget this password, there is no way back: nobody can open the file without it or give it another one.',
+  'settings.identity.unprotected': 'Without a password, whoever finds this file is you. Keep it where only you can get at it.',
+  'settings.identity.save': 'Save file',
+  'settings.identity.locking': 'Locking…',
+  'settings.identity.unlockTitle': 'Password for the file',
+  'settings.identity.unlockBody': 'The file with “{name}” is protected with a password: the one chosen when it was exported.',
+  'settings.identity.unlockLost': 'Without this password nobody can open the file.',
+  'settings.identity.unlock': 'Open',
+  'settings.identity.unlocking': 'Opening…',
+
+  // Where the desktop programs keep the key
+  'settings.keyring.sealed': 'Your key is sealed with this system’s keyring. Without your login here, what lies on the disk is of no use to anyone.',
+  'settings.keyring.next':
+    'Your key is being sealed with this system’s keyring. Once the next start has opened it that way, it no longer lies on the disk as it is.',
+  'settings.keyring.none': 'This system has no keyring, so your key lies on the disk as it is.',
+  'settings.keyring.locked': 'This system’s keyring is locked, so your key lies on the disk as it is.',
+  'settings.keyring.late': 'This system’s keyring does not answer, so your key lies on the disk as it is.',
+  'settings.keyring.wrong': 'This system’s keyring did not give back what it was given, so your key lies on the disk as it is.',
+  'settings.keyring.backup': 'Keep an exported file somewhere else: it is the only way back if this computer or its keyring is lost.',
+  'settings.keyring.seal': 'Seal it now',
 
   'settings.voice.noBrowser': 'This browser does not support voice.',
   'settings.voice.needsHttps': 'Voice needs a secure connection. Open this server over HTTPS to use the microphone.',

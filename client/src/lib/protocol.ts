@@ -988,8 +988,34 @@ export interface TalkKey {
   key: string;
 }
 
+/**
+ * Why the system's keyring did not seal or open: there is none (`none`), it is locked or was not
+ * unlocked (`locked`), it does not answer (`late`), or it is there and does not fit (`wrong`).
+ */
+export type KeyringWhy = 'none' | 'locked' | 'late' | 'wrong';
+
 export interface DesktopBridge {
   version: string;
+  /**
+   * Seals the secret of the identity with the system's keyring. The system puts a question to the
+   * person only with `ask`. Absent in an app older than this, as is the next.
+   */
+  seal?(secret: string, ask?: boolean): Promise<{ sealed: string } | { why: KeyringWhy }>;
+  /**
+   * Opens what was sealed, waiting `ms` at most; what is still waited for goes on with the next
+   * call. `quiet`: not if the system would have to ask the person first. `again`: the person asked
+   * for another try, for which the app may start anew. The answer's `again` says that it is to be
+   * sealed anew.
+   */
+  unseal?(sealed: string, how?: { ms?: number; quiet?: boolean; again?: boolean }): Promise<{ text: string; again: boolean } | { why: KeyringWhy }>;
+  /**
+   * Empties this page's storage so that nothing written over stays in its file, once `all` of it is
+   * kept aside; the page writes it back. `storageLeft` is that copy at the next start, null where
+   * there is none, and `storageKept` drops it.
+   */
+  renewStorage?(all: Record<string, string>): Promise<boolean>;
+  storageLeft?: Record<string, string> | null;
+  storageKept?(): Promise<void>;
   setVoiceState(s: 'off' | 'live' | 'muted' | 'deaf'): void;
   setUnread(n: number): void;
   /** Resolves to the names of the keys that could not be registered. */

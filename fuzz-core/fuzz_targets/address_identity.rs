@@ -1,10 +1,10 @@
 //! What a person or a file hands the core: an address (`Address::parse`)
-//! and an identity file (`Identity::import`). Nothing panics; what an
+//! and an identity file (`Identity::import`, `IdentityFile::read`). Nothing panics; what an
 //! address is read as reads back the same.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use schatter_core::{Address, Identity};
+use schatter_core::{Address, Identity, IdentityFile};
 use schatter_fuzz_core::violated;
 
 fuzz_target!(|data: &[u8]| {
@@ -33,6 +33,15 @@ fuzz_target!(|data: &[u8]| {
         }
         let again = Identity::import(&id.export()).expect("an exported identity imports");
         assert_eq!(again.id(), id.id());
+    }
+    // One in a box is read without any work; its password would be too much
+    // of it for here (`core/tests/idfile.rs`).
+    if let Ok(IdentityFile::Locked(file)) = IdentityFile::read(text) {
+        if file.name().chars().count() > 32 || file.name().chars().any(char::is_control) {
+            violated("identity_name", || format!("a box named {:?}", file.name()));
+        }
+        assert!(file.id().is_none_or(|id| id.len() == 64));
+        let _ = file.open_with(&[7; 32]);
     }
     let _ = Identity::from_secret_hex(text, text);
 });

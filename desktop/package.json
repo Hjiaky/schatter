@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "start": "electron .",
-    "check": "node talk.check.mjs && node check.mjs",
+    "check": "node talk.check.mjs && node keyring.check.mjs && node check.mjs",
     "dist": "node build.mjs"
   },
   "devDependencies": {
@@ -23,6 +23,7 @@
       "update.js",
       "talk.js",
       "dbus.js",
+      "keyring.js",
       "icons/*.png",
       "client/**",
       "!node_modules/koffi/{doc,lib,vendor}",

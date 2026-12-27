@@ -11,6 +11,9 @@ importers:
       '@jitsi/rnnoise-wasm':
         specifier: 0.2.1
         version: 0.2.1
+      '@noble/ciphers':
+        specifier: ^2.5.0
+        version: 2.5.0
       '@noble/curves':
         specifier: ^2.4.0
         version: 2.4.0
@@ -70,6 +73,10 @@ packages:
     peerDependencies:
       '@emnapi/core': ^1.7.1 || 2.0.0-beta.2
       '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2
+
+  '@noble/ciphers@2.5.0':
+    resolution: {integrity: sha512-8GB6VZwFrAex77/Mu3UBHhoTKxod8lc0yXxoGyhhyp9uXDLBVE4LoIQCJyOcQInmU7s7GcT0jqa3Vm7aTu7Xww==}
+    engines: {node: '>= 20.19.0'}
 
   '@noble/curves@2.4.0':
     resolution: {integrity: sha512-P4/62zrgfH33CneE3Dn4WhJVA22YUU0eR51wKIan4NVRvwsA0YnPTwWGpNbpuacSujmSFLvyzpyuR30+fbq2Ew==}
@@ -505,6 +512,8 @@ snapshots:
       '@emnapi/runtime': 2.0.0-beta.2
       '@tybys/wasm-util': 0.10.4
     optional: true
+
+  '@noble/ciphers@2.5.0': {}
 
   '@noble/curves@2.4.0':
     dependencies:

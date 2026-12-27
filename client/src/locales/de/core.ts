@@ -53,6 +53,32 @@ const de: Record<keyof typeof en, string> = {
   // Identity files
   'core.identity.notFile': 'Das ist keine Schatter-Identitätsdatei.',
   'core.identity.damaged': 'Die Identitätsdatei ist beschädigt.',
+  'core.identity.newer': 'Diese Identitätsdatei stammt aus einer neueren Version von Schatter. Aktualisiere diese hier, um sie zu lesen.',
+  'core.identity.elsewhere':
+    'Diese Datei lässt sich nur auf dem Computer öffnen, auf dem sie entstanden ist: Ihr Schlüssel liegt im Schlüsselbund dort. Exportiere die Identität dort und importiere die neue Datei hier.',
+  'core.identity.wrongPassword': 'Dieses Passwort öffnet die Datei nicht.',
+  'core.identity.passwordShort': 'Ein Passwort braucht mindestens 8 Zeichen.',
+  'core.identity.passwordLong': 'Ein Passwort darf höchstens 256 Zeichen haben.',
+  'core.identity.memory': 'Hier ist nicht genug Speicher frei, um die Datei zu öffnen.',
+
+  // The identity is sealed with the system's keyring, and that does not open it
+  'core.keyring.title': 'Deine Identität ist verschlossen',
+  'core.keyring.whose': '„{name}“, Schlüssel {key}',
+  'core.keyring.locked':
+    'Ihr Schlüssel ist mit dem Schlüsselbund dieses Systems versiegelt, und der ist gesperrt. Fragt das System nach seinem Passwort, gib es dort ein.',
+  'core.keyring.late':
+    'Ihr Schlüssel ist mit dem Schlüsselbund dieses Systems versiegelt, und der hat noch nicht geantwortet. Fragt das System nach einem Passwort, gib es dort ein.',
+  'core.keyring.none':
+    'Ihr Schlüssel ist mit dem Schlüsselbund dieses Systems versiegelt, und es antwortet keiner. Vielleicht läuft er noch nicht, oder du bist als jemand anderes angemeldet als beim Versiegeln.',
+  'core.keyring.wrong':
+    'Ihr Schlüssel ist mit dem Schlüsselbund dieses Systems versiegelt, und darin fehlt, was ihn öffnet. Das kommt vor, wenn der Schlüsselbund zurückgesetzt wurde oder die Dateien von einem anderen Computer stammen.',
+  'core.keyring.kept': 'Es wurde nichts verändert: Die versiegelte Identität ist noch da.',
+  'core.keyring.file': 'Eine exportierte Datei verwenden…',
+  'core.keyring.fresh': 'Als jemand Neues beginnen…',
+  'core.keyring.freshAsk':
+    'Für jeden Server ist die neue Identität eine andere Person: Du bist dort kein Mitglied, und manche verlangen eine Einladung. Die versiegelte Identität wird beiseitegelegt, nicht gelöscht.',
+  'core.keyring.notKept': 'Das ließ sich hier nicht speichern, deshalb wurde nichts verändert.',
+  'core.keyring.freshGo': 'Als jemand Neues beginnen',
   'core.view.failed': 'Dieser Teil konnte nicht angezeigt werden: Der Server hat etwas geschickt, aus dem er sich nicht zeichnen lässt.',
   'core.view.again': 'Erneut versuchen',
   'core.identity.setAsideTitle': 'Deine gespeicherte Identität konnte nicht gelesen werden',

@@ -1,5 +1,6 @@
 // A session bus with a desktop's GlobalShortcuts portal on it, for the checks: as much of both as
-// the key to talk speaks with (talk.check.mjs, ../e2e/talk.mjs). It is also a bus that can lie.
+// the key to talk speaks with (talk.check.mjs, ../e2e/talk.mjs). It is also a bus that can lie, and
+// one other programs' services can be put on (keyring.check.mjs).
 import { mkdtempSync, rmSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -14,8 +15,9 @@ const SHORTCUTS = 'org.freedesktop.portal.GlobalShortcuts';
 /**
  * `there`: whether the portal is; `answer(id)`: what the desktop says to a shortcut asked for, by
  * default what it calls the key; null for no. `early`: answers come before the call returns.
+ * `also(m, answerTo, refuse)`: another service; true for a call it took, whatever it does with it.
  */
-export async function startBus({ there = true, answer = () => 'F9', early = false } = {}) {
+export async function startBus({ there = true, answer = () => 'F9', early = false, also = () => false } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'schatter-bus-'));
   const file = path.join(dir, 'bus');
   const bus = { env: { DBUS_SESSION_BUS_ADDRESS: `unix:path=${file}` }, asked: [], apps: [], there, answer, early, clients: new Set() };
@@ -43,6 +45,7 @@ export async function startBus({ there = true, answer = () => 'F9', early = fals
       if (m.member === 'Hello') return answerTo(m, 's', [me.name]);
       if (m.to === 'org.freedesktop.DBus' && m.member === 'AddMatch') return answerTo(m);
       if (m.member === 'GetNameOwner' && m.body()[0] === 'org.freedesktop.portal.Desktop' && bus.there) return answerTo(m, 's', [OWNER]);
+      if (also(m, answerTo, refuse)) return;
       if (m.to !== 'org.freedesktop.portal.Desktop' || !bus.there) return refuse(m, 'org.freedesktop.DBus.Error.ServiceUnknown');
       if (m.member === 'Get' && m.body()[0] === SHORTCUTS) return answerTo(m, 'v', [['u', 1]]);
       if (m.member === 'Register') {

@@ -20,6 +20,13 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   onTalk: (fn) => {
     ipcRenderer.on('talk', (_e, t) => fn(t));
   },
+  // The identity's key, sealed with the system's keyring.
+  seal: (secret, ask) => ipcRenderer.invoke('keyring-seal', secret, ask === true).catch(() => ({ why: 'none' })),
+  unseal: (sealed, how) => ipcRenderer.invoke('keyring-unseal', sealed, how).catch(() => ({ why: 'none' })),
+  // The page's storage made anew, so that a key written over does not stay in its file.
+  renewStorage: (all) => ipcRenderer.invoke('storage-renew', all).catch(() => false),
+  storageLeft: ipcRenderer.sendSync('storage-left'),
+  storageKept: () => ipcRenderer.invoke('storage-kept').catch(() => {}),
   notify: (n) => ipcRenderer.send('notify', n),
   flash: (on) => ipcRenderer.send('flash', on === true),
   shareAudio: (on, pick) => ipcRenderer.invoke('share-audio', on, pick),
