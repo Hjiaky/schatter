@@ -449,7 +449,9 @@ try {
   });
   await look('collection, items being fused');
   await gus.evaluate(() => clearInterval(window.__again));
-  await gus.getByTestId('fuse-won').waitFor();
+  // A press in the first moment is taken for one that was meant for "Skip".
+  await gus.getByTestId('fuse-done').waitFor();
+  await gus.waitForTimeout(500);
   await gus.getByTestId('fuse-done').click();
   await gus.getByTestId('case-open').click();
   await look('collection, a case opening');
