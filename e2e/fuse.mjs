@@ -186,8 +186,12 @@ try {
     return { dark: of(bowl.querySelector('.dark'), 'opacity'), ink: of(bowl.querySelector('.about .hint'), 'color') };
   });
   if (lit.dark !== '1' || !/^(rgb\(255|color\(srgb 1 1 1)/.test(lit.ink)) throw new Error(`written on the night: ${JSON.stringify(lit)}`);
-  await gus.getByTestId('fuse-done').click();
+  // What it said it would do is done: it is not said any more, and its place is kept.
+  if (await gus.getByTestId('fuse-recipe').isVisible()) throw new Error('it still says what would become of them');
+  await gus.getByTestId('fuse-done').press('Enter');
   await gus.getByTestId('item-picked').waitFor();
+  const led = () => gus.evaluate(() => document.activeElement?.dataset.testid === 'fuse-start');
+  await waitFor('the focus on the button that led in', led, 2000);
   step('ten become one: what is shown is what the server sent, both windows hold it, and then nothing moves');
 
   // Skipped, and with less motion: the same end.
@@ -213,6 +217,38 @@ try {
   }
   await gus.evaluate(() => (window.__schatter.settings.data.lessMotion = false));
   step('it can be skipped, and with less motion one picture fades into the other');
+
+  // On to the next: the second press of a double click falls on what took the button's place, and does nothing there.
+  stock(me, 0, 20);
+  await open(gus);
+  await gus.getByTestId('fuse-start').click();
+  await gus.getByTestId('fuse-fill').click();
+  await filled(gus, 10);
+  await gus.getByTestId('fuse-do').click();
+  await gus.getByTestId('fuse-more').waitFor();
+  await gus.waitForTimeout(500);
+  const again = await gus.getByTestId('fuse-more').boundingBox();
+  const at = [again.x + again.width / 2, again.y + again.height / 2];
+  await gus.mouse.click(...at);
+  await stage(gus, 'choose').waitFor();
+  await gus.waitForTimeout(80);
+  const under = await gus.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.dataset.testid, at);
+  await gus.mouse.click(...at);
+  for (const id of ['fuse-cancel', 'fuse-fill']) await gus.getByTestId(id).evaluate((el) => el.click());
+  await gus.waitForTimeout(250);
+  if (!under || !(await gus.getByTestId('fuse-stage').count())) throw new Error(`the second of two clicks fell on ${under} and left the crucible`);
+  await filled(gus, 0);
+  // Left by "Cancel" and by Escape, by the keyboard: on from the button that led in.
+  await gus.getByTestId('fuse-cancel').press('Enter');
+  await waitFor('the focus after "Cancel"', led, 2000);
+  await gus.keyboard.press('Enter');
+  await stage(gus, 'choose').waitFor();
+  // Come in anew, nothing holds the first press up.
+  await gus.getByTestId('fuse-fill').click();
+  await filled(gus, 10);
+  await gus.keyboard.press('Escape');
+  await waitFor('the focus after Escape', led, 2000);
+  step('a double click on "Fuse more" cancels nothing, and whoever leaves the crucible goes on from where they came in');
 
   // By the keyboard alone, and with a full crucible.
   stock(me, 0, 60);

@@ -1590,10 +1590,25 @@ async fn ten_items_are_fused_into_one() {
     })
     .await;
     // More of them; Escape leaves the crucible, and the collection only then.
-    click(FUSE_MORE.0, FUSE_WEAR_Y);
+    // A double click: its second press falls on what took the button's place
+    // ("Fill up" here), and does nothing there.
+    xdotool(&[
+        "mousemove",
+        &FUSE_MORE.0.to_string(),
+        &FUSE_WEAR_Y.to_string(),
+    ]);
+    std::thread::sleep(Duration::from_millis(150));
+    xdotool(&["click", "--repeat", "2", "--delay", "120", "1"]);
     app.expect("the crucible again", |l| l == "TRACE fuse 2")
         .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
+    while let Ok(line) = app.lines.try_recv() {
+        println!("  app: {line}");
+        assert!(
+            line != "TRACE fuse left" && !line.starts_with("TRACE fuse pieces"),
+            "the second press of a double click did something: {line}"
+        );
+    }
     // In a low window the crucible goes by with the shelf, and is fetched
     // when something happens in it: dark, as it is then in every theme.
     xdotool(&["key", "Return"]);
@@ -1632,7 +1647,8 @@ async fn ten_items_are_fused_into_one() {
     println!("dark: {before} before, {run} while it runs, {made} after");
     // What glows in it is not dark: with half of it in view it were 0.17.
     assert!(before < 0.05, "the crucible was in view already");
-    assert!(run > 0.25 && made > 0.25, "the crucible is out of view");
+    // What came of it lights it, so less of it is dark then.
+    assert!(run > 0.25 && made > 0.2, "the crucible is out of view");
     xdotool(&["getactivewindow", "windowsize", "--sync", "1400", "862"]);
     tokio::time::sleep(Duration::from_secs(1)).await;
     xdotool(&["key", "Escape"]);
@@ -1653,6 +1669,12 @@ async fn ten_items_are_fused_into_one() {
         l == "TRACE fuse left"
     })
     .await;
+    // The keyboard goes on from the button that led in.
+    xdotool(&["key", "Return"]);
+    app.expect("in again by the keyboard", |l| l == "TRACE fuse 2")
+        .await;
+    xdotool(&["key", "Escape"]);
+    app.expect("left again", |l| l == "TRACE fuse left").await;
     xdotool(&["key", "Escape"]);
     app.expect("closed", |l| l == "TRACE dialog closed").await;
     drop(app);

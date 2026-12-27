@@ -443,8 +443,9 @@ try {
     press('fuse-do');
     window.__again = setInterval(() => {
       press('fuse-more');
-      setTimeout(() => press('fuse-fill'), 50);
-      setTimeout(() => press('fuse-do'), 1100);
+      // Not at once: the second press of a double one means nothing.
+      setTimeout(() => press('fuse-fill'), 350);
+      setTimeout(() => press('fuse-do'), 1400);
     }, 5000);
   });
   await look('collection, items being fused');

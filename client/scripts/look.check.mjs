@@ -148,7 +148,7 @@ for (const width of [250, 280, 312, 420, 548, 700]) {
   }
   assert.deepEqual([strike(0), strike(9), strike(-1)], [all[0], all[3], all[0]]);
   const at = drop(r.seats[3], r, 3, 10, 1, 0.5, 0.87);
-  assert.deepEqual([at.x, at.y, at.size, at.seen, at.tail].map((v) => +v.toFixed(3)), [54.674,67.905,0.798,0.612,0.847]);
+  assert.deepEqual([at.x, at.y, at.size, at.seen, at.tail].map((v) => +v.toFixed(3)), [54.674,67.905,0.798,0.949,0.847]);
 }
 
 console.log('look ok');

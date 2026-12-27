@@ -67,13 +67,16 @@ export function drop(seat: { x: number; y: number }, r: Rim, i: number, n: numbe
     x,
     y,
     angle: Math.atan2(b.y - a.y, b.x - a.x),
-    // In a narrow crucible they are smaller, as all in it is, and closer: each gives less.
+    // In a narrow crucible they are smaller, as all in it is.
     size: (0.42 + 0.5 * Math.sin(Math.PI * Math.min(1, w * 0.86))) * (1 - c * 0.1) * (0.5 + (0.5 * r.mould.w) / 224),
-    // Thirty of them lie on each other in the end: each gives less, or all is one white spot.
-    seen: 0.62 * Math.min(1, Math.max(0, (w - 0.08) / 0.3)) * (1 - 0.72 * Math.pow(w, 5)) * (0.6 + (0.4 * r.mould.w) / 224),
+    // Their colours stay full until they meet; there each gives way to what all of them become.
+    seen: 0.95 * Math.min(1, Math.max(0, (w - 0.08) / 0.3)) * (1 - 0.5 * Math.pow(w, 8)),
     tail: Math.sin(Math.PI * Math.pow(w, 1.4)),
   };
 }
+
+/** From here on (a share of the way) the middle grows white: before it, all that is seen is colours. */
+export const HOT = 0.74;
 
 /** How long the light over the crucible takes to go out, and to come back, in milliseconds. */
 export const DIM = 350;

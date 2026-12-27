@@ -6,13 +6,13 @@
   // where they were. Everything moves by transforms and opacity the browser runs by itself,
   // once, and nothing of it is left running when the picture stands.
   // Where things lie is lib/fuse.ts, when they happen and how it sounds lib/unbox.ts.
-  // While it burns it is dark in every theme: only there do colours add up to light.
+  // While it burns it is dark in every theme: only there do its colours glow.
   // docs/design/identity.md, section 9.3.
   import { onDestroy, tick, type Snippet } from 'svelte';
   import { calm } from '../lib/calm';
   import { cssColour } from '../lib/colour';
   import { EMBERS, HIGH, LOW } from '../lib/fire';
-  import { DIM, LEAN, drawn, drop, rim, spark, strike } from '../lib/fuse';
+  import { DIM, HOT, LEAN, drawn, drop, rim, spark, strike } from '../lib/fuse';
   import { t } from '../lib/i18n.svelte';
   import { TIERS, TIER_COLOUR, molten, type Item, type Tier } from '../lib/skin';
   import { Speaker } from '../lib/speaker';
@@ -252,8 +252,8 @@
     melts.push({
       kind: 'core',
       frames: steps.map((u) => {
-        const v = Math.max(0, (u - 0.62) / 0.38);
-        return { transform: shift({ x: 0, y: 0 }, 0.25 + 0.5 * v), opacity: 0.95 * v };
+        const v = Math.max(0, (u - HOT) / (1 - HOT));
+        return { transform: shift({ x: 0, y: 0 }, 0.25 + 0.6 * v), opacity: v };
       }),
     });
     blobs = melts;
@@ -356,6 +356,7 @@
 <div
   class="bowl"
   class:night
+  class:glows={phase === 'struck' || phase === 'reveal'}
   role="presentation"
   data-testid="crucible"
   data-phase={phase}
@@ -368,6 +369,7 @@
   onclick={skip}
 >
   <span class="dark" aria-hidden="true"></span>
+  <span class="ember" class:lit={phase === 'struck' || phase === 'reveal'} aria-hidden="true"></span>
   {#if (phase === 'struck' || phase === 'reveal') && won}
     {#if motion}<span class="flush" aria-hidden="true" use:flush={struck}></span>{/if}
     <div class="won" data-testid="fuse-won" data-tier={won.tier} data-seed={won.seed} data-heat={won.heat}>
@@ -442,8 +444,8 @@
     background: var(--surface-rail);
   }
 
-  /* It burns in the dark, whatever the theme: the colours of the pieces add up to light there,
-     where on a pale ground they would only soil each other. Tinted a little by what will come. */
+  /* It burns in the dark, whatever the theme: the colours of the pieces are light there, where
+     on a pale ground they would only soil each other. Tinted a little by what will come. */
   .dark {
     position: absolute;
     inset: 0;
@@ -458,10 +460,43 @@
     opacity: 1;
   }
 
+  /* What came of it is what lights the crucible from then on, and it stands still: round the
+     piece, on the ground under it, on the walls, and a little on the page round it, so that the
+     dark is the inside of something and not a box on a pale page. */
+  .ember {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    opacity: 0;
+    background:
+      radial-gradient(58% 20% at 50% 100%, color-mix(in srgb, var(--to) 46%, transparent), transparent),
+      radial-gradient(64% 66% at 50% 30%, color-mix(in srgb, var(--to) 32%, transparent), transparent);
+    box-shadow:
+      inset 0 0 0 2px color-mix(in srgb, var(--to) 34%, transparent),
+      inset 0 0 38px color-mix(in srgb, var(--to) 26%, transparent);
+    pointer-events: none;
+    /* style-check: it is left over when the strike has faded, not switched on */
+    transition: opacity 0.7s var(--ease);
+  }
+
+  .ember.lit {
+    opacity: 1;
+  }
+
+  .bowl {
+    /* style-check: as the ember in it */
+    transition: box-shadow 0.7s var(--ease);
+  }
+
+  .bowl.glows {
+    /* Downwards: over it there is no room in the dialog, and it would be cut off. */
+    box-shadow: 0 10px 24px -4px color-mix(in srgb, var(--to) 50%, transparent);
+  }
+
   /* What is written on it is light then, in every theme. */
   .night {
     --text: var(--on-media);
-    --text-2: color-mix(in srgb, var(--on-media) 78%, transparent);
+    --text-2: color-mix(in srgb, var(--on-media) 86%, transparent);
     --text-3: var(--text-2);
   }
 
@@ -600,15 +635,16 @@
     height: 0;
   }
 
+  /* They lie over one another and do not add up: added, ten times three colours are white long
+     before they meet, and it is the colours of one's own pieces that are to be seen. */
   .drop,
   .core,
   .tail {
     position: absolute;
     opacity: 0;
-    mix-blend-mode: plus-lighter;
   }
 
-  /* A core that glows, and its light round it. */
+  /* A small hot core, its colour, and its light round it. */
   .drop {
     left: -54px;
     top: -54px;
@@ -616,9 +652,10 @@
     height: 108px;
     background: radial-gradient(
       closest-side,
-      var(--melt) 14%,
-      color-mix(in srgb, var(--melt) 46%, transparent) 30%,
-      color-mix(in srgb, var(--melt) 13%, transparent) 60%,
+      color-mix(in srgb, var(--melt) 45%, var(--on-media)) 6%,
+      var(--melt) 16%,
+      color-mix(in srgb, var(--melt) 52%, transparent) 33%,
+      color-mix(in srgb, var(--melt) 15%, transparent) 62%,
       transparent
     );
   }
@@ -659,9 +696,12 @@
     max-width: 100%;
   }
 
+  /* What the piece shines on is dimmed where something is written, or gold would leave it hard to read. */
   .about {
     display: grid;
     justify-items: center;
+    padding: 0 var(--s4);
+    background: radial-gradient(closest-side, color-mix(in srgb, var(--night) 62%, transparent) 55%, transparent);
   }
 
   /* Over the picture and its ring; under it the space to what is said of it. */

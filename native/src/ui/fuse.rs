@@ -55,6 +55,13 @@ const FADE_IN: f64 = 0.52;
 /// (`DIM` in `fuse.ts`), and what it is dark like (`--night`).
 const DIM: f32 = 0.35;
 const NIGHT: u32 = 0x0c0d12;
+/// From here on (a share of the way) the middle grows white: before it, all
+/// that is seen is colours (`HOT` in `fuse.ts`).
+const HOT: f32 = 0.74;
+/// So long nothing under the crucible is pressed after the next choice was
+/// asked for: the second press of a double one is not one for what took the
+/// button's place.
+const HELD: Duration = Duration::from_millis(300);
 /// What stands round the crucible goes, and what takes its place comes.
 const TURN_OUT: f64 = 0.18;
 const TURN_IN: f64 = 0.3;
@@ -163,15 +170,11 @@ impl Rim {
             angle: (b.1 - a.1).atan2(b.0 - a.0),
             size: (0.42 + 0.5 * (std::f32::consts::PI * (w * 0.86).min(1.0)).sin())
                 * (1.0 - c as f32 * 0.1)
-                // In a narrow crucible they are smaller, as all in it is, and
-                // closer: each gives less.
+                // In a narrow crucible they are smaller, as all in it is.
                 * (0.5 + 0.5 * self.mould.0 / 224.0),
-            // Thirty of them lie on each other in the end: each gives less,
-            // or all is one white spot.
-            seen: 0.62
-                * ((w - 0.08) / 0.3).clamp(0.0, 1.0)
-                * (1.0 - 0.72 * w.powi(5))
-                * (0.6 + 0.4 * self.mould.0 / 224.0),
+            // Their colours stay full until they meet; there each gives way
+            // to what all of them become.
+            seen: 0.95 * ((w - 0.08) / 0.3).clamp(0.0, 1.0) * (1.0 - 0.5 * w.powi(8)),
             tail: (std::f32::consts::PI * w.powf(1.4)).sin().max(0.0),
         }
     }
@@ -350,6 +353,8 @@ pub struct Fuse {
     /// from how dark it was.
     dark: Option<Instant>,
     light: Option<(Instant, f32)>,
+    /// When it was begun from what came of the last one ([`HELD`]).
+    fresh: Option<Instant>,
     melt: Option<Melt>,
 }
 
@@ -370,6 +375,7 @@ impl Fuse {
             nudged: None,
             dark: None,
             light: None,
+            fresh: None,
             melt: None,
         }
     }
@@ -416,6 +422,16 @@ impl Fuse {
     /// How much is seen of everything round the crucible ([`Melt::around`]).
     pub(super) fn around(&self, now: Instant) -> f32 {
         self.melt.as_ref().map_or(1.0, |m| m.around(now))
+    }
+
+    /// How much of its light what came of it gives: all of it a moment after
+    /// it was struck.
+    fn shines(&self, now: Instant) -> f32 {
+        match self.melt.as_ref().map(|m| (m.motion, m.phase(now))) {
+            Some((true, Phase::Reveal(t))) => (t / 0.7).min(1.0) as f32,
+            Some((false, Phase::Reveal(_))) => 1.0,
+            _ => 0.0,
+        }
     }
 
     /// What the shelf shows while it is not to change.
@@ -536,9 +552,9 @@ fn glow_of(colour: Color, hot: Color, at: (f32, f32), size: f32, seen: f32) -> E
 }
 
 /// What it draws behind it, where it came from.
-fn tail_of(colour: Color, at: (f32, f32), light: f32, d: &Drop) -> Option<El> {
+fn tail_of(colour: Color, at: (f32, f32), d: &Drop) -> Option<El> {
     let (w, h) = (96.0 * d.size * d.tail, 36.0 * d.size);
-    let seen = (d.seen * d.tail * light * 1.3).min(1.0);
+    let seen = d.seen * d.tail;
     (w > 2.0 && seen > 0.01).then(|| {
         let (cx, cy) = (
             at.0 - d.angle.cos() * w / 2.0,
@@ -657,6 +673,7 @@ impl Client {
             return;
         };
         // From what came of the last ones: the light comes back.
+        let fresh = d.fuse.as_ref().map(|_| now);
         let light = d
             .fuse
             .as_ref()
@@ -673,6 +690,7 @@ impl Client {
         d.refusal = None;
         d.fuse = Some(Fuse {
             light,
+            fresh,
             ..Fuse::new(rank, takes)
         });
         self.trace(|| format!("fuse {rank}"));
@@ -680,13 +698,18 @@ impl Client {
     }
 
     /// Out of the crucible, back to the case. Says whether it was there.
-    pub(super) fn fuse_leave(&mut self) -> bool {
+    ///
+    /// Whoever was here goes on from the button that led in.
+    pub(super) fn fuse_leave(&mut self, tx: &mut Tx) -> bool {
         self.cases_closing();
         let left = self
             .collection_mut()
             .is_some_and(|d| d.fuse.take().is_some());
         if left {
             self.trace(|| "fuse left".into());
+            if tx.focus_within("collection-fuse") {
+                tx.focus_when_shown("fuse-start", tx.focus_visible());
+            }
         }
         left
     }
@@ -695,7 +718,7 @@ impl Client {
     /// picked, and so not the dialog.
     pub(super) fn fuse_escape(&mut self, tx: &mut Tx) -> bool {
         tx.instant();
-        self.fuse_mut().is_some_and(|f| f.choosing()) && self.fuse_leave()
+        self.fuse_mut().is_some_and(|f| f.choosing()) && self.fuse_leave(tx)
     }
 
     fn fuse_tier(&mut self, rank: u32, tx: &mut Tx) {
@@ -1035,13 +1058,15 @@ impl Client {
         });
     }
 
-    /// Whether what came of it has been there long enough to be acted on: a
-    /// press meant for "Skip" a moment ago is not one for what took its
-    /// place.
+    /// Whether the buttons under the crucible have been there long enough to
+    /// be meant: a press for "Skip" a moment ago, or the second of a double
+    /// one on "Fuse more", is not one for what took its place.
     fn fuse_settled(&self) -> bool {
         self.collection()
             .and_then(|d| d.fuse.as_ref())
-            .is_none_or(|f| f.around(Instant::now()) >= 1.0)
+            .is_none_or(|f| {
+                f.around(Instant::now()) >= 1.0 && f.fresh.is_none_or(|at| at.elapsed() >= HELD)
+            })
     }
 
     /// Straight to what came of it. Not in the first moment: the second
@@ -1320,9 +1345,6 @@ impl Client {
             _ => 1.0,
         };
         let place = |d: &Drop| (cx + d.at.0 * small, cy + d.at.1 * small);
-        // Rune lays one colour over another and does not add them up, as the
-        // web does: so each gives more light here.
-        let lit = |seen: f32| (1.5 * seen).min(1.0);
         let mut tiles = Vec::new();
         // The tails lie under the drops, and only the first of a piece has one.
         let mut tails = Vec::new();
@@ -1348,7 +1370,7 @@ impl Client {
                 if drop.seen > 0.0 {
                     let hot = mix(Srgb::rgb(0xffffff), Srgb::rgb(tint), 0.6).colour();
                     if let Some(tail) = (c == 0)
-                        .then(|| tail_of(rgb(tint), place(&drop), lit(1.0), &drop))
+                        .then(|| tail_of(rgb(tint), place(&drop), &drop))
                         .flatten()
                     {
                         tails.push(tail);
@@ -1357,19 +1379,19 @@ impl Client {
                 }
             }
         }
-        let core = ((u - 0.62) / 0.38).clamp(0.0, 1.0);
+        let core = ((u - HOT) / (1.0 - HOT)).clamp(0.0, 1.0);
         bowl.child(mould)
             .children(tiles)
             .children(tails)
             .children(
-                drops.iter().map(|(tint, hot, d)| {
-                    glow_of(*tint, *hot, place(d), d.size * small, lit(d.seen))
-                }),
+                drops
+                    .iter()
+                    .map(|(tint, hot, d)| glow_of(*tint, *hot, place(d), d.size * small, d.seen)),
             )
             .children((core > 0.0).then(|| {
                 // What comes of all of them has a wider light of its own.
-                let size = (0.35 + 0.95 * core) * small;
-                glow_of(th.on_media, th.on_media, (cx, cy), size, 0.95 * core)
+                let size = (0.35 + 0.85 * core) * small;
+                glow_of(th.on_media, th.on_media, (cx, cy), size, core)
             }))
     }
 
@@ -1609,7 +1631,36 @@ impl Client {
         let y = middle + (rest - middle) * up;
         let x = (width - pw) / 2.0;
         let (cx, cy) = (width / 2.0, y + ph / 2.0);
-        let mut out = el().w(width).h(height);
+        // What came of it is what lights the crucible from then on, and it
+        // stands still: round the piece, on the ground under it and on the
+        // walls (`.ember`). It is what the strike leaves.
+        let glows = if m.motion { (t / 0.7).min(1.0) } else { 1.0 };
+        let round = |at: [f32; 2], radius: [f32; 2], share: f32| {
+            el().absolute(0.0, 0.0).w(width).h(height).radial_gradient(
+                at,
+                radius,
+                [(0.0, tint.alpha(share * glows)), (1.0, tint.alpha(0.0))],
+            )
+        };
+        let mut out = el()
+            .w(width)
+            .h(height)
+            .child(round([0.5, 0.3], [0.64 * width, 0.66 * height], 0.32).key("fuse-ember"))
+            .child(round([0.5, 1.0], [0.58 * width, 0.2 * height], 0.46).key("fuse-ground"))
+            .child(
+                el().key("fuse-walls")
+                    .absolute(0.0, 0.0)
+                    .w(width)
+                    .h(height)
+                    .radius(RADIUS_S)
+                    .border(2.0, tint.alpha(0.34 * glows))
+                    .box_shadow(Shadow {
+                        blur: 38.0,
+                        color: tint.alpha(0.26 * glows),
+                        inset: true,
+                        ..Shadow::default()
+                    }),
+            );
         if m.motion {
             let out_of = |long: f32, late: f32| ((t - late) / long).clamp(0.0, 1.0);
             let hard = strike(rank);
@@ -1749,13 +1800,24 @@ impl Client {
             out = out.child(drop_of(th.on_media, 0.22, (cx, cy), size, seen).key("fuse-flare"));
         }
         let (finish, pattern) = made.facts();
-        let said = |words: String| parts::hint(words, th).color(ink.alpha(0.78));
+        let said = |words: String| parts::hint(words, th).color(ink.alpha(0.86));
         let about = col()
             .key("fuse-about")
             .absolute(S4, rest + ph + S3)
             .w(width - 2.0 * S4)
+            .h(words)
             .center()
             .opacity(up)
+            // What the piece shines on is dimmed where something is written.
+            .radial_gradient(
+                [0.5, 0.5],
+                [150.0, words / 2.0 + 6.0],
+                [
+                    (0.0, rgb(NIGHT).alpha(0.62)),
+                    (0.55, rgb(NIGHT).alpha(0.62)),
+                    (1.0, rgb(NIGHT).alpha(0.0)),
+                ],
+            )
             .child(
                 row()
                     .key("fuse-tier")
@@ -1813,7 +1875,23 @@ impl Client {
             .label(t("cases.fuse.do"))
             .w_full()
             .gap(S3)
-            .child(self.fuse_bowl(f, now, width));
+            .child(
+                // What came of it shines a little on the page as well, so that
+                // the dark is the inside of something. Round the crucible,
+                // which is cut to its shape. Downwards, as on the web.
+                el().w_full()
+                    .radius(RADIUS_S)
+                    .box_shadow(Shadow {
+                        y: 10.0,
+                        blur: 24.0,
+                        spread: -4.0,
+                        color: colour(f.melt.as_ref().map_or(0, |m| m.made.tier))
+                            .alpha(0.5 * f.shines(now)),
+                        ..Shadow::default()
+                    })
+                    .motion(Spring::NONE)
+                    .child(self.fuse_bowl(f, now, width)),
+            );
         let revealed = f.melt.as_ref().filter(|m| m.told(now));
         let mut foot = row()
             .key("fuse-foot")
@@ -1862,7 +1940,7 @@ impl Client {
                         if !c.fuse_settled() {
                             return;
                         }
-                        c.fuse_leave();
+                        c.fuse_leave(tx);
                     },
                 ),
             );
@@ -1919,7 +1997,7 @@ impl Client {
                                     if c.fuse_settled() {
                                         c.fuse_start(Some(tier), tx);
                                     }
-                                } else if f.rank != tier {
+                                } else if f.rank != tier && c.fuse_settled() {
                                     c.fuse_tier(tier, tx);
                                 }
                             })
@@ -1937,17 +2015,26 @@ impl Client {
                 .child(parts::swatch(Some(colour(tier)), true, th))
                 .child(parts::small(pieces(count, tier), th.text).nowrap())
         };
-        under = under.child(
-            row()
-                .key("fuse-recipe")
-                .center_y()
-                .flex_wrap()
-                .gap(S2)
-                .child(part(n, f.rank))
-                .child(parts::small(t("cases.fuse.become"), th.text_2))
-                .child(part(1, f.rank + 1))
-                .child(parts::small(t("cases.fuse.final"), th.text_2)),
-        );
+        let recipe = row()
+            .key("fuse-recipe")
+            // Done, it says what is no more: it goes, and its place stays.
+            .opacity(if revealed.is_some() {
+                0.0
+            } else {
+                f.around(now)
+            })
+            .center_y()
+            .flex_wrap()
+            .gap(S2)
+            .child(part(n, f.rank))
+            .child(parts::small(t("cases.fuse.become"), th.text_2))
+            .child(part(1, f.rank + 1))
+            .child(parts::small(t("cases.fuse.final"), th.text_2));
+        under = under.child(if revealed.is_some() {
+            recipe.a11y_hidden()
+        } else {
+            recipe
+        });
         let have = counts
             .iter()
             .find(|(tier, _)| *tier == f.rank)
@@ -1955,7 +2042,11 @@ impl Client {
         if choosing {
             let go = parts::btn("fuse-do", t("cases.fuse.do"), Kind::Primary, th);
             foot = foot.child(if f.full() && on {
-                go.on_press_tx(|c: &mut Client, tx| c.fuse_ask(tx))
+                go.on_press_tx(|c: &mut Client, tx| {
+                    if c.fuse_settled() {
+                        c.fuse_ask(tx);
+                    }
+                })
             } else {
                 off(go, th.accent)
             });
@@ -1963,13 +2054,19 @@ impl Client {
             foot = foot.child(if f.full() || have <= f.filled() {
                 off(fill, th.fill)
             } else {
-                fill.on_press(|c: &mut Client| c.fuse_fill())
+                fill.on_press(|c: &mut Client| {
+                    if c.fuse_settled() {
+                        c.fuse_fill();
+                    }
+                })
             });
             foot = foot.child(
                 parts::btn("fuse-cancel", t("common.cancel"), Kind::Quiet, th).on_press_tx(
                     |c: &mut Client, tx| {
                         tx.instant();
-                        c.fuse_leave();
+                        if c.fuse_settled() {
+                            c.fuse_leave(tx);
+                        }
                     },
                 ),
             );
@@ -2121,7 +2218,7 @@ mod tests {
             (d.at.0, 54.674),
             (d.at.1, 67.905),
             (d.size, 0.798),
-            (d.seen, 0.612),
+            (d.seen, 0.949),
             (d.tail, 0.847),
         ] {
             assert!((is - web).abs() < 0.002, "{is} {web}");
