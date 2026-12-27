@@ -597,6 +597,24 @@ async fn two_clients_talk_share_leave_and_come_back() {
 /// A client that sends nothing while nobody speaks stamps the frame after
 /// a pause with when it was spoken: the other side sees the pause as a
 /// pause, not as sound that is late.
+/// Someone turns a camera on just as this person goes to another channel: the
+/// offer about it is on its way when they leave, and comes before the answer
+/// to the next join. It is of the call that is over, and ends nothing.
+#[tokio::test]
+async fn an_offer_of_the_call_before_does_not_end_the_next() {
+    let (_server, _id, owner, ready) = with_owner().await;
+    let lounge = channel(&ready, ChannelKind::Voice);
+    let mut olivia = Party::new(owner, &lounge, 262.0).await;
+    for camera in [None, Some("3")] {
+        let late = serde_json::json!({"t": "voice_offer", "sdp": "v=0\r\n", "camera": camera.map(|video| serde_json::json!({"video": video}))});
+        let late: Frame = serde_json::from_value(late).unwrap();
+        assert!(olivia.call.signal(&late));
+    }
+    olivia.run(Duration::from_secs(3)).await;
+    assert_eq!(olivia.closed, None);
+    assert!(olivia.connected);
+}
+
 #[tokio::test]
 async fn a_pause_arrives_as_a_pause() {
     let (server, _olivia_id, mut owner, ready) = with_owner().await;

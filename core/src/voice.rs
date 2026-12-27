@@ -426,7 +426,7 @@ impl Voice {
         camera: Option<&CameraSlots>,
     ) -> Result<String> {
         self.guarded(|v| {
-            if v.mic.is_none() || v.pending.is_some() {
+            if !v.answered() {
                 // The server offers only on a connection it has answered.
                 return Err(v.fail("an offer before the answer"));
             }
@@ -566,6 +566,11 @@ impl Voice {
         });
     }
 
+    /// The server took the join: from here on it may offer more.
+    fn answered(&self) -> bool {
+        self.mic.is_some() && self.pending.is_none()
+    }
+
     /// What is to be done next. Call until it says [`Output::Wait`].
     pub fn poll(&mut self) -> Output {
         loop {
@@ -633,6 +638,11 @@ impl Voice {
                     MediaKind::Audio => TrackKind::Audio,
                     MediaKind::Video => TrackKind::Video,
                 };
+                if kind == TrackKind::Audio && matches!(source, Source::Camera(_)) {
+                    // A camera has no sound: that is the microphone's track,
+                    // with a volume of its own. This one is of nothing.
+                    return;
+                }
                 if self.tracks.len() >= MAX_TRACKS {
                     self.fail("too many tracks");
                     return;
@@ -1628,6 +1638,9 @@ async fn run(
                 Some(Cmd::Answer(sdp)) => {
                     let _ = voice.answer(&sdp);
                 }
+                // Of the call before this one: it was on its way when that was
+                // left. Of this one there is none before its answer.
+                Some(Cmd::Offer(..)) if !voice.answered() => {}
                 Some(Cmd::Offer(sdp, screen, camera)) => {
                     if answer.is_some() {
                         voice.fail("overrun");
@@ -1700,6 +1713,76 @@ mod tests {
         for codec in [Vp8, H264] {
             assert!(!is_whole(codec, &[]) && !is_whole(codec, &[1]));
         }
+    }
+
+    /// A camera has no sound. A server that offers one is not heard: whoever
+    /// plays tracks would play it, at a volume nobody set.
+    #[test]
+    fn a_camera_with_a_sound_is_a_picture_only() {
+        let mut now = Instant::now();
+        let here: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let there: SocketAddr = "127.0.0.1:8".parse().unwrap();
+        let mut voice = Voice::new(here, now).unwrap();
+        let mut server = Rtc::builder().build(now);
+        server.add_local_candidate(Candidate::host(there, "udp").unwrap());
+        let offer = SdpOffer::from_sdp_string(&voice.join_offer().unwrap()).unwrap();
+        let answer = server.sdp_api().accept_offer(offer).unwrap();
+        voice.answer(&answer.to_sdp_string()).unwrap();
+        let user = "ab".repeat(32);
+        let (camera, screen) = (
+            schatter_proto::camera_stream_id(&user),
+            schatter_proto::screen_stream_id(&user),
+        );
+        let mut change = server.sdp_api();
+        for (kind, stream) in [
+            (MediaKind::Audio, &user),
+            (MediaKind::Video, &camera),
+            (MediaKind::Audio, &camera),
+            (MediaKind::Audio, &screen),
+        ] {
+            change.add_media(kind, Direction::SendOnly, Some(stream.clone()), None, None);
+        }
+        let (offer, pending) = change.apply().unwrap();
+        let answer = voice.offer(&offer.to_sdp_string(), None, None).unwrap();
+        let answer = SdpAnswer::from_sdp_string(&answer).unwrap();
+        server.sdp_api().accept_answer(pending, answer).unwrap();
+        // The two of them, on a wire of the test's own: a track is told once
+        // the connection is up.
+        let mut told = Vec::new();
+        for _ in 0..300 {
+            now += Duration::from_millis(10);
+            voice.tick(now);
+            server.handle_input(Input::Timeout(now)).unwrap();
+            loop {
+                match voice.poll() {
+                    Output::Wait(_) => break,
+                    Output::Transmit { data, .. } => {
+                        let data = Receive::new(Protocol::Udp, here, there, &data).unwrap();
+                        server.handle_input(Input::Receive(now, data)).unwrap();
+                    }
+                    Output::Event(VoiceEvent::Track { kind, source, .. }) => {
+                        told.push((kind, source));
+                    }
+                    Output::Event(VoiceEvent::Closed(why)) => panic!("{why}"),
+                    Output::Event(_) => {}
+                }
+            }
+            loop {
+                match server.poll_output().unwrap() {
+                    RtcOutput::Timeout(_) => break,
+                    RtcOutput::Transmit(t) => voice.receive(now, there, &t.contents),
+                    RtcOutput::Event(_) => {}
+                }
+            }
+        }
+        assert_eq!(
+            told,
+            [
+                (TrackKind::Audio, Source::Voice(user.clone())),
+                (TrackKind::Video, Source::Camera(user.clone())),
+                (TrackKind::Audio, Source::Screen(user)),
+            ]
+        );
     }
 
     /// An estimate comes out of what a server acknowledges, as often as it
