@@ -14,6 +14,8 @@ struct Bench {
     clients: Vec<Client>,
     /// What the engine said of layers: to whom, and what.
     said: Vec<Event>,
+    /// What it said of each one's line.
+    lines: Vec<(SessionId, u8)>,
 }
 struct Client {
     session: SessionId,
@@ -34,6 +36,10 @@ struct Client {
     stun: Vec<u8>,
     mic: Mid,
     seq: u64,
+    /// Every so-many-eth packet of media sent to it is lost (0: none), of
+    /// those that came so far.
+    loses: usize,
+    came: usize,
 }
 
 impl Bench {
@@ -65,6 +71,7 @@ impl Bench {
             seen,
             clients: Vec::new(),
             said: Vec::new(),
+            lines: Vec::new(),
         };
         for i in 0..users {
             b.join(i as u64 + 1);
@@ -112,6 +119,8 @@ impl Bench {
             stun: vec![],
             mic,
             seq: 1,
+            loses: 0,
+            came: 0,
         });
         self.engine.handle_cmd(Cmd::Join {
             session,
@@ -178,12 +187,18 @@ impl Bench {
                 Event::Closed {
                     session, reason, ..
                 } => panic!("closed {session} {reason}"),
+                Event::Line { session, lost, .. } => self.lines.push((session, lost)),
                 said => self.said.push(said),
             }
         }
         let mut buf = [0u8; 2000];
         for c in &mut self.clients {
             while let Ok((n, from)) = c.socket.recv_from(&mut buf) {
+                let media = buf[0] >> 6 == 2 && !(192..224).contains(&buf[1]);
+                c.came += usize::from(media);
+                if media && c.loses > 0 && c.came.is_multiple_of(c.loses) {
+                    continue;
+                }
                 if let Ok(r) = Receive::new(Protocol::Udp, from, c.from, &buf[..n]) {
                     c.rtc.handle_input(Input::Receive(now, r)).unwrap();
                     Self::poll(&mut self.engine, c);
