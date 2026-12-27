@@ -2327,6 +2327,9 @@ impl Client {
                             state.channels.len()
                         )
                     });
+                    if !s.pending.is_empty() {
+                        self.trace(|| format!("unsent {}", s.pending.len()));
+                    }
                 }
                 if self.active.as_deref() == Some(server.as_str()) {
                     self.after_ready(tx);
