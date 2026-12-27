@@ -1542,6 +1542,13 @@ async fn cards_and_cases_a_server_makes_up_are_not_passed_on() {
             say(&mut ws, json!({"t": "case_opened", "item": item})).await;
         }
         say(&mut ws, json!({"t": "case_opened", "item": item("aa", 3, 500)})).await;
+        // Nor is one that ten items nobody gave were fused into.
+        for item in [item("dd", 5, 0), item("../dd", 1, 0), json!(["dd"]), json!(null)] {
+            say(&mut ws, json!({"t": "case_crafted", "item": item})).await;
+        }
+        say(&mut ws, json!({"t": "case_crafted", "item": item("dd", 1, 500)})).await;
+        // It is on no shelf for that: worn, it is not there.
+        say(&mut ws, json!({"t": "cases", "cases": worn("dd")})).await;
 
         // A later `ready` is mended like the first, and what was held
         // before it is held no longer.
@@ -1646,6 +1653,14 @@ async fn cards_and_cases_a_server_makes_up_are_not_passed_on() {
         }
         other => panic!("{other:?}"),
     }
+    unreadable(&mut session, 4).await;
+    match next(&mut session).await {
+        Event::Frame(Frame::CaseCrafted { item }) => {
+            assert_eq!((item.id.as_str(), item.tier, item.heat), ("dd", 1, 500));
+        }
+        other => panic!("{other:?}"),
+    }
+    unreadable(&mut session, 1).await;
     match next(&mut session).await {
         Event::Frame(Frame::Ready(ready)) => {
             assert_eq!((ready.me.skin, ready.cases.clone()), (None, None));

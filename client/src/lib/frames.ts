@@ -6,8 +6,8 @@
 // own rules, and every list to an end. A frame that does not read is dropped whole; a list in it
 // keeps what reads and leaves out the rest, so one bad member does not cost the whole member list.
 // Frames whose fields the connection already reads strictly where it uses them (`eph`,
-// `eph_piece`, `poke`, `table`, `table_data`, `cases`, `case_opened`, `reactions`) are only held
-// to their outer form here.
+// `eph_piece`, `poke`, `table`, `table_data`, `cases`, `case_opened`, `case_crafted`, `reactions`)
+// are only held to their outer form here.
 import { isLayer } from './layers';
 import { MAX_STILL_TEXT } from './still';
 import {
@@ -728,7 +728,8 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
     case 'cases':
       return { t: 'cases', cases: f.cases, add: f.add, drop: f.drop, gained: f.gained, by: f.by };
     case 'case_opened':
-      return { t: 'case_opened', item: f.item };
+    case 'case_crafted':
+      return { t: f.t, item: f.item };
     default:
       return null;
   }

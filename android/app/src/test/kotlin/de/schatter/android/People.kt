@@ -16,7 +16,7 @@ object Crowd {
     val sail = "g1".padEnd(32, '0')
     val shore = "g2".padEnd(32, '0')
 
-    const val FEATURES = """["msg2","act","mod","dm","presence","poke","avatar","card","cases","cases_switch","regular","guests","bot","acl","voice_text"]"""
+    const val FEATURES = """["msg2","act","mod","dm","presence","poke","avatar","card","cases","cases_switch","case_craft","regular","guests","bot","acl","voice_text"]"""
 
     fun me(role: String) = Water.member(Water.gus, "Gus", role, more = ""","groups":["$sail"]""")
 

@@ -774,17 +774,20 @@ when nobody uses it, paid for from the budget for the profile, and
 announced with a `member` frame only when it changed. Whoever leaves
 takes it along.
 
-**Cases** (features `cases` and `cases_switch`). Members earn cases by
-being in a voice channel, open them, and get an item; they may wear one
-item on their card.
+**Cases** (features `cases`, `cases_switch` and `case_craft`). Members
+earn cases by being in a voice channel, open them, and get an item; they
+may wear one item on their card, and fuse ten of one tier into one of the
+next.
 
 ```
 client → case_open                   no fields; the server rolls
 client → case_wear {id?}             an item of one's own, or none
 client → case_drop {id}              throws an item of one's own away
+client → case_craft {ids}            ten items of one's own, of one tier, into one of the next
 client → act {"k":"cases","on"?,"group"?}        the owner: on or off, and who earns
 client → act {"k":"case_gift","user","n"}        the owner: n cases to a member
 server → case_opened {item}          to the connection that asked, and to no other
+server → case_crafted {item}         likewise, what the ten were fused into
 server → cases {cases, add?, drop?, gained?, by?}
                                      to the member's devices, and to nobody else
 ```
@@ -841,6 +844,27 @@ server → cases {cases, add?, drop?, gained?, by?}
   with a `member` frame when what is worn changed, and only then. An item
   thrown away while worn is worn no longer. Throwing away is told to the
   member's devices as `cases` with `drop`, the id.
+- **Fusing** (`case_craft`; the interface says "fuse", "verschmelzen").
+  Exactly ten items (`limits.case_craft`, `cases::CRAFT`), each named
+  once, all of the member's own, all of one tier and that not the
+  highest, none of them worn, while cases are on, become one item of the
+  next tier. The tier follows from theirs; seed and heat are drawn as for
+  one out of a case, and nothing else in the request is read. All of it
+  is one transaction (`Db::fuse_items`): the ten go and the one comes, or
+  nothing happens. So the same request twice, or from two devices at the
+  same moment, or two that share an item, never make two: the second
+  finds an item that is not there. An item that is worn is refused
+  (`worn`), not quietly taken off the card; someone else's, one that is
+  not there and what is no id are refused in the same words (`not_found`)
+  before anything is said of tiers; every refusal names the request
+  (`ref: "case_craft"`). Like opening it is nobody else's business and
+  not in the audit log. The one that asked is sent `case_crafted`, which
+  changes nothing held; then the member's devices get **ten `cases`
+  frames, one `drop` each, the last with the new item as `add`**. That is
+  what a frame could say before there was fusing, so a client from
+  before it, on a second device, ends up with the right shelf, and so
+  does the core's `Shelf`. The feature is listed while cases are off too:
+  a client then says why it cannot be done, rather than not offer it.
 - **Gifts.** The owner gives 1 to 10 cases a time to a member, as a
   signed action. What would pass 200 held is refused (`full`), not cut
   down. The receiver is told (`cases` with `gained` and `by: "gift"`);
@@ -858,7 +882,8 @@ server → cases {cases, add?, drop?, gained?, by?}
   `cases {cases: {n, today, ms, worn?}, add?, drop?, gained?, by?}` to
   all of the member's connections and to nobody else: the counts and
   what is worn as they are now, never the items; `add`, the item that
-  came out of a case; `drop`, the id of the one thrown away; `gained`
+  came out of a case or was fused; `drop`, the id of one thrown away or
+  given to be fused; `gained`
   with `by: "gift"` or `by: "time"` for cases that are new. It is a few
   hundred bytes whatever the member holds, and every device of theirs
   that applies the frames in order holds what a new `ready` would list.
@@ -874,7 +899,7 @@ server → cases {cases, add?, drop?, gained?, by?}
 
 Nothing new is signed apart from the two actions, which are signed as
 every action is (`schatter-act-v1`), so `proto/` is unchanged. A picture,
-what one wears and opening a case are a member's own matters like the
+what one wears, opening a case and fusing items are a member's own matters like the
 avatar and the name, which are not signed either; and an item is the
 server's word from the start (it rolled it), so no signature of a member
 could vouch for it.
@@ -1898,8 +1923,8 @@ It holds the server to what the server holds clients to:
   passes is taken into the ids. So what is passed on always adds up to a
   shelf that can be, and a server that adds items for ever adds none
   past the bound. A list of items inside such a frame is not read.
-  `case_opened` with an item that cannot be is unreadable; it changes
-  nothing held. See [Cards and cases](#cards-and-cases).
+  `case_opened` or `case_crafted` with an item that cannot be is
+  unreadable; neither changes anything held. See [Cards and cases](#cards-and-cases).
 
 Not in it: reconnecting, checking a file against its signed hash, and
 everything that makes or plays media.
@@ -2674,7 +2699,10 @@ draw the pictures out of cases as Chromium does
   own results in the tests). What a server says of cases is taken whole
   or not at all, as `applyCases` does, on top of the core's `Shelf`: a
   `case_opened` only while one is asked for, a refusal only by the error
-  that names `case_open`, ten seconds of patience. A picture is the web's
+  that names `case_open`, ten seconds of patience; and the same for
+  items that are fused (`ui/fuse.rs`: `case_crafted`, `case_craft`). The
+  crucible has places for as many as the server says it takes, two to
+  twenty; another number is as if the server fused none. A picture is the web's
   SVG, the same to the byte, drawn by resvg (liquid metal painted
   directly), which is built from a copy in `third_party/resvg/` that takes
   its noise, blur, colours, gradients and edges from Chromium's drawing
@@ -3524,8 +3552,9 @@ What the rules above amount to today:
   tables to what they are tell nobody and write nothing.
 - **Cards and cases.** Every field is checked here: a card's picture by
   its format, bytes, claimed size and shape; an item's id by its form
-  before the database is asked; a gift's number and receiver; the group
-  by whether it exists. What a member holds has an end (200 cases, 640
+  before the database is asked; the ids to be fused by their number (ten,
+  counted before anything is looked at) and that none is there twice; a
+  gift's number and receiver; the group by whether it exists. What a member holds has an end (200 cases, 640
   items; the items are listed whole in `ready`, about 42 kB at most, and
   nowhere else), a gift is at most 10, a day earns at most 4. What a
   request about cases costs does not grow with what the member holds
@@ -3533,7 +3562,8 @@ What the rules above amount to today:
   the frames it causes carry the change and never the list, and the
   server reads the list only to write a `ready`. Authority is asked of the database at each request: the
   owner's for the settings and gifts, each member's role at every look at
-  who is in voice. Opening, wearing and throwing away draw on a budget of
+  who is in voice. Opening, wearing, throwing away and fusing (ten small
+  frames to the member's own devices) draw on a budget of
   their own (`cases`: 20 at once, one every two seconds), the picture on
   `profile`, the two actions on `actions`. Asking for what already holds
   (the same picture, the item already worn, none while wearing none, a
@@ -3976,7 +4006,10 @@ numbers:
     change of a few bytes would do. The budget for opening, wearing and
     throwing away is twenty at once and then one every two seconds, and
     there is no request for several at once: opening 200 cases takes six
-    minutes and throwing 640 items away twenty-one. A client that
+    minutes and throwing 640 items away twenty-one. What is fused is
+    gone for good and nothing keeps what it was made of; an answer that
+    is lost with the connection is not sent again, and the new item is
+    then found in the next `ready`. A client that
     refuses a `cases` frame (which an honest server gives it no reason
     to) keeps what it had until the next `ready`; it does not ask for
     one. A client from the first version of the feature, where every

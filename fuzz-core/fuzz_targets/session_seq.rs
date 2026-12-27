@@ -73,6 +73,7 @@ enum Spec {
     },
     ManyAdds(u16),
     CaseOpened(ItemSpec),
+    CaseCrafted(ItemSpec),
     Poke {
         from: u8,
         to_other: bool,
@@ -199,6 +200,7 @@ fn frame(spec: &Spec, me: &str, server: &str) -> Vec<String> {
                 "add": {"id": format!("{:016x}", 1000 + u32::from(i)), "tier": 0, "seed": 0, "heat": 0}}).to_string())
             .collect(),
         Spec::CaseOpened(item) => one(json!({"t": "case_opened", "item": item.json()})),
+        Spec::CaseCrafted(item) => one(json!({"t": "case_crafted", "item": item.json()})),
         Spec::Poke { from, to_other, text, forged } => {
             let who = person(*from);
             let to = if *to_other { person(6).id() } else { me };
@@ -439,7 +441,7 @@ async fn run(input: Input) {
                             violated("cases_worn", || "worn item not held".into());
                         }
                     }
-                    Frame::CaseOpened { item } => {
+                    Frame::CaseOpened { item } | Frame::CaseCrafted { item } => {
                         if !Item::sound(item) {
                             violated("case_opened_unsound", || format!("{item:?}"));
                         }

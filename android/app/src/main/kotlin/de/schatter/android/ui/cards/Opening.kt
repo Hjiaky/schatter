@@ -208,21 +208,27 @@ class Opening {
             passed = if (tick < 0) 1f else (rolled - tick).toFloat()
         }
 
-        sparks = List(SPARKS[rank]) {
-            Spark(Random.nextFloat(), "'.*+"[Random.nextInt(4)].toString(), 50 + Random.nextFloat() * 110, Random.nextFloat() * (300 + rank * 250))
-        }
+        sparks = thrownSparks(rank)
         shown = 0f
         won = item
         phase = Phase.REVEAL
         haptic.reveal(rank)
         val since = withFrameNanos { it }
-        val long = maxOf(420f + rank * 60, sparks.maxOfOrNull { it.wait + RISE } ?: 0f)
+        val long = settles(rank, sparks)
         while (shown < long) shown = withFrameNanos { (it - since) / 1e6f }
     }
 }
 
+/** None for the commonest, a shower for the rarest. */
+internal fun thrownSparks(rank: Int): List<Spark> = List(SPARKS[rank]) {
+    Spark(Random.nextFloat(), "'.*+"[Random.nextInt(4)].toString(), 50 + Random.nextFloat() * 110, Random.nextFloat() * (300 + rank * 250))
+}
+
+/** Milliseconds from the reveal until the picture and its sparks stand still. */
+internal fun settles(rank: Int, sparks: List<Spark>): Float = maxOf(420f + rank * 60, sparks.maxOfOrNull { it.wait + RISE } ?: 0f)
+
 /** What was in it is felt too, and the rarer the heavier. */
-private fun HapticFeedback.reveal(rank: Int) = performHapticFeedback(if (rank >= 2) HapticFeedbackType.LongPress else HapticFeedbackType.Confirm)
+internal fun HapticFeedback.reveal(rank: Int) = performHapticFeedback(if (rank >= 2) HapticFeedbackType.LongPress else HapticFeedbackType.Confirm)
 
 private const val RISE = 1400f
 
@@ -233,7 +239,7 @@ private val CLOSED = listOf("  ___________ ", " /__________/|", " |          ||"
 private val OPEN = listOf(" \\__________\\ ", "  ___________ ", " /  .    .  /|", " |    ..    ||", " |__________|/").joinToString("\n")
 
 /** A value along keyframes at [offsets], [u] from 0 to 1. */
-private fun keyed(u: Float, offsets: FloatArray, values: FloatArray): Float {
+internal fun keyed(u: Float, offsets: FloatArray, values: FloatArray): Float {
     for (i in 1 until offsets.size) if (u <= offsets[i]) {
         return values[i - 1] + (values[i] - values[i - 1]) * (u - offsets[i - 1]) / (offsets[i] - offsets[i - 1])
     }
@@ -260,7 +266,7 @@ fun Scene(opening: Opening, modifier: Modifier = Modifier, about: @Composable Co
                 Modifier.fillMaxWidth().padding(horizontal = S5, vertical = S5),
                 Arrangement.spacedBy(S2), Alignment.CenterHorizontally,
             ) {
-                Prize(opening, won)
+                Prize(won, { opening.shown }, opening.sparks)
                 Spacer(Modifier.height(S2))
                 about(won)
             }
@@ -330,24 +336,28 @@ private fun Strip(opening: Opening) {
 
 private val COMES = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1f)
 
+/** The place of a [Prize], and the ring round its picture. */
+internal val PrizeSize = Modifier.widthIn(max = 300.dp).fillMaxWidth().aspectRatio(300f / 96)
+internal val PRIZE_RIM = 2.dp
+
 /** What was in the case, with its tier's colour as a ring and a glow around it: the rarer, the wider. */
 @Composable
-private fun Prize(opening: Opening, won: Art) {
+internal fun Prize(won: Art, shown: () -> Float, sparks: List<Spark>) {
     val colour = won.rank.colour
     val shape = RoundedCornerShape(RadiusS)
     val calm = LocalCalm.current
     val ink = look.text
     val letters = rememberTextMeasurer(4)
     Box(
-        Modifier.widthIn(max = 300.dp).fillMaxWidth().aspectRatio(300f / 96)
+        PrizeSize
             .drawWithCache {
-                val signs = opening.sparks.map { it.sign }.distinct().associateWith {
+                val signs = sparks.map { it.sign }.distinct().associateWith {
                     letters.measure(it, Mono.copy(color = ink, shadow = Shadow(colour, blurRadius = 6.dp.toPx())))
                 }
                 onDrawWithContent {
                     drawContent()
-                    for (s in opening.sparks) {
-                        val u = ((opening.shown - s.wait) / RISE)
+                    for (s in sparks) {
+                        val u = ((shown() - s.wait) / RISE)
                         if (u !in 0f..1f) continue
                         val k = EaseOut.transform(u)
                         val seen = if (k < 0.2f) k / 0.2f else 1 - (k - 0.2f) / 0.8f
@@ -357,8 +367,8 @@ private fun Prize(opening: Opening, won: Art) {
             }
             .graphicsLayer {
                 val rank = won.tier
-                val u = if (calm) 1f else COMES.transform((opening.shown / (420f + rank * 60)).coerceIn(0f, 1f))
-                val most = 1.06f + rank * 0.02f
+                val u = if (calm) 1f else COMES.transform((shown() / (420f + rank * 60)).coerceIn(0f, 1f))
+                val most = 1.08f + rank * 0.03f
                 val k = keyed(u, floatArrayOf(0f, 0.55f, 1f), floatArrayOf(0.55f, most, 1f))
                 scaleX = k
                 scaleY = k
@@ -378,17 +388,20 @@ private fun Prize(opening: Opening, won: Art) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) drawIntoCanvas { it.drawRoundRect(0f, 0f, size.width, size.height, round, round, glow) }
                 }
             }
-            .border(2.dp, colour, shape).padding(2.dp).clip(shape),
+            .border(PRIZE_RIM, colour, shape).padding(PRIZE_RIM).clip(shape),
     ) { SkinBand(won, Modifier.fillMaxSize()) }
 }
 
 /** The sound of an opening, on the phone's loudspeaker and nowhere else; made in one piece before it is played. */
-private object Sound {
+internal object Sound {
     private const val RATE = 48_000
 
-    suspend fun play(reel: Reel, won: Art, motion: Boolean, volume: Float) {
+    suspend fun play(reel: Reel, won: Art, motion: Boolean, volume: Float) = play(WireJson.encodeToString(reel), won, motion, volume)
+
+    /** [what] is a [Reel], or what is heard at the crucible (`Fused` in android/rust/src/skin.rs). */
+    suspend fun play(what: String, won: Art?, motion: Boolean, volume: Float) {
         val asked = System.nanoTime()
-        val samples = withContext(Dispatchers.Default) { NativeDoor.unbox(WireJson.encodeToString(reel), WireJson.encodeToString(won), motion, volume) } ?: return
+        val samples = withContext(Dispatchers.Default) { NativeDoor.unbox(what, won?.let { WireJson.encodeToString(it) }.orEmpty(), motion, volume) } ?: return
         // The picture did not wait for it: what is over already is left out.
         val late = if (motion) ((System.nanoTime() - asked) * RATE / 1_000_000_000).toInt() else 0
         if (late >= samples.size) return

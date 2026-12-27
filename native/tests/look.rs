@@ -1424,6 +1424,254 @@ async fn the_shelf_keeps_its_pictures_while_cases_are_opened() {
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
+/// The number after `name=` in a line of the trace.
+fn traced(line: &str, name: &str) -> Option<u64> {
+    let rest = line.split(&format!(" {name}=")).nth(1)?;
+    rest.split(' ').next()?.parse().ok()
+}
+
+/// Ten items become one: picked by hand and filled in, refused once (one of
+/// them went behind the program's back) and fused then; Escape leaves the
+/// crucible and not the collection; and a crucible that is full and at rest
+/// draws nothing. How often the window was drawn while it ran is printed,
+/// beside the same of a case being opened.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn ten_items_are_fused_into_one() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-fuse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Harbour").await;
+    let claim = claim.unwrap();
+    let mut app = App::start(
+        &["--address", &url, "--claim", &claim, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    app.expect("in", |l| l.starts_with("TRACE cases n=")).await;
+    drop(app);
+    let db = scratch.join("server").join("schatter.db");
+    let sql = |script: &str| {
+        let done = Command::new("python3")
+            .arg("-c")
+            .arg(format!(
+                "import sqlite3,sys\n\
+                 c=sqlite3.connect(sys.argv[1],timeout=5)\n\
+                 u=c.execute('SELECT id FROM users').fetchone()[0]\n\
+                 {script}\n\
+                 c.commit()"
+            ))
+            .arg(&db)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    };
+    // Thirty of the third tier, whose first is worn: ids as the server's.
+    sql(
+        "c.executemany('INSERT INTO items (id,user,tier,seed,heat,at) VALUES (?,?,?,?,?,?)',\n\
+         [('%016x'%i,u,2,7919*(i+1),(i*37)%1000,i) for i in range(30)])\n\
+         c.execute('UPDATE users SET cases=1, worn=?',('%016x'%0,))",
+    );
+    let mut app = App::start(&[], &scratch.join("app"));
+    app.expect("the items", |l| {
+        l.starts_with("TRACE cases n=1 ") && l.contains(" items=30 ")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    click(392, 905);
+    app.expect("the collection", |l| l == "TRACE dialog collection")
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    click(FUSE_START.0, FUSE_START.1);
+    app.expect("the crucible", |l| l == "TRACE fuse 2").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("fuse-0-empty");
+
+    // The first tile is worn and is not taken; the second is, and back.
+    click(FIRST_TILE.0, FIRST_TILE.1);
+    click(FIRST_TILE.0 + 149, FIRST_TILE.1);
+    app.expect("one piece", |l| {
+        assert_ne!(l, "TRACE fuse pieces 2", "the item on the card was taken");
+        l == "TRACE fuse pieces 1"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click(FIRST_SEAT.0, FIRST_SEAT.1);
+    app.expect("taken out", |l| l == "TRACE fuse pieces 0")
+        .await;
+    for n in 1..=3 {
+        click(FIRST_TILE.0 + 149 * n, FIRST_TILE.1);
+        app.expect("a piece", |l| l == format!("TRACE fuse pieces {n}"))
+            .await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("fuse-1-three");
+    click(FUSE_FILL.0, FUSE_FILL.1);
+    app.expect("all ten", |l| l == "TRACE fuse pieces 10").await;
+
+    // Full and at rest: nothing is drawn for it.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut frames = Vec::new();
+    let count = async |app: &mut App, what: &str| {
+        let mut last = 0;
+        while let Ok(line) = app.lines.try_recv() {
+            println!("  app: {line}");
+            last = traced(&line, "frames").unwrap_or(last);
+        }
+        println!("frames, {what}: {last}");
+        last
+    };
+    frames.push(count(&mut app, "full").await);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let still = count(&mut app, "after three seconds").await;
+    assert!(
+        still <= frames[0] + 2,
+        "a crucible at rest is drawn: {} and then {still}",
+        frames[0]
+    );
+    screenshot("fuse-2-full");
+
+    // No place is left: an eleventh is told so, and not taken. Taken out by
+    // the keyboard, the next piece has the focus.
+    xdotool(&["mousemove", "638", "740"]);
+    xdotool(&["click", "--repeat", "6", "5"]);
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    click(FIRST_TILE.0 + 149, FIRST_TILE.1 + 30);
+    app.expect("full", |l| {
+        assert!(!l.starts_with("TRACE fuse pieces 11"));
+        l == "TRACE fuse is full"
+    })
+    .await;
+    // From the tier that is fused back to the last of the pieces.
+    click(FUSE_BLUE.0, FUSE_BLUE.1);
+    xdotool(&["key", "shift+Tab"]);
+    for n in [9, 8] {
+        xdotool(&["key", "Return"]);
+        app.expect("taken out by the keyboard", |l| {
+            l == format!("TRACE fuse pieces {n}")
+        })
+        .await;
+    }
+    screenshot("fuse-2-keyboard");
+    click(FUSE_FILL.0, FUSE_FILL.1);
+    app.expect("all ten again", |l| l == "TRACE fuse pieces 10")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // One of the ten is somebody else's: refused, and all of them stay.
+    sql("c.execute(\"UPDATE items SET user='nobody' WHERE id=?\",('%016x'%4,))");
+    click(FUSE_DO.0, FUSE_DO.1);
+    app.expect("refused", |l| l == "TRACE fuse refused not_found")
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("fuse-3-refused");
+    sql("c.execute(\"UPDATE items SET user=? WHERE id=?\",(u,'%016x'%4))");
+
+    click(FUSE_DO.0, FUSE_DO.1);
+    app.expect("answered", |l| l.starts_with("TRACE fuse answered 3 "))
+        .await;
+    let began = Instant::now();
+    for n in 0..12 {
+        screenshot(&format!("fuse-4-{n:02}"));
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    app.expect("shown", |l| l == "TRACE fuse shown 3").await;
+    println!("shown after {:?}", began.elapsed());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    screenshot("fuse-5-made");
+    // On the card from there.
+    click(FUSE_DO.0, FUSE_WEAR_Y);
+    app.expect("worn", |l| l.starts_with("TRACE case wear "))
+        .await;
+    app.expect("on the card", |l| {
+        l.starts_with("TRACE cases n=1 ")
+            && l.contains(" items=21 ")
+            && !l.ends_with(&"0".repeat(16))
+    })
+    .await;
+    // More of them; Escape leaves the crucible, and the collection only then.
+    click(FUSE_MORE.0, FUSE_WEAR_Y);
+    app.expect("the crucible again", |l| l == "TRACE fuse 2")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // In a low window the crucible goes by with the shelf, and is fetched
+    // when something happens in it: dark, as it is then in every theme.
+    xdotool(&["key", "Return"]);
+    app.expect("filled by the keyboard", |l| l == "TRACE fuse pieces 10")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let shot = scratch.join("low.png");
+    let dark = || {
+        let _ = Command::new("import")
+            .args(["-window", "root", "-crop", "600x400+340+170", "+repage"])
+            .arg(&shot)
+            .status();
+        let now = image::open(&shot).unwrap().to_rgb8();
+        now.pixels().filter(|p| p.0.iter().all(|c| *c < 70)).count() as f32 / 240_000.0
+    };
+    xdotool(&["getactivewindow", "windowsize", "--sync", "1400", "560"]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    xdotool(&["mousemove", "640", "400"]);
+    xdotool(&["click", "5"]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("fuse-6-low");
+    let before = dark();
+    click(FUSE_DO.0, 302);
+    app.expect("answered again", |l| {
+        l.starts_with("TRACE fuse answered 3 ")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let run = dark();
+    screenshot("fuse-7-low-run");
+    app.expect("shown again", |l| l == "TRACE fuse shown 3")
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let made = dark();
+    screenshot("fuse-8-low-made");
+    println!("dark: {before} before, {run} while it runs, {made} after");
+    // What glows in it is not dark: with half of it in view it were 0.17.
+    assert!(before < 0.05, "the crucible was in view already");
+    assert!(run > 0.25 && made > 0.25, "the crucible is out of view");
+    xdotool(&["getactivewindow", "windowsize", "--sync", "1400", "862"]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    xdotool(&["key", "Escape"]);
+    app.expect("closed from what came of it", |l| {
+        l == "TRACE dialog closed"
+    })
+    .await;
+    click(392, 905);
+    app.expect("the collection again", |l| l == "TRACE dialog collection")
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    click(FUSE_START.0, FUSE_START.1);
+    app.expect("the crucible once more", |l| l == "TRACE fuse 2")
+        .await;
+    xdotool(&["key", "Escape"]);
+    app.expect("left", |l| {
+        assert_ne!(l, "TRACE dialog closed");
+        l == "TRACE fuse left"
+    })
+    .await;
+    xdotool(&["key", "Escape"]);
+    app.expect("closed", |l| l == "TRACE dialog closed").await;
+    drop(app);
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// The crucible in the collection: "Fuse…", the first tile of its shelf and
+/// its first place, and its buttons (in English, on the machine's language
+/// as the other tests).
+const FUSE_START: (u32, u32) = (905, 595);
+const FIRST_TILE: (u32, u32) = (414, 690);
+const FIRST_SEAT: (u32, u32) = (708, 254);
+const FUSE_DO: (u32, u32) = (395, 597);
+const FUSE_BLUE: (u32, u32) = (712, 512);
+const FUSE_FILL: (u32, u32) = (502, 597);
+/// What came of it is acted on where it was fused: nothing has moved.
+const FUSE_WEAR_Y: u32 = 597;
+const FUSE_MORE: (u32, u32) = (520, 597);
+
 /// "Show collection" in the news of cases, under its words, which do not
 /// leave it room beside them.
 const NEWS_SHOW: (u32, u32) = (826, 160);

@@ -75,6 +75,8 @@ data class Limits(
     @SerialName("case_minutes") val caseMinutes: Int = 0,
     @SerialName("cases_daily") val casesDaily: Int = 0,
     @SerialName("case_gift") val caseGift: Int = 0,
+    /** Items of one tier that are fused into one of the next. */
+    @SerialName("case_craft") val caseCraft: Long = 0,
     val commands: Int = 0,
     val command: Int = 0,
 )

@@ -1,4 +1,4 @@
-// PROTOTYPE. Opening a case: when what happens, and how it sounds. The picture and the sound
+// Opening a case, and fusing ten items into one: when what happens, and how it sounds. The picture and the sound
 // are both laid out from one plan before anything moves, so that a tick falls on the tile it
 // belongs to. The sounds are made here, from tones and noise; there is no file.
 
@@ -148,18 +148,8 @@ function room(ctx: BaseAudioContext, seconds: number): AudioBuffer {
 /** What every opening on one context shares, made once: the noise, and the rooms by their length. */
 const stock = new WeakMap<BaseAudioContext, { hiss: AudioBuffer; rooms: Map<number, AudioBuffer> }>();
 
-/**
- * Lays the whole sound of an opening onto `ctx`, starting at `t0`: the latch, the strip running
- * past, its ticks, the silence, and what was in the case. Works on a context that plays and on
- * one that renders to a file. With `motion` off, only what was in the case is heard.
- *
- * It is written in the order it is heard: laying it all out takes a moment, and what sounds
- * first must be there first.
- */
-export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number, motion = true): void {
-  const item = p.tiles[p.won];
-  const rank = TIERS.indexOf(item.tier);
-
+/** What everything here is struck, blown and rung with, on `ctx` from `t0` on, at `volume`. */
+function bench(ctx: BaseAudioContext, t0: number, volume: number) {
   let made = stock.get(ctx);
   if (!made) {
     const hiss = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
@@ -269,6 +259,41 @@ export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number
     n.stop(at + rise + fade + 0.02);
   };
 
+  // The rooms take longer to put up than all the rest, and whoever called starts the picture
+  // when this returns: on a context that plays they are put up just after, so that the sound
+  // does not run ahead of the picture. A context that renders to a file has no just after.
+  const build = () => {
+    for (const [echo, seconds] of spaces) {
+      if (!rooms.has(seconds)) rooms.set(seconds, room(ctx, seconds));
+      echo.buffer = rooms.get(seconds)!;
+    }
+  };
+  const finish = () => {
+    if (typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext) build();
+    else queueMicrotask(build);
+  };
+  /** Cuts off all that is still to come, without a click. */
+  const hush = () => {
+    master.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+    setTimeout(() => master.disconnect(), 200);
+  };
+  return { ctx, out, space, send, tone, burst, swell, hiss, finish, hush };
+}
+type Bench = ReturnType<typeof bench>;
+
+/**
+ * Lays the whole sound of an opening onto `ctx`, starting at `t0`: the latch, the strip running
+ * past, its ticks, the silence, and what was in the case. Works on a context that plays and on
+ * one that renders to a file. With `motion` off, only what was in the case is heard.
+ *
+ * It is written in the order it is heard: laying it all out takes a moment, and what sounds
+ * first must be there first.
+ */
+export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number, motion = true): void {
+  const item = p.tiles[p.won];
+  const b = bench(ctx, t0, volume);
+  const { out, space, send, tone, burst, hiss } = b;
+
   let reveal = t0;
   if (motion) {
     // The case and the strip are small things close by: a small room, the same for every opening.
@@ -353,8 +378,13 @@ export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number
     }
     reveal = start + ROLL + HOLD;
   }
+  prize(b, reveal, item, motion);
+  b.finish();
+}
 
-  // What was in the case. It is in a room of its own, larger the rarer the picture.
+/** What was in the case, or what ten were fused into, shown at `reveal`. It is in a room of its own, larger the rarer the picture. */
+function prize({ ctx, out, space, send, tone, burst, swell }: Bench, reveal: number, item: Item, motion: boolean): void {
+  const rank = TIERS.indexOf(item.tier);
   const stage = send(out, PRIZE[rank]);
   const hall = space(HALL[rank], stage);
   const wet = (share: number) => send(hall, share);
@@ -459,18 +489,70 @@ export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number
       if (i === 13) mallet(at, C3, 0.05, 1.4, pan);
     }
   }
+}
 
-  // The rooms take longer to put up than all the rest, and whoever called starts the picture
-  // when this returns: on a context that plays they are put up just after, so that the sound
-  // does not run ahead of the picture. A context that renders to a file has no just after.
-  const build = () => {
-    for (const [echo, seconds] of spaces) {
-      if (!rooms.has(seconds)) rooms.set(seconds, room(ctx, seconds));
-      echo.buffer = rooms.get(seconds)!;
+/**
+ * Seconds that what is fused takes to run together, and the silence before it is struck into
+ * its new colour, by the tier of what comes of it: the rarer, the longer it is waited for.
+ */
+export const melt = (rank: number) => 1.15 + 0.12 * rank;
+export const hush = (rank: number) => 0.28 + 0.05 * rank;
+
+/** What the pieces sound, in the order they are laid down: up through the chord, two on a note at most. */
+const LADDER = [C3, C3, G3, G3, C4, C4, E4, E4, G4, G4];
+
+/**
+ * A piece laid into the crucible, the `n`th (from 0) of `of`, or taken out of it again: wood on
+ * wood, a step higher with every one. The last is answered by the fifth below it and a drum: it
+ * is ready.
+ */
+export function laid(ctx: BaseAudioContext, n: number, of: number, volume: number, out_ = false): void {
+  const at = ctx.currentTime + 0.005;
+  const { out, space, send, tone, burst, finish } = bench(ctx, at, volume);
+  const near = send(space(0.55, out), 0.35);
+  const hz = LADDER[Math.min(LADDER.length - 1, Math.floor((n / Math.max(1, of)) * LADDER.length))];
+  burst(at, out_ ? 900 : 1700, 2, out_ ? 0.08 : 0.16, 0.014, 'bandpass', [out, near]);
+  tone(at, out_ ? hz / 2 : hz, out_ ? 0.12 : 0.18, out_ ? 0.16 : 0.34, [out, near], { attack: 0.004 });
+  if (!out_ && n + 1 >= of) {
+    tone(at + 0.12, C3, 0.2, 0.9, [out, near], { attack: 0.008 });
+    tone(at + 0.12, G3, 0.12, 0.9, [out, near], { attack: 0.008 });
+    tone(at + 0.12, C2, 0.26, 0.4, [out], { from: C2 * 2, fall: 0.05, attack: 0.008 });
+  }
+  finish();
+}
+
+/**
+ * Fusing, from the server's answer on: the pieces run together, each a note of a chord that
+ * climbs and closes up, over a fire that draws breath; nothing; and what came of it, as at the
+ * opening of a case. Gives back what cuts it off. With `motion` off only the last is heard.
+ */
+export function fusing(ctx: BaseAudioContext, t0: number, item: Item, of: number, volume: number, motion = true): () => void {
+  const b = bench(ctx, t0, volume);
+  const rank = TIERS.indexOf(item.tier);
+  let reveal = t0;
+  if (motion) {
+    const { out, space, send, tone, burst, swell } = b;
+    const near = send(space(0.55, out), 0.4);
+    const long = melt(rank);
+    // The fire takes hold: air that rises until all of it is one, and is cut off there.
+    swell(t0, long - 0.04, 0.34, 0.05, [170, 760, 500], 0.8, [out, near]);
+    // Under it the fifth below the chord that is to come, as while the strip of a case creeps to rest.
+    tone(t0, G2, 0.16, long + 0.02, [out], { attack: long * 0.85 });
+    tone(t0, G3, 0.07, long + 0.02, [out, near], { attack: long * 0.85 });
+    // Each piece as it goes in, closer and closer.
+    const vary = noise(hash(item.seed));
+    for (let i = 0; i < of; i++) {
+      const at = t0 + 0.06 + (long - 0.2) * Math.pow(i / of, 0.72);
+      const hz = LADDER[Math.min(LADDER.length - 1, Math.floor((i / of) * LADDER.length))];
+      burst(at, 1500 + vary() * 250, 2, 0.13, 0.012, 'bandpass', [out, near]);
+      tone(at, hz, 0.15, 0.3, [out, near], { attack: 0.004 });
     }
-  };
-  if (typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext) build();
-  else queueMicrotask(build);
+    reveal = t0 + long + hush(rank);
+  }
+  // No breath before it here: the silence is a silence.
+  prize(b, reveal, item, false);
+  b.finish();
+  return b.hush;
 }
 
 /** How long the whole thing is heard, in seconds. */

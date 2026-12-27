@@ -20,6 +20,17 @@ the server and gets the same changes as soon as the server is updated.
 - In the Rust client the buttons over narrow screens, such as phones shared
   beside each other, are no longer cut off or over each other.
 
+**Collection**
+- Ten items of one tier can be fused into one of the next: grey into green,
+  up to purple into gold. In the collection, "Fuse…" puts a crucible where
+  the case stands; you pick what you give up or let it fill itself with the
+  oldest, and see what tier will come of it before you do it. What went in
+  is gone for good, so the item on your card cannot be picked. In the
+  browser, the app, the Rust client and on Android; the server has to be
+  updated first.
+- In a narrow window of the Rust client the filters no longer cover the
+  title of the collection, and the keyboard shows which item it is on.
+
 **Watching on a slow connection**
 - Screens and cameras are sent in more than one size, and you get the one
   your window has use for. If your connection cannot keep up, your picture

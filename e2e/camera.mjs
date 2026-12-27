@@ -238,7 +238,7 @@ async function checks(claim) {
     await page.locator('[data-testid="voice-panel"][data-status="connecting"]').waitFor();
   };
   const back = async (page) => {
-    await waitFor('the answer', () => page.evaluate(() => window.__held.length > 0));
+    await waitFor('the answer', () => page.evaluate(() => window.__held.some(([what]) => what === 'onAnswer')));
     // First one of the call before, which was on its way when that was left: it is no part of this.
     const late = page.received.filter((f) => f.startsWith('{"t":"voice_offer"')).map((f) => JSON.parse(f).sdp)[0];
     await page.evaluate((late) => {
@@ -278,7 +278,9 @@ async function checks(claim) {
   await ada.getByTestId('screen-share-motion').click();
   await waitFor('the screen to be told', () => olivia.getByTestId(`screen-watch-${a}`).isVisible());
   await waiting(ada);
-  await waitFor('the answer', () => ada.evaluate(() => window.__held.length > 0));
+  // (The answer itself: an offer of the call before can be the first that is held, and an answer
+  // let through before the press would begin both where they were turned on.)
+  await waitFor('the answer', () => ada.evaluate(() => window.__held.some(([what]) => what === 'onAnswer')));
   await ada.evaluate(() => (delete window.__schatter.voice.onAnswer, delete window.__schatter.voice.onOffer));
   sent = ada.sent.length;
   await ada.getByTestId('channel-Second').dblclick();

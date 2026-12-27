@@ -389,6 +389,20 @@ pub enum Opened {
     Full,
 }
 
+/// What became of a `case_craft`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fused {
+    Item(Item),
+    /// One of them is not an item of the member's, or not there.
+    Missing,
+    /// They wear one of them.
+    Worn,
+    /// They are not all of one tier.
+    Mixed,
+    /// They are of the rarest tier, above which there is none.
+    Top,
+}
+
 /// What an audited change was about is not there (any more). Returned from
 /// inside the transaction, it undoes the log entry too.
 #[derive(Debug)]
@@ -1135,6 +1149,67 @@ impl Db {
         tx.commit()?;
         Ok(Opened::Item(Item {
             id: id.to_owned(),
+            tier: roll.tier,
+            seed: roll.seed,
+            heat: roll.heat,
+        }))
+    }
+
+    /// Fuses the items `ids` of `user`, which the caller has checked are
+    /// as many as it takes and none twice, into the item `new` that `roll`
+    /// throws for the tier above theirs; or changes nothing.
+    ///
+    /// All of it is one transaction, and the items it takes are gone with
+    /// it: asked again, by the same device or by another at the same time,
+    /// it finds none of them.
+    pub fn fuse_items(
+        &self,
+        user: &str,
+        ids: &[String],
+        new: &str,
+        roll: impl FnOnce(u32) -> crate::cases::Roll,
+    ) -> Result<Fused> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let mut tier = None;
+        let mut mixed = false;
+        for id in ids {
+            // What is not theirs is said before anything else is, so that
+            // no other answer tells of an item that is someone else's.
+            let Some(item) = item_of(&tx, user, id)? else {
+                return Ok(Fused::Missing);
+            };
+            mixed |= *tier.get_or_insert(item.tier) != item.tier;
+        }
+        let Some(tier) = tier else {
+            return Ok(Fused::Missing);
+        };
+        if mixed {
+            return Ok(Fused::Mixed);
+        }
+        if tier >= crate::cases::MAX_TIER {
+            return Ok(Fused::Top);
+        }
+        if worn_of(&tx, user)?.is_some_and(|worn| ids.contains(&worn)) {
+            return Ok(Fused::Worn);
+        }
+        for id in ids {
+            let gone = tx
+                .prepare_cached("DELETE FROM items WHERE id = ?1 AND user = ?2")?
+                .execute([id.as_str(), user])?;
+            // An id named twice: the transaction is not committed.
+            if gone != 1 {
+                return Ok(Fused::Missing);
+            }
+        }
+        let roll = roll(tier + 1);
+        tx.execute(
+            "INSERT INTO items (id, user, tier, seed, heat, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![new, user, roll.tier, roll.seed, roll.heat, now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(Fused::Item(Item {
+            id: new.to_owned(),
             tier: roll.tier,
             seed: roll.seed,
             heat: roll.heat,

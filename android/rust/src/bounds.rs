@@ -196,6 +196,7 @@ fn limits(l: Limits) -> Limits {
         case_minutes: l.case_minutes.min(INT),
         cases_daily: l.cases_daily.min(INT),
         case_gift: l.case_gift.min(INT),
+        case_craft: long(l.case_craft),
         commands: long(l.commands),
         command: long(l.command),
     }

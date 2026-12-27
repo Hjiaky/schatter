@@ -79,6 +79,9 @@ class Core(private val door: Door = NativeDoor) {
 
     private val _frames = MutableSharedFlow<ServerFrame>(extraBufferCapacity = 256)
     val frames: SharedFlow<ServerFrame> = _frames.asSharedFlow()
+    private val _onlines = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    /** Servers that came online anew: what was asked on the connection before is answered by nobody. */
+    val onlines: SharedFlow<String> = _onlines.asSharedFlow()
 
     private val _came = MutableSharedFlow<Came>(extraBufferCapacity = 256)
     val came: SharedFlow<Came> = _came.asSharedFlow()
@@ -178,6 +181,7 @@ class Core(private val door: Door = NativeDoor) {
                         undelivered = emptySet(),
                     )
                 }
+                if (server != null) _onlines.tryEmit(server)
                 val id = u.text("id")
                 if (server != null && id != null) onPin(server, id)
             }

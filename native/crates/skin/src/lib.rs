@@ -252,6 +252,60 @@ fn css(h: f64, sat: f64, light: f64) -> String {
     hex(hsl(((h % 360.0) + 360.0) % 360.0, sat, light))
 }
 
+/// The colours a fire burns in, dark to bright: one seed in eight blue or
+/// green, as salts make it (`fireOf`).
+fn fire_of(pattern: u32) -> [&'static str; 4] {
+    match pattern % 8 {
+        0 => ["#071a52", "#1d56c9", "#58b6ff", "#e2f7ff"],
+        1 => ["#06371c", "#17994a", "#7fe38a", "#efffd9"],
+        _ => ["#6f1206", "#d43d16", "#f79a1f", "#ffe682"],
+    }
+}
+
+/// Three colours one sees in the picture of `look`, as bright as they are
+/// when they glow (`0xrrggbb`): what it melts to when items are fused
+/// (`molten` in `skin.ts`).
+pub fn molten(look: &Look) -> [u32; 3] {
+    melting(look).map(glowing)
+}
+
+/// `0xrrggbb` with its brightest part near the top, its hue kept: what is
+/// dark in a picture is not dark as a light.
+fn glowing(colour: u32) -> u32 {
+    let c = [16, 8, 0].map(|at| f64::from((colour >> at) & 0xff));
+    let most = c.iter().copied().fold(0.0, f64::max);
+    let k = if most > 0.0 && most < 230.0 {
+        (230.0 / most).min(4.0)
+    } else {
+        1.0
+    };
+    c.iter()
+        .fold(0, |all, v| all << 8 | ((v * k).round() as u32).min(0xff))
+}
+
+fn melting(look: &Look) -> [u32; 3] {
+    let skin = skin_of(&look.seed, look.tier(), look.heat());
+    let of = |colour: &str| u32::from_str_radix(&colour[1..], 16).unwrap_or(0);
+    match skin.finish {
+        // These have colours of their own and not those of the seed.
+        "flames" => {
+            let [_, a, b, c] = fire_of(skin.pattern);
+            [of(a), of(b), of(c)]
+        }
+        "ember" => [0xc7310f, 0xf2701c, 0xffb347],
+        "tempered" => [0x804299, 0xc99e33, 0x5cb3ff],
+        "crystal" => {
+            let hue = Dice::new(&format!("{}:{}", look.seed, skin.pattern)).next() * 360.0;
+            [(10.0, 0.35), (25.0, 0.5), (40.0, 0.62)]
+                .map(|(turn, light)| of(&css(hue + turn, 0.6, light)))
+        }
+        _ => {
+            let [_, a, b, c] = skin.colours;
+            [a, b, c].map(|colour| of(&hex(colour)))
+        }
+    }
+}
+
 /// Noise, made grey and pulled apart, then given the colours.
 fn noise(skin: &Skin, frequency: &str, steps: bool, order: &[usize]) -> String {
     let table = |channel: usize| {
@@ -336,11 +390,7 @@ fn body(skin: &Skin, id: &str) -> String {
             )
         }
         "flames" => {
-            let fire: [&str; 4] = match seed % 8 {
-                0 => ["#071a52", "#1d56c9", "#58b6ff", "#e2f7ff"],
-                1 => ["#06371c", "#17994a", "#7fe38a", "#efffd9"],
-                _ => ["#6f1206", "#d43d16", "#f79a1f", "#ffe682"],
-            };
+            let fire = fire_of(skin.pattern);
             let mut out = format!(
                 "<linearGradient id=\"n\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#090404\"/><stop offset=\"1\" stop-color=\"{}\"/></linearGradient><rect width=\"300\" height=\"96\" fill=\"url(#n)\"/>",
                 fire[0]
@@ -1074,6 +1124,28 @@ pub fn lay_gloss(rgba: &mut [u8], w: u32, h: u32, at: [f32; 2], seen: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same three as `client/scripts/look.check.mjs` holds the web
+    /// client to, one picture of every kind that has its own way.
+    #[test]
+    fn what_a_picture_melts_to_is_the_web_client_s() {
+        let of = |tier, seed: &str, heat| {
+            molten(&Look {
+                tier,
+                seed: seed.into(),
+                heat,
+            })
+        };
+        assert_eq!(of(0, "7", 500), [0x7fd6e6, 0x78e6c1, 0xe679d0]);
+        assert_eq!(of(1, "c0ffee", 250), [0x549fe6, 0x4ae6a8, 0xe6617b]);
+        assert_eq!(of(2, "ff", 750), [0xe64218, 0xf79a1f, 0xffe682]);
+        assert_eq!(of(2, "9e3779b9", 700), [0xe63911, 0xf2701c, 0xffb347]);
+        assert_eq!(of(2, "b54cda56", 700), [0xe646a9, 0x8a3ce6, 0xade968]);
+        assert_eq!(of(2, "111", 500), [0xc063e6, 0xe6b53a, 0x5cb3ff]);
+        assert_eq!(of(3, "333", 500), [0xbe3ae6, 0xe63ae4, 0xe66ac6]);
+        assert_eq!(of(3, "78dde6e4", 300), [0xbce652, 0xe6b94a, 0x6183e6]);
+        assert_eq!(of(3, "daa66d2b", 880), [0x42e2e6, 0x37e697, 0xed6db8]);
+    }
 
     /// What the web client works out for these (`node` on
     /// `client/src/lib/skin.ts`): the same to the last bit.

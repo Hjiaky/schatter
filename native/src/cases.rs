@@ -9,10 +9,13 @@
 //! again, so that nothing held is ever a shelf that cannot be, whatever
 //! came between.
 
-use schatter_core::wire::{CaseCounts, CaseState, Item, MAX_ITEMS};
+use schatter_core::wire::{CaseCounts, CaseState, Item, MAX_ITEMS, MAX_TIER};
 
 /// Unopened cases shown at most; a server holds a member to 200.
 pub const MAX_CASES: u32 = 100_000;
+/// Items fused into one at most, whatever a server says: the seats there
+/// are round the crucible (`MAX_TAKES`).
+pub const MAX_TAKES: usize = 20;
 /// The most milliseconds towards a case that are believed: a day.
 const MAX_MS: u32 = 86_400_000;
 
@@ -53,6 +56,8 @@ pub struct Held {
     /// for; and why the server refused one, by its code.
     pub opened: Option<Item>,
     pub refused: Option<String>,
+    /// `case_craft` sent and not answered: one at a time.
+    pub fusing: bool,
 }
 
 fn counts(n: u32, today: u32, ms: u32) -> Option<(u32, u32, u32)> {
@@ -80,6 +85,7 @@ impl Held {
         self.items = items;
         // A new connection answers nothing asked on the old one.
         self.opening = 0;
+        self.fusing = false;
     }
 
     /// A `cases` frame (`applyCases`): whether it was taken. Nothing of one
@@ -176,6 +182,24 @@ impl Held {
         self.opening = 0;
     }
 
+    /// Items were asked to be fused.
+    pub fn fuse_asked(&mut self) {
+        self.fusing = true;
+    }
+
+    /// `case_crafted`: taken only as the answer to what was asked for.
+    pub fn fused(&mut self, item: &Item) -> bool {
+        item.sound() && std::mem::take(&mut self.fusing)
+    }
+
+    /// The items of `tier` that can be fused, the oldest first: all but the
+    /// one worn, and none of the rarest tier (`fusable`).
+    pub fn fusable(&self, tier: u32) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(move |i| {
+            tier < MAX_TIER && i.tier == tier && self.worn.as_deref() != Some(i.id.as_str())
+        })
+    }
+
     /// One more second in which the server counts our time.
     pub fn tick(&mut self, step_ms: u32) {
         self.ms = self.ms.saturating_add(1000).min(step_ms);
@@ -193,6 +217,26 @@ pub fn refusal(code: &str) -> &'static str {
         "full" => "cases.refused.full",
         "cases_off" => "cases.refused.off",
         _ => "cases.refused.other",
+    }
+}
+
+/// The same for `case_craft`.
+pub fn not_fused(code: &str) -> &'static str {
+    match code {
+        "not_found" => "cases.fuse.refused.gone",
+        "worn" => "cases.fuse.refused.worn",
+        "cases_off" => "cases.refused.off",
+        _ => "cases.fuse.refused.other",
+    }
+}
+
+/// How many items are fused into one, as a server says it; none where that
+/// cannot be laid out (`readTakes`).
+pub fn takes(told: usize) -> usize {
+    if (2..=MAX_TAKES).contains(&told) {
+        told
+    } else {
+        0
     }
 }
 
@@ -336,6 +380,52 @@ mod tests {
         assert_eq!(held.opening, 0);
         assert_eq!(refusal("no_case"), "cases.refused.none");
         assert_eq!(refusal("<b>"), "cases.refused.other");
+    }
+
+    /// Ten `cases` frames, as a server sends them for ten items fused,
+    /// leave the shelf without the ten and with the one; and what can be
+    /// given up is a tier's own, never what is worn, never the rarest.
+    #[test]
+    fn what_is_fused_goes_one_by_one_and_the_new_one_comes_with_the_last() {
+        let mut held = Held::default();
+        let mut items: Vec<Item> = (0..12).map(|i| item(&format!("g{i}"), 0)).collect();
+        items.push(item("gold", 4));
+        held.ready(Some(&CaseState {
+            worn: Some("g0".into()),
+            items,
+            ..Default::default()
+        }));
+        let can: Vec<String> = held.fusable(0).map(|i| i.id.clone()).collect();
+        assert_eq!(can.len(), 11);
+        assert_eq!(can[0], "g1");
+        assert_eq!(held.fusable(4).count() + held.fusable(u32::MAX).count(), 0);
+        for (i, id) in can[..10].iter().enumerate() {
+            let new = item("new", 1);
+            let add = (i == 9).then_some(&new);
+            assert!(held.change(&counts_of(0, Some("g0")), add, Some(id), None, None));
+        }
+        let left: Vec<&str> = held.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(left, ["g0", "g11", "gold", "new"]);
+
+        // An answer is one only to what was asked for, and only once.
+        assert!(!held.fused(&item("new", 1)));
+        held.fuse_asked();
+        assert!(!held.fused(&item("new", 9)));
+        assert!(held.fused(&item("new", 1)));
+        assert!(!held.fused(&item("new", 1)));
+        for (told, read) in [
+            (0, 0),
+            (1, 0),
+            (2, 2),
+            (10, 10),
+            (20, 20),
+            (21, 0),
+            (usize::MAX, 0),
+        ] {
+            assert_eq!(takes(told), read);
+        }
+        assert_eq!(not_fused("worn"), "cases.fuse.refused.worn");
+        assert_eq!(not_fused("<b>"), "cases.fuse.refused.other");
     }
 
     #[test]

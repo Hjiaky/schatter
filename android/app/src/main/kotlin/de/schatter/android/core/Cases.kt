@@ -1,13 +1,17 @@
 package de.schatter.android.core
 
 import android.os.SystemClock
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -137,9 +141,19 @@ internal fun Server.withCases(frame: JsonObject): Server {
     return copy(cases = held, caseClock = CaseClock(held.ms), caseGain = readGain(frame, held.n) ?: caseGain)
 }
 
-/** What came of a case one asked to open: what was in it, or why it was not opened, as a key of the words. */
+/** Items fused into one at most, whatever a server says: the places there are round the crucible. */
+const val MAX_TAKES = 20
+
+/** How many items of a tier are fused into one of the next; 0 on a server that fuses none, or names a number that cannot be laid out. */
+val Server.fuseTakes: Int get() = info?.limits?.caseCraft?.takeIf { has("case_craft") && it in 2..MAX_TAKES }?.toInt() ?: 0
+
+/** The items of [tier] that can be fused, the oldest first: all but the one worn, and none of the rarest tier. */
+fun CaseState.fusable(tier: Int): List<Item> = if (tier in 0 until MAX_TIER) items.filter { it.tier == tier && it.id != worn } else emptyList()
+
+/** What came of a case one asked to open, or of items one asked to fuse: an item, or why there is none, as a key of the words. */
 class Opened(val item: Item?, val refused: String? = null)
 
+private val NOT_FUSED = mapOf("not_found" to "cases.fuse.refused.gone", "worn" to "cases.fuse.refused.worn", "cases_off" to "cases.refused.off")
 private val REFUSED = mapOf("no_case" to "cases.refused.none", "full" to "cases.refused.full", "cases_off" to "cases.refused.off")
 
 /** Cases and the items out of them. What they change is told in [Server.cases]. */
@@ -149,16 +163,24 @@ class Cases internal constructor(private val core: Core) {
      * does not within ten seconds is given up on; its answer is nobody's then, and the item is on
      * the shelf all the same.
      */
-    suspend fun open(server: String): Opened {
-        if (core.server(server)?.ready != true) return Opened(null, "cases.refused.silent")
-        val answer = withTimeoutOrNull(10_000) {
-            core.frames.onSubscription { core.ask(server, "case_open") }.first {
-                it.server == server &&
-                    ((it.t == "case_opened" && readItem(it.frame["item"]) != null) || (it.t == "error" && it.frame.text("ref") == "case_open"))
-            }.frame
-        } ?: return Opened(null, "cases.refused.silent")
+    suspend fun open(server: String): Opened = asked(server, "case_open", "case_opened", REFUSED, "cases.refused") { }
+
+    /** Fuses [ids] into one item of the next tier, for good: the server rolls it. Waited for as a case is. */
+    suspend fun fuse(server: String, ids: List<String>): Opened =
+        asked(server, "case_craft", "case_crafted", NOT_FUSED, "cases.fuse.refused") { put("ids", JsonArray(ids.map(::JsonPrimitive))) }
+
+    private suspend fun asked(server: String, t: String, answered: String, refusals: Map<String, String>, words: String, more: JsonObjectBuilder.() -> Unit): Opened {
+        if (core.server(server)?.ready != true) return Opened(null, "$words.silent")
+        val answers = core.frames.onSubscription { core.ask(server, t, more) }.filter {
+            it.server == server &&
+                ((it.t == answered && readItem(it.frame["item"]) != null) || (it.t == "error" && it.frame.text("ref") == t))
+        }
+        // A new connection answers nothing asked on the old one: nobody waits for it any longer.
+        val gone = core.onlines.filter { it == server }
+        val answer = withTimeoutOrNull(10_000) { merge(answers.map { it.frame }, gone.map { null }).first() }
+            ?: return Opened(null, "$words.silent")
         val item = readItem(answer["item"])
-        return if (item != null) Opened(item) else Opened(null, REFUSED[answer.text("code")] ?: "cases.refused.other")
+        return if (item != null) Opened(item) else Opened(null, refusals[answer.text("code")] ?: "$words.other")
     }
 
     /** Wears an item of ours on our card, or none. */

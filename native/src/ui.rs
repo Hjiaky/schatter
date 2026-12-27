@@ -18,6 +18,7 @@ pub mod copy;
 pub mod dialogs;
 pub mod emoji;
 pub mod film;
+mod fuse;
 pub mod game;
 pub mod i18n;
 pub mod icons;

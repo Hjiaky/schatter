@@ -1142,6 +1142,7 @@ pub enum Frame {
     CaseOpen,
     CaseWear(Option<V<Str>>),
     CaseDrop(V<Str>),
+    CaseCraft(V<Vec<Str>>),
     SoundAdd(V<Str>, Option<V<Str>>, V<Str>, B64),
     SoundUpdate(V<Str>, V<Str>, Option<V<Str>>, V<Str>),
     SoundDelete(V<Str>),
@@ -1406,6 +1407,10 @@ impl Frame {
             CaseDrop(id) => {
                 o = Obj::new("case_drop");
                 o.s("id", id, c);
+            }
+            CaseCraft(ids) => {
+                o = Obj::new("case_craft");
+                o.list("ids", ids, c);
             }
             SoundAdd(name, color, role, data) => {
                 o = Obj::new("sound_add");

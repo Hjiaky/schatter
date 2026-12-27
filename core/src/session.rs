@@ -1318,7 +1318,7 @@ fn check(
                 return Event::Unreadable("cases that cannot be".into());
             }
         }
-        Frame::CaseOpened { item } => {
+        Frame::CaseOpened { item } | Frame::CaseCrafted { item } => {
             if !item.sound() {
                 return Event::Unreadable("an item that cannot be".into());
             }

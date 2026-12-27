@@ -5,6 +5,7 @@ import de.schatter.android.core.Core
 import de.schatter.android.core.Server
 import de.schatter.android.core.Status
 import de.schatter.android.core.casesOn
+import de.schatter.android.core.fuseTakes
 import de.schatter.android.ui.cards.art
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
@@ -74,6 +75,12 @@ class CasesServerTest {
         core.cases.wear(at, item.id)
         val worn = until { it.cases?.worn == item.id && it.members[gus.id]?.skin != null }
         assertEquals(item.art(), worn.members[gus.id]?.skin?.art())
+
+        // Ten that are not there, and too few: the server's word, said in ours, and nothing is taken.
+        assertEquals(10, s.fuseTakes)
+        assertEquals("cases.fuse.refused.gone", core.cases.fuse(at, List(10) { "0".repeat(15) + it }).refused)
+        assertEquals("cases.fuse.refused.other", core.cases.fuse(at, listOf(item.id)).refused)
+        assertEquals(listOf(item), core.servers.value.first().cases?.items)
 
         core.cases.drop(at, item.id)
         val gone = until { it.cases?.items?.isEmpty() == true && it.members[gus.id]?.skin == null }
