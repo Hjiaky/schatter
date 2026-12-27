@@ -364,7 +364,16 @@ async fn what_a_lying_server_hands_out_as_a_sound_is_not_played() {
         gus.send(json!({ "area": "sounds", "t": "volume", "volume": 1.0 }));
         playing(&mut gus, json!(names[0])).await;
         begun(&gus).await;
-        assert!(heard(&gus) > 0.4);
+        // One that is here already begins before the volume arrives.
+        let mut loudest = 0f32;
+        for _ in 0..8 {
+            loudest = loudest.max(heard(&gus));
+            if loudest > 0.4 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(loudest > 0.4, "{loudest}");
         gus.send(json!({ "area": "sounds", "t": "stop" }));
         playing(&mut gus, Value::Null).await;
     }
