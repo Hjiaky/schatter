@@ -1,7 +1,8 @@
 //! Questions with an answer and no connection. Every answer is JSON; what
 //! went wrong is `{"error": "<key of client/src/locales>"}`.
 
-use schatter_core::{Address, Identity};
+use schatter_core::idfile::Problem;
+use schatter_core::{Address, Identity, IdentityFile};
 use serde_json::{Value, json};
 
 use crate::markup::{Block, Inline, parse, target};
@@ -29,26 +30,58 @@ pub fn identity_of(secret: &str, name: &str) -> Value {
     }
 }
 
-/// The identity in a file the web client, or this app, exported.
+/// The identity in a file the web client, or this app, exported; or, for one
+/// under a password, that it is `locked` and what it says of whose it is.
 pub fn identity_import(file: &str) -> Value {
-    match Identity::import(file) {
-        Ok(identity) => described(&identity),
-        // One that says it is an identity and holds no key, as the web client tells them apart.
-        Err(_) if says_it_is_one(file) => error("core.identity.damaged"),
-        Err(_) => error("core.identity.notFile"),
+    match IdentityFile::read(file) {
+        Ok(IdentityFile::Open(identity)) => described(&identity),
+        Ok(IdentityFile::Locked(file)) if file.keyring().is_none() => {
+            json!({ "locked": true, "id": file.id(), "name": file.name() })
+        }
+        // Sealed by another client, for its own computer.
+        Ok(IdentityFile::Locked(_)) => error(Problem::Keyring.words()),
+        Err(why) => error(why.words()),
     }
 }
 
-fn says_it_is_one(file: &str) -> bool {
-    file.len() <= 4096
-        && serde_json::from_str::<Value>(file)
-            .is_ok_and(|v| v["type"] == "schatter-identity" && v["secret"].is_string())
+/// The identity in a file under a password. Takes as long as the file costs:
+/// not on the thread that draws.
+pub fn identity_unlock(file: &str, password: &str) -> Value {
+    let opened = match IdentityFile::read(file) {
+        Ok(IdentityFile::Open(identity)) => Ok(identity),
+        Ok(IdentityFile::Locked(file)) => file.open(password),
+        Err(why) => Err(why),
+    };
+    match opened {
+        Ok(identity) => described(&identity),
+        Err(why) => error(why.words()),
+    }
 }
 
 /// The file to keep an identity in, readable by every client.
 pub fn identity_export(secret: &str, name: &str) -> Value {
     match Identity::from_secret_hex(secret, name) {
         Ok(identity) => json!({ "file": identity.export() }),
+        Err(_) => error("core.identity.damaged"),
+    }
+}
+
+/// The same under a password, which takes as long as opening it. `own` is
+/// what [`described`] says of an identity.
+pub fn identity_lock(own: &str, password: &str) -> Value {
+    #[derive(serde::Deserialize)]
+    struct Own {
+        secret: String,
+        name: String,
+    }
+    let Ok(own) = serde_json::from_str::<Own>(own) else {
+        return error("core.identity.damaged");
+    };
+    match Identity::from_secret_hex(&own.secret, &own.name) {
+        Ok(identity) => match identity.export_locked(password) {
+            Ok(file) => json!({ "file": file }),
+            Err(why) => error(why.words()),
+        },
         Err(_) => error("core.identity.damaged"),
     }
 }
@@ -168,6 +201,29 @@ mod tests {
             "core.identity.damaged"
         );
         assert_eq!(identity_of("zz", "")["error"], "core.identity.damaged");
+    }
+
+    #[test]
+    fn a_file_under_a_password_says_whose_it_is_and_opens_with_it() {
+        let made = identity_new("Olivia");
+        let locked = identity_lock(&made.to_string(), "a password of mine");
+        let file = locked["file"].as_str().unwrap();
+        assert!(!file.contains(made["secret"].as_str().unwrap()));
+        let seen = json!({ "locked": true, "id": made["id"], "name": "Olivia" });
+        assert_eq!(identity_import(file), seen);
+        assert_eq!(identity_unlock(file, "a password of mine"), made);
+        for (said, why) in [
+            (identity_unlock(file, "another one"), "wrongPassword"),
+            (identity_unlock("{}", "x"), "notFile"),
+            (identity_lock(&made.to_string(), "short"), "passwordShort"),
+            (identity_lock("{}", "a password of mine"), "damaged"),
+            (
+                identity_import(&file.replace("\"v\": 2", "\"v\": 3")),
+                "newer",
+            ),
+        ] {
+            assert_eq!(said["error"], format!("core.identity.{why}"));
+        }
     }
 
     #[test]

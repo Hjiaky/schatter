@@ -20,12 +20,12 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.LocalDensity
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
+import de.schatter.android.core.InFile
 import de.schatter.android.platform.OwnPictures
 import de.schatter.android.platform.Settings
 import de.schatter.android.ui.LocalApp
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.Root
-import de.schatter.android.ui.Words
 import de.schatter.android.ui.settings.VoicePage
 import de.schatter.android.ui.theme.Accent
 import de.schatter.android.ui.theme.SchatterTheme
@@ -86,15 +86,25 @@ class SettingsShots {
         while (app.core.server(Water.URL)?.me?.id != gus.id) Thread.sleep(5)
     }
 
+    @Test
+    fun exportOfAnIdentity() = shot("export", "profile", before = { it.nav.to(Place.Settings("profile")); it.nav.up(Place.ExportIdentity(it.identities.value.first()) {}) })
+
+    @Test
+    fun exportOfAnIdentityInLightAndGerman() = shot(
+        "export-de-light", "profile",
+        before = { it.nav.to(Place.Settings("profile")); it.nav.up(Place.ExportIdentity(it.identities.value.first()) {}) },
+        settings = { it.copy(theme = "moss-light", language = "de") },
+    )
+
+    @Test
+    fun passwordOfAnIdentitysFile() = shot("identity-unlock", "profile", before = { it.nav.to(Place.Settings("profile")); it.nav.up(Place.UnlockIdentity(InFile.Locked("", "Olivia")) {}) })
+
     @Test fun list() = shot("list", "")
     @Test fun listDressed() = shot("list-dressed", "", before = ::dressed)
     @Test fun profile() = shot("profile", "profile", before = ::dressed)
     @Test fun profileLower() = shot("profile-lower", "profile", down = 1, before = ::dressed)
     @Test fun profileEnd() = shot("profile-end", "profile", down = 4, before = ::dressed)
     @Test fun identity() = shot("identity", "identity", down = 4, before = ::dressed)
-    @Test fun export() = shot("export", "profile", before = { app ->
-        app.nav.up(Place.Confirm("Export “Gus”?", Words.find("android.settings.identity.exportBody")!!, "Choose a place", danger = false) { })
-    })
 
     @Test fun voice() = shot("voice", "voice")
     @Test fun voiceLower() = shot("voice-lower", "voice", down = 3)

@@ -40,9 +40,12 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import de.schatter.android.AppState
 import de.schatter.android.R
+import de.schatter.android.core.InFile
+import de.schatter.android.core.Own
 import de.schatter.android.core.Said
 import de.schatter.android.ui.NAME_FIELD
 import de.schatter.android.ui.NAME_MOST
+import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.cleanName
 import de.schatter.android.ui.fingerprint
@@ -76,8 +79,7 @@ fun Welcome() {
     val context = app.context
     val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
-            wrong = app.takeIdentity(withContext(Dispatchers.IO) { read(context, uri) })
-            taken = app.store.taken
+            wrong = app.takeIdentity(withContext(Dispatchers.IO) { read(context, uri) }) { taken = app.store.taken }
         }
     }
     val go = { if (name.isNotBlank() && problem == null) wrong = app.begin(name) }
@@ -143,17 +145,25 @@ internal fun AppState.begin(typed: String): String? {
 }
 
 /**
- * Takes the identity in a file: one with a name starts at once, one without is asked for it
- * ([de.schatter.android.platform.Store.taken]). What is wrong with it, or null.
+ * Takes the identity in a file, once its password was asked for, if it has one: one with a name
+ * starts at once, one without is asked for it ([de.schatter.android.platform.Store.taken]). What is
+ * wrong with it, or null. [then]: it was taken.
  */
-internal fun AppState.takeIdentity(file: String?): String? {
-    val own = file?.let(core::importIdentity)?.getOrElse { return t((it as? Said)?.key ?: "core.identity.notFile") }
+internal fun AppState.takeIdentity(file: String?, then: () -> Unit = {}): String? {
+    fun take(own: Own) {
+        if (nameProblem(own.name, NAME_MOST) == null) {
+            store.taken = null
+            setIdentities(listOf(own))
+        } else {
+            store.taken = own
+        }
+        then()
+    }
+    val found = file?.let(core::importIdentity)?.getOrElse { return t((it as? Said)?.key ?: "core.identity.notFile") }
         ?: return t("core.identity.notFile")
-    if (nameProblem(own.name, NAME_MOST) == null) {
-        store.taken = null
-        setIdentities(listOf(own))
-    } else {
-        store.taken = own
+    when (found) {
+        is InFile.Open -> take(found.own)
+        is InFile.Locked -> nav.up(Place.UnlockIdentity(found, ::take))
     }
     return null
 }

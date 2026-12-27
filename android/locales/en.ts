@@ -162,12 +162,8 @@ export default {
   'android.settings.pictureHint':
     'PNG, JPEG or GIF. Name and picture are this identity’s: the servers it goes to show them to their members.',
   'android.settings.phone': 'Open the phone’s settings',
-  'android.settings.identity.exportTitle': 'Export “{name}”?',
-  'android.settings.identity.exportBody':
-    'Anyone who has the file can be you on every server. Save it where only you can reach it: not in a shared folder, and not in a chat.',
   'android.settings.identity.exportGo': 'Choose a place',
-  'android.settings.identity.exported':
-    'Exported. Anyone who has this file can be you on every server: keep it where only you can reach it.',
+  'android.settings.identity.exported': 'Exported.',
   'android.settings.identity.exportFailed': 'Your identity could not be exported to that place. If an empty file is there now, delete it.',
   'android.settings.identity.locked':
     'An identity kept on this phone could not be opened. So that it is not written over, your identities cannot be changed for now. Restarting the phone may help.',

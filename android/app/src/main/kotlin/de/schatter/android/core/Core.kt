@@ -369,8 +369,19 @@ class Core(private val door: Door = NativeDoor) {
 
     fun newIdentity(name: String): Result<Own> = identity(question("identity_new", name))
     fun identityOf(secret: String, name: String): Result<Own> = identity(question("identity_of", secret, name))
-    fun importIdentity(file: String): Result<Own> = identity(question("identity_import", file))
+    /** What a file holds: an identity, or one that a password opens ([unlockIdentity]). */
+    fun importIdentity(file: String): Result<InFile> {
+        val o = question("identity_import", file) as? JsonObject
+        return if (o?.flag("locked") == true) Result.success(InFile.Locked(file, o.text("name") ?: "")) else identity(o).map(InFile::Open)
+    }
     fun exportIdentity(own: Own): String? = (question("identity_export", own.secret, own.name) as? JsonObject)?.text("file")
+
+    /** These two work a key out of the password, which takes a while: never on the main thread. */
+    fun unlockIdentity(file: InFile.Locked, password: String): Result<Own> = identity(question("identity_unlock", file.text, password))
+    fun lockIdentity(own: Own, password: String): Result<String> {
+        val o = question("identity_lock", own(own).toString(), password) as? JsonObject
+        return o?.text("file")?.let { Result.success(it) } ?: Result.failure(Said(o?.text("error") ?: "core.identity.damaged"))
+    }
 
     /** An address or an invite link taken apart; fails with a [Said]. */
     fun link(text: String): Result<Link> {
@@ -395,6 +406,13 @@ class Core(private val door: Door = NativeDoor) {
 
 /** Logs held of a server: more than can be open at once (`MAX_OPEN` in android/rust/src/chat.rs). */
 private const val HELD_LOGS = 7
+
+/** What the file of an identity holds. */
+sealed interface InFile {
+    class Open(val own: Own) : InFile
+    /** [text] is the file, [name] whose it says it is. */
+    class Locked(val text: String, val name: String) : InFile
+}
 
 /** What went wrong, as a key of the words (`t(key)`). */
 class Said(val key: String) : Exception(key)

@@ -15,9 +15,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use schatter_core::State;
 use schatter_core::ephemeral::{self as eph, Broken, Incoming, Piece, Seen};
+use schatter_core::idfile::looks_like_identity;
 use schatter_core::wire::{Dm, Ephemeral as Wire, Frame, MAX_CONTENT, Ready};
-use schatter_core::{Identity, State};
 use schatter_proto::valid_id;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -133,7 +134,7 @@ pub fn load(cmd: &mut engine::Cmd, bytes: Vec<Vec<u8>>) -> Result<(), String> {
         .map(|(pick, bytes)| Loaded {
             hash: eph::hash(&bytes),
             kind: kind_of(&bytes, &pick.name.0),
-            identity: std::str::from_utf8(&bytes).is_ok_and(|t| Identity::import(t).is_ok()),
+            identity: std::str::from_utf8(&bytes).is_ok_and(looks_like_identity),
             data: Arc::new(bytes),
         })
         .collect();

@@ -31,6 +31,8 @@ import de.schatter.android.ui.server.GroupsPage
 import de.schatter.android.ui.server.InvitesPage
 import de.schatter.android.ui.server.ModerationPage
 import de.schatter.android.ui.server.ServerSettingsPage
+import de.schatter.android.ui.setup.ExportIdentitySheet
+import de.schatter.android.ui.setup.UnlockIdentitySheet
 import de.schatter.android.ui.settings.InboxPage
 import de.schatter.android.ui.settings.NotificationsSheet
 import de.schatter.android.ui.settings.NotifySheet
@@ -74,6 +76,8 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
     is Place.WhileAway -> WhileAwaySheet()
     is Place.Routes -> RoutesSheet()
     is Place.GiftCases -> GiftCasesSheet(place.server, place.user)
+    is Place.ExportIdentity -> ExportIdentitySheet(place.own, place.run)
+    is Place.UnlockIdentity -> UnlockIdentitySheet(place.file, place.run)
     is Place.Confirm -> ConfirmSheet(place)
     else -> error("$place is a page")
 }
