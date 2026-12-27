@@ -4,7 +4,9 @@
 
 use std::time::{Duration, Instant};
 
-use schatter_share::{CAMERA, Codec, How, Options, Share, Trouble, cameras};
+use std::sync::{Arc, Mutex};
+
+use schatter_share::{CAMERA, Codec, How, Options, Second, Share, Small, Taker, Trouble, cameras};
 use schatter_video::{Decoder, Picture, Vp8Decoder};
 
 fn pixel(p: &Picture, x: u32, y: u32) -> [u8; 3] {
@@ -20,6 +22,105 @@ fn marked(p: &Picture) -> bool {
             .all(|(a, b)| a.abs_diff(b) < 25)
     };
     near(pixel(p, p.width / 10, p.height / 6)) && !near(pixel(p, p.width * 9 / 10, p.height / 6))
+}
+
+/// What a share made: the size and moment of each picture of either size,
+/// and whether it was a whole one.
+#[derive(Default)]
+struct Made {
+    large: Vec<(Instant, Codec, Vec<u8>)>,
+    small: Vec<(Instant, Codec, Vec<u8>)>,
+    bytes: u64,
+}
+
+struct Keeps(Arc<Mutex<Made>>);
+
+impl Taker for Keeps {
+    fn picture(&mut self, codec: Codec, frame: Vec<u8>, _whole: bool) {
+        let now = Instant::now();
+        self.0.lock().unwrap().large.push((now, codec, frame));
+    }
+    fn small_picture(&mut self, codec: Codec, frame: Vec<u8>) {
+        let now = Instant::now();
+        self.0.lock().unwrap().small.push((now, codec, frame));
+    }
+    fn second(&mut self, did: Second) {
+        self.0.lock().unwrap().bytes += did.bytes;
+    }
+    fn failed(&mut self, why: String) {
+        panic!("{why}");
+    }
+}
+
+/// A small one beside the large one, then alone, then none: each decodes on
+/// its own, begins with a whole picture, and is made only while it is asked
+/// for.
+fn in_two_sizes(id: &str) {
+    let options = Options {
+        target: format!("{CAMERA}{id}"),
+        ..Options::default()
+    };
+    let small = Small {
+        part: (1, 4),
+        fps: 10,
+        bitrate: 100_000,
+    };
+    let mut how = How {
+        fps: 20,
+        max: (640, 360),
+        bitrate: 500_000,
+        motion: true,
+        small: Some(small),
+        ..How::default()
+    };
+    let made = Arc::new(Mutex::new(Made::default()));
+    let share = Share::start(options, how, Keeps(made.clone()), |_| {}).unwrap();
+    let run = |ms| {
+        std::thread::sleep(Duration::from_millis(ms));
+        std::mem::take(&mut *made.lock().unwrap())
+    };
+    let sizes = |frames: &[(Instant, Codec, Vec<u8>)]| -> Vec<(u32, u32)> {
+        let mut decoder = Decoder::new().unwrap();
+        let pictures = frames.iter().map(|(_, _, f)| decoder.decode(f).unwrap());
+        let pictures: Vec<Picture> = pictures.flatten().collect();
+        assert!(pictures.iter().all(marked));
+        pictures.iter().map(|p| (p.width, p.height)).collect()
+    };
+    let both = run(2500);
+    let (large, little) = (sizes(&both.large), sizes(&both.small));
+    assert!(!large.is_empty() && large.iter().all(|s| *s == (640, 360)));
+    assert!(!little.is_empty() && little.iter().all(|s| *s == (160, 90)));
+    assert!(
+        little.len() * 3 < large.len() * 2,
+        "{} small of {}",
+        little.len(),
+        large.len()
+    );
+    assert!(both.bytes > 0);
+
+    // Nobody looks at the large one any more.
+    how.large = false;
+    share.set(how);
+    run(300);
+    share.whole_small_picture();
+    let alone = run(1500);
+    assert!(alone.large.is_empty() && alone.small.len() >= 8);
+    let whole = |(_, codec, f): &&(Instant, Codec, Vec<u8>)| codec.is_whole(f);
+    assert_eq!(alone.small.iter().filter(whole).count(), 1);
+    assert!(
+        alone.small.len() <= 20,
+        "{} at ten a second",
+        alone.small.len()
+    );
+
+    // And at the small one: the large one begins anew.
+    (how.large, how.small) = (true, None);
+    share.set(how);
+    run(200);
+    share.whole_picture();
+    let after = run(1200);
+    assert!(after.small.is_empty() && after.large.len() >= 8);
+    drop(share);
 }
 
 // One test: what it sets is the whole program's.
@@ -83,6 +184,7 @@ fn a_camera_is_looked_at_first_and_then_shared() {
     let picture = Vp8Decoder::new().decode(&coded.frame).unwrap().unwrap();
     assert!(marked(&picture));
     drop(share);
+    in_two_sizes(&id);
 
     // One that is not there says so, and is not another in its place.
     // SAFETY: the share's thread reads nothing of the environment any more:

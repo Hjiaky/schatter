@@ -164,6 +164,22 @@ pub struct How {
     /// should (`schatter_video::hardware_encoder`).
     pub card: bool,
     pub codec: Codec,
+    /// Whether the picture itself is made: not while everyone who watches
+    /// has use for the small one only.
+    pub large: bool,
+    /// A small one beside it, for who has no use or no line for more; made
+    /// from the same look.
+    pub small: Option<Small>,
+}
+
+/// The small picture of a share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Small {
+    /// What part it has of the width and height [`How::max`] gives the
+    /// large one.
+    pub part: (u32, u32),
+    pub fps: u32,
+    pub bitrate: u32,
 }
 
 impl Default for How {
@@ -176,6 +192,8 @@ impl Default for How {
             motion: false,
             card: false,
             codec: Codec::H264,
+            large: true,
+            small: None,
         }
     }
 }
@@ -192,7 +210,26 @@ impl How {
             } else {
                 (by, of)
             },
+            small: self.small.map(|small| Small {
+                part: match small.part {
+                    (by, of) if by == 0 || by >= of => (1, 2),
+                    part => part,
+                },
+                fps: small.fps.clamp(1, 60),
+                ..small
+            }),
+            // Something is made, or nobody would have anything.
+            large: self.large || self.small.is_none(),
             ..self
+        }
+    }
+
+    /// How often the screen is looked at: as often as something is made of
+    /// it.
+    fn looks(&self) -> u32 {
+        match self.small {
+            Some(small) if !self.large => small.fps,
+            _ => self.fps,
         }
     }
 
@@ -211,7 +248,8 @@ impl How {
 /// What a share did in a second.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Second {
-    /// The size of its pictures, and what they were encoded in.
+    /// The size of its pictures, and what they were encoded in; of the
+    /// small ones, where only those are made.
     pub width: u32,
     pub height: u32,
     pub codec: Codec,
@@ -219,9 +257,11 @@ pub struct Second {
     pub hardware: bool,
     /// Pictures a second it was to send.
     pub fps: u32,
-    /// Pictures handed on, and their bytes.
+    /// Pictures handed on, and their bytes, those of the small ones too.
     pub pictures: u32,
     pub bytes: u64,
+    /// Small pictures handed on ([`How::small`]).
+    pub small: u32,
     /// Pictures the encoder left out to hold its bit rate, and those not
     /// made because there was no room for them ([`Taker::room`]).
     pub skipped: u32,
@@ -242,6 +282,9 @@ pub trait Taker: Send + 'static {
     /// An encoded picture, and whether it is a whole one (a keyframe:
     /// the first, one asked for, the first of a new size).
     fn picture(&mut self, codec: Codec, frame: Vec<u8>, whole: bool);
+
+    /// An encoded picture of the small size ([`How::small`]).
+    fn small_picture(&mut self, _codec: Codec, _frame: Vec<u8>) {}
 
     /// Whether a picture made now would go out now. While it would only
     /// wait behind others, none is made: the next one shows the screen as
@@ -310,6 +353,7 @@ impl Share {
             stop: Arc::default(),
             // The first picture has to be a whole one.
             whole: AtomicBool::new(true),
+            whole_small: AtomicBool::new(true),
             paused: AtomicBool::new(false),
             unseen: AtomicBool::new(options.unseen),
             how: Mutex::new(how),
@@ -370,6 +414,11 @@ impl Share {
     /// watch, or who lost one.
     pub fn whole_picture(&self) {
         self.told.whole.store(true, Ordering::Relaxed);
+    }
+
+    /// The same of the small ones ([`How::small`]).
+    pub fn whole_small_picture(&self) {
+        self.told.whole_small.store(true, Ordering::Relaxed);
     }
 
     /// Shares like this from the next picture on. Rates go on in the same

@@ -1744,6 +1744,18 @@ impl Client {
                     .anchored_fit("card-more", Side::Bottom, Align::Start, S2),
             );
         }
+        if let (None, MenuKind::Size(key)) = (menu.at, &menu.kind) {
+            let items = self.menu_items(&menu.kind, cx);
+            // The buttons of a camera are on its left, those of a screen on
+            // its right.
+            let align = if key.starts_with("camera:") {
+                Align::Start
+            } else {
+                Align::End
+            };
+            let menu = self.menu_popover(items, cx).padding(S1);
+            return Some(menu.anchored_fit(format!("size-{key}"), Side::Bottom, align, S2));
+        }
         let (x, y) = menu.at?;
         let items = self.menu_items(&menu.kind, cx);
         let popover = self.menu_popover(items, cx);
@@ -1782,6 +1794,7 @@ impl Client {
             MenuKind::Field(request) => self.field_menu_items(request),
             MenuKind::Message(menu) => self.message_menu(menu),
             MenuKind::Channel { server, channel } => self.channel_menu(server, channel),
+            MenuKind::Size(key) => self.size_menu(key),
             MenuKind::Selection { text, all } => self.selection_menu(text, all),
         }
     }

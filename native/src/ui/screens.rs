@@ -183,6 +183,7 @@ impl Client {
         }
         let u6 = user.to_owned();
         buttons = buttons
+            .children(self.size_button(user, &name))
             .child(
                 parts::icon_btn_c(format!("apart-{user}"), "popout", th.on_media, th)
                     .fill(th.media_scrim)
@@ -208,6 +209,7 @@ impl Client {
                     .named(tp("voice.tile.stopWatchingLabel", &[("name", &name)]))
                     .on_press(move |s: &mut Client| s.toggle_watch(Some(u2.clone()))),
             );
+        let note = super::sizes::note(self.size_seen(user), user, &name, th).map(under_count);
         el().grow(1.0)
             .min_w(0.0)
             .radius(RADIUS)
@@ -254,6 +256,7 @@ impl Client {
                         .child(small(viewers.len().to_string(), th.on_media)),
                 ),
             )
+            .children(note)
             .child(buttons.opacity(shown))
     }
 
@@ -523,6 +526,12 @@ pub(super) fn tile_cursor(full: bool, awake: bool) -> Cursor {
     } else {
         Cursor::Default
     }
+}
+
+/// Under the count of who watches, clear of the buttons on the other side.
+pub(super) fn under_count(note: El) -> El {
+    el().pin(Some(S3), Some(S3 + H_SMALL + S1), None, None)
+        .child(note)
 }
 
 pub(super) const STAGE_REST: Duration = Duration::from_millis(2500);

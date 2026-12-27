@@ -176,9 +176,26 @@ impl Client {
         false
     }
 
-    /// The server would not let us watch the camera of `user`.
-    pub(super) fn camera_watch_refused(&mut self, user: &str) {
-        self.cameras.retain(|c| c != user);
+    /// The server would not let us watch the camera or the screen of
+    /// `user`. Where it lists us as watching all the same, it was another
+    /// size that it would not hear of just now.
+    pub(super) fn watch_refused(&mut self, user: &str) {
+        let (mut camera, mut screen) = (false, false);
+        if let Some(state) = self.voice_server_state()
+            && let Some(v) = state.voice.get(user)
+        {
+            camera = v.camera_viewers.contains(&state.me.id);
+            screen = v.viewers.contains(&state.me.id);
+        }
+        if !camera {
+            self.cameras.retain(|c| c != user);
+        }
+        let sizes = self
+            .voice_server_state()
+            .is_some_and(|s| s.server.has("simulcast"));
+        if !screen && sizes && self.watching.iter().any(|w| w == user) {
+            self.toggle_watch(Some(user.to_owned()));
+        }
     }
 
     /// Whose cameras are on in the call, oneself first.
@@ -434,6 +451,17 @@ impl Client {
             if large {
                 let focus = camera_key(user);
                 let full = self.stage_full;
+                let size = self.size_button(&focus, &name).map(|button| {
+                    button
+                        .pin(Some(S1 * 2.0 + H_SMALL), Some(S1), None, None)
+                        .size(H_SMALL, H_SMALL)
+                        .group_opacity(0.0, 1.0)
+                });
+                let note = super::sizes::note(self.size_seen(&focus), &focus, &name, th);
+                let note = note.filter(|_| live);
+                tile = tile.children(size).children(
+                    note.map(|note| el().pin(None, Some(S1), Some(S1), None).child(note)),
+                );
                 tile = tile.child(
                     parts::icon_btn_c(format!("camera-full-{user}"), "expand", th.on_media, th)
                         .pin(Some(S1), Some(S1), None, None)

@@ -505,7 +505,8 @@ impl Bot {
                     Some(
                         VoiceEvent::CameraReady { .. }
                         | VoiceEvent::CameraEnded
-                        | VoiceEvent::CameraKeyframeWanted,
+                        | VoiceEvent::CameraKeyframeWanted
+                        | VoiceEvent::SmallKeyframeWanted { .. },
                     ) => {}
                     // What the connection carries is the program's to follow.
                     Some(VoiceEvent::Estimate(_) | VoiceEvent::Link(_)) => {}

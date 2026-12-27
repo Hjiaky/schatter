@@ -97,9 +97,9 @@ const full = { side: 1080, most: 2_250_000, fps: 30, room: 2_250_000 };
 const sum = sizes.map((l) => encodingOf('camera', l, sizes, sizes, full).maxBitrate).reduce((a, b) => a + b);
 assert.equal(sum, full.room);
 assert.equal(encodingOf('camera', 'h', sizes, ['h'], full).maxBitrate, 2_250_000, 'alone it has all of it');
-// A screen held at the floor of a game keeps its small one half as large as the large one.
+// The small one of a game that is held at its floor stays as it is.
 const screen = { side: 1080, most: 8_000_000, fps: 60, room: 18_000_000, scale: 1.5 };
-assert.deepEqual(encodingOf('screen', 'l', ['l', 'h'], ['l', 'h'], screen), { active: true, maxBitrate: 500_000, maxFramerate: 15, scaleResolutionDownBy: 3 });
+assert.deepEqual(encodingOf('screen', 'l', ['l', 'h'], ['l', 'h'], screen), { active: true, maxBitrate: 500_000, maxFramerate: 15, scaleResolutionDownBy: 2 });
 assert.equal(encodingOf('screen', 'h', ['l', 'h'], ['l', 'h'], screen).scaleResolutionDownBy, 1.5);
 
 console.log('layers: sizes asked for and sent as they should be');

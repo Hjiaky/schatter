@@ -145,7 +145,8 @@ export function encodingOf(
     active,
     maxBitrate: small(layer),
     maxFramerate: kind === 'screen' ? Math.min(of.fps, SMALL_SCREEN_FPS) : of.fps,
-    scaleResolutionDownBy: scale * down,
+    // Where the large one is held smaller, this one stays as it is.
+    scaleResolutionDownBy: Math.max(scale, down),
   };
 }
 

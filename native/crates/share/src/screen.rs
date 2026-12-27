@@ -48,6 +48,8 @@ pub(crate) struct Told {
     pub stop: Arc<AtomicBool>,
     /// The next picture is to be a whole one.
     pub whole: AtomicBool,
+    /// So is the next small one.
+    pub whole_small: AtomicBool,
     /// Nobody takes pictures for now: nothing is looked at.
     pub paused: AtomicBool,
     /// Nothing is encoded yet ([`Options::unseen`]).
@@ -104,6 +106,92 @@ impl MadeFor {
     }
 }
 
+/// The small pictures of a share, beside the large ones: an encoder of
+/// their own, on the processor (a graphics card has room for so many, and
+/// a small picture is soon made).
+#[derive(Default)]
+struct SmallOnes {
+    encoder: Option<(MadeFor, Box<dyn Encode + Send>)>,
+    picture: I420,
+    sent: Option<Instant>,
+    due: Option<Instant>,
+    owed: bool,
+}
+
+impl SmallOnes {
+    /// Takes one more look at the screen, `seen`; whether it `changed`.
+    fn look(
+        &mut self,
+        how: &How,
+        small: crate::Small,
+        (seen, changed): (&Picture, bool),
+        told: &Told,
+        second: &mut Second,
+        taker: &mut impl Taker,
+    ) -> Result<(), String> {
+        self.owed |= changed;
+        let now = Instant::now();
+        // Fewer of them than of looks. Each look that comes a little before
+        // its time is it, or every other one would be missed.
+        let early = Duration::from_micros(500_000 / u64::from(how.looks().max(1)));
+        if self.due.is_some_and(|due| now + early < due) {
+            return Ok(());
+        }
+        self.due = Some(next(self.due.unwrap_or(now), now, small.fps));
+        // Of the size the large one is to have: where that is held smaller
+        // for want of bits or time, this one stays as it is.
+        let (w, h) = schatter_video::fitted_size(seen.width, seen.height, how.max.0, how.max.1);
+        let (by, of) = small.part;
+        let part = |n: u32| (u64::from(n) * u64::from(by) / u64::from(of)).max(16) as u32;
+        let how = How {
+            max: (part(w), part(h)),
+            scale: (1, 1),
+            card: false,
+            bitrate: small.bitrate,
+            fps: small.fps,
+            ..*how
+        };
+        let wanted = MadeFor::of(&how, (seen.width, seen.height));
+        let whole = told.whole_small.swap(false, Ordering::Relaxed);
+        let other = self
+            .encoder
+            .as_ref()
+            .is_none_or(|(made, _)| *made != wanted);
+        let old = self.sent.is_none_or(|at| at.elapsed() >= STILL_EVERY);
+        if !(whole || self.owed || other || old) {
+            return Ok(());
+        }
+        let began = Instant::now();
+        let threads = schatter_video::threads_for(seen.width, seen.height);
+        schatter_video::to_i420(seen, how.max.0, how.max.1, threads, &mut self.picture)?;
+        second.fit_us += micros(began.elapsed());
+        if other {
+            self.encoder = Some((wanted, wanted.encoder(&how)?));
+        }
+        let Some((_, encoder)) = &mut self.encoder else {
+            return Ok(());
+        };
+        if encoder.bitrate() != how.bitrate {
+            let _ = encoder.set_bitrate(how.bitrate);
+        }
+        if encoder.fps() != how.fps as f32 {
+            let _ = encoder.set_fps(how.fps as f32);
+        }
+        let began = Instant::now();
+        let frame = encode_or_fall_back(encoder, &self.picture, whole || other, wanted.content)?;
+        second.encode_us += micros(began.elapsed());
+        self.owed = frame.is_empty();
+        if !frame.is_empty() {
+            second.small += 1;
+            second.bytes += frame.len() as u64;
+            (second.width, second.height) = wanted.size;
+            self.sent = Some(Instant::now());
+            taker.small_picture(wanted.codec, frame);
+        }
+        Ok(())
+    }
+}
+
 /// Looks at the screen until `told.stop` is set or something fails, and
 /// hands `taker` each look that is due as an encoded picture. Whatever
 /// fails is told once, and ends it.
@@ -154,6 +242,7 @@ fn share(options: &Options, told: &Told, taker: &mut impl Taker) -> Result<(), S
     let mut previewed: Option<Instant> = None;
     let mut encoder: Option<(MadeFor, Box<dyn Encode + Send>)> = None;
     let mut picture = I420::default();
+    let mut small_ones: Option<SmallOnes> = None;
     // When a picture was handed on last, and whether the screen changed
     // since: a screen that has not changed is not encoded again, but once
     // a second, so that whoever watches knows the share is alive.
@@ -186,7 +275,35 @@ fn share(options: &Options, told: &Told, taker: &mut impl Taker) -> Result<(), S
         }
         if told.unseen.load(Ordering::Relaxed) {
             since = Instant::now();
-            due = next(due, Instant::now(), how.fps);
+            due = next(due, Instant::now(), how.looks());
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            continue;
+        }
+        match how.small {
+            Some(small) => small_ones.get_or_insert_default().look(
+                &how,
+                small,
+                (seen, changed),
+                told,
+                &mut second,
+                taker,
+            )?,
+            None => small_ones = None,
+        }
+        if !how.large {
+            // Nobody has use for it: its encoder is let go, and the first
+            // one after this is a whole picture of a new one.
+            encoder = None;
+            sent = None;
+            owed = true;
+            if since.elapsed() >= Duration::from_secs(1) {
+                since = Instant::now();
+                (second.fps, second.codec) = (how.looks(), how.codec);
+                // They are what the share sends, and what its time went on.
+                second.pictures = second.small;
+                taker.second(std::mem::take(&mut second));
+            }
+            due = next(due, Instant::now(), how.looks());
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
             continue;
         }
