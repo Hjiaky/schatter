@@ -29,8 +29,9 @@ fuzz_target!(|data: &[u8]| {
         }
         n += 1;
         if let Some(sent) = counts.rewrite(packet) {
-            // As long as it was, and beginning a picture where it did.
-            assert_eq!(sent.len(), packet.len());
+            // As long as it was or one byte longer (a short count that
+            // grows), and beginning a picture where it did.
+            assert!((packet.len()..=packet.len() + 1).contains(&sent.len()));
             assert_eq!(
                 begins_whole_picture(Codec::Vp8, &sent),
                 begins_whole_picture(Codec::Vp8, packet)

@@ -61,7 +61,7 @@ fn in_two_sizes(id: &str) {
         ..Options::default()
     };
     let small = Small {
-        part: (1, 4),
+        lines: Some(90),
         fps: 10,
         bitrate: 100_000,
     };
@@ -112,6 +112,19 @@ fn in_two_sizes(id: &str) {
         "{} at ten a second",
         alone.small.len()
     );
+
+    // More is asked of the camera than it gives: the small one has its lines
+    // all the same, and is no small part of what never was.
+    (how.large, how.max) = (true, (3840, 2160));
+    share.set(how);
+    run(400);
+    share.whole_small_picture();
+    let little = sizes(&run(1500).small);
+    assert!(
+        !little.is_empty() && little.iter().all(|s| *s == (160, 90)),
+        "{little:?}"
+    );
+    how.max = (640, 360);
 
     // And at the small one: the large one begins anew.
     (how.large, how.small) = (true, None);

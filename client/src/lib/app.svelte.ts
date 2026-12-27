@@ -166,6 +166,9 @@ export class App {
     onLayerShown: (conn, kind, user, layer, layers) => {
       if (conn === this.voice.conn) this.voice.sizes.onShown(kind, user, layer, layers);
     },
+    onLine: (conn, lost) => {
+      if (conn === this.voice.conn) this.voice.sizes.onLine(lost);
+    },
     onWatchRefused: (conn, user, message) => this.voice.onWatchRefused(conn, user, message),
     onVoiceClosed: (conn, reason) => this.voice.onClosed(conn, reason),
     onVoiceRefused: (conn, what, message) => this.voice.onRefused(conn, what, message),

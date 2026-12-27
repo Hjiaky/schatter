@@ -1,7 +1,7 @@
 import type { CameraSlots, ClientMsg, VoiceState } from './protocol';
 import type { ServerConn } from './server.svelte';
 import type { CameraProfile, Settings } from './settings.svelte';
-import { accepted, narrowed, pickCodec, preferCodec, preferPayloads, setEncodings, type VideoName, videoOrder } from './codecs';
+import { accepted, narrowed, pickCodec, preferCodec, preferPayloads, setEncodings, sizesOf, type VideoName, videoOrder } from './codecs';
 import { t } from './i18n.svelte';
 import { encodingOf, type Layer, layersOf, sentLayers } from './layers';
 import type { Sizes } from './sizes.svelte';
@@ -319,11 +319,12 @@ export class Camera {
     if (!sender?.track) return;
     const { maxBitrate, fps } = this.profile;
     const of = { side: this.side(this.capture), most: maxBitrate, fps, room: this.call.settings.cameraRoom(this.call.conn?.info?.limits?.camera_kbit) };
-    const wanted = await this.uplink.carried(sender, { layers: this.layers, wanted: this.wanted, of });
+    const layers = sizesOf(sender, this.layers);
+    const wanted = await this.uplink.carried(sender, { layers, wanted: this.wanted, of });
     if (sender !== this.sender?.sender) return;
     // The large one begins, or begins again after only smaller ones were looked at.
-    const large = sentLayers(this.layers, this.wanted).includes('h');
-    if (this.layers.length && large && (this.settling?.sender !== sender || !this.settling.large)) {
+    const large = sentLayers(layers, this.wanted).includes('h');
+    if (layers.length && large && (this.settling?.sender !== sender || !this.settling.large)) {
       this.settling = { sender, until: Date.now() + SETTLE_MS, large };
       setTimeout(() => this.settling?.sender === sender && void this.encode(), SETTLE_MS + 50);
     } else if (this.settling) this.settling.large = large;
@@ -331,9 +332,9 @@ export class Camera {
     try {
       await setEncodings(
         sender,
-        (rid) => encodingOf('camera', rid, this.layers, wanted, of),
+        (rid) => encodingOf('camera', rid, layers, wanted, of),
         (params) => {
-          if (this.layers.length) params.degradationPreference = settled ? 'balanced' : 'maintain-resolution';
+          if (layers.length) params.degradationPreference = settled ? 'balanced' : 'maintain-resolution';
         },
       );
     } catch (err) {

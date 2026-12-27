@@ -447,6 +447,16 @@ async fn a_camera_in_several_sizes_is_sent_in_the_one_asked_for() {
         wanted.contains(&(Video::Camera, vec![Layer::Low])),
         "{wanted:?}"
     );
+    // Who watches is told how their own line does, on which nothing is lost;
+    // who shows is not.
+    let lines = |p: &Party| -> Vec<u8> {
+        let lost = p.client.kept().iter().filter_map(|f| match f {
+            Frame::Line { lost } => Some(*lost),
+            _ => None,
+        });
+        lost.collect()
+    };
+    assert_eq!((lines(&mo), lines(&olivia)), (vec![0], vec![]));
 
     // Every picture is whole, and each later than the last.
     let frames = mo.frames(TrackKind::Video, &camera);

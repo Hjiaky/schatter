@@ -20,8 +20,9 @@ the server and gets the same changes as soon as the server is updated.
   your window has use for. If your connection cannot keep up, your picture
   becomes smaller instead of freezing, says so, and grows again by itself;
   nobody else's changes. At the picture you can choose "Always large" or
-  "Always small". In the browser, the app, the Rust client and on Android;
-  the server has to be updated first.
+  "Always small"; should only the large one come, since the connection of
+  who sends it carries no more, the picture says so. In the browser, the
+  app, the Rust client and on Android; the server has to be updated first.
 - A screen shared from a browser or the app after a camera, or after another
   screen, no longer sometimes stays blurred or nearly still. The server has
   to be updated.

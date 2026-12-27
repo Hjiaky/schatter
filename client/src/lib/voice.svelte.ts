@@ -7,7 +7,7 @@ import { encodingOf, type Layer, layersOf, type Picture, sentLayers } from './la
 import { Sizes } from './sizes.svelte';
 import { Camera } from './camera.svelte';
 import { Uplink } from './uplink';
-import { accepted, h264Rank, narrowed, pickCodec, preferCodec, preferPayloads, setEncodings, type VideoName, videoOrder } from './codecs';
+import { accepted, h264Rank, narrowed, pickCodec, preferCodec, preferPayloads, setEncodings, sizesOf, type VideoName, videoOrder } from './codecs';
 import { cameBack, playOn, type Device } from './devices';
 import { isWriting } from './keys';
 // The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
@@ -1137,7 +1137,8 @@ export class Voice {
     if (conn !== this.conn || !this.pc) return;
     if (kind === 'camera') return this.camera.onWanted(layers);
     // The large one begins anew: it holds its size as a new share does.
-    const large = (wanted: Layer[]) => sentLayers(this.screenLayers, wanted).includes('h');
+    const sizes = sizesOf(this.screenVideo?.sender, this.screenLayers);
+    const large = (wanted: Layer[]) => sentLayers(sizes, wanted).includes('h');
     if (large(layers) && !large(this.screenWanted)) this.settling = null;
     this.screenWanted = layers;
     void this.applyScreenEncoding();
@@ -1739,7 +1740,7 @@ export class Voice {
       this.statsBefore = { bytes, at: o.timestamp };
       // A rate needs two readings; a share that was started again counts from zero.
       if (!before || o.timestamp <= before.at || bytes < before.bytes || !o.frameHeight) return;
-      const small = this.screenLayers.length > 0 && !sentLayers(this.screenLayers, this.screenWanted).includes('h');
+      const small = !sentLayers(sizesOf(sender, this.screenLayers), this.screenWanted).includes('h');
       const codec = codecs.get(o.codecId ?? '');
       const name = codec?.mimeType?.split('/')[1] ?? '';
       const profile = { 3: ' High', 2: ' Main' }[h264Rank(codec?.sdpFmtpLine)] ?? '';
@@ -1813,11 +1814,12 @@ export class Voice {
         room: this.settings.screenRoom(this.conn?.info?.limits?.screen_mbit),
         scale: held ? FLOOR_SCALE : 1,
       };
-      const wanted = await this.uplink.carried(sender, { layers: this.screenLayers, wanted: this.screenWanted, of });
+      const layers = sizesOf(sender, this.screenLayers);
+      const wanted = await this.uplink.carried(sender, { layers, wanted: this.screenWanted, of });
       if (sender !== this.screenVideo?.sender) return;
       await setEncodings(
         sender,
-        (layer) => encodingOf('screen', layer, this.screenLayers, wanted, of),
+        (layer) => encodingOf('screen', layer, layers, wanted, of),
         (params) => {
           params.degradationPreference = p.hint === 'detail' || !settled || held ? 'maintain-resolution' : 'maintain-framerate';
         },

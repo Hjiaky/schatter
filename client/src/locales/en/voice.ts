@@ -106,6 +106,8 @@ export default {
   'voice.size.lineTip': 'Your connection does not carry the large picture right now. It comes back by itself. To have it all the same, choose “Always large”.',
   'voice.size.sender': 'Smaller picture for now',
   'voice.size.senderTip': 'The large picture of {name} is not getting through right now.',
+  'voice.size.only': 'Only the large picture for now',
+  'voice.size.onlyTip': 'The connection of {name} carries only one picture right now, so you get the large one. It takes more data.',
 
   'voice.soundboard.failed': 'This sound could not be played.',
 } as const;

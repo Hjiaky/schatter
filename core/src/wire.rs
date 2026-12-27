@@ -1694,6 +1694,12 @@ pub enum Frame {
         layer: Layer,
         layers: Vec<Layer>,
     },
+    /// Of a hundred packets of media the server sent this client in the last
+    /// second, how many were lost on the way. For clients that cannot tell
+    /// that themselves; a call of this library can ([`crate::voice::Link`]).
+    Line {
+        lost: u8,
+    },
     /// The latest still of someone's camera, in the call this client is
     /// in: always one [`read_still`] reads.
     CameraSnap {
@@ -1858,6 +1864,7 @@ impl Frame {
             Frame::Presence { presence } => id_fits(&presence.user),
             Frame::CameraSnap { user, .. } => id_fits(user),
             Frame::LayersWanted { layers, .. } => layers_fit(layers),
+            Frame::Line { lost } => *lost <= 100,
             Frame::LayerShown {
                 user,
                 layer,

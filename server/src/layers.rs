@@ -129,16 +129,27 @@ pub fn possible(video: Video) -> Layers {
     }
 }
 
-/// A layer counts as arriving while its last packet is at most this much
-/// older than the last one of any layer of the same video: all of them are
-/// of one picture, so where one goes on and another does not, the sender
-/// has left that one out (its line carries no more, or it was told to). A
-/// screen that stands still sends little on all of them alike.
+/// A layer counts as arriving until another of the same video has gone on
+/// without it for this long: all of them are of one picture, so where one
+/// goes on and another does not, the sender has left that one out (its line
+/// carries no more, or it was told to).
 pub const MISSED_AFTER: Duration = Duration::from_secs(2);
 
+/// Of a time in which nothing came of any layer (a line that was gone for a
+/// moment, a screen that stands still), this much counts at most. Else the
+/// first packet after it, which is of the small layer as often as not, would
+/// say of the others that they are missing, and move everyone who looks at
+/// the large one.
+const SILENCE_COUNTS: Duration = Duration::from_millis(500);
+
 /// How long someone who has not been sent anything yet waits for the layer
-/// they want before another one will do.
+/// they want before a smaller one will do.
 pub const WAIT_FOR_WANTED: Duration = Duration::from_secs(3);
+
+/// And before a larger one will: that lacks nothing they wanted but the
+/// room it takes, and is better than no picture. About what a sender needs
+/// to begin with a layer it was only now asked for.
+pub const WAIT_FOR_SMALLER: Duration = Duration::from_millis(700);
 
 /// A viewer is moved to another layer this often at most.
 pub const MOVE_EVERY: Duration = Duration::from_secs(1);
@@ -148,24 +159,35 @@ pub const MOVE_EVERY: Duration = Duration::from_secs(1);
 /// costs everyone who watches a whole picture.
 pub const LINGER: Duration = Duration::from_secs(10);
 
-/// When each layer of a video was last heard of.
+/// Which layers of a video come.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Heard([Option<Instant>; 3]);
+pub struct Heard {
+    /// When something last came, of whichever layer.
+    last: Option<Instant>,
+    /// For how long the others have gone on without each; `None` before its
+    /// first packet.
+    without: [Option<Duration>; 3],
+}
 
 impl Heard {
     pub fn hear(&mut self, layer: Layer, now: Instant) {
-        self.0[layer.index()] = Some(now);
+        let passed = self
+            .last
+            .map_or(Duration::ZERO, |last| now.saturating_duration_since(last))
+            .min(SILENCE_COUNTS);
+        for without in self.without.iter_mut().flatten() {
+            *without = without.saturating_add(passed);
+        }
+        self.without[layer.index()] = Some(Duration::ZERO);
+        self.last = Some(now);
     }
 
     /// Those that arrive now ([`MISSED_AFTER`]).
     pub fn arriving(&self) -> Layers {
-        let Some(newest) = self.0.iter().flatten().max() else {
-            return Layers::default();
-        };
-        let here = |at: &Instant| newest.saturating_duration_since(*at) <= MISSED_AFTER;
+        let here = |without: &Duration| *without <= MISSED_AFTER;
         Layer::ALL
             .into_iter()
-            .filter(|l| self.0[l.index()].as_ref().is_some_and(here))
+            .filter(|l| self.without[l.index()].as_ref().is_some_and(here))
             .fold(Layers::default(), Layers::with)
     }
 }
@@ -260,8 +282,14 @@ impl Vp8Header {
 /// pictures (15 bits) and its base pictures (8 bits) from a start of its
 /// own, and a decoder that sees them jump waits for pictures that never
 /// were. So after a change of layer they go on from where they were.
+///
+/// A sender may count its pictures in 7 bits, which start over twenty times
+/// a minute. Once such a count is moved it goes out in 15, one byte longer:
+/// in 7 it could go on from where the last layer's ended only by chance.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Vp8Counts {
+    /// The newest that came, in 15 bits also where it came in 7.
+    picture_in: Option<u16>,
     picture_shift: u16,
     tl0_shift: u8,
     /// The newest of each that went out.
@@ -269,6 +297,8 @@ pub struct Vp8Counts {
     tl0_last: Option<u8>,
     /// The next packet is the first of another layer.
     moved: bool,
+    /// There was a change of layer.
+    carried: bool,
 }
 
 const PICTURE_MASK: u16 = 0x7fff;
@@ -280,19 +310,31 @@ impl Vp8Counts {
     }
 
     /// The packet as it goes out, where that is not as it came. Nothing in
-    /// it but the counts is changed, and not its length.
+    /// it but the counts is changed, and its length by the one byte that a
+    /// count of 7 bits grows by.
     pub fn rewrite(&mut self, payload: &[u8]) -> Option<Vec<u8>> {
         let header = Vp8Header::read(payload)?;
         let picture = header.picture.and_then(|(at, long)| {
             let high = u16::from(*payload.get(at)? & 0x7f);
-            Some(if long {
-                high << 8 | u16::from(*payload.get(at + 1)?)
-            } else {
-                high
-            })
+            if long {
+                return Some(high << 8 | u16::from(*payload.get(at + 1)?));
+            }
+            // The number with these last 7 bits that is nearest to the last.
+            let near = self.picture_in.filter(|_| !self.moved).unwrap_or(high);
+            let ahead = high.wrapping_sub(near) & 0x7f;
+            let back = if ahead < 1 << 6 { 0 } else { 1 << 7 };
+            Some(near.wrapping_add(ahead).wrapping_sub(back) & PICTURE_MASK)
         });
         let tl0 = header.tl0.and_then(|at| payload.get(at).copied());
+        // The newest as a receiver counts: packets may come out of order.
+        let newer = |n: u16, last: u16| n.wrapping_sub(last) & PICTURE_MASK < 1 << 14;
+        if let Some(n) = picture
+            && (self.moved || self.picture_in.is_none_or(|last| newer(n, last)))
+        {
+            self.picture_in = Some(n);
+        }
         if std::mem::take(&mut self.moved) {
+            self.carried = true;
             if let (Some(now), Some(last)) = (picture, self.picture_last) {
                 self.picture_shift = last.wrapping_add(1).wrapping_sub(now) & PICTURE_MASK;
             }
@@ -302,8 +344,6 @@ impl Vp8Counts {
         }
         let picture = picture.map(|n| n.wrapping_add(self.picture_shift) & PICTURE_MASK);
         let tl0 = tl0.map(|n| n.wrapping_add(self.tl0_shift));
-        // The newest as a receiver counts: packets may come out of order.
-        let newer = |n: u16, last: u16| n.wrapping_sub(last) & PICTURE_MASK < 1 << 14;
         if let Some(n) = picture
             && self.picture_last.is_none_or(|last| newer(n, last))
         {
@@ -316,21 +356,24 @@ impl Vp8Counts {
         {
             self.tl0_last = Some(n);
         }
-        if self.picture_shift == 0 && self.tl0_shift == 0 {
+        let short = header.picture.is_some_and(|(_, long)| !long);
+        let as_it_came = self.picture_shift == 0 && self.tl0_shift == 0;
+        if !self.carried || (as_it_came && !short) {
             return None;
         }
         let mut out = payload.to_vec();
-        if let (Some((at, long)), Some(n)) = (header.picture, picture) {
-            if long {
-                let [high, low] = n.to_be_bytes();
-                *out.get_mut(at)? = high | 0x80;
-                *out.get_mut(at + 1)? = low;
-            } else {
-                *out.get_mut(at)? = (n & 0x7f) as u8;
-            }
-        }
+        // What stands behind the picture's number first, which may grow.
         if let (Some(at), Some(n)) = (header.tl0, tl0) {
             *out.get_mut(at)? = n;
+        }
+        if let (Some((at, long)), Some(n)) = (header.picture, picture) {
+            let [high, low] = n.to_be_bytes();
+            *out.get_mut(at)? = high | 0x80;
+            if long {
+                *out.get_mut(at + 1)? = low;
+            } else {
+                out.insert(at + 1, low);
+            }
         }
         Some(out)
     }
@@ -399,16 +442,40 @@ mod tests {
         let at = |ms: u64| start + Duration::from_millis(ms);
         let mut heard = Heard::default();
         assert!(heard.arriving().is_empty());
+        let both = [Layer::Low, Layer::High];
         heard.hear(Layer::Low, at(0));
         heard.hear(Layer::High, at(0));
-        assert_eq!(heard.arriving().list(), [Layer::Low, Layer::High]);
-        // Neither for an hour: the screen stands still, and both are there.
-        heard.hear(Layer::Low, at(1_900));
-        assert_eq!(heard.arriving().list(), [Layer::Low, Layer::High]);
-        heard.hear(Layer::Low, at(2_100));
+        assert_eq!(heard.arriving().list(), both);
+        // One goes on and the other does not.
+        let goes_on = |heard: &mut Heard, layer, from: u64, to: u64| {
+            (from..=to)
+                .step_by(100)
+                .for_each(|ms| heard.hear(layer, at(ms)));
+        };
+        goes_on(&mut heard, Layer::Low, 100, 2_000);
+        assert_eq!(heard.arriving().list(), both);
+        goes_on(&mut heard, Layer::Low, 2_100, 2_100);
         assert_eq!(heard.arriving().list(), [Layer::Low]);
-        heard.hear(Layer::High, at(2_200));
-        assert_eq!(heard.arriving().list(), [Layer::Low, Layer::High]);
+        // Neither comes, for however long: that says nothing of either,
+        // whichever is the first to come again.
+        goes_on(&mut heard, Layer::Low, 60_000, 60_100);
+        assert_eq!(heard.arriving().list(), [Layer::Low], "still not there");
+        heard.hear(Layer::High, at(60_200));
+        assert_eq!(heard.arriving().list(), both);
+        for (first, then) in [(Layer::Low, Layer::High), (Layer::High, Layer::Low)] {
+            let mut heard = heard;
+            heard.hear(first, at(3_600_000));
+            assert_eq!(heard.arriving().list(), both, "{first:?} first");
+            heard.hear(then, at(3_600_300));
+            assert_eq!(heard.arriving().list(), both);
+        }
+        // One that comes only now and then goes on all the same.
+        goes_on(&mut heard, Layer::Low, 70_000, 70_000);
+        for n in 1..=4 {
+            assert_eq!(heard.arriving().list(), both, "{n}");
+            heard.hear(Layer::Low, at(70_000 + n * 10_000));
+        }
+        assert_eq!(heard.arriving().list(), [Layer::Low]);
     }
 
     #[test]
@@ -466,19 +533,36 @@ mod tests {
     }
 
     #[test]
-    fn a_short_count_stays_short() {
-        let short = |n: u8| vec![0x90, 0x80, n, 0x00];
+    fn a_short_count_goes_on_from_a_long_one() {
+        // In 7 bits, with a base count behind it.
+        let short = |n: u16, tl0: u8| vec![0x90, 0xc0, (n & 0x7f) as u8, tl0, 0x00];
         let mut out = Vp8Counts::default();
-        assert_eq!(out.rewrite(&vp8(true, true, 5_000, 1)), None);
+        assert_eq!(out.rewrite(&short(126, 1)), None, "as it comes");
+        assert_eq!(out.rewrite(&short(127, 2)), None);
+        assert_eq!(out.rewrite(&short(128, 3)), None);
+        assert_eq!(out.rewrite(&vp8(true, true, 5_000, 4)), None);
         out.move_on();
-        let sent = out.rewrite(&short(3)).unwrap();
-        assert_eq!(sent.len(), 4);
-        assert_eq!(sent[2], (5_001 & 0x7f) as u8);
-        assert_eq!(sent[2] & 0x80, 0);
+        // Over the end of its 7 bits, twice, and with one that comes late.
+        for n in 0..300 {
+            for n in [n, n.max(1) - 1] {
+                let sent = out.rewrite(&short(100 + n, 9)).unwrap();
+                assert_eq!(sent.len(), 6);
+                let [high, low] = (5_001 + n).to_be_bytes();
+                assert_eq!(sent[..], [0x90, 0xc0, high | 0x80, low, 5, 0x00], "{n}");
+            }
+        }
+        // One that turns to 15 bits where 7 are used up goes on.
+        let mut out = Vp8Counts::default();
+        assert_eq!(out.rewrite(&vp8(true, true, 40, 1)), None);
+        out.move_on();
+        out.rewrite(&short(126, 1)).unwrap();
+        out.rewrite(&short(127, 1)).unwrap();
+        let sent = out.rewrite(&vp8(true, false, 128, 1)).unwrap();
+        assert_eq!(counts(&sent).0, 43);
     }
 
     /// Whatever is in a packet, it is read without a fault, and what goes
-    /// out is as long as what came.
+    /// out is as long as what came, or one byte longer.
     #[test]
     fn no_packet_breaks_what_reads_it() {
         let mut seed = 7u64;
@@ -508,7 +592,7 @@ mod tests {
                 out.move_on();
             }
             if let Some(sent) = out.rewrite(&packet) {
-                assert_eq!(sent.len(), packet.len());
+                assert!((packet.len()..=packet.len() + 1).contains(&sent.len()));
             }
         }
     }

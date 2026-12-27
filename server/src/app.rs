@@ -1827,6 +1827,7 @@ impl App {
             | voice::Event::Codecs { session, tag, .. }
             | voice::Event::Wanted { session, tag, .. }
             | voice::Event::Shown { session, tag, .. }
+            | voice::Event::Line { session, tag, .. }
             | voice::Event::Closed { session, tag, .. } => (*session, *tag),
         };
         // About a stay in voice that is over: the session has left, or has
@@ -1902,6 +1903,9 @@ impl App {
                     layers: layers.list(),
                 };
                 self.send_to(session, &shown);
+            }
+            voice::Event::Line { session, lost, .. } => {
+                self.send_to(session, &ServerMsg::Line { lost });
             }
             voice::Event::Closed {
                 session, reason, ..

@@ -1618,12 +1618,21 @@ pub enum ServerMsg {
     },
     /// This session is now sent `user`'s screen or camera in the size
     /// `layer`, of the sizes `layers` it comes in (feature `simulcast`).
-    /// Never told of a video that comes in one.
+    /// Not told of a video that comes in one, but of one that did come in
+    /// several and is started again in one: then `h`, of `h` alone.
     LayerShown {
         user: String,
         kind: Video,
         layer: Layer,
         layers: Vec<Layer>,
+    },
+    /// Of a hundred packets the server sent this session in the last second,
+    /// `lost` did not arrive (feature `simulcast`). Told to who watches
+    /// something, when it changes: a client sees what is missing of a
+    /// picture, but not whether it was lost on the way to it or on the way
+    /// from who sends it.
+    Line {
+        lost: u8,
     },
     /// The latest still of `user`'s camera, to everyone else in their
     /// call, and to whoever joins it. It is over when their `voice_state`

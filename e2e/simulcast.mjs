@@ -35,11 +35,12 @@ const asked = (page) => framesOf(page.sent, 'watch').map((f) => f.layer);
 
 /**
  * A line between one person and the server: so many bytes a second get through to them (`rate`) and
- * from them (`up`); what is more waits up to `waits` ms, and past that is lost.
+ * from them (`up`); what is more waits up to `waits` ms, and past that is lost. Of the media sent by
+ * them (`losesUp`) and to them (`losesDown`) that part is lost besides.
  */
 function line() {
   const [relay, away] = [createSocket('udp4'), createSocket('udp4')];
-  const state = { rate: Infinity, up: Infinity, waits: 300, port: 0 };
+  const state = { rate: Infinity, up: Infinity, waits: 300, port: 0, losesUp: 0, losesDown: 0 };
   let person = null;
   const pass = (rate, send) => {
     let free = 0;
@@ -53,8 +54,10 @@ function line() {
     };
   };
   const gone = { done: false };
-  const up = pass(() => state.up, (data) => gone.done || away.send(data, server.port, '127.0.0.1'));
-  const down = pass(() => state.rate, (data) => gone.done || relay.send(data, person.port, person.address));
+  // Media, and not the handshake: what is lost of that takes the call down.
+  const lost = (data, part) => data[0] >> 6 === 2 && Math.random() < part;
+  const up = pass(() => state.up, (data) => gone.done || lost(data, state.losesUp) || away.send(data, server.port, '127.0.0.1'));
+  const down = pass(() => state.rate, (data) => gone.done || lost(data, state.losesDown) || relay.send(data, person.port, person.address));
   relay.on('message', (data, from) => ((person = from), up(data)));
   away.on('message', (data) => person && down(data));
   state.stop = () => ((gone.done = true), relay.close(), away.close());
@@ -324,6 +327,26 @@ async function checks(base, claim) {
   await olivia.getByTestId(`screen-small-${m}`).waitFor({ state: 'detached' });
   step(`once the line is good again the large one comes back by itself (after ${Math.round((Date.now() - better) / 1000)} s)`);
 
+  // --- packets lost, at either end ----------------------------------------------------------------------
+  // On the way from the sender: nothing of that is Olivia's line, though it is missing in her picture.
+  olivia.sent.length = 0;
+  own.losesUp = 0.3;
+  for (let i = 0; i < 40; i++) {
+    await olivia.waitForTimeout(500);
+    const words = await olivia.getByTestId(`screen-small-${m}`).textContent({ timeout: 100 }).catch(() => '');
+    if (/your connection/i.test(words)) throw new Error('what the sender lost is taken for a slow line of who watches');
+  }
+  if (asked(olivia).length) throw new Error(`what the sender lost made who watches ask for ${asked(olivia)}`);
+  own.losesUp = 0;
+  // On the way to her: it is.
+  slow.losesDown = 0.2;
+  await waitFor('the small one to be asked for', () => asked(olivia).includes('l'), 20000);
+  await waitFor('the reason', async () => /your connection/i.test(await olivia.getByTestId(`screen-small-${m}`).textContent({ timeout: 500 }).catch(() => '')), 20000);
+  await waitFor('the small screen on a line that loses', async () => (await seen(olivia, screen)).height === 540, 30000);
+  slow.losesDown = 0;
+  await waitFor('the large screen again', async () => (await seen(olivia, screen)).height === 1080, 90000);
+  step('packets lost on the way from the sender are no slow line of who watches; those on the way to them are');
+
   // --- a slow line at the sender's end ----------------------------------------------------------------
   await waitFor('both to be made', async () => active(await makes(mo, 'screen', 1500)) === 'hl');
   own.up = 170_000;
@@ -335,8 +358,64 @@ async function checks(base, claim) {
     const now = await seen(page, screen);
     if (now.height !== 1080 || now.frames <= then.frames) throw new Error(`on the sender's slow line: ${JSON.stringify([then, now])}`);
   }
-  step('where the sender\'s own line is too short for both, the small one makes way and the text stays sharp');
+  await waitFor('Ada, who chose the small one, to be told', async () => /only the large/i.test(await ada.getByTestId(`screen-small-${m}`).textContent({ timeout: 500 }).catch(() => '')), 20000);
+  step('where the sender\'s own line is too short for both, the small one makes way and the text stays sharp, and who chose it is told');
   for (const l of [slow, own]) l.stop();
+}
+
+/** A server that passes on little of a camera: all three sizes are made, and stay within that. */
+async function little() {
+  const server = startServer(['--voice-ip', '127.0.0.1', '--name', 'Pond', '--open', '--camera-max-mbit', '0.5']);
+  try {
+    const claim = await waitFor('the claim link', () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0]);
+    const base = claim.split('#')[0];
+    const mo = await someone('Mo', claim, { width: 1000, height: 700 });
+    const m = await idOf(mo);
+    const viewers = [];
+    for (const name of ['Olivia', 'Ada', 'Ben']) viewers.push(await someone(name, base, LARGE));
+    for (const page of [mo, ...viewers]) await join(page);
+    await cameraOn(mo);
+    for (const [i, page] of viewers.entries()) {
+      await page.getByTestId(`camera-watch-${m}`).click();
+      // Whatever their tiles: one of each size.
+      await page.evaluate(([user, layer]) => {
+        const { voice } = window.__schatter;
+        voice.sizes.ask = () => {};
+        voice.conn.send({ t: 'watch', user, kind: 'camera', on: true, layer });
+      }, [m, 'hml'[i]]);
+    }
+    await waitFor('all three to be made', async () => active(await makes(mo, 'camera', 1500)) === 'hlm', 60000);
+    const most = await mo.evaluate(() => window.__schatter.voice.camera.sender.sender.getParameters().encodings.reduce((n, e) => n + (e.active ? e.maxBitrate : 0), 0));
+    if (most > 500_000) throw new Error(`${most} bit/s where the server passes on 500000`);
+    const tile = `camera-tile-${m}`;
+    await waitFor('each to be sent theirs', async () => {
+      const heights = await Promise.all(viewers.map(async (page) => (await seen(page, tile))?.height ?? 0));
+      return heights[0] > heights[1] && heights[1] > heights[2] && heights[2] > 0;
+    }, 40000);
+    step(`where the server passes on little, all three sizes stay within that (${Math.round(most / 1000)} kbit/s)`);
+
+    // A browser that answers the offer without sizes sends its picture as it is, and knows it.
+    await mo.getByTestId('camera-button').click();
+    await mo.evaluate(() => {
+      const real = RTCPeerConnection.prototype.setRemoteDescription;
+      RTCPeerConnection.prototype.setRemoteDescription = function (d) {
+        return real.call(this, { type: d.type, sdp: d.sdp.split('\r\n').filter((l) => !/^a=(simulcast|rid):/.test(l)).join('\r\n') });
+      };
+    });
+    await shareScreen(mo);
+    const screen = `screen-tile-${m}`;
+    await viewers[0].getByTestId(`screen-watch-${m}`).click();
+    await viewers[0].evaluate((user) => window.__schatter.voice.conn.send({ t: 'watch', user, kind: 'screen', on: true, layer: 'l' }), m);
+    await waitFor('the screen', async () => (await seen(viewers[0], screen))?.height === 1080, 40000);
+    await waitFor('the word on what is looked at', () => said(mo, 'layers_wanted').at(-1)?.layers.join('') === 'l', 20000);
+    await waitFor('what the share sends', () => mo.evaluate(() => window.__schatter.voice.shareStats));
+    await mo.waitForTimeout(2500);
+    const stats = await mo.evaluate(() => window.__schatter.voice.shareStats);
+    if (stats.small || stats.height !== 1080) throw new Error(`a share in one size says ${JSON.stringify(stats)}`);
+    step('a browser that knows no sizes sends its screen as it is, and does not say that it is small');
+  } finally {
+    server.stop();
+  }
 }
 
 // ------------------------------------------------------------------------------------------ numbers
@@ -448,6 +527,8 @@ async function pictures(base, claim) {
   await looks('screen-slow-line', `screen-tile-${m}`);
   await olivia.evaluate((m) => (window.__schatter.voice.sizes.why[`screen:${m}`] = 'sender'), m);
   await looks('screen-sender', `screen-tile-${m}`);
+  await olivia.evaluate((m) => (window.__schatter.voice.sizes.why[`screen:${m}`] = 'large'), m);
+  await looks('screen-only-large', `screen-tile-${m}`);
   console.log(`pictures in ${shots}`);
 }
 
@@ -474,6 +555,10 @@ let failed = false;
 try {
   const claim = await waitFor('the claim link', () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0]);
   await (shots ? pictures : measure ? numbers : checks)(claim.split('#')[0], claim);
+  if (!shots && !measure) {
+    for (const context of people.splice(0)) await context.close();
+    await little();
+  }
   if (!shots && !measure) console.log(`\n${steps.length} steps passed.`);
 } catch (err) {
   failed = true;

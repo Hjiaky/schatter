@@ -171,6 +171,14 @@ export async function pickCodec(width: number, height: number, bitrate: number, 
 const answered = (change: Promise<void>) => Promise.race([change, new Promise<void>((done) => setTimeout(done, 3000))]);
 
 /**
+ * Of the sizes we offered to send, those this sender has: none where the browser answered the server's
+ * offer without them. It then sends its picture as it is, whichever size anyone looks at.
+ */
+export function sizesOf(sender: RTCRtpSender | undefined, offered: Layer[]): Layer[] {
+  return offered.length && (sender?.getParameters().encodings?.length ?? 0) > 1 ? offered : [];
+}
+
+/**
  * Sets how a picture of ours is sent: `how` says it for each size the slot asks for, or for the one
  * there is, which is the high one. `more` changes what holds for all of them.
  */

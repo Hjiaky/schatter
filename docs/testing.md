@@ -55,11 +55,12 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   question is answered, the still, watching and stopping, a camera beside a screen, a smaller
   size, another codec, how many can be watched, off by leaving and by a moderator, on again with
   a connection made anew, the look at it in the settings; `--shots DIR` saves pictures of the
-  stage with one to nine people); `node e2e/simulcast.mjs` (9 steps, with a relay in the test that
+  stage with one to nine people); `node e2e/simulcast.mjs` (12 steps, with a relay in the test that
   lets only so many bytes a second through to one viewer: which sizes of a camera and a screen are
   made and who is sent which, a tile that grows, a text that is looked at large and never comes
-  small, a line that becomes slow and good again, the choice at the tile, and a slow line at the
-  sender's end; it needs a machine with time to spare; `--measure` prints what each size takes and how long a change does, `--shots
+  small, a line that becomes slow and good again, the choice at the tile, packets
+  lost at either end, a slow line at the sender's end, a server that passes on little of a camera,
+  and a browser that answers without sizes; it needs a machine with time to spare; `--measure` prints what each size takes and how long a change does, `--shots
   DIR` saves pictures); `node e2e/voice-local.mjs` (9 steps: microphones and the share's sound stopped
   when a call no longer uses them, voice offers of the wrong type, streams named after no
   member, the key to talk in a text field, and one the desktop app says is held and then says
@@ -251,6 +252,9 @@ Nothing here can be checked by a program on the real server.
   says why; B's stays sharp the whole time; C's comes back by itself when the line is good again.
   C chooses "Always large", then "Automatic". Both clients and the Android app, as sharer and
   viewer; the sharer also with an encoder of the graphics card.
+- [ ] **Someone else's bad line.** A talks and shows a camera from a phone with a bad signal, B and
+  C watch on good connections, a second camera too. A's picture may stutter; nobody but A is told
+  that their connection is slow, and the second camera stays as large as it was.
 - [ ] **Sizes in other browsers.** A shares a screen and shows a camera from Firefox and from
   Safari, B watches in a large window and C in a small one: both see it. (Whether these browsers
   send more than one size is not known; the voice engine's stats in the browser say it.)

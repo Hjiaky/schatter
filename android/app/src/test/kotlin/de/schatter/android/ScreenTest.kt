@@ -137,6 +137,11 @@ class ScreenTest {
         compose.waitUntil(5000) { app.core.sizes.value.isNotEmpty() }
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Your connection does not carry the large picture", substring = true).assertExists()
+        door.tell(size(Water.olivia, "small", why = "large"))
+        compose.waitUntil(5000) { app.core.sizes.value.values.any { it.why == "large" } }
+        compose.waitForIdle()
+        compose.onNodeWithText("Only the large picture for now").assertExists()
+        shot("size-large")
         compose.onNodeWithContentDescription(choice).performClick()
         shot("size")
         compose.onNodeWithText("Always large").performClick()
