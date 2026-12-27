@@ -9,7 +9,7 @@
   import Lightbox, { type Picture } from './Lightbox.svelte';
   import Rich from './Rich.svelte';
 
-  let { conn, e, now, nameOf }: { conn: ServerConn; e: EphItem; now: number; nameOf: (id: string) => string } = $props();
+  let { conn, e, now, nameOf, sealed = false }: { conn: ServerConn; e: EphItem; now: number; nameOf: (id: string) => string; sealed?: boolean } = $props();
 
   const revealed = new SvelteSet<number>();
   const two = (n: number) => String(n).padStart(2, '0');
@@ -54,6 +54,9 @@
         <span>{t('chat.eph.label')}</span>
         <time data-testid="eph-left" aria-label={t('chat.eph.left', { time: left })}>{left}</time>
       </span>
+      {#if sealed && !e.seal}
+        <span class="hint" data-testid="in-the-clear" title={t('chat.sealed.clearWhy')}>{t('chat.sealed.clear')}</span>
+      {/if}
       {#if e.mine && e.sending}
         <button class="link" data-testid="eph-stop" onclick={() => conn.cancelEphemeral(e.id)}>{t('chat.eph.stop')}</button>
       {/if}
@@ -61,7 +64,9 @@
         <Icon name="x" size={14} />
       </button>
     </div>
-    {#if e.content}
+    {#if e.seal === 'shut'}
+      <p class="hint" data-testid="sealed-shut" title={t('chat.sealed.shutWhy')}>{t('chat.sealed.shut')}</p>
+    {:else if e.content}
       <div class="text selectable" data-testid="eph-text"><Rich content={e.content} {nameOf} me={conn.me?.id} {conn} /></div>
     {/if}
     {#if e.files.length}

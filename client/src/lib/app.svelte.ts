@@ -6,8 +6,8 @@ import { Inbox } from './inbox.svelte';
 import type { InboxEntry } from './inbox';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type AppPackage, type Channel, type ChannelKind, type DesktopBridge, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
-import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './server.svelte';
+import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type AppPackage, type Channel, type ChannelKind, type DesktopBridge, type DesktopKey, type DesktopWord, type Ephemeral } from './protocol';
+import { ServerConn, type ConnHooks, type Poke, type ReactionToMine, type Heard } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Staged, type StagedFile } from './staged';
 import { Settings } from './settings.svelte';
@@ -478,7 +478,7 @@ export class App {
   }
 
   /** A system notification, if the user asked for them and wants this one. */
-  private notify(conn: ServerConn, m: Message, ping: boolean): void {
+  private notify(conn: ServerConn, m: Heard, ping: boolean): void {
     const level = conn.notifyLevel(m.channel);
     if (conn.channel(m.channel)?.kind === 'dm') this.attend('dm', level === 'none');
     if (level === 'none' || (level === 'mentions' && !ping)) return;
@@ -493,7 +493,9 @@ export class App {
     const title = t('core.notify.title', { author: conn.memberName(m.author), where });
     const body = !this.settings.data.notifyPreview
       ? t('core.notify.newMessage')
-      : (m.content ? plainText(m.content, (id) => conn.memberName(id)) : filesLabel(m.meta, (n) => tn('files.count', n))).slice(0, 200);
+      : m.seal === 'shut'
+        ? t('chat.sealed.shut')
+        : (m.content ? plainText(m.content, (id) => conn.memberName(id)) : filesLabel(m.meta, (n) => tn('files.count', n))).slice(0, 200);
     if (desktop) return desktop.notify({ title, body, tag: m.id, server: conn.base, channel: m.channel });
     // The same tag in every tab of this browser: one notification, not several.
     const n = new Notification(title, { body, tag: m.id });
@@ -506,7 +508,7 @@ export class App {
   }
 
   /** A message that mentions us, or a direct message, goes on the list behind the bell. */
-  private listUnseen(conn: ServerConn, m: Message, ping: boolean): void {
+  private listUnseen(conn: ServerConn, m: Heard, ping: boolean): void {
     if (!ping || conn.notifyLevel(m.channel) === 'none') return;
     this.inbox.add({
       kind: conn.channel(m.channel)?.kind === 'dm' ? 'dm' : 'mention',
@@ -515,7 +517,7 @@ export class App {
       msg: m.id,
       from: m.author,
       emoji: '',
-      text: conn.wordsOf(m.content, m.meta),
+      text: conn.wordsOf(m.content, m.meta, m.seal),
       at: Date.now(),
       read: false,
     });

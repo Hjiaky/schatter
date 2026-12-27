@@ -79,16 +79,22 @@ for (const bad of [undefined, 'x', '{}', '{"enc":1,"re":"x"}', '{"enc":1,"files"
 
 // Whom nothing is written to in the clear any more: kept, and with an end that leads to a seal.
 let kept = '';
-const pins = new Pins(undefined, (text) => (kept = text));
+const pins = new Pins(() => kept, (text) => (kept = text));
 assert.ok(!pins.has(mo.id));
 pins.add(mo.id);
 assert.ok(pins.has(mo.id) && !pins.has(eve.id));
-assert.ok(new Pins(kept, () => {}).has(mo.id));
-for (const damaged of [null, 7, {}, 'zz', `${kept}!`]) assert.ok(!new Pins(damaged, () => {}).has(mo.id));
+assert.ok(new Pins(() => kept, () => {}).has(mo.id));
+for (const damaged of [null, 7, {}, 'zz', `${kept}!`]) assert.ok(!new Pins(() => damaged, () => {}).has(mo.id));
+// Another window adds someone: both are kept.
+const window2 = new Pins(() => kept, (text) => (kept = text));
+window2.add(ada.id);
+pins.add('0f'.repeat(32));
+assert.equal(kept.length, 3 * 16);
 for (let i = 0; i < PINS_MOST; i++) pins.add(i.toString(16).padStart(8, '0').repeat(8));
 assert.equal(kept.length, 16 * PINS_MOST);
 assert.ok(pins.has(eve.id), 'past its end everyone is remembered');
 const long = kept;
 pins.add(eve.id);
 assert.equal(kept, long);
-assert.ok(new Pins(kept, () => {}).has(eve.id));
+assert.ok(new Pins(() => kept, () => {}).has(eve.id));
+console.log('dm ok');

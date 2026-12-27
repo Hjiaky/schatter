@@ -254,11 +254,19 @@ export const PINS_MOST = 4096;
  */
 export class Pins {
   readonly #kept = new Set<string>();
+  readonly #read: () => unknown;
   readonly #write: (text: string) => void;
 
-  /** `text`: what was written the last time; anything that is no list of ids is passed over. */
-  constructor(text: unknown, write: (text: string) => void) {
+  /** `read`: what was written the last time, by this window or another. */
+  constructor(read: () => unknown, write: (text: string) => void) {
+    this.#read = read;
     this.#write = write;
+    this.#take();
+  }
+
+  /** Anything that is no list of ids is passed over. */
+  #take(): void {
+    const text = this.#read();
     if (typeof text !== 'string' || !/^[0-9a-f]*$/.test(text)) return;
     for (let i = 0; i + PIN_LEN <= text.length && this.#kept.size < PINS_MOST; i += PIN_LEN) this.#kept.add(text.slice(i, i + PIN_LEN));
   }
@@ -269,6 +277,8 @@ export class Pins {
 
   add(peer: string): void {
     if (this.has(peer) || !USER_ID.test(peer)) return;
+    // Whom another window has seen meanwhile is not written over.
+    this.#take();
     this.#kept.add(peer.slice(0, PIN_LEN));
     this.#write([...this.#kept].join(''));
   }

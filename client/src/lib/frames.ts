@@ -166,6 +166,11 @@ export function readMember(v: unknown, limits: NameLimits = NAME_LIMITS): Member
   // `card` and `skin` are read by `mendMember` (cases.ts), as they come.
   if (v.card !== undefined) m.card = v.card as string;
   if (v.skin !== undefined) m.skin = v.skin as Member['skin'];
+  // Whether they signed it is looked at where it is used.
+  if (isObj(v.dm_key)) {
+    const key = need({ enc: int(v.dm_key.enc, 1, 255)!, ts: time(v.dm_key.ts)!, sig: id(v.dm_key.sig, SIG)! });
+    if (key) m.dm_key = key;
+  }
   return m;
 }
 

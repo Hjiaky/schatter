@@ -161,6 +161,15 @@ export interface Member {
   card?: string;
   /** The item they wear on their card. */
   skin?: WornSkin;
+  /** Their signed statement that they have a client that opens sealed messages (feature `dm_enc`). */
+  dm_key?: DmKey;
+}
+
+/** `sig` is the member's over `dmKeyPayload`. */
+export interface DmKey {
+  enc: number;
+  ts: number;
+  sig: string;
 }
 
 /**
@@ -543,6 +552,7 @@ export type ClientMsg =
   | { t: 'block'; user: string; on: boolean }
   | { t: 'dm_policy'; allow: 'everyone' | 'nobody' }
   | { t: 'poke'; to: string; id: string; ts: number; text: string; sig: string }
+  | { t: 'dm_key'; enc: number; ts: number; sig: string }
   | { t: 'dm_archive'; channel: string; on: boolean; seq?: number }
   | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
@@ -950,6 +960,9 @@ export const gamePayload = (serverId: string, tableId: string, moduleSha256: str
   `schatter-game-v1\n${serverId}\n${tableId}\n${moduleSha256}\n${n}\n${dataSha256}`;
 
 /** A poke names who it is for, so a server cannot hand it to someone else. */
+/** A member states that they have a client that opens sealed messages up to the form `enc`: `proto::dm_key_payload`. */
+export const dmKeyPayload = (serverId: string, enc: number, ts: number) => `schatter-dmkey-v1\n${serverId}\n${enc}\n${ts}`;
+
 export const pokePayload = (serverId: string, to: string, pokeId: string, ts: number, text: string) =>
   `schatter-poke-v1\n${serverId}\n${to}\n${pokeId}\n${ts}\n${text}`;
 
