@@ -1531,6 +1531,33 @@ async fn ten_items_are_fused_into_one() {
     );
     screenshot("fuse-2-full");
 
+    // No place is left: an eleventh is told so, and not taken. Taken out by
+    // the keyboard, the next piece has the focus.
+    xdotool(&["mousemove", "638", "740"]);
+    xdotool(&["click", "--repeat", "6", "5"]);
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    click(FIRST_TILE.0 + 149, FIRST_TILE.1 + 30);
+    app.expect("full", |l| {
+        assert!(!l.starts_with("TRACE fuse pieces 11"));
+        l == "TRACE fuse is full"
+    })
+    .await;
+    // From the tier that is fused back to the last of the pieces.
+    click(FUSE_BLUE.0, FUSE_BLUE.1);
+    xdotool(&["key", "shift+Tab"]);
+    for n in [9, 8] {
+        xdotool(&["key", "Return"]);
+        app.expect("taken out by the keyboard", |l| {
+            l == format!("TRACE fuse pieces {n}")
+        })
+        .await;
+    }
+    screenshot("fuse-2-keyboard");
+    click(FUSE_FILL.0, FUSE_FILL.1);
+    app.expect("all ten again", |l| l == "TRACE fuse pieces 10")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
     // One of the ten is somebody else's: refused, and all of them stay.
     sql("c.execute(\"UPDATE items SET user='nobody' WHERE id=?\",('%016x'%4,))");
     click(FUSE_DO.0, FUSE_DO.1);
@@ -1567,6 +1594,59 @@ async fn ten_items_are_fused_into_one() {
     app.expect("the crucible again", |l| l == "TRACE fuse 2")
         .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
+    // In a low window the crucible goes by with the shelf, and is fetched
+    // when something happens in it: dark, as it is then in every theme.
+    xdotool(&["key", "Return"]);
+    app.expect("filled by the keyboard", |l| l == "TRACE fuse pieces 10")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let shot = scratch.join("low.png");
+    let dark = || {
+        let _ = Command::new("import")
+            .args(["-window", "root", "-crop", "600x400+340+170", "+repage"])
+            .arg(&shot)
+            .status();
+        let now = image::open(&shot).unwrap().to_rgb8();
+        now.pixels().filter(|p| p.0.iter().all(|c| *c < 70)).count() as f32 / 240_000.0
+    };
+    xdotool(&["getactivewindow", "windowsize", "--sync", "1400", "560"]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    xdotool(&["mousemove", "640", "400"]);
+    xdotool(&["click", "5"]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("fuse-6-low");
+    let before = dark();
+    click(FUSE_DO.0, 302);
+    app.expect("answered again", |l| {
+        l.starts_with("TRACE fuse answered 3 ")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let run = dark();
+    screenshot("fuse-7-low-run");
+    app.expect("shown again", |l| l == "TRACE fuse shown 3")
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let made = dark();
+    screenshot("fuse-8-low-made");
+    println!("dark: {before} before, {run} while it runs, {made} after");
+    // What glows in it is not dark: with half of it in view it were 0.17.
+    assert!(before < 0.05, "the crucible was in view already");
+    assert!(run > 0.25 && made > 0.25, "the crucible is out of view");
+    xdotool(&["getactivewindow", "windowsize", "--sync", "1400", "862"]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    xdotool(&["key", "Escape"]);
+    app.expect("closed from what came of it", |l| {
+        l == "TRACE dialog closed"
+    })
+    .await;
+    click(392, 905);
+    app.expect("the collection again", |l| l == "TRACE dialog collection")
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    click(FUSE_START.0, FUSE_START.1);
+    app.expect("the crucible once more", |l| l == "TRACE fuse 2")
+        .await;
     xdotool(&["key", "Escape"]);
     app.expect("left", |l| {
         assert_ne!(l, "TRACE dialog closed");
@@ -1586,9 +1666,11 @@ const FUSE_START: (u32, u32) = (905, 595);
 const FIRST_TILE: (u32, u32) = (414, 690);
 const FIRST_SEAT: (u32, u32) = (708, 254);
 const FUSE_DO: (u32, u32) = (395, 597);
+const FUSE_BLUE: (u32, u32) = (712, 512);
 const FUSE_FILL: (u32, u32) = (502, 597);
-const FUSE_WEAR_Y: u32 = 512;
-const FUSE_MORE: (u32, u32) = (520, 512);
+/// What came of it is acted on where it was fused: nothing has moved.
+const FUSE_WEAR_Y: u32 = 597;
+const FUSE_MORE: (u32, u32) = (520, 597);
 
 /// "Show collection" in the news of cases, under its words, which do not
 /// leave it room beside them.

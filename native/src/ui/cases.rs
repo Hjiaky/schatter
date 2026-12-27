@@ -1579,7 +1579,9 @@ impl Client {
         let picked = d
             .chosen
             .as_ref()
-            .filter(|_| !picking)
+            // What came of fusing stands large in the crucible: it is marked
+            // on the shelf, and not shown a second time beside it.
+            .filter(|c| !picking && fuse.and_then(Fuse::made) != Some(c.as_str()))
             .and_then(|c| shelf.iter().find(|i| i.id == *c))
             .cloned();
         let count = shelf.len();
@@ -1685,8 +1687,10 @@ impl Client {
                 .font(weight(TEXT_M, BOLD))
                 .color(th.text)
                 .key("items-count")
-                .grow(1.0)
-                .min_w(0.0),
+                // Whole, or the filters go under it: in a narrow window
+                // they would lie on it.
+                .nowrap()
+                .grow(1.0),
         );
         let mut list = None;
         if items.len() > 1 {
@@ -1796,10 +1800,10 @@ impl Client {
             parts::hint(t("cases.items.none"), th).key("items-none")
         } else {
             parts::hint(
-                t(if picking {
-                    "cases.fuse.hint"
-                } else {
-                    "cases.items.hint"
+                t(match fuse {
+                    Some(f) if picking && !f.locked() && !f.has_room() => "cases.fuse.full",
+                    _ if picking => "cases.fuse.hint",
+                    _ => "cases.items.hint",
                 }),
                 th,
             )
@@ -1812,7 +1816,7 @@ impl Client {
             lead = lead.child(if busy {
                 start.disabled(true).opacity(0.5).cursor(Cursor::Default)
             } else {
-                start.on_press_tx(|c: &mut Client, tx| c.fuse_start(tx))
+                start.on_press_tx(|c: &mut Client, tx| c.fuse_start(None, tx))
             });
         }
         shelf_part = shelf_part.child(lead);
@@ -1859,15 +1863,15 @@ impl Client {
 
         // ---- the side
         let mut side = col().w(SIDE).gap(S5);
+        let beside = picked.is_some();
         if let Some(p) = picked {
             side = side.child(self.picked_view(&key, &p, held, d.discarding));
         }
-        side = side.child(self.mine_view(&key, held, d.chosen.is_some()));
+        side = side.child(self.mine_view(&key, held, beside));
         side = side.child(self.how_view(&key, held, &limits, s.has("cases")));
 
         if let Some(f) = fuse {
-            let around = f.around(now);
-            let (shelf_part, side) = (shelf_part.opacity(around), side.opacity(around));
+            let shelf_part = shelf_part.opacity(f.around(now));
             // Another shelf once it is told what came of it: from its top.
             // The crucible stays in view, and the shelf goes by under it; in
             // a low window there is no room for both, and it goes by too.
@@ -1881,6 +1885,8 @@ impl Client {
                     .min_h(0.0)
                     .scroll(rune::ScrollSpec::default())
                     .scroll_edge_fade(24.0)
+                    // What the keyboard goes to is clear of where it fades.
+                    .scroll_margin(28.0)
             };
             let main = if low {
                 scrolled(if picking { "fuse-all" } else { "made-all" })
@@ -2070,7 +2076,14 @@ impl Client {
                 let rank = won.tier.min(skin::MAX_TIER);
                 let tint = colour(rank);
                 let prize = self
-                    .prize_view(won, t, scene.motion, &scene.sparks, (300.0, 96.0))
+                    .prize_view(
+                        won,
+                        t,
+                        scene.motion,
+                        &scene.sparks,
+                        (300.0, 96.0),
+                        self.th.text,
+                    )
                     .mb(S2);
                 // Its finish, pattern and heat stand beside the stage,
                 // where it is picked once shown (`picked_view`): not twice.
@@ -2104,15 +2117,15 @@ impl Client {
         motion: bool,
         sparks: &[Spark],
         (w, h): (f32, f32),
+        ink: rune::Color,
     ) -> El {
-        let th = &self.th;
         let rank = won.tier.min(skin::MAX_TIER);
         let tint = colour(rank);
         let (size, seen) = if motion {
             let length = (420.0 + f64::from(rank) * 60.0) / 1000.0;
             let u = (t / length).clamp(0.0, 1.0);
             let u = 1.0 - (1.0 - u).powi(3);
-            let peak = 1.06 + f64::from(rank) * 0.02;
+            let peak = 1.08 + f64::from(rank) * 0.03;
             (
                 keyframes(&[0.0, 0.55, 1.0], &[0.55, peak, 1.0], u),
                 keyframes(&[0.0, 0.55, 1.0], &[0.0, 1.0, 1.0], u),
@@ -2159,7 +2172,7 @@ impl Client {
                 prize = prize.child(
                     text(s.sign.to_string())
                         .font(TEXT_M.mono())
-                        .color(th.text)
+                        .color(ink)
                         .nowrap()
                         .absolute(s.x / 100.0 * w, 0.0)
                         .offset(0.0, -s.rise * eased)
@@ -2201,6 +2214,8 @@ impl Client {
             // stays free for it; the one on the card cannot go there.
             let taken = fuse.is_some_and(|f| f.holds(&item.id));
             let barred = fuse.is_some_and(|f| on_card || f.locked());
+            // The crucible has no place left for it: pressed, it says so.
+            let over = !taken && !barred && fuse.is_some_and(|f| !f.has_room());
             let picked = fuse.is_none() && chosen.as_deref() == Some(item.id.as_str());
             let said = tp(
                 if on_card {
@@ -2238,7 +2253,7 @@ impl Client {
                     .grow(1.0)
                     .min_w(0.0)
                     .radius(RADIUS_S)
-                    .clip_rounded(RADIUS_S)
+                    .focus_ring(2.0, 0.0, th.accent)
                     .fill(if picked {
                         th.fill_hover
                     } else {
@@ -2246,47 +2261,65 @@ impl Client {
                     })
                     .hover_fill(if picked {
                         th.fill_hover
-                    } else if barred {
+                    } else if barred || over {
                         th.surface_side
                     } else {
                         th.fill
                     })
-                    .cursor(if barred {
+                    .cursor(if barred || over {
                         Cursor::Default
                     } else {
                         Cursor::Pointer
                     })
-                    .child(
-                        el().w_full()
-                            .h(TILE_BAND)
-                            .fill(th.surface_rail)
-                            .opacity(if taken {
-                                0.12
-                            } else if fuse.is_some() && on_card {
-                                0.45
-                            } else {
-                                1.0
-                            })
-                            .children(self.skin_pixels(&item.look, TILE, true).map(|p| {
-                                el().w_full().h(TILE_BAND).pixels_fit(&p, SurfaceFit::Fill)
-                            })),
-                    )
-                    .child(
-                        el().w_full()
-                            .h(S1)
-                            .fill(colour(item.look.tier))
-                            .opacity(if taken { 0.12 } else { 1.0 }),
-                    )
+                    // Cut to the tile's shape inside it: cut itself, it would lose
+                    // the ring of the keyboard's focus.
                     .child(
                         col()
-                            .h(UNDER)
-                            .px(S2)
-                            .opacity(if taken { 0.55 } else { 1.0 })
-                            .justify_center()
-                            .child(parts::small(item.finish.clone(), th.text).truncate())
-                            .child(under.truncate()),
+                            .w_full()
+                            .radius(RADIUS_S)
+                            .clip_rounded(RADIUS_S)
+                            .child(
+                                el().w_full()
+                                    .h(TILE_BAND)
+                                    .fill(th.surface_rail)
+                                    .opacity(if taken {
+                                        0.12
+                                    } else if fuse.is_some() && on_card || over {
+                                        0.4
+                                    } else {
+                                        1.0
+                                    })
+                                    .children(self.skin_pixels(&item.look, TILE, true).map(|p| {
+                                        el().w_full().h(TILE_BAND).pixels_fit(&p, SurfaceFit::Fill)
+                                    })),
+                            )
+                            .child(el().w_full().h(S1).fill(colour(item.look.tier)).opacity(
+                                if taken {
+                                    0.12
+                                } else if over {
+                                    0.4
+                                } else {
+                                    1.0
+                                },
+                            ))
+                            .child(
+                                col()
+                                    .h(UNDER)
+                                    .px(S2)
+                                    .opacity(if taken { 0.55 } else { 1.0 })
+                                    .justify_center()
+                                    .child(
+                                        parts::small(
+                                            item.finish.clone(),
+                                            if over { th.text_2 } else { th.text },
+                                        )
+                                        .truncate(),
+                                    )
+                                    .child(under.truncate()),
+                            ),
                     )
                     .disabled(barred)
+                    .aria_disabled(over)
                     .on_press_tx(move |c: &mut Client, tx| {
                         if c.collection()
                             .and_then(|d| d.fuse.as_ref())

@@ -11,6 +11,9 @@
 //! server's: the pieces lean in while it is waited for, only its answer
 //! takes them to the end, and a refusal lays them where they were.
 //!
+//! While it burns the light over it is out, whatever the theme: only in the
+//! dark do colours add up to light ([`Fuse::night`]).
+//!
 //! Everything is drawn from the clock ([`Melt::phase`], [`Flight`]): the
 //! window is woken for frames only while something moves, and what stands
 //! costs nothing.
@@ -19,7 +22,8 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use rune::{
-    Color, Cursor, Cx, Easing, El, LiveRegion, Shadow, Spring, SurfaceFit, Tx, col, el, row, text,
+    Anim, Color, Cursor, Cx, Easing, El, LineCap, LiveRegion, Shadow, Shape, Spring, SurfaceFit,
+    Tx, col, el, row, text,
 };
 use schatter_core::wire::{Item, Request};
 
@@ -33,6 +37,7 @@ use super::screens::Fire;
 use super::theme::*;
 use crate::cases::{Held, takes};
 use crate::net::Cmd;
+use crate::skin::TIER_COLOUR;
 use crate::skin::{self, Look, molten};
 use crate::unbox::{self, hush, melt};
 
@@ -46,9 +51,15 @@ const FLIGHT: f32 = 0.3;
 const BACK: f32 = 0.24;
 const FADE_OUT: f64 = 0.26;
 const FADE_IN: f64 = 0.52;
+/// How long the light over the crucible takes to go out, and to come back
+/// (`DIM` in `fuse.ts`), and what it is dark like (`--night`).
+const DIM: f32 = 0.35;
+const NIGHT: u32 = 0x0c0d12;
 /// What stands round the crucible goes, and what takes its place comes.
 const TURN_OUT: f64 = 0.18;
 const TURN_IN: f64 = 0.3;
+/// How long the full crucible shakes its head.
+const NUDGE: f32 = 0.26;
 /// Between two pieces that are filled in.
 const POUR: Duration = Duration::from_millis(65);
 /// `cubic-bezier(0.2, 0.7, 0.3, 1)`, the web's `--ease`.
@@ -116,6 +127,87 @@ impl Rim {
             ry * left * (x * turn.sin() + y * turn.cos()),
         )
     }
+}
+
+/// A drop of colour on its way (`drop` in `fuse.ts`): from the middle, where
+/// it is going (radians), its size, how much of it is seen, and how much of a
+/// tail it draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Drop {
+    at: (f32, f32),
+    angle: f32,
+    size: f32,
+    seen: f32,
+    tail: f32,
+}
+
+impl Rim {
+    /// The `c`th of the three drops that the piece `i` of `n` melts to, at
+    /// `v` of its way, each a little behind the one before it. They do not
+    /// become one point, but one drop that has all of them in it.
+    fn drop(&self, i: usize, n: usize, c: usize, v: f32, from: f32) -> Drop {
+        let seat = self.seats.get(i).copied().unwrap_or_default();
+        let lag = c as f32 * 0.1;
+        let edge = (i * 3 + c) as f32 / (n * 3).max(1) as f32 * std::f32::consts::TAU;
+        let at = |v: f32| {
+            let w = ((v - lag) / (1.0 - lag)).max(0.0);
+            let (x, y) = self.drawn(seat, w, from);
+            let out = 13.0 * w.powi(3);
+            let turn = edge + w * 3.0;
+            (w, (x + out * turn.cos(), y + 0.7 * out * turn.sin()))
+        };
+        let (w, place) = at(v);
+        let ((_, a), (_, b)) = (at((v - 0.01).max(0.0)), at((v + 0.01).min(1.0)));
+        Drop {
+            at: place,
+            angle: (b.1 - a.1).atan2(b.0 - a.0),
+            size: (0.42 + 0.5 * (std::f32::consts::PI * (w * 0.86).min(1.0)).sin())
+                * (1.0 - c as f32 * 0.1),
+            // Thirty of them lie on each other in the end: each gives less,
+            // or all is one white spot.
+            seen: 0.62 * ((w - 0.08) / 0.3).clamp(0.0, 1.0) * (1.0 - 0.72 * w.powi(5)),
+            tail: (std::f32::consts::PI * w.powf(1.4)).sin().max(0.0),
+        }
+    }
+}
+
+/// How hard it is struck, by the rank of what came of it (`strike` in
+/// `fuse.ts`): how much the crucible is lit in its colour and for how long
+/// (seconds), its rings and its sparks. Every tier has the whole of it, and
+/// each more than the one before it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Strike {
+    light: f32,
+    long: f32,
+    rings: u32,
+    sparks: usize,
+}
+
+fn strike(rank: u32) -> Strike {
+    let k = rank.clamp(1, 4);
+    let i = k as usize - 1;
+    Strike {
+        light: [0.66, 0.74, 0.84, 0.96][i],
+        long: [0.9, 1.15, 1.5, 2.0][i],
+        rings: k,
+        sparks: [18, 26, 36, 52][i],
+    }
+}
+
+/// Spark `i` of `n` that fly out of the strike (`spark` in `fuse.ts`): where
+/// to (radians), from where and to where (from the middle, where the picture
+/// is 300 wide), how long it is and how long it takes (a share each).
+fn spark(i: usize, n: usize) -> (f32, f32, f32, f32, f32) {
+    let (a, b) = ((i as f32 * 0.618_034) % 1.0, (i as f32 * 0.754_878) % 1.0);
+    let angle = (i as f32 + 1.8 * a) / n.max(1) as f32 * std::f32::consts::TAU;
+    let edge = 1.0 / (angle.cos() / 164.0).hypot(angle.sin() / 62.0);
+    (
+        angle,
+        edge * (0.6 + 0.4 * a),
+        edge * (1.25 + 0.75 * b) + 40.0,
+        0.5 + 0.7 * b,
+        0.65 + 0.35 * a,
+    )
 }
 
 /// A piece in the crucible.
@@ -205,17 +297,15 @@ impl Melt {
         }
         let rank = f64::from(self.made.tier);
         let sparks = self.sparks.iter().map(Spark::gone).fold(0.0, f64::max);
-        // The flash, the rings, the light over the whole crucible, and the
-        // picture that makes room for its words while the rest comes.
-        let light = if rank >= 3.0 {
-            0.9 + 0.7 * (rank - 3.0)
-        } else {
-            0.0
-        };
+        // The flash, the rings, the sparks that are struck, the light over
+        // the whole crucible, and the picture that makes room for its words
+        // while the rest comes.
+        let hard = strike(self.made.tier);
         sparks
             .max(0.52 + 0.13 * rank)
-            .max(0.7 + 0.25 * (rank - 1.0))
-            .max(light)
+            .max(0.82 + 0.25 * f64::from(hard.rings - 1))
+            .max(0.76 + 0.13 * rank)
+            .max(f64::from(hard.long))
             .max(stand(self.made.tier, true) + 0.34)
     }
 
@@ -247,6 +337,13 @@ pub struct Fuse {
     pub(super) refusal: Option<&'static str>,
     /// Since when every place has its piece.
     ready: Option<Instant>,
+    /// Somebody wanted to put one more into the full crucible: since when it
+    /// says so.
+    nudged: Option<Instant>,
+    /// Since when the light over it goes out, and since when it comes back,
+    /// from how dark it was.
+    dark: Option<Instant>,
+    light: Option<(Instant, f32)>,
     melt: Option<Melt>,
 }
 
@@ -264,7 +361,30 @@ impl Fuse {
             back: None,
             refusal: None,
             ready: None,
+            nudged: None,
+            dark: None,
+            light: None,
             melt: None,
+        }
+    }
+
+    /// How dark it is over the crucible, up to 1. With less motion it goes
+    /// with the picture that goes.
+    fn night(&self, now: Instant) -> f32 {
+        let since = |at: Instant| {
+            EASE.eval((now.saturating_duration_since(at).as_secs_f32() / DIM).clamp(0.0, 1.0))
+        };
+        if let Some(m) = self.melt.as_ref().filter(|m| !m.motion) {
+            return if matches!(m.phase(now), Phase::Reveal(_)) {
+                1.0
+            } else {
+                0.0
+            };
+        }
+        match (self.dark, self.light) {
+            (Some(at), _) => since(at),
+            (None, Some((at, from))) => from * (1.0 - since(at)),
+            _ => 0.0,
         }
     }
 
@@ -305,6 +425,16 @@ impl Fuse {
         self.slots.iter().flatten().any(|p| p.id == id)
     }
 
+    /// Whether there is a place for one more.
+    pub(super) fn has_room(&self) -> bool {
+        !self.full()
+    }
+
+    /// The item that came of it, while it stands in the crucible.
+    pub(super) fn made(&self) -> Option<&str> {
+        self.melt.as_ref().map(|m| m.id.as_str())
+    }
+
     pub(super) fn locked(&self) -> bool {
         !self.choosing()
     }
@@ -329,8 +459,13 @@ impl Fuse {
 
     /// Whether something moves by itself now.
     fn moving(&self, now: Instant) -> bool {
+        let lately = |at: Option<Instant>, long: f32| {
+            at.is_some_and(|at| now.saturating_duration_since(at).as_secs_f32() < long)
+        };
         !self.flights.is_empty()
             || self.asking.is_some()
+            || lately(self.light.map(|(at, _)| at), DIM)
+            || lately(self.nudged, NUDGE)
             || self.melt.as_ref().is_some_and(|m| m.moving(now))
             || self
                 .back
@@ -361,11 +496,63 @@ fn stand(rank: u32, motion: bool) -> f64 {
     }
 }
 
+/// A tier's colour, to mix.
+fn tint_of(tier: u32) -> u32 {
+    TIER_COLOUR[tier.min(skin::MAX_TIER) as usize]
+}
+
 /// How much of the crucible's glow and its mould's edge shows with so many
 /// pieces in it: from `least` to all of it.
 fn heat(filled: usize, of: usize, least: f32) -> f32 {
     let share = filled as f32 / of.max(1) as f32;
     least + (1.0 - least) * share.powf(1.4)
+}
+
+/// A drop that glows: a core as `hot` as it is, and its light round it.
+fn glow_of(colour: Color, hot: Color, at: (f32, f32), size: f32, seen: f32) -> El {
+    let d = DROP * size.max(0.01);
+    el().absolute(at.0 - d / 2.0, at.1 - d / 2.0)
+        .w(d)
+        .h(d)
+        .radius(d / 2.0)
+        .radial_gradient(
+            [0.5, 0.5],
+            d / 2.0,
+            [
+                (0.0, hot.alpha(seen)),
+                (0.08, hot.alpha(seen)),
+                (0.17, colour.alpha(seen)),
+                (0.32, colour.alpha(0.5 * seen)),
+                (0.6, colour.alpha(0.15 * seen)),
+                (1.0, colour.alpha(0.0)),
+            ],
+        )
+}
+
+/// What it draws behind it, where it came from.
+fn tail_of(colour: Color, at: (f32, f32), light: f32, d: &Drop) -> Option<El> {
+    let (w, h) = (96.0 * d.size * d.tail, 36.0 * d.size);
+    let seen = (d.seen * d.tail * light * 1.3).min(1.0);
+    (w > 2.0 && seen > 0.01).then(|| {
+        let (cx, cy) = (
+            at.0 - d.angle.cos() * w / 2.0,
+            at.1 - d.angle.sin() * w / 2.0,
+        );
+        el().absolute(cx - w / 2.0, cy - h / 2.0)
+            .w(w)
+            .h(h)
+            .radial_gradient(
+                [1.0, 0.5],
+                [w, h / 2.0],
+                [
+                    (0.0, colour.alpha(seen)),
+                    (0.45, colour.alpha(0.3 * seen)),
+                    (1.0, colour.alpha(0.0)),
+                ],
+            )
+            .rotate(d.angle)
+            .rotate_motion(Anim::INSTANT)
+    })
 }
 
 /// A drop of `colour` about a point: soft at its edge, `size` times its own.
@@ -437,8 +624,9 @@ impl Client {
         )
     }
 
-    /// "Fuse…": into the crucible, or why not.
-    pub(super) fn fuse_start(&mut self, tx: &mut Tx) {
+    /// "Fuse…": into the crucible, for the tier `wanted` where one was
+    /// named, or why not.
+    pub(super) fn fuse_start(&mut self, wanted: Option<u32>, tx: &mut Tx) {
         // One picture takes the place of the other, and what moves is drawn
         // from the clock: nothing here eases by itself.
         tx.instant();
@@ -452,12 +640,22 @@ impl Client {
         let enough = |tier: &u32| counts.iter().any(|(t, n)| t == tier && *n >= takes);
         // The tier the shelf was showing, where there are enough of it;
         // else the commonest there are.
-        let shown = self.collection_mut().and_then(|d| d.only).filter(enough);
+        let shown = wanted
+            .or_else(|| self.collection_mut().and_then(|d| d.only))
+            .filter(enough);
         let rank = shown.or_else(|| (0..skin::MAX_TIER).find(enough));
         self.cases_closing();
+        let now = Instant::now();
+        let still = self.system_calm.get();
         let Some(d) = self.collection_mut() else {
             return;
         };
+        // From what came of the last ones: the light comes back.
+        let light = d
+            .fuse
+            .as_ref()
+            .filter(|_| !still)
+            .map(|f| (now, f.night(now)));
         let Some(rank) = rank.filter(|_| on) else {
             d.explain = true;
             return;
@@ -467,7 +665,10 @@ impl Client {
         d.scene = None;
         d.choosing = None;
         d.refusal = None;
-        d.fuse = Some(Fuse::new(rank, takes));
+        d.fuse = Some(Fuse {
+            light,
+            ..Fuse::new(rank, takes)
+        });
         self.trace(|| format!("fuse {rank}"));
         tx.focus_when_shown("fuse-fill", tx.focus_visible());
     }
@@ -603,6 +804,9 @@ impl Client {
         };
         let (n, of, rank) = (f.filled(), f.slots.len(), f.rank);
         let Some(i) = f.slots.iter().position(Option::is_none) else {
+            f.nudged = (!still).then_some(now);
+            self.trace(|| "fuse is full".into());
+            tx.announce(t("cases.fuse.full"), LiveRegion::Polite);
             return;
         };
         if look.tier != rank || f.holds(&id) {
@@ -623,13 +827,14 @@ impl Client {
         }
         self.fuse_tap(n, of, false);
         self.trace(|| format!("fuse pieces {}", n + 1));
-        tx.announce(
-            tp(
-                "cases.fuse.countSaid",
-                &[("count", &(n + 1).to_string()), ("n", &of.to_string())],
-            ),
-            LiveRegion::Polite,
+        let mut said = tp(
+            "cases.fuse.countSaid",
+            &[("count", &(n + 1).to_string()), ("n", &of.to_string())],
         );
+        if n + 1 == of {
+            said = format!("{said}. {}", t("cases.fuse.full"));
+        }
+        tx.announce(said, LiveRegion::Polite);
         if n + 1 == of && tx.focus_within("fuse-foot") {
             // The button that filled it has nothing left to do.
             tx.focus("fuse-do", tx.focus_visible());
@@ -662,6 +867,15 @@ impl Client {
         };
         f.ready = None;
         let (n, of) = (f.filled(), f.slots.len());
+        // Taken out by the keyboard: on from the next piece, and from the
+        // last one to the button that fills it up.
+        if tx.focus_within(&format!("fuse-piece-{i}")) {
+            let next = (1..of)
+                .map(|k| (i + k) % of)
+                .find(|&k| f.slots[k].is_some());
+            let to = next.map_or_else(|| "fuse-fill".into(), |k| format!("fuse-piece-{k}"));
+            tx.focus_when_shown(to, tx.focus_visible());
+        }
         self.fuse_tap(n, of, true);
         self.trace(|| format!("fuse pieces {n}"));
         tx.announce(
@@ -702,6 +916,7 @@ impl Client {
         tx.instant();
         let Some(key) = self.fuse_key() else { return };
         let now = Instant::now();
+        let still = self.system_calm.get();
         let online = self
             .server(&key)
             .is_some_and(|s| s.status == crate::net::ConnStatus::Online);
@@ -724,12 +939,17 @@ impl Client {
         f.pouring = None;
         f.frozen = Some(items);
         f.asking = Some(now);
+        f.nudged = None;
+        f.dark = (!still).then_some(now);
         self.held_mut(&key).fuse_asked();
         self.send(Cmd::Request {
             server: key,
             request: Request::CaseCraft { ids },
         });
         self.trace(|| "fuse asked".into());
+        // In a low window the crucible goes by with the shelf: what happens
+        // now happens there.
+        tx.scroll_center_in("fuse-all", "fuse-bowl");
         if tx.focus_within("fuse-foot") {
             tx.focus_when_shown("fuse-skip", tx.focus_visible());
         }
@@ -744,6 +964,8 @@ impl Client {
             return;
         }
         if let Some(f) = self.fuse_mut().filter(|f| f.asking.is_some()) {
+            f.light = Some((now, f.night(now)));
+            f.dark = None;
             f.back = Some((now, f.leaning(now, still)));
             f.asking = None;
             f.frozen = None;
@@ -1021,6 +1243,8 @@ impl Client {
         let rim = Rim::new(width, n);
         let (cx, cy) = (width / 2.0, rim.height / 2.0);
         let still = self.system_calm.get();
+        let night = f.night(now);
+        let to = f.melt.as_ref().map_or(f.rank + 1, |m| m.made.tier);
         let bowl = el()
             .key("fuse-bowl")
             .w_full()
@@ -1028,7 +1252,24 @@ impl Client {
             .radius(RADIUS_S)
             .fill(th.surface_rail)
             .clip_rounded(RADIUS_S)
-            .motion(Spring::NONE);
+            .motion(Spring::NONE)
+            .children((night > 0.0).then(|| {
+                // Tinted a little by what will come of it.
+                let ground = |share: f32| {
+                    mix(Srgb::rgb(tint_of(to)), Srgb::rgb(NIGHT), share)
+                        .colour()
+                        .alpha(night)
+                };
+                el().key("fuse-night")
+                    .absolute(0.0, 0.0)
+                    .w(width)
+                    .h(rim.height)
+                    .radial_gradient(
+                        [0.5, 0.5],
+                        [width / 2.0, rim.height / 2.0],
+                        [(0.0, ground(0.2)), (1.0, ground(0.07))],
+                    )
+            }));
         let phase = f.melt.as_ref().map(|m| m.phase(now));
         if let (Some(m), Some(Phase::Reveal(t))) = (&f.melt, phase) {
             return bowl.child(self.fuse_made(m, t, (width, rim.height), n, f.rank));
@@ -1066,7 +1307,19 @@ impl Client {
         // Running together: each piece on its way, and what it melts to
         // behind it.
         let u = gone;
+        // The held breath: one drop that draws itself together, white hot
+        // where all of them meet.
+        let small = match phase {
+            Some(Phase::Hush(u)) => 1.0 - 0.28 * Easing::cubic(0.3, 0.0, 0.6, 1.0).eval(u as f32),
+            _ => 1.0,
+        };
+        let place = |d: &Drop| (cx + d.at.0 * small, cy + d.at.1 * small);
+        // Rune lays one colour over another and does not add them up, as the
+        // web does: so each gives more light here.
+        let lit = |seen: f32| (1.5 * seen).min(1.0);
         let mut tiles = Vec::new();
+        // The tails lie under the drops, and only the first of a piece has one.
+        let mut tails = Vec::new();
         let mut drops = Vec::new();
         for (i, (slot, seat)) in f.slots.iter().zip(&rim.seats).enumerate() {
             let Some(piece) = slot else { continue };
@@ -1085,50 +1338,32 @@ impl Client {
                 );
             }
             for (c, tint) in molten(&piece.look).into_iter().enumerate() {
-                // Each colour a little behind the one before it: a drop
-                // with a tail.
-                let lag = c as f32 * 0.1;
-                let v = ((v - lag) / (1.0 - lag)).max(0.0);
-                let seen = 0.9 * ((v - 0.08) / 0.34).clamp(0.0, 1.0);
-                if seen <= 0.0 {
-                    continue;
+                let drop = rim.drop(i, n, c, v, m.from);
+                if drop.seen > 0.0 {
+                    let hot = mix(Srgb::rgb(0xffffff), Srgb::rgb(tint), 0.6).colour();
+                    if let Some(tail) = (c == 0)
+                        .then(|| tail_of(rgb(tint), place(&drop), lit(1.0), &drop))
+                        .flatten()
+                    {
+                        tails.push(tail);
+                    }
+                    drops.push((rgb(tint), hot, drop));
                 }
-                let (x, y) = rim.drawn(*seat, v, m.from);
-                // They do not become one point, but one drop that has all
-                // of them in it.
-                let edge = (i * 3 + c) as f32 / (n * 3) as f32 * std::f32::consts::TAU + v * 3.0;
-                let r = 13.0 * v.powi(3);
-                let size =
-                    (0.42 + 0.5 * (std::f32::consts::PI * v * 0.86).sin()) * (1.0 - c as f32 * 0.1);
-                drops.push((
-                    rgb(tint),
-                    (x + r * edge.cos(), y + 0.7 * r * edge.sin()),
-                    size,
-                    seen,
-                ));
             }
         }
-        // The held breath: one drop that draws itself together, white hot
-        // where all of them meet.
-        let small = match phase {
-            Some(Phase::Hush(u)) => 1.0 - 0.28 * Easing::cubic(0.3, 0.0, 0.6, 1.0).eval(u as f32),
-            _ => 1.0,
-        };
         let core = ((u - 0.62) / 0.38).clamp(0.0, 1.0);
         bowl.child(mould)
             .children(tiles)
-            .children(drops.into_iter().map(|(tint, (x, y), size, seen)| {
-                drop_of(
-                    tint,
-                    0.18,
-                    (cx + x * small, cy + y * small),
-                    size * small,
-                    seen,
-                )
-            }))
+            .children(tails)
+            .children(
+                drops.iter().map(|(tint, hot, d)| {
+                    glow_of(*tint, *hot, place(d), d.size * small, lit(d.seen))
+                }),
+            )
             .children((core > 0.0).then(|| {
-                let size = (0.25 + 0.45 * core) * small;
-                drop_of(th.on_media, 0.18, (cx, cy), size, 0.95 * core)
+                // What comes of all of them has a wider light of its own.
+                let size = (0.35 + 0.95 * core) * small;
+                glow_of(th.on_media, th.on_media, (cx, cy), size, 0.95 * core)
             }))
     }
 
@@ -1147,6 +1382,8 @@ impl Client {
     ) -> El {
         let th = &self.th;
         let to = colour(f.rank + 1);
+        // What is written on it is light once it is dark.
+        let dark = f.night(now) > 0.4;
         let n = f.slots.len();
         // It heats slowly, not at once: what was in it before the last piece
         // landed, going over into what is in it now.
@@ -1178,6 +1415,11 @@ impl Client {
             };
         }
         let (w, h) = (rim.mould.0 * size, rim.mould.1 * size);
+        // Full, and one more was to go in: it shakes its head.
+        let shake = f.nudged.map_or(0.0, |at| {
+            let u = now.saturating_duration_since(at).as_secs_f32() / NUDGE;
+            frames(&[0.0, 0.25, 0.6, 1.0], &[0.0, -5.0, 4.0, 0.0], u)
+        });
         let (gw, gh) = (rim.mould.0 * 1.56, rim.mould.1 * 1.92);
         let glow = el()
             .absolute(cx - gw / 2.0, cy - gh / 2.0)
@@ -1191,7 +1433,7 @@ impl Client {
         let edge = warm(0.1);
         let mut mould = col()
             .key("fuse-mould")
-            .absolute(cx - w / 2.0, cy - h / 2.0)
+            .absolute(cx - w / 2.0 + shake, cy - h / 2.0)
             .w(w)
             .h(h)
             .center()
@@ -1215,7 +1457,11 @@ impl Client {
                 k if k * 2 > n => Fire::High,
                 _ => Fire::Low,
             };
-            let ink = if filled > 0 { th.text } else { th.text_3 };
+            let ink = match filled {
+                _ if dark => th.on_media,
+                0 => th.text_3,
+                _ => th.text,
+            };
             mould = mould
                 .child(
                     // Lines of one length, one under the other: centred each by
@@ -1238,7 +1484,11 @@ impl Client {
                             "cases.fuse.count",
                             &[("count", &filled.to_string()), ("n", &n.to_string())],
                         ),
-                        if f.full() { th.text } else { th.text_2 },
+                        match f.full() {
+                            _ if dark => th.on_media,
+                            true => th.text,
+                            false => th.text_2,
+                        },
                     )
                     .key("fuse-count"),
                 );
@@ -1293,10 +1543,15 @@ impl Client {
                 _ => 0.0,
             };
             let (tw, tall) = (w * size, h * size);
-            let mut tile = self
-                .fuse_tile(&piece.look, tw, tall)
+            // Round the picture, which is cut to its shape, and so would cut
+            // off the ring of the keyboard's focus.
+            let mut tile = el()
                 .key(format!("fuse-piece-{i}"))
-                .absolute(cx + x * lean - tw / 2.0, cy + y * lean - tall / 2.0 - lift);
+                .absolute(cx + x * lean - tw / 2.0, cy + y * lean - tall / 2.0 - lift)
+                .w(tw)
+                .h(tall)
+                .radius(RADIUS_XS)
+                .child(self.fuse_tile(&piece.look, tw, tall));
             if choosing {
                 let look = &piece.look;
                 let (finish, pattern) = look.facts();
@@ -1311,6 +1566,8 @@ impl Client {
                 );
                 tile = tile
                     .reachable()
+                    .focus_ring(2.0, 2.0, th.accent)
+                    .focus_ring_radius(RADIUS_XS + 2.0)
                     .cursor(Cursor::Pointer)
                     .hover_group()
                     .named(tp("cases.fuse.takeOut", &[("item", &said)]))
@@ -1321,9 +1578,9 @@ impl Client {
         out
     }
 
-    /// What came of it, `t` seconds after it was struck: a flash in the new
-    /// colour, as many rings as the tier is high, from purple on the whole
-    /// crucible lit; then the picture makes room for what is said of it.
+    /// What came of it, `t` seconds after it was struck ([`strike`]): the
+    /// whole crucible lit in the new colour, once, and only fading from
+    /// there; a flash, rings and sparks; then the picture makes room for what is said of it.
     fn fuse_made(&self, m: &Melt, t: f64, (width, height): (f32, f32), n: usize, from: u32) -> El {
         let th = &self.th;
         let made = &m.made;
@@ -1349,16 +1606,33 @@ impl Client {
         let mut out = el().w(width).h(height);
         if m.motion {
             let out_of = |long: f32, late: f32| ((t - late) / long).clamp(0.0, 1.0);
-            if rank >= 3 {
-                let u = out_of(0.9 + (r - 3.0) * 0.7, 0.0);
-                let most = if rank >= 4 { 0.5 } else { 0.24 };
-                let seen = frames(&[0.0, 0.12, 1.0], &[0.0, most, 0.0], u);
+            let hard = strike(rank);
+            let seen = if t < 0.07 {
+                hard.light * t / 0.07
+            } else {
+                let u = out_of(hard.long - 0.07, 0.07);
+                hard.light * (1.0 - Easing::cubic(0.2, 0.5, 0.4, 1.0).eval(u))
+            };
+            if seen > 0.0 {
+                let lit = |k: f32, a: f32| {
+                    mix(Srgb::rgb(0xffffff), Srgb::rgb(tint_of(rank)), k)
+                        .colour()
+                        .alpha(a * seen)
+                };
                 out = out.child(
                     el().key("fuse-lit")
                         .absolute(0.0, 0.0)
                         .w(width)
                         .h(height)
-                        .fill(tint.alpha(seen)),
+                        .radial_gradient(
+                            [0.5, 0.5],
+                            [width / 2.0, height / 2.0],
+                            [
+                                (0.0, lit(0.3, 1.0)),
+                                (0.45, lit(0.0, 1.0)),
+                                (1.0, lit(0.0, 0.78)),
+                            ],
+                        ),
                 );
             }
             let u = out_of(0.52 + 0.13 * r, 0.0);
@@ -1375,34 +1649,83 @@ impl Client {
                             [0.5, 0.5],
                             [w / 2.0, h / 2.0],
                             [
-                                (0.0, tint.alpha(1.0 - k)),
-                                (0.55, tint.alpha(0.4 * (1.0 - k))),
+                                (0.0, th.on_media.alpha(1.0 - k)),
+                                (0.32, tint.alpha(1.0 - k)),
+                                (0.6, tint.alpha(0.4 * (1.0 - k))),
                                 (1.0, tint.alpha(0.0)),
                             ],
                         ),
                 );
             }
-            for ring in 0..rank {
+            for ring in 0..hard.rings {
                 let i = ring as f32;
-                let u = out_of(0.7 + 0.12 * i, 0.13 * i);
+                let u = out_of(0.82 + 0.12 * i, 0.13 * i);
                 if u <= 0.0 || u >= 1.0 {
                     continue;
                 }
                 let k = Easing::cubic(0.1, 0.6, 0.3, 1.0).eval(u);
                 // The first has the size of the mould: that is what bursts.
-                let size = 0.75 + (0.75 + 0.25 * i) * k;
+                let size = 0.75 + (1.35 + 0.2 * i) * k;
                 let (w, h) = (pw * size, ph * size);
+                let seen = 1.0 - ((k - 0.3) / 0.7).clamp(0.0, 1.0);
                 out = out.child(
                     el().key(format!("fuse-ring-{ring}"))
                         .absolute(cx - w / 2.0, cy - h / 2.0)
                         .w(w)
                         .h(h)
                         .radius(RADIUS_S * size.max(1.0))
-                        .border(2.0, tint.alpha(0.9 * (1.0 - k))),
+                        .border(4.0, tint.alpha(seen))
+                        .box_shadow(Shadow {
+                            blur: 30.0,
+                            // Under the box too, where a browser leaves it
+                            // out: so there is less of it.
+                            color: tint.alpha(0.35 * seen),
+                            ..Shadow::default()
+                        }),
+                );
+            }
+            // Sparks, that fly out from behind the picture.
+            let scale = pw / 300.0;
+            let mut flying = Shape::new();
+            for i in 0..hard.sparks {
+                let (angle, near, far, long, slow) = spark(i, hard.sparks);
+                let u = out_of((0.76 + 0.13 * r) * slow, 0.0);
+                if u >= 1.0 {
+                    continue;
+                }
+                let k = Easing::cubic(0.12, 0.6, 0.35, 1.0).eval(u);
+                let from = (near + (far - near) * k) * scale;
+                let long = 44.0 * long * (0.6 - 0.3 * k);
+                let seen = 1.0 - ((k - 0.5) / 0.5).clamp(0.0, 1.0);
+                let point = |way: f32| [cx + angle.cos() * way, cy + angle.sin() * way];
+                flying = flying
+                    .line(
+                        point(from),
+                        point(from + long),
+                        4.0,
+                        LineCap::Round,
+                        tint.alpha(0.8 * seen),
+                    )
+                    .line(
+                        point(from + 0.55 * long),
+                        point(from + long),
+                        3.0,
+                        LineCap::Round,
+                        th.on_media.alpha(seen),
+                    );
+            }
+            if !flying.is_empty() {
+                out = out.child(
+                    el().key("fuse-sparks")
+                        .absolute(0.0, 0.0)
+                        .w(width)
+                        .h(height)
+                        .shape(flying),
                 );
             }
         }
-        let prize = self.prize_view(made, f64::from(t), m.motion, &m.sparks, (pw, ph));
+        let ink = th.on_media;
+        let prize = self.prize_view(made, f64::from(t), m.motion, &m.sparks, (pw, ph), ink);
         // Each part by its name: they come and go, and what stays is not to be
         // taken for what stood there before it.
         out = out.child(
@@ -1420,6 +1743,7 @@ impl Client {
             out = out.child(drop_of(th.on_media, 0.22, (cx, cy), size, seen).key("fuse-flare"));
         }
         let (finish, pattern) = made.facts();
+        let said = |words: String| parts::hint(words, th).color(ink.alpha(0.78));
         let about = col()
             .key("fuse-about")
             .absolute(S4, rest + ph + S3)
@@ -1432,26 +1756,20 @@ impl Client {
                     .center_y()
                     .gap(S2)
                     .child(parts::swatch(Some(tint), true, th))
-                    .child(text(tier_name(rank)).font(TEXT_L).color(th.text)),
+                    .child(text(tier_name(rank)).font(TEXT_L).color(ink)),
             )
-            .child(parts::hint(
-                tp(
-                    "cases.item.about",
-                    &[
-                        ("finish", &finish_name(finish)),
-                        ("pattern", &pattern.to_string()),
-                        ("heat", &heat_of(made)),
-                    ],
-                ),
-                th,
-            ))
-            .child(parts::hint(
-                tp(
-                    "cases.fuse.made",
-                    &[("count", &n.to_string()), ("tier", &tier_name(from))],
-                ),
-                th,
-            ));
+            .child(said(tp(
+                "cases.item.about",
+                &[
+                    ("finish", &finish_name(finish)),
+                    ("pattern", &pattern.to_string()),
+                    ("heat", &heat_of(made)),
+                ],
+            )))
+            .child(said(tp(
+                "cases.fuse.made",
+                &[("count", &n.to_string()), ("tier", &tier_name(from))],
+            )));
         let seen = if m.motion {
             1.0
         } else {
@@ -1525,7 +1843,7 @@ impl Client {
                     parts::btn("fuse-more", t("cases.fuse.more"), Kind::Plain, th).on_press_tx(
                         |c: &mut Client, tx| {
                             if c.fuse_settled() {
-                                c.fuse_start(tx);
+                                c.fuse_start(None, tx);
                             }
                         },
                     ),
@@ -1542,11 +1860,13 @@ impl Client {
                     },
                 ),
             );
-            return stage.child(foot.opacity(f.around(now)));
         }
 
+        // The tiers and what comes of what stay as they are when what came of
+        // it is there, so that nothing under the crucible moves; a tier is
+        // the way to the next.
         let choosing = f.choosing();
-        let mut under = col().w_full().gap(S3).opacity(f.around(now));
+        let mut under = col().w_full().gap(S3);
         under = under.child(
             parts::seg(th)
                 .key("fuse-tiers")
@@ -1555,7 +1875,7 @@ impl Client {
                 .children(counts.iter().map(|(tier, have)| {
                     let (tier, have) = (*tier, *have);
                     let chosen = tier == f.rank;
-                    let can = choosing && have >= n;
+                    let can = have >= n && (choosing || revealed.is_some() && on);
                     let name =
                         parts::small(tier_name(tier), if chosen { th.text } else { th.text_2 });
                     let option = row()
@@ -1586,10 +1906,14 @@ impl Client {
                             .press_on_return()
                             .cursor(Cursor::Pointer)
                             .on_press_tx(move |c: &mut Client, tx| {
-                                if c.collection()
-                                    .and_then(|d| d.fuse.as_ref())
-                                    .is_some_and(|f| f.rank != tier)
-                                {
+                                let Some(f) = c.collection().and_then(|d| d.fuse.as_ref()) else {
+                                    return;
+                                };
+                                if f.melt.is_some() {
+                                    if c.fuse_settled() {
+                                        c.fuse_start(Some(tier), tx);
+                                    }
+                                } else if f.rank != tier {
                                     c.fuse_tier(tier, tx);
                                 }
                             })
@@ -1643,7 +1967,7 @@ impl Client {
                     },
                 ),
             );
-        } else {
+        } else if revealed.is_none() {
             let words = t(if f.asking.is_some() {
                 "cases.fuse.asking"
             } else {
@@ -1655,7 +1979,7 @@ impl Client {
                     .on_press_tx(|c: &mut Client, tx| c.fuse_skip(tx)),
             );
         }
-        under = under.child(foot);
+        under = under.child(foot.opacity(f.around(now)));
         if let Some(why) = f.refusal {
             under = under.child(parts::error_text(t(why), th).key("fuse-refused"));
         } else if choosing && !on {
@@ -1765,6 +2089,59 @@ mod tests {
             assert!(!calm.moving(at(FADE_OUT + calm.settles() + 0.01)));
             assert!(calm.settles() < 0.7);
         }
+    }
+
+    /// Every tier is struck with all there is, each harder than the one
+    /// before it, and brightens once; a drop is where the web client's is
+    /// (`client/scripts/look.check.mjs`).
+    #[test]
+    fn it_is_struck_harder_the_rarer_and_melts_as_the_web_client_s() {
+        let all = [1, 2, 3, 4].map(strike);
+        for (k, s) in all.iter().enumerate() {
+            assert!((0.6..=1.0).contains(&s.light) && s.rings == k as u32 + 1 && s.sparks >= 16);
+            if k > 0 {
+                let before = all[k - 1];
+                assert!(s.light > before.light && s.long > before.long && s.sparks > before.sparks);
+            }
+            for i in 0..s.sparks {
+                let (_, near, far, _, slow) = spark(i, s.sparks);
+                assert!(far > near + 40.0 && (0.6..=1.0).contains(&slow));
+            }
+        }
+        assert_eq!((strike(0), strike(9)), (all[0], all[3]));
+        let rim = Rim::new(548.0, 10);
+        let d = rim.drop(3, 10, 1, 0.5, 0.87);
+        for (is, web) in [
+            (d.at.0, 54.674),
+            (d.at.1, 67.905),
+            (d.size, 0.798),
+            (d.seen, 0.612),
+            (d.tail, 0.847),
+        ] {
+            assert!((is - web).abs() < 0.002, "{is} {web}");
+        }
+        for i in 0..10 {
+            for c in 0..3 {
+                let (from, to) = (rim.drop(i, 10, c, 0.0, 0.87), rim.drop(i, 10, c, 1.0, 0.87));
+                assert!(from.seen == 0.0 && from.tail < 0.001 && to.tail < 0.001);
+                assert!(to.at.0.hypot(to.at.1) < 13.01);
+            }
+        }
+    }
+
+    /// The light goes out when the server is asked, and comes back when it
+    /// refuses; with less motion it is dark only once what came of it is there.
+    #[test]
+    fn it_burns_in_the_dark() {
+        let start = Instant::now();
+        let at = |s: f32| start + Duration::from_secs_f32(s);
+        let mut f = Fuse::new(0, 10);
+        assert_eq!(f.night(start), 0.0);
+        f.dark = Some(start);
+        assert!(f.night(at(0.1)) > 0.0 && f.night(at(DIM)) == 1.0);
+        (f.dark, f.light) = (None, Some((at(1.0), 1.0)));
+        assert!(f.night(at(1.1)) < 1.0 && f.moving(at(1.1)));
+        assert!(f.night(at(1.0 + DIM)) == 0.0 && !f.moving(at(1.1 + DIM)));
     }
 
     #[test]
