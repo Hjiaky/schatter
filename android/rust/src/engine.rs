@@ -21,7 +21,7 @@ use schatter_core::wire::{
     Storage, VoiceState,
 };
 use schatter_core::{
-    Address, Closed, Error, Event, Handle, Identity, Options, Session, State, Timeouts,
+    Address, Closed, Error, Event, Handle, Identity, Options, Pins, Session, State, Timeouts,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -63,6 +63,10 @@ pub struct Config {
     pub servers: Vec<Kept>,
     /// A folder of the app's own for what can be fetched again.
     pub cache: String,
+    /// One for what cannot: whom nothing is written to in the clear any
+    /// more ([`Pins`]). Without it that is known until the app ends.
+    #[serde(default)]
+    pub keep: Option<String>,
     /// How long a server is waited for; a test waits less.
     #[serde(skip)]
     pub timeouts: Timeouts,
@@ -265,6 +269,9 @@ pub struct View {
     pub channels: Option<Vec<Channel>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dms: Option<Vec<Dm>>,
+    /// The conversations that are sealed, by channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<Vec<String>>,
     /// How many messages wait in conversations, by channel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dm_mentions: Option<BTreeMap<String, u32>>,
@@ -385,6 +392,23 @@ impl Engine {
     }
 }
 
+/// Whom nothing is written to in the clear any more, from `sealed-dms` in
+/// the folder that is kept, and written there each time someone comes to it.
+fn kept_pins(keep: Option<&str>) -> Pins {
+    let Some(path) = keep.map(|dir| std::path::Path::new(dir).join("sealed-dms")) else {
+        return Pins::new();
+    };
+    let pins = Pins::read(&std::fs::read_to_string(&path).unwrap_or_default());
+    pins.on_change(move |text| {
+        // Beside it and over it, so that a stop halfway leaves the old one.
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    });
+    pins
+}
+
 /// What a connection's task sends the worker.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Net {
@@ -469,6 +493,7 @@ impl Drop for Conn {
 pub(crate) struct Worker {
     identities: Vec<Identity>,
     timeouts: Timeouts,
+    pins: Pins,
     pub(crate) conns: BTreeMap<String, Conn>,
     kept: Vec<Kept>,
     pub(crate) out: Out,
@@ -491,6 +516,7 @@ impl Worker {
         Self {
             identities: identities(config.identities),
             timeouts: config.timeouts,
+            pins: kept_pins(config.keep.as_deref()),
             conns: BTreeMap::new(),
             kept: config.servers,
             sounds: sounds::Sounds::new(out.clone(), sound.clone()),
@@ -754,6 +780,7 @@ impl Worker {
         options.claim = conn.claim.clone();
         options.expect_server = conn.pin.clone();
         options.timeouts = self.timeouts;
+        options.pins = self.pins.clone();
         let generation = conn.generation;
         // Without an identity there is nobody to go: the first one made
         // starts it (`ServerCmd::Identities`).

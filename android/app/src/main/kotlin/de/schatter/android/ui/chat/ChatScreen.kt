@@ -107,7 +107,13 @@ private fun RowScope.Peer(server: Server, dm: Dm) {
         Avatar(server, dm.peer, 32.dp, dim = !online)
         Column {
             Say(server.nameOf(dm.peer), style = BodyStrong, lines = 1)
-            Say(t(if (online) "people.group.online" else "people.group.offline"), style = Small, color = look.text3, lines = 1)
+            // Whether what is written here can be read by the server; the card has the key to compare.
+            val sealed = dm.channel in server.sealed
+            Row(horizontalArrangement = Arrangement.spacedBy(S1), verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (sealed) "lock" else "lock-open", size = 12.dp, color = if (sealed) look.accent else look.text3)
+                Say(t(if (sealed) "chat.sealed.on" else "chat.sealed.off"), style = Small, color = if (sealed) look.accent else look.text2, lines = 1)
+                Say("· " + t(if (online) "people.group.online" else "people.group.offline"), Modifier.weight(1f, fill = false), Small, look.text3, lines = 1)
+            }
         }
     }
 }

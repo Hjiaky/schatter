@@ -124,6 +124,11 @@ pub(crate) fn view(state: &State, dirty: Changed, mentions: &BTreeMap<String, u3
             list
         }),
         dms: channels.then(|| fit(state.dms.iter().cloned(), LIST)),
+        sealed: (channels || members).then(|| {
+            let sealed = |id: &&str| state.seals(id) == Some(true);
+            let ids = state.dms.iter().map(|d| d.channel.as_str());
+            fit(ids.filter(sealed).map(str::to_owned), LIST)
+        }),
         dm_mentions: channels.then(|| {
             let counts = mentions.iter().map(|(id, n)| (id.clone(), (*n).min(INT)));
             fit(counts, SHORT).into_iter().collect()

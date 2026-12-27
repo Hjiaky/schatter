@@ -1262,7 +1262,7 @@ fn difference(
 /// A number that is another one once a message is to be drawn differently.
 fn print(state: &State, m: &Message) -> u64 {
     let mut h = DefaultHasher::new();
-    (m.seq, m.ts, m.at, m.ping, m.verified).hash(&mut h);
+    (m.seq, m.ts, m.at, m.ping, m.verified, m.seal).hash(&mut h);
     (&m.author, &m.content, &m.meta).hash(&mut h);
     m.edit.as_ref().map(|e| e.ts).hash(&mut h);
     for r in &m.reactions {

@@ -150,6 +150,8 @@ pub struct EphItem {
     pub sending: bool,
     /// Ours: why it was not (wholly) sent.
     pub failed: Option<String>,
+    /// How it came, or went.
+    pub seal: schatter_core::Seal,
 }
 
 pub struct EphFile {
@@ -633,6 +635,19 @@ impl Server {
             .iter()
             .find(|d| d.channel == channel)
             .map(|d| d.peer.clone())
+    }
+
+    /// Why what is written in a conversation is not sealed, as far as
+    /// anyone can say.
+    pub fn clear_why(&self, channel: &str) -> String {
+        let peer = self.dm_peer(channel).unwrap_or_default();
+        match &self.state {
+            Some(state) if self.has("dm_enc") => {
+                let name = cut(&state.name_of(&peer), 64);
+                tp("chat.sealed.offWhy", &[("name", &name)])
+            }
+            _ => t("chat.sealed.offServer"),
+        }
     }
 }
 
@@ -2965,8 +2980,11 @@ impl Client {
                             ),
                         };
                         let files: Vec<String> = m.files.iter().map(|f| f.n.clone()).collect();
-                        let body =
-                            note_body(markup::plain(&m.content, &|id| state.name_of(id)), &files);
+                        let words = match m.seal {
+                            schatter_core::Seal::Shut => t("chat.sealed.shut"),
+                            _ => markup::plain(&m.content, &|id| state.name_of(id)),
+                        };
+                        let body = note_body(words, &files);
                         notify = Some((
                             tp(
                                 "core.notify.title",
@@ -3078,6 +3096,7 @@ impl Client {
                     to: None,
                     sending: false,
                     failed: None,
+                    seal: e.seal,
                 });
                 let seen = viewing && selected.as_deref() == Some(e.channel.as_str());
                 if e.author != me && !seen {
@@ -3243,7 +3262,13 @@ impl Client {
                     d.set_code(Some(code));
                 }
             }
-            Frame::Edited { id, content, .. } if trace => {
+            Frame::Edited {
+                id,
+                content,
+                opened,
+                ..
+            } if trace => {
+                let content = opened.as_ref().map_or(content, |o| &o.content);
                 println!("TRACE edited {id} {}", content.replace('\n', " "));
             }
             // Signed by who gave it or took it back: the core passes on
@@ -6965,6 +6990,7 @@ mod tests {
             to: None,
             sending: false,
             failed: None,
+            seal: Default::default(),
         });
         // Mallory reusing Alice's id once her transfer ended.
         assert!(s.eph_file("x", "mallory", 0).is_none());

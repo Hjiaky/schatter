@@ -1654,6 +1654,7 @@ mod tests {
             avatar: None,
             card: None,
             skin: None,
+            dm_key: None,
         }
     }
 

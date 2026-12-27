@@ -104,6 +104,9 @@ The unit tests need no phone: they load the core built for this computer.
 `ServerTest` goes the whole way to a real server; `Screenshots` draws the
 screens into `app/screenshots/`, for a person to look at. `Script.kt` has a
 server with people in it for tests of a screen, and records what the app sends.
+`rust/tests/sealed.rs` writes encrypted messages with a second person over a
+real server and looks for their words in its directory; `SealedTest` draws
+such a conversation.
 
 ## What a server can do to it
 
@@ -145,6 +148,14 @@ one costs the phone 64 MiB of memory and a moment to open, and never more than
 one is worked out at a time. A password is held as
 long as its sheet is up. It cannot be wiped as in Rust: Java's texts stay in
 memory until the garbage collector takes them.
+
+Direct messages are encrypted and opened by the core
+(`docs/design/dm-encryption.md`): what comes to Kotlin is the text, with
+`seal` beside it, also while the app is in the background and a notification
+is made of it. Whom nothing is written to in the clear any more is in the file
+`sealed-dms` in the app's own folder, written by the core
+(`Config.keep`). It holds the starts of ids, and names nobody else; it is no
+secret and goes with the app.
 
 There is no link the app opens by itself. A server's address is anyone's, and
 Android hands links of a site only to the app that site names; so an invite is

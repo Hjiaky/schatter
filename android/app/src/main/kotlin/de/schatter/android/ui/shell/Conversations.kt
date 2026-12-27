@@ -217,9 +217,9 @@ fun DmSettings(server: Server) {
     }
 }
 
-/** That whoever runs the server can read what is written there: shown where a conversation begins. */
-@Composable
-fun DmNotice(modifier: Modifier = Modifier) = Say(t("chat.dm.notice"), modifier, Small, look.text3)
+/** Why what is written in a conversation is not sealed, as far as anyone can say. */
+fun clearWhy(server: Server, dm: Dm): String =
+    if (server.has("dm_enc")) t("chat.sealed.offWhy", "name" to server.nameOf(dm.peer)) else t("chat.sealed.offServer")
 
 /**
  * What stands in the way of writing in a conversation, in words, or null (also for a channel).

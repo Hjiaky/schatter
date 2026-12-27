@@ -1267,6 +1267,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "hex",
+ "hkdf",
  "rustls",
  "rustls-native-certs",
  "schatter-proto",
@@ -1279,6 +1280,7 @@ dependencies = [
  "tokio-tungstenite",
  "unicode-normalization",
  "webpki-roots",
+ "x25519-dalek",
  "zeroize",
 ]
 

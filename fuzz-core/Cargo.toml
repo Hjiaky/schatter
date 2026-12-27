@@ -72,6 +72,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "dm_open"
+path = "fuzz_targets/dm_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "verify_sigs"
 path = "fuzz_targets/verify_sigs.rs"
 test = false

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::Config;
 
 pub use schatter_proto::{
-    MAX_COMMAND_LEN, MAX_COMMANDS, MAX_SCREEN_TITLE, MAX_TIME_MS, PROTOCOL_VERSION,
+    DM_ENC, MAX_COMMAND_LEN, MAX_COMMANDS, MAX_SCREEN_TITLE, MAX_TIME_MS, PROTOCOL_VERSION,
 };
 
 pub const MAX_NAME_LEN: usize = 32;
@@ -80,6 +80,7 @@ pub const FEATURES: &[&str] = &[
     "bot",
     "files_ttl",
     "camera",
+    "dm_enc",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -411,6 +412,18 @@ pub struct Member {
     /// shows the uploaded picture; the server says both.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skin: Option<Skin>,
+    /// Their statement that they have a client that opens sealed messages
+    /// (feature `dm_enc`), as they signed it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dm_key: Option<DmKey>,
+}
+
+/// `sig` is the member's over [`crate::auth::dm_key_payload`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DmKey {
+    pub enc: u32,
+    pub ts: i64,
+    pub sig: String,
 }
 
 /// What an item looks like, as far as the server knows: nothing. The
@@ -954,6 +967,14 @@ pub enum ClientMsg {
         id: String,
         emoji: String,
         on: bool,
+        ts: i64,
+        sig: String,
+    },
+    /// "I have a client that opens sealed messages, up to the form `enc`"
+    /// (feature `dm_enc`), passed on to everyone with the member. `sig` is
+    /// over [`crate::auth::dm_key_payload`]. Not answered.
+    DmKey {
+        enc: u32,
         ts: i64,
         sig: String,
     },

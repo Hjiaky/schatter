@@ -88,7 +88,6 @@ fun BoxScope.NewDmSheet() {
                     }
                 }
             }
-            if (groups.isNotEmpty()) item("notice") { DmNotice(Modifier.padding(S3)) }
         }
     }
 }

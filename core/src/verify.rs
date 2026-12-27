@@ -11,7 +11,7 @@
 
 use schatter_proto as proto;
 
-use crate::wire::{AuditEntry, Edit, Ephemeral, Message, Reaction};
+use crate::wire::{AuditEntry, DmKey, Edit, Ephemeral, Message, Reaction};
 
 // What goes into a signed string is held to the form the server holds a
 // sender to before it is checked: an id is an id, a channel or a meta is
@@ -132,6 +132,14 @@ pub fn poke(
         return false;
     }
     proto::verify(from, &proto::poke_payload(server_id, to, id, ts, text), sig)
+}
+
+/// Whether `user` stated that they have a client that opens sealed messages
+/// on this server.
+pub fn dm_key(server_id: &str, user: &str, k: &DmKey) -> bool {
+    line(server_id)
+        && k.sound()
+        && proto::verify(user, &proto::dm_key_payload(server_id, k.enc, k.ts), &k.sig)
 }
 
 /// Whether `by` signed the deletion of this message.

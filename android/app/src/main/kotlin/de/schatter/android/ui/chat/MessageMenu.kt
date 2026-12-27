@@ -32,6 +32,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.schatter.android.AppState
 import de.schatter.android.core.Message
 import de.schatter.android.core.Role
+import de.schatter.android.core.Seal
 import de.schatter.android.core.Server
 import de.schatter.android.core.text
 import de.schatter.android.ui.Place
@@ -58,7 +59,7 @@ internal class MessageRights(server: Server, message: Message, now: Long = Syste
     private val write = active && server.can("send", message.channel)
     val react = active && server.can("react", message.channel) && server.has("react")
     val reply = write && server.has("reply")
-    val edit = write && server.has("edit") && mine
+    val edit = write && server.has("edit") && mine && message.seal != Seal.SHUT
     val delete = server.ready && server.has("mod") && (mine || over(server, message))
     /** Its text is folded away where one has blocked its author, and is not handed out here either. */
     val copy = message.content.isNotEmpty() && message.author !in server.blocked
@@ -143,6 +144,8 @@ private fun Head(server: Server, m: Message) {
         Column(Modifier.weight(1f)) {
             Say(name, style = BodyStrong, lines = 1)
             Say(Times.full(m.at), style = Small, color = look.text3)
+            if (m.seal == Seal.PLAIN && m.channel in server.sealed) Say(t("chat.sealed.clearWhy"), style = Small, color = look.text3)
+            if (m.seal == Seal.SHUT) Say(t("chat.sealed.shutWhy"), style = Small, color = look.text3)
             m.edit?.let { Say(t("chat.editedAt", "time" to Times.full(it.ts)), style = Small, color = look.text3) }
         }
         Icon("right", size = 16.dp, color = look.text3)

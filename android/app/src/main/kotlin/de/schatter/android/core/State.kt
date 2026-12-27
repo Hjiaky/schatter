@@ -78,6 +78,8 @@ data class Server(
     val info: ServerInfo? = null,
     val channels: List<Channel> = emptyList(),
     val dms: List<Dm> = emptyList(),
+    /** The conversations in which what is written goes out sealed, by channel. */
+    val sealed: Set<String> = emptySet(),
     /** How many messages wait in conversations, by channel. */
     val dmMentions: Map<String, Int> = emptyMap(),
     val groups: List<Group> = emptyList(),

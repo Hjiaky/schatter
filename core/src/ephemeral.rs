@@ -265,8 +265,11 @@ pub enum Broken {
 }
 
 struct Part {
+    /// Of what comes in: of a sealed file, not the file itself.
     size: u64,
     hash: [u8; 32],
+    /// The file as its author listed it.
+    own: (u64, [u8; 32]),
     data: Vec<u8>,
     /// Over, whole or broken.
     done: bool,
@@ -277,26 +280,44 @@ struct Part {
 /// [`MAX_BYTES`].
 pub struct Incoming {
     parts: Vec<Part>,
+    /// What opens them, where they come sealed.
+    sealed: Option<crate::dm::Parts>,
 }
 
 impl Incoming {
     pub fn new(files: &[File]) -> Self {
+        Self::with(files, None)
+    }
+
+    /// The files of `e`, as [`files`] read them from its `meta`: where they
+    /// come sealed, they are opened once they are whole.
+    pub fn of(e: &Ephemeral, files: &[File]) -> Self {
+        Self::with(files, e.parts.clone())
+    }
+
+    fn with(files: &[File], sealed: Option<crate::dm::Parts>) -> Self {
+        let part = |(at, f): (usize, &File)| {
+            let own = (f.size, f.hash);
+            let (size, hash) = sealed.as_ref().map_or(Some(own), |s| s.file(at))?;
+            Some(Part {
+                size,
+                hash,
+                own,
+                data: Vec::new(),
+                done: false,
+            })
+        };
         Self {
-            parts: files
-                .iter()
-                .map(|f| Part {
-                    size: f.size,
-                    hash: f.hash,
-                    data: Vec::new(),
-                    done: false,
-                })
-                .collect(),
+            parts: files.iter().enumerate().map_while(part).collect(),
+            sealed,
         }
     }
 
-    /// Bytes of file `file` that arrived.
+    /// Bytes of file `file` that arrived, never more than it has.
     pub fn got(&self, file: usize) -> u64 {
-        self.parts.get(file).map_or(0, |p| p.data.len() as u64)
+        self.parts
+            .get(file)
+            .map_or(0, |p| (p.data.len() as u64).min(p.own.0))
     }
 
     /// Whether every file is whole or broken.
@@ -346,6 +367,13 @@ impl Incoming {
         if hash(&data) != part.hash {
             return Err((index, Broken::NotSigned));
         }
+        let data = match &self.sealed {
+            None => data,
+            Some(sealed) => sealed
+                .open(index, part.own.0, &data)
+                .filter(|data| hash(data) == part.own.1)
+                .ok_or((index, Broken::NotSigned))?,
+        };
         Ok(Piece::Whole { file: index, data })
     }
 }
@@ -473,6 +501,8 @@ mod tests {
             meta: None,
             sig: String::new(),
             at: 0,
+            seal: Default::default(),
+            parts: None,
         };
         let now = 1_800_000_000_000;
         assert_eq!(until(&at("x", now, 60), now), now + 60_000);
@@ -515,6 +545,8 @@ mod tests {
             meta: None,
             sig: String::new(),
             at: 0,
+            seal: Default::default(),
+            parts: None,
         };
         let now = 1_800_000_000_000;
         assert!(fresh(&at(now, 60), now));

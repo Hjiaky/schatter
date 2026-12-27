@@ -70,7 +70,10 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   writes there, is offered nothing the server would refuse, and sees everything the moment a
   moderator makes them a member); `node e2e/bots.mjs` (5 steps: only a member the owner marked is
   a robot and offers commands; a press says exactly what is on the button, once and signed; typing
-  `/` lists the commands, and choosing one sends nothing). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
+  `/` lists the commands, and choosing one sends nothing); `node e2e/sealed.mjs` (9 steps: a direct
+  message on a server from before they were encrypted, on that server made newer, and on it gone
+  back: what is said in the head, what is marked, and that no text, file name or file is in a frame
+  or in the server's data directory; `SEALED_SHOTS=DIR` keeps pictures). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
   `node e2e/showcase.mjs`, which takes the pictures of the README (`docs/readme`) again.
   `node e2e/perf.mjs` notes what the client costs; see "What the client costs".
 - In `desktop/`, `npm run check` (see "Desktop app") and, after
@@ -89,7 +92,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   check --workspace --all-targets --locked` with the Rust `rust-version` names, 1.89),
   `native-lock` (the same tests with `native/Cargo.lock` put in place of the root lock, and a
   check that no crate moved from native's version), `client` (`check` and `test`), `e2e`
-  (`smoke.mjs`, `older.mjs` and `identity.mjs` only) and `docker` (the image builds, runs as 10001:10001, and
+  (`smoke.mjs`, `older.mjs`, `identity.mjs` and `sealed.mjs` only) and `docker` (the image builds, runs as 10001:10001, and
   turns healthy over HTTP and over self-signed HTTPS).
 - `.github/workflows/audit.yml`, every Monday, by hand, and when a lockfile changes: `cargo
   audit` on `Cargo.lock` and `native/Cargo.lock` (a vulnerability fails it; unsound,
@@ -506,8 +509,22 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
   cannot open a conversation with B; an existing one keeps working.
 - [ ] **Hidden from the owner.** B and C write to each other. A, the owner, finds the conversation
   nowhere: not in the list, not in the log.
-- [ ] **Notice.** The start of a conversation says that it is private from members and readable by
-  whoever runs the server.
+- [ ] **Encrypted, as said.** B and C write to each other from every pair there is to hand: browser,
+  desktop app, native client, phone. Each head says "Encrypted", each message arrives as written, on
+  the other devices of both as well. In the browser, and only there, the start of the conversation
+  says where the page comes from. On the server, `sqlite3 schatter.db "SELECT content, meta FROM
+  messages ORDER BY seq DESC LIMIT 5"` shows base64 and `"enc":1`.
+- [ ] **One of them older.** C has a Schatter from before this. The head says "Not encrypted" and why;
+  C reads what B writes. C updates: without either doing anything the head says "Encrypted", and what
+  was said before is marked "(not encrypted)". C opens the old version once more: it shows base64
+  for the new messages, and B still writes encrypted.
+- [ ] **The keys.** B and C read the start of each other's key out over the phone, from the card
+  behind the head of the conversation, and compare it with their own under Settings, Profile.
+- [ ] **A phone asleep.** C's phone lies locked with the app in the background. B's message comes as
+  a notification with its text (or without, as the settings say), and never as base64.
+- [ ] **A large file, ephemeral.** B sends C nearly 8 MB over a mobile connection. It arrives whole,
+  and neither window nor phone stands still while it is encrypted.
+- [ ] **Firefox and Safari** were not tried: a conversation, an ephemeral file, a reload.
 - [ ] **Archive on two devices.** B is logged in twice (app and browser, or two browsers) and
   archives the conversation with C in one: it moves under "Archived" in both, C notices nothing.
   C writes: it is back in the list in both. On a phone the archive button is on the row without
@@ -727,7 +744,10 @@ participant: text, voice, mute, the microphone test, watching and sharing a scre
 sound's volume, a server restart, a second start; then `tests/look.rs`: formatting, replies,
 mentions, reactions, editing, settings, a second server, the file browser and the soundboard;
 `tests/bots.rs`: a member marked as a bot from its menu, its commands pressed and typed, and what
-arrives at the bot; `tests/camera.rs`: a drawn camera looked at, turned on, seen as a still and
+arrives at the bot; `tests/sealed.rs`: a conversation on a server from before direct messages were
+encrypted and on that server made newer, what goes out of the program read at the other end and
+looked for in the server's directory, ephemeral with a file, and the history after a new start, in
+German, light and narrow; `tests/camera.rs`: a drawn camera looked at, turned on, seen as a still and
 watched, the other's watched and let go of, and off with the call; `tests/keyring.rs`: identities sealed with GNOME's real keyring, and what the
 window does where it is locked, gone or set up anew; and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
 the web client in a browser). Neither has a sound card, a graphics card or a person. Among

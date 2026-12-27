@@ -624,6 +624,10 @@ A DM is a private conversation between **two members of the same server**, store
 server. Talking to someone you share no server with is federation (step 5), and DMs here are
 not end-to-end encrypted until step 4.
 
+**Changed in December 2026:** they are encrypted now, ahead of step 4, where both people have a
+client that can ([dm-encryption.md](dm-encryption.md), which also says why the scheme below that
+was turned down here was built after all). What follows is what was decided at first.
+
 That last point is said in the product, not hidden: the first time a DM is opened, and
 permanently in its header menu — "Direct messages are private from other members. The person
 running this server could read them until end-to-end encryption arrives." No interim

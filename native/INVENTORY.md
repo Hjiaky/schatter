@@ -31,17 +31,17 @@ The words in the tables:
 
 ## Summary
 
-1167 lines in all: 1134 present, 2 partial, none absent, none that differs on purpose, none in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The partial lines are the sound of a share on Windows, written and never run there, and who sees a new channel, of which one choice of four waits for its settings. (Before cameras: 1153 lines, 1120 present, 1 that differed. Before guest mode and the list of all channels' files, seven lines more: 1114 present, 1 partial. Before the motion of cases and the film's controls, three lines more, and the four differences closed with it: 1110 present, 31 only for a browser. Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1173 lines in all: 1140 present, 2 partial, none absent, none that differs on purpose, none in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The partial lines are the sound of a share on Windows, written and never run there, and who sees a new channel, of which one choice of four waits for its settings. (Before cameras: 1153 lines, 1120 present, 1 that differed. Before guest mode and the list of all channels' files, seven lines more: 1114 present, 1 partial. Before the motion of cases and the film's controls, three lines more, and the four differences closed with it: 1110 present, 31 only for a browser. Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | differs | in work | n/a | lines |
 |---|---|---|---|---|---|---|---|
 | The Electron shell | 29 | 1 | 0 | 0 | 0 | 7 | 37 |
 | The app and the protocol | 282 | 0 | 0 | 0 | 0 | 15 | 297 |
-| The chat | 191 | 0 | 0 | 0 | 0 | 0 | 191 |
+| The chat | 195 | 0 | 0 | 0 | 0 | 0 | 195 |
 | Sidebar, voice, screens, cameras, soundboard | 203 | 0 | 0 | 0 | 0 | 5 | 208 |
 | People, files, games | 231 | 0 | 0 | 0 | 0 | 0 | 231 |
 | Settings and dialogs | 200 | 1 | 0 | 0 | 0 | 4 | 205 |
-| **In all** | **1136** | **2** | **0** | **0** | **0** | **31** | **1169** |
+| **In all** | **1140** | **2** | **0** | **0** | **0** | **31** | **1173** |
 
 How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens, the small items, the last rows, the four differences closed after them (the archive of conversations a browser kept, counted until then as nothing the native client needs, is taken over now) and the motion of cases and films. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
@@ -637,6 +637,8 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Games menu button (not in voice channels) | Chat.svelte:717 | chat.rs:1383, 1445 | present | (other slice) | - |
 | A guest is not offered games, attaching, sharing, inviting or new conversations; the lobby's chat opens by itself, its voice does not | Chat.svelte:479, 811; Sidebar.svelte:199, 591; GameMenu.svelte:136 | chat.rs (`may_attach`, `chat`), game.rs, sidebar.rs (`voice_panel`), members.rs (`shared`: `may_reach`), inbox.rs; ui.rs (`after_ready`, `can_invite`) | present | tried in `tests/look.rs` | - |
 | Members toggle (`chat.members.toggle`, tooltip `chat.members`), hidden in DMs | Chat.svelte:718-728 | native/src/ui/chat.rs:2365-2386 (only where `dm_peer` is none; narrow window opens a panel) | present | - | - |
+| "Encrypted" / "Not encrypted" in the head of a conversation, with the reason as tooltip; a press opens the other one's card with the whole key | Chat.svelte (`dm-seal`) | native/src/ui/chat.rs (`chat-dm-seal`) | present | - | - |
+| Whom nothing is written to in the clear any more (`schatter.sealed.<server id>`) | dm.ts (`Pins`); server.svelte.ts | native/src/store.rs (`pins`, `sealed-dms`); core/src/dm.rs (`Pins`) | present | One file for all servers | - |
 | Watched screens and a game panel above the messages | Chat.svelte:732-738 | chat.rs:1481-1482, 1500-1501 | present | (other slices) | - |
 
 ### Chat.svelte: message list
@@ -645,7 +647,9 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 |---|---|---|---|---|---|
 | List announced as a log, `chat.log` ("Messages in {label}") | Chat.svelte:740 | native/src/ui/chat.rs:2389-2392 (`role("log")`, `chat.log`) | present | - | - |
 | Start of channel: `chat.start` | Chat.svelte:746 | chat.rs:497-505 | present | | - |
-| Start of DM: `chat.dm.notice` | Chat.svelte:744 | chat.rs:498-499 | present | native: names the server whose operator could read them (`native.dm.notice`) | - |
+| Start of DM: `chat.dm.sealed`, or `chat.dm.notice` with the reason (`chat.sealed.offWhy`, `chat.sealed.offServer`) | Chat.svelte (`dm-notice`) | native/src/ui/chat.rs (`make_rows`, `Row::Edge`); native/src/ui.rs (`clear_why`) | present | The web's second sentence, that a browser gets its page from the server (`chat.dm.sealedBrowser`), is a browser's alone: this program does not come from there. In the desktop app the web client does not say it either | - |
+| Message that came in the clear into an encrypted conversation: `chat.sealed.clear` with tooltip | Chat.svelte (`in-the-clear`) | native/src/ui/chat.rs (`MsgRow::beside`) | present | Where "(edited)" stands, before it | - |
+| Message that does not open: `chat.sealed.shut`, also as a quote, in a notification and behind the bell | Chat.svelte (`sealed-shut`); server.svelte.ts (`wordsOf`) | native/src/ui/chat.rs (`shut_line`, the quote in `make_rows`); native/src/ui.rs; native/src/ui/inbox.rs (`words_of`) | present | - | - |
 | Loading mark while a page is fetched (`chat.loading`) | Chat.svelte:748-749 | chat.rs:1538-1543, 1560-1564 (the word "Loading" in the Older/Newer row) | present | Text, not the breathing dot | - |
 | Day separators: Today / Yesterday / written-out date with weekday | Chat.svelte:64-68, 756-758; util.ts:168, 320-326 | native/src/ui/chat.rs:1146-1148; native/src/ui/time.rs:127-152 (`date_with_weekday`, `day`) | present | - | - |
 | Grouping: new head on new day, other author, > 5 min gap, or after an ephemeral message | Chat.svelte:43, 64-68 | chat.rs:187, 257-259, 546, 550-555 | present | On purpose: a reply starts a group of its own (`chat.rs` `starts_group`), so that who replied is always named; the web's shows no name on a reply inside a group | - |
@@ -734,7 +738,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Files waiting are dropped when the channel is left | Chat.svelte:496-504 | chat.rs:1831-1835 (kept per channel) | present | Differs: they wait in their channel | - |
 | Ephemeral toggle (`chat.eph.toggle`; feature `eph`, not while editing) | Chat.svelte:479, 1037-1049 | chat.rs:1907, 1973-1988; also Ctrl+E, ui.rs:2836-2847 | present | | - |
 | Toggling ephemeral stops and drops ordinary uploads | Chat.svelte:487-494 | native/src/ui/chat.rs:796-811 (`toggle_eph` cancels and drops ordinary uploads) | present | - | - |
-| Ephemeral bar: `chat.eph.mode` / `chat.eph.modeDm` | Chat.svelte:913-916 | chat.rs:1701-1714 | present | | - |
+| Ephemeral bar: `chat.eph.mode` / `chat.eph.modeDm` / `chat.eph.modeSealed` | Chat.svelte:913-916 | chat.rs:1701-1714 | present | | - |
 | "Shown for" select: 1 min, 10 min (default), 1 h, 1 day | Chat.svelte:471-477, 917-924 | native/src/ui/chat.rs:2767, 2845-2860 (`select`, `select_list` of `EPH_TTLS`) | present | - | - |
 | Cancel ephemeral mode | Chat.svelte:925 | chat.rs:1732-1740 | present | | - |
 | Ephemeral file chips: name, size, spoiler, remove | Chat.svelte:974-992 | chat.rs:1801-1829 | present | | - |

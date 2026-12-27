@@ -5,8 +5,20 @@ const de: Record<keyof typeof en, string> = {
   'chat.members.toggle': 'Mitgliederliste ein- und ausblenden',
   'chat.members': 'Mitglieder',
   'chat.log': 'Nachrichten in {label}',
-  'chat.dm.notice':
-    'Direktnachrichten sind vor anderen Mitgliedern privat. Wer diesen Server betreibt, könnte sie lesen, bis Ende-zu-Ende-Verschlüsselung kommt.',
+  'chat.dm.notice': 'Andere Mitglieder sehen diese Unterhaltung nicht. Sie ist nicht verschlüsselt: Wer diesen Server betreibt, könnte sie lesen.',
+  'chat.dm.sealed':
+    'Diese Unterhaltung ist verschlüsselt: Was ihr schreibt, wird auf dem einen Gerät verschlossen und erst auf dem anderen geöffnet. Wer diesen Server betreibt, sieht, wer wem wann schreibt, aber nicht was. Was offen verschickt wurde, ist gekennzeichnet.',
+  'chat.dm.sealedBrowser':
+    'Du bist in einem Browser, und der bekommt auch diese Seite vom Server. Die Schatter-App bringt ihre eigene mit und schützt dich besser vor dem, der den Server betreibt.',
+  'chat.sealed.on': 'Verschlüsselt',
+  'chat.sealed.off': 'Nicht verschlüsselt',
+  'chat.sealed.onWhy': 'Das können nur du und {name} lesen. Auf der Karte steht der Schlüssel zum Vergleichen.',
+  'chat.sealed.offWhy': 'Soweit dieser Server sagt, hat {name} noch kein Schatter, das Verschlüsseltes lesen kann.',
+  'chat.sealed.offServer': 'Dieser Server kennt noch keine verschlüsselten Nachrichten.',
+  'chat.sealed.clear': '(nicht verschlüsselt)',
+  'chat.sealed.clearWhy': 'Diese Nachricht ging offen über den Server. Er konnte sie lesen.',
+  'chat.sealed.shut': 'Diese Nachricht lässt sich hier nicht entschlüsseln.',
+  'chat.sealed.shutWhy': 'Sie wurde mit einem anderen Schlüssel verschlüsselt oder unterwegs verändert.',
   'chat.start': 'Hier beginnt #{name}.',
   'chat.startVoice': 'Hier beginnt, was in {name} geschrieben wird.',
   'chat.guest.start': 'Du siehst, was seit deinem Beitritt geschrieben wurde. Ältere Nachrichten sehen nur Mitglieder.',
@@ -121,6 +133,8 @@ const de: Record<keyof typeof en, string> = {
     'Flüchtig: Nur wer gerade online ist, bekommt sie, und nichts wird gespeichert. Der Server reicht sie weiter und könnte sie lesen.',
   'chat.eph.modeDm':
     'Flüchtig: Sie kommt nur an, wenn die andere Person gerade online ist, und nichts wird gespeichert. Der Server reicht sie weiter und könnte sie lesen.',
+  'chat.eph.modeSealed':
+    'Flüchtig: Sie kommt nur an, wenn die andere Person gerade online ist, und nichts wird gespeichert. Sie ist verschlüsselt, Dateien auch.',
   'chat.eph.ttl': 'Sichtbar für',
   'chat.eph.ttl.minute': '1 Minute',
   'chat.eph.ttl.tenMinutes': '10 Minuten',

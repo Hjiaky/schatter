@@ -116,6 +116,36 @@ pub fn poke_payload(server_id: &str, to: &str, id: &str, ts: i64, text: &str) ->
     format!("schatter-poke-v1\n{server_id}\n{to}\n{id}\n{ts}\n{text}")
 }
 
+/// The newest form of sealed text in a conversation that this version reads
+/// (`enc` in a message's `meta`, feature `dm_enc`):
+/// docs/design/dm-encryption.md.
+pub const DM_ENC: u32 = 1;
+
+/// A member states that they have a client that opens sealed messages up to
+/// the form `enc`, on this server, as of `ts`. It names no key: theirs is
+/// their id.
+pub fn dm_key_payload(server_id: &str, enc: u32, ts: i64) -> String {
+    format!("schatter-dmkey-v1\n{server_id}\n{enc}\n{ts}")
+}
+
+/// What a sealed text is filled up to before it is sealed, in bytes: all
+/// that shows of its length is which of these it is. The last holds a text
+/// of 4000 characters of four bytes each and a `meta` of 4096 bytes.
+pub const SEALED_SIZES: [usize; 9] = [128, 256, 512, 1024, 2048, 4096, 8192, 16_384, 24_576];
+/// Bytes a seal adds: its nonce before, its tag after.
+pub const SEAL_LEN: usize = 24 + 16;
+/// Characters of the longest sealed text, in base64.
+pub const MAX_SEALED_LEN: usize = (24_576 + SEAL_LEN).div_ceil(3) * 4;
+
+/// Whether that many bytes can be a sealed text: one of the sizes there
+/// are, with its seal. A server holds a sender to this and an honest client
+/// makes no other.
+pub fn sealed_len_ok(bytes: usize) -> bool {
+    bytes
+        .checked_sub(SEAL_LEN)
+        .is_some_and(|text| SEALED_SIZES.contains(&text))
+}
+
 /// Hex digits in the id of a direct-message channel.
 pub const DM_CHANNEL_ID_LEN: usize = 24;
 
@@ -515,6 +545,24 @@ mod tests {
         ] {
             assert!(!other.starts_with("schatter-game-"));
         }
+    }
+
+    #[test]
+    fn a_sealed_text_has_one_of_nine_lengths() {
+        for size in SEALED_SIZES {
+            assert!(sealed_len_ok(size + SEAL_LEN));
+            for near in [size, size + SEAL_LEN - 1, size + SEAL_LEN + 1] {
+                assert!(!sealed_len_ok(near), "{near}");
+            }
+        }
+        assert!(!sealed_len_ok(0) && !sealed_len_ok(SEAL_LEN) && !sealed_len_ok(usize::MAX));
+        // Two bytes of length, a meta, a line break and the longest text.
+        assert!(2 + 4096 + 1 + 4000 * 4 <= SEALED_SIZES[8]);
+        assert_eq!(MAX_SEALED_LEN, 32_824);
+        assert_eq!(
+            dm_key_payload("srv", DM_ENC, 7),
+            "schatter-dmkey-v1\nsrv\n1\n7"
+        );
     }
 
     #[test]

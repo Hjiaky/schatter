@@ -281,6 +281,13 @@
   const nameOf = (id: string) => conn.memberName(id);
 
   const dm = $derived(channel.kind === 'dm');
+  /** Whether what is written here goes out sealed: from the first time the other one was seen to be able to open it. */
+  const sealed = $derived(dm && !!channel.peer && conn.sealsTo(channel.peer));
+  const other = $derived(dm ? conn.channelLabel(channel) : '');
+  /** Why it does not, as far as anyone can say. */
+  const clearWhy = $derived(conn.has('dm_enc') ? t('chat.sealed.offWhy', { name: other }) : t('chat.sealed.offServer'));
+  // A page a server hands out is only as good as the server; the app brings its own.
+  const inBrowser = !window.schatterDesktop;
   /** How long a message may be here, as the server says. */
   const maxContent = $derived(limitOf(conn.info, 'content'));
   const label = $derived(dm ? conn.channelLabel(channel) : channel.kind === 'voice' ? channel.name : `#${channel.name}`);
@@ -348,6 +355,7 @@
     // To a guest, one from before they came looks like one that is gone.
     if (p === null) return t(conn.isGuest && channel.kind !== 'dm' ? 'chat.preview.unseen' : 'chat.preview.deleted');
     if (p === 'unsigned') return t('chat.preview.unsigned');
+    if (p.seal === 'shut') return `${conn.memberName(p.author)}: ${t('chat.sealed.shut')}`;
     return `${conn.memberName(p.author)}: ${p.content ? plainText(p.content, nameOf, ' · ').slice(0, 140) : filesLabel(p.meta)}`;
   }
 
@@ -818,7 +826,8 @@
   // What the menu holds, as the toolbar has it.
   const mayReply = $derived(canWrite && conn.has('reply'));
   const mayReact = $derived(canReact && conn.has('react'));
-  const canEdit = (m: UiMessage) => canWrite && conn.has('edit') && m.author === conn.me?.id;
+  // What was not opened cannot be corrected here.
+  const canEdit = (m: UiMessage) => canWrite && conn.has('edit') && m.author === conn.me?.id && m.seal !== 'shut';
   /** The text of a message as copying the whole of it gives it, without name and time; none while it is folded away. */
   const textIn = (m: UiMessage) =>
     m.content && !(conn.blocked.includes(m.author) && !unfolded[m.id]) ? blocksText(parseMarkup(m.content), nameOf).trim() : '';
@@ -852,6 +861,20 @@
     {/if}
     {#if channel.topic}<span class="topic selectable" data-testid="topic">{channel.topic}</span>{/if}
   </h1>
+  {#if dm && channel.peer}
+    <!-- Their card has the key to compare. -->
+    <button
+      class="seal"
+      class:on={sealed}
+      data-testid="dm-seal"
+      data-sealed={sealed}
+      title={sealed ? t('chat.sealed.onWhy', { name: other }) : clearWhy}
+      use:person={{ conn, id: channel.peer, hover: false }}
+    >
+      <Icon name={sealed ? 'lock' : 'lock-open'} size={16} />
+      <span>{t(sealed ? 'chat.sealed.on' : 'chat.sealed.off')}</span>
+    </button>
+  {/if}
   <Inbox />
   <!-- A guest plays at no table; a game that is on somewhere can still be left from here. -->
   {#if channel.kind !== 'voice' && (!conn.isGuest || app.game || app.waitingAtTable)}<GameMenu {conn} {channel} />{/if}
@@ -890,7 +913,14 @@
   <div class="inner">
     {#if log?.loaded && !log.more}
       {#if dm}
-        <p class="edge" data-testid="dm-notice">{t('chat.dm.notice')}</p>
+        <p class="edge" data-testid="dm-notice">
+          {#if sealed}
+            <span>{t('chat.dm.sealed')}</span>
+            {#if inBrowser}<span data-testid="dm-browser">{t('chat.dm.sealedBrowser')}</span>{/if}
+          {:else}
+            <span>{t('chat.dm.notice')} {clearWhy}</span>
+          {/if}
+        </p>
       {:else if conn.isGuest}
         <p class="edge" data-testid="guest-start">{t('chat.guest.start')}</p>
       {:else}
@@ -902,7 +932,7 @@
 
     {#each rows as { m, head, day, before } (m.id)}
       {#each before as e (e.id)}
-        <Ephemeral {conn} {e} now={clock} {nameOf} />
+        <Ephemeral {conn} {e} now={clock} {nameOf} {sealed} />
       {/each}
       {#if day}
         <p class="day">{day}</p>
@@ -959,7 +989,14 @@
             title={head ? undefined : formatFull(m.at)}
             hidden={conn.blocked.includes(m.author) && !unfolded[m.id]}
           >
-            <Rich content={m.content} {nameOf} me={conn.me?.id} {conn} />
+            {#if m.seal === 'shut'}
+              <span class="shut" data-testid="sealed-shut" title={t('chat.sealed.shutWhy')}><Icon name="lock" size={14} /> {t('chat.sealed.shut')}</span>
+            {:else}
+              <Rich content={m.content} {nameOf} me={conn.me?.id} {conn} />
+            {/if}
+            {#if sealed && !m.seal}
+              <span class="edited hint" data-testid="in-the-clear" title={t('chat.sealed.clearWhy')}>{t('chat.sealed.clear')}</span>
+            {/if}
             {#if m.edit}
               <span class="edited hint" title={t('chat.editedAt', { time: formatFull(m.edit.ts) })}>{t('chat.edited')}</span>
             {/if}
@@ -1015,7 +1052,7 @@
                   <Icon name="reply" size={16} />
                 </button>
               {/if}
-              {#if canWrite && conn.has('edit') && m.author === conn.me?.id}
+              {#if canEdit(m)}
                 <button class="icon-btn" aria-label={t('chat.editMessage')} data-testid="message-edit" onclick={() => startEdit(m)}>
                   <Icon name="pencil" size={16} />
                 </button>
@@ -1043,7 +1080,7 @@
       </article>
     {/each}
     {#each shown.tail as e (e.id)}
-      <Ephemeral {conn} {e} now={clock} {nameOf} />
+      <Ephemeral {conn} {e} now={clock} {nameOf} {sealed} />
     {/each}
   </div>
 </div>
@@ -1113,7 +1150,7 @@
   {#if eph}
     <p class="mode eph-mode" data-testid="eph-mode">
       <Icon name="timer" size={14} />
-      <span>{t(dm ? 'chat.eph.modeDm' : 'chat.eph.mode')}</span>
+      <span>{t(sealed ? 'chat.eph.modeSealed' : dm ? 'chat.eph.modeDm' : 'chat.eph.mode')}</span>
       <label class="notify">
         {t('chat.eph.ttl')}
         <select class="select" bind:value={ttl} data-testid="eph-ttl">
@@ -1368,6 +1405,35 @@
     color: var(--text-3);
   }
 
+  /* What holds for a conversation, said where it is named; a click opens the card of the other one. */
+  .seal {
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    flex: none;
+    padding: var(--s1) var(--s2);
+    border-radius: var(--radius-xs);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+
+  .seal.on {
+    color: var(--accent);
+  }
+
+  .seal:hover,
+  .seal:global([aria-expanded='true']) {
+    background: var(--fill-hover);
+  }
+
+  .shut {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s1);
+    color: var(--text-3);
+    font-style: italic;
+  }
+
   .notice.quiet {
     color: var(--text-3);
   }
@@ -1590,6 +1656,7 @@
   .edge {
     display: grid;
     place-items: center;
+    gap: var(--s2);
     padding: var(--s5) var(--s5) var(--s4);
   }
 
@@ -1861,6 +1928,15 @@
 
     footer {
       padding: var(--s2) var(--s3) var(--s3);
+    }
+
+    /* What holds for an ephemeral message has a line of its own, and how long under it. */
+    .eph-mode {
+      flex-wrap: wrap;
+    }
+
+    .eph-mode span {
+      flex-basis: calc(100% - var(--h-icon));
     }
   }
 </style>

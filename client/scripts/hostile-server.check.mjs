@@ -741,6 +741,164 @@ try {
     ]);
   });
 
+  // --- sealed conversations (dm_enc): the counterpart of `sealed` in core/tests/hostile.rs --------
+  const D = await vite.ssrLoadModule('/src/lib/dm.ts');
+  const TALK = D.dmChannelId(SERVER.pub, ME.pub, OLIVIA.pub);
+  const hers = D.Conversation.of(OLIVIA.secret, OLIVIA.pub, SERVER.pub, ME.pub);
+  const CAN = 1_700_000_000_000;
+  const statement = (by, { server = SERVER.pub, enc = 1 } = {}) => ({ enc, ts: CAN, sig: signHex(by, P.dmKeyPayload(server, enc, CAN)) });
+  const PINNED = `schatter.sealed.${SERVER.pub}`;
+  /** What a server says of someone who has a conversation with us, and maybe a client that can. */
+  const withHer = (dm_key, more = {}) => ({
+    members: [member(ME, 'Bob'), { ...member(OLIVIA, 'Olivia'), ...(dm_key ? { dm_key } : {}) }],
+    dms: [{ channel: TALK, peer: OLIVIA.pub, last_seq: 1, read_seq: 1 }],
+    ...more,
+  });
+  const sealing = (features = [...FEATURES, 'dm_enc', 'edit']) => ({ server: guestInfo(false, { features }) });
+  const sealedBy = (author, text, { id = newId(), what = 'msg', meta = '{"enc":1}', inner = '', talk = hers } = {}) =>
+    message(author, TALK, talk.seal(what, author.pub, id, inner, text), { id, meta });
+
+  await check('sealed: a server cannot talk anyone back into the clear', async () => {
+    store.delete(PINNED);
+    const first = await connect({ ready: withHer(statement(OLIVIA), sealing()) });
+    const gone = await connect({ ready: withHer(null) });
+    for (const c of [first, gone]) {
+      // Her statement goes, then she does, then the feature, then the conversation from the list.
+      c.ws.deliver({ t: 'member', member: member(OLIVIA, 'Olivia') });
+      c.ws.deliver({ t: 'server', server: guestInfo(false) });
+      c.ws.deliver({ t: 'ready', me: member(ME, 'Bob'), server: guestInfo(false), channels: [], members: [member(ME, 'Bob')], voice: [], dms: [] });
+      c.ws.deliver({ t: 'dm', dm: { channel: TALK, peer: OLIVIA.pub, last_seq: 1, read_seq: 1 } });
+      // Or the server calls the conversation a channel for all.
+      if (c === gone) {
+        c.ws.deliver({ t: 'channel_deleted', id: TALK });
+        c.ws.deliver({ t: 'channel', channel: channel(TALK, 'olivia', 0) });
+      }
+      await settle();
+      assert.ok(c.conn.sealsTo(OLIVIA.pub));
+      await load(c, TALK, [message(ME, TALK, 'from before')]);
+      c.conn.sendMessage(TALK, 'a secret', { at: [OLIVIA.pub], cmds: ['/secret'] });
+      c.conn.editMessage(c.conn.logs[TALK].items[0], 'a secret');
+      await c.conn.sendEphemeral(TALK, 'a secret', [], 60).catch(() => {});
+      for (const [t, what] of [['send', 'msg'], ['edit', 'edit'], ['eph', 'eph']]) {
+        const [f] = sent(c, t);
+        assert.ok(!JSON.stringify(f).includes('secret'), JSON.stringify(f));
+        assert.equal(f.meta, '{"enc":1}');
+        assert.equal(hers.open(what, ME.pub, f.id, f.content).text, 'a secret');
+      }
+    }
+  });
+  await check('sealed: a statement she did not make is none', async () => {
+    for (const forged of [statement(MALLORY), statement(SERVER), statement(OLIVIA, { server: MALLORY.pub }), { ...statement(OLIVIA), enc: 2 }, { enc: 0, ts: -1, sig: 'x' }, 'yes']) {
+      store.delete(PINNED);
+      const c = await connect({ ready: withHer(forged, sealing()) });
+      assert.equal(c.conn.sealsTo(OLIVIA.pub), false);
+      c.conn.sendMessage(TALK, 'hello');
+      assert.equal(sent(c, 'send')[0].content, 'hello');
+      assert.equal(store.get(PINNED), undefined);
+    }
+  });
+  await check('sealed: what does not open is not shown as a text', async () => {
+    store.delete(PINNED);
+    const c = await connect({ ready: withHer(null) });
+    const id = () => newId();
+    const [a, b, d, e, f, g] = [id(), id(), id(), id(), id(), id()];
+    const enc = '{"enc":1}';
+    const bad = [
+      message(OLIVIA, TALK, hers.seal('msg', OLIVIA.pub, b, '', 'hi'), { id: a, meta: enc }),
+      message(OLIVIA, TALK, hers.seal('msg', ME.pub, b, '', 'hi'), { id: b, meta: enc }),
+      message(OLIVIA, TALK, hers.seal('edit', OLIVIA.pub, d, '', 'hi'), { id: d, meta: enc }),
+      message(OLIVIA, TALK, 'just a text', { id: e, meta: enc }),
+      message(OLIVIA, TALK, hers.seal('msg', OLIVIA.pub, f, '', 'hi'), { id: f, meta: '{"enc":2}' }),
+      message(OLIVIA, TALK, 'just a text', { id: g, meta: '{"\\u0065nc":1}' }),
+      sealedBy(OLIVIA, ' \n'),
+      sealedBy(OLIVIA, 'a\0b'),
+      sealedBy(OLIVIA, 'x', { inner: '[]' }),
+    ];
+    const good = sealedBy(OLIVIA, 'hi', { meta: '{"re":"M0000000000000000000000001","enc":1}', inner: '{"cmds":["/a"],"files":[{}],"at":["x"]}' });
+    await load(c, TALK, [...bad, good]);
+    c.ws.deliver({ t: 'message', m: message(MALLORY, GENERAL, hers.seal('msg', MALLORY.pub, a, '', 'hi'), { meta: enc }) });
+    await settle();
+    const items = c.conn.logs[TALK].items;
+    for (const m of items.slice(0, -1)) assert.deepEqual([m.seal, m.content, m.meta, m.verified], ['shut', '', undefined, true], m.id);
+    const last = items.at(-1);
+    assert.deepEqual([last.seal, last.content, last.re, last.verified], ['open', 'hi', 'M0000000000000000000000001', true]);
+    assert.deepEqual(JSON.parse(last.meta), { cmds: ['/a'], re: 'M0000000000000000000000001' });
+    // One she signed and sealed is as good as a statement.
+    assert.ok(c.conn.sealsTo(OLIVIA.pub));
+    assert.equal(JSON.parse(store.get(PINNED)), OLIVIA.pub.slice(0, 16));
+    // What is said of one elsewhere is not the text that came either.
+    c.ws.deliver({ t: 'message', m: message(OLIVIA, TALK, 'just a text', { meta: enc }) });
+    const { m } = c.calls.unseen.at(-1);
+    assert.equal(c.conn.wordsOf(m.content, m.meta, m.seal), 'This message cannot be decrypted here.');
+  });
+  await check('sealed: nobody signed it, nobody is remembered', async () => {
+    store.delete(PINNED);
+    const c = await connect({ ready: withHer(null) });
+    await load(c, TALK, [{ ...sealedBy(OLIVIA, 'hi'), sig: BAD_SIG }]);
+    assert.equal(c.conn.logs[TALK].items[0].verified, false);
+    assert.equal(c.conn.sealsTo(OLIVIA.pub), false);
+  });
+  await check('sealed: an edit opens for the message it is of', async () => {
+    const c = await connect({ ready: withHer(null) });
+    const m = sealedBy(OLIVIA, 'one');
+    await load(c, TALK, [m]);
+    let ts = CAN;
+    const edited = (by, content) => {
+      ts += 1;
+      return { t: 'edited', channel: TALK, id: m.id, content, meta: '{"enc":1}', edit: { ts, sig: signHex(by, P.editPayload(SERVER.pub, TALK, m.id, ts, '{"enc":1}', content)) } };
+    };
+    const seal = (author, text) => hers.seal('edit', author.pub, m.id, '', text);
+    for (const [frame, want] of [
+      [edited(OLIVIA, seal(OLIVIA, 'two')), ['two', 'open', true]],
+      [edited(ME, seal(ME, 'not mine')), ['', 'shut', false]],
+      [edited(OLIVIA, seal(ME, 'not mine')), ['', 'shut', true]],
+      [edited(OLIVIA, m.content), ['', 'shut', true]],
+      [edited(OLIVIA, seal(OLIVIA, 'three')), ['three', 'open', true]],
+    ]) {
+      c.ws.deliver(frame);
+      await settle();
+      const [x] = c.conn.logs[TALK].items;
+      assert.deepEqual([x.content, x.seal, x.verified], want);
+    }
+  });
+  await check('sealed: an ephemeral message that does not open says nothing', async () => {
+    const c = await connect({ ready: withHer(null, sealing()) });
+    const h = 'ab'.repeat(32);
+    const inner = JSON.stringify({ files: [{ n: 'a', s: 3, h, m: 'x' }] });
+    const eph = (inside, outer) => {
+      const id = newId();
+      const ts = Date.now();
+      const content = hers.seal('eph', OLIVIA.pub, id, inside, 'psst');
+      const meta = JSON.stringify(outer);
+      return { t: 'eph', e: { id, channel: TALK, author: OLIVIA.pub, ts, ttl: 60, content, meta, sig: signHex(OLIVIA, P.ephemeralPayload(SERVER.pub, TALK, id, ts, 60, meta, content)), at: ts } };
+    };
+    const one = { s: 16424, h };
+    for (const frame of [eph('', { enc: 1, files: [one] }), eph(inner, { enc: 1 }), eph(inner, { enc: 1, files: [{ s: 3, h }] }), eph(inner, { enc: 1, files: [one, one] }), eph('x', { enc: 1, files: [one] }), eph('', { enc: 9 })]) {
+      c.ws.deliver(frame);
+      const e = c.conn.ephemeral[TALK].at(-1);
+      assert.deepEqual([e.id, e.seal, e.content, e.files.length], [frame.e.id, 'shut', '', 0]);
+    }
+    const good = eph(inner, { enc: 1, files: [one] });
+    c.ws.deliver(good);
+    const e = c.conn.ephemeral[TALK].at(-1);
+    assert.deepEqual([e.seal, e.content, e.files[0].n], ['open', 'psst', 'a']);
+    for (const x of [...c.conn.ephemeral[TALK]]) c.conn.dismissEphemeral(x.id);
+  });
+  await check('sealed: a statement is made once, and its refusal is nobody’s news', async () => {
+    const mine = statement(ME);
+    for (const [features, dm_key, says] of [[['dm_enc'], undefined, 1], [['dm_enc'], { ...mine, sig: BAD_SIG }, 1], [['dm_enc'], mine, 0], [[], undefined, 0]]) {
+      const ready = withHer(null, { ...sealing([...FEATURES, ...features]), me: { ...member(ME, 'Bob'), dm_key } });
+      const c = await connect({ ready });
+      c.ws.deliver({ t: 'error', code: 'rate_limited', message: 'x', ref: 'dm_key' });
+      c.ws.deliver({ t: 'ready', channels: [], voice: [], ...ready });
+      await settle();
+      assert.equal(c.conn.notice, null);
+      const said = sent(c, 'dm_key');
+      assert.equal(said.length, says);
+      for (const f of said) assert.equal(f.sig, signHex(ME, P.dmKeyPayload(SERVER.pub, 1, f.ts)));
+    }
+  });
+
   // --- R11-5: an identity this browser cannot read --------------------------------------------------
   await check('R11-5 an unreadable identity is kept aside, not overwritten', async () => {
     store.set('schatter.identity', '{"secret":"not hex at all"');

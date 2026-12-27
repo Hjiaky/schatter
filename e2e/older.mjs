@@ -377,6 +377,8 @@ try {
       cases: ['case_open', 'case_wear', 'case_drop'],
       screen_title: ['screen_title'],
       camera: ['camera_start', 'camera_stop', 'camera_snap', 'watch'],
+      // What a page shows of it is in e2e/sealed.mjs, which takes a server from before it to one with it and back.
+      dm_enc: ['dm_key'],
     };
     // Every test id on the page that one of the patterns picks.
     const shown = (page) =>
@@ -439,6 +441,7 @@ try {
       const olivia = await person('Olivia', claimLink);
       const seen = await look(olivia);
       if (left === null) {
+        if (sentOf(olivia, 'dm_key').length !== 1) throw new Error('a page did not say once that it can open sealed messages');
         for (const [feature, patterns] of Object.entries(SHOWS)) {
           for (const r of patterns) if (picked(seen, [r]).length === 0) throw new Error(`with every feature listed, nothing for ${feature} matches ${r}`);
         }

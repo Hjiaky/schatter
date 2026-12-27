@@ -27,8 +27,8 @@ one small program.
 
 **Status: early.** What a community needs every day works end to end: text with
 files, direct messages, voice, screen sharing, moderation, a desktop app, an
-app for Android. Not built: search, end-to-end encryption, an
-app for iPhones, federation.
+app for Android. Direct messages are end-to-end encrypted; channels and voice
+are not yet. Not built: search, an app for iPhones, federation.
 See the [roadmap](docs/ARCHITECTURE.md#roadmap).
 
 ## What it does today
@@ -64,12 +64,20 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   quota the operator sets, for good or for an hour, a day or a week. Photos lose their location data before they are
   sent, unless you switch that off. Moderators sort a channel's files into
   folders, rename and delete them.
-- **Direct messages** between two members of a server. No other member sees
-  them, whatever their role; they are stored in plain text, so whoever runs
-  the server could read them, and the app says so.
+- **Direct messages** between two members of a server, end-to-end encrypted.
+  They are sealed on the one device and opened on the other, with a key that
+  follows from your two identities; whoever runs the server sees who writes
+  to whom and when, and roughly how much, but not what. If the other person's
+  Schatter is too old for it, or the server is, the conversation says that it
+  is not encrypted. Once it is, it never goes back.
+  What it does not give you: there is no forward secrecy, so whoever gets
+  hold of one of the two identities can read everything written before as
+  well. And in a browser the page itself comes from the server, so against
+  the person who runs it the apps protect better.
 - **Ephemeral messages**, with files, for what should not lie around: they go
   to whoever is connected at that moment and are kept by nobody, not by the
-  server and not in the browser.
+  server and not in the browser. Between two people they are encrypted like
+  direct messages, files included.
 - **Pokes**, to ask one person for their attention.
 - **Bots.** A program can join with a key of its own, like a person. An admin
   marks it as a bot, and everyone sees a robot. It can put commands under its
@@ -460,7 +468,7 @@ runs, is in [docs/testing.md](docs/testing.md).
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the identity model, the
 protocol, the voice engine, the security properties and the plan for
-end-to-end encryption, federation and **scatter mode** — keeping communities
+end-to-end encryption of channels and voice, federation and **scatter mode** — keeping communities
 reachable through relays and mesh networks when servers or the internet are
 blocked.
 

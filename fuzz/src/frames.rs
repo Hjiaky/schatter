@@ -1083,6 +1083,11 @@ pub enum Frame {
         text: V<Str>,
         sig: Sig,
     },
+    DmKey {
+        enc: V<Num>,
+        ts: V<Num>,
+        sig: Sig,
+    },
     Eph {
         channel: V<Str>,
         id: V<Str>,
@@ -1271,6 +1276,13 @@ impl Frame {
                 let ts = o.n("ts", ts, c);
                 let text = o.s("text", text, c);
                 let s = sig.make(c, |ts| p::poke_payload(sid, &to, &id, ts, &text), ts);
+                o.raw("sig", js(&s));
+            }
+            DmKey { enc, ts, sig } => {
+                o = Obj::new("dm_key");
+                let enc = u32::try_from(o.n("enc", enc, c)).unwrap_or(0);
+                let ts = o.n("ts", ts, c);
+                let s = sig.make(c, |ts| p::dm_key_payload(sid, enc, ts), ts);
                 o.raw("sig", js(&s));
             }
             Eph {

@@ -1,5 +1,4 @@
 import { untrack } from 'svelte';
-import { sha256 } from '@noble/hashes/sha2.js';
 import { sign, verify, type Identity } from './identity';
 import {
   actPayload,
@@ -37,10 +36,12 @@ import {
   type MetaFields,
   type NotifyLevel,
   type Perm,
+  dmKeyPayload,
   type Channel,
   type ChannelKind,
   type ClientMsg,
   type Dm,
+  type DmKey,
   type Ephemeral,
   type FileEntry,
   type Group,
@@ -57,6 +58,25 @@ import {
   type VoiceState,
 } from './protocol';
 import { commandsIn } from './commands';
+import {
+  Conversation,
+  DM_ENC,
+  MAX_SEALED_LEN,
+  Pins,
+  answersOnly,
+  dmChannelId,
+  fromBase64,
+  isSealed,
+  joinMeta,
+  outerFiles,
+  readOuterFiles,
+  sealedFileLen,
+  splitMeta,
+  toBase64,
+  type Purpose,
+  type Seal,
+  type SealedFile,
+} from './dm';
 import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parseMetaFiles, parseTtl, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
 import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { CHANNEL_ID, MSG_ID, USER_ID, readFrame } from './frames';
@@ -66,7 +86,21 @@ import { forgetJson, formatBytes, loadJson, randomHex, refusedHere, saveJson, sh
 import { CONNECT_TIMEOUT_MS, RETRY_LIMIT, RETRY_MOST_MS, nextRetry, slowRetry } from './retry';
 import { t, tn } from './i18n.svelte';
 
-export interface UiMessage extends Message {
+/**
+ * What came of a message, opened: `content` and `meta` are what was inside, and `wire` is what came
+ * and what its author signed. Without `seal` it came in the clear.
+ */
+interface Opened {
+  content: string;
+  meta?: string;
+  seal?: Seal;
+  wire?: { content: string; meta?: string };
+}
+
+/** A message as it is to be read. */
+export type Heard = Message & Opened;
+
+export interface UiMessage extends Heard {
   /** Sent optimistically, not yet confirmed by the server. */
   pending?: boolean;
   /** Set when sending failed; holds the reason. */
@@ -143,6 +177,8 @@ export interface EphItem {
   /** When it goes, on this device's clock. */
   until: number;
   files: EphFile[];
+  /** How it came, or went; in the clear without. */
+  seal?: Seal;
   /** This tab sent it. */
   mine: boolean;
   /** Ours: how many other people the server handed it to. */
@@ -171,20 +207,6 @@ const EPH_ACK_MS = 30000;
 /** Ids of ephemeral messages that went (dismissed or run out), remembered while a server could hand them out again (R11-4). */
 const EPH_GONE_MAX = 1000;
 
-function toBase64(bytes: Uint8Array): string {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
-}
-
-/** Throws on what is not base64. */
-function fromBase64(text: string): Uint8Array {
-  const s = atob(text);
-  const out = new Uint8Array(s.length);
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
-  return out;
-}
-
 /** The files an ephemeral message's `meta` lists; null when it is anything but `{"files":[…]}` of valid files. */
 function parseEphFiles(meta: string | undefined): MetaFile[] | null {
   if (meta === undefined) return [];
@@ -198,13 +220,6 @@ function parseEphFiles(meta: string | undefined): MetaFile[] | null {
   } catch {
     return null;
   }
-}
-
-/** The id of the conversation of two members, as the server derives it. */
-function dmChannelId(serverId: string, a: string, b: string): string {
-  const [low, high] = a <= b ? [a, b] : [b, a];
-  const digest = sha256(new TextEncoder().encode(`schatter-dm-v1\n${serverId}\n${low}\n${high}`));
-  return Array.from(digest.subarray(0, 12), (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
 /** Whether `key` signed `text`; false where there was nothing that could have been signed (`signedText`). */
@@ -251,7 +266,7 @@ function decodeMeta(meta: string | undefined): MetaFields {
  * What is shown of a message someone replied to; null if it is gone, `unsigned` if what the
  * server sent for it is not what its author signed.
  */
-export type Preview = { author: string; content: string; meta?: string } | 'unsigned' | null;
+export type Preview = { author: string; content: string; meta?: string; seal?: Seal } | 'unsigned' | null;
 
 type Cursor = 'newest' | 'before' | 'after' | 'around';
 
@@ -287,7 +302,7 @@ export interface ConnHooks {
   /** An ephemeral message arrived in a channel we are not looking at. */
   onEphemeral(conn: ServerConn, e: Ephemeral): void;
   /** A message arrived that we are not looking at. `ping`: it mentions us. */
-  onUnseen(conn: ServerConn, m: Message, ping: boolean): void;
+  onUnseen(conn: ServerConn, m: Heard, ping: boolean): void;
   /** We left the server: it is to be forgotten, not reconnected to. */
   onLeft(conn: ServerConn): void;
   onVoiceAnswer(conn: ServerConn, sdp: string): void;
@@ -397,6 +412,8 @@ const FORMER_MAX = 10000;
 const MEMBERS_MAX = 100_000;
 /** A connection that stays ready this long counts as one that worked: the next failure waits from the start (R16-7). */
 export const READY_STABLE_MS = 30_000;
+/** Keys of conversations held at once; made again when they are needed again. */
+const TALKS_MAX = 64;
 const PENDING_SEQ = Number.MAX_SAFE_INTEGER;
 const SEND_TIMEOUT_MS = 15000;
 // Asking who reacted draws on the member's budget for reading (twenty requests at once, eight
@@ -546,6 +563,21 @@ export class ServerConn {
   claim: string | undefined;
 
   private hooks: ConnHooks;
+  /** Whom nothing is written to in the clear any more on this server, kept in this browser. */
+  private pins = new Pins(() => null, () => {});
+  /** Goes up when someone was added by what they wrote: what is shown of it follows. */
+  private pinned = $state(0);
+  /**
+   * The other person of each conversation there was on this connection, by its id. What the server
+   * calls a channel afterwards does not take that back: what is written there is for them.
+   */
+  private peers = new Map<string, string>();
+  /** What seals and opens, by the other person; null for one there is no key with. */
+  private talks = new Map<string, Conversation | null>();
+  /** Statements looked at, by person: the signature, and whether it holds. */
+  private stated = new Map<string, { sig: string; holds: boolean }>();
+  /** Sealed files of ephemeral messages on their way in: what opens them, and what they arrive as. */
+  private ephSealed = new Map<string, { talk: Conversation; files: SealedFile[] }>();
   /** How many entries each list in `KEPT` has: counting 200 000 keys on every frame would cost more than the frame. */
   private held: Record<Kept, number> = { members: 0, formerNames: 0, formerBots: 0, voice: 0, presence: 0, memberInfo: 0 };
   private ws: WebSocket | null = null;
@@ -588,7 +620,7 @@ export class ServerConn {
   private askedPreviews = new Map<string, string>();
   private previewQueue = new Map<string, string[]>();
   /** Answers to that, waiting for their signature to be checked. */
-  private previewChecks: Message[] = [];
+  private previewChecks: (Heard)[] = [];
   private jumpTarget: string | null = null;
   /** Messages of ours, the one remembered first first; see `MINE_MAX`. Loaded for one server and identity. */
   private mine = new Map<string, { channel: string; text: string }>();
@@ -1149,7 +1181,104 @@ export class ServerConn {
 
   /** Whether a message is of a size a server takes from its author; see `messageFits`. */
   private fits(m: { content?: unknown; meta?: unknown } | null | undefined): boolean {
-    return !!m && messageFits(this.info, m.content, m.meta);
+    if (!m) return false;
+    // Of a sealed one the length is that of its seal; `open` holds it to its form.
+    const sealed = typeof m.meta === 'string' && isSealed(m.meta) && typeof m.content === 'string';
+    return messageFits(this.info, sealed && (m.content as string).length <= MAX_SEALED_LEN ? '' : m.content, m.meta);
+  }
+
+  // ------------------------------------------------------ sealed conversations (dm.ts)
+
+  /** What seals and opens between us and `peer`. */
+  private talkWith(peer: string): Conversation | null {
+    let talk = this.talks.get(peer);
+    if (talk === undefined && this.info && this.me) {
+      if (this.talks.size >= TALKS_MAX) this.talks.clear();
+      talk = Conversation.of(this.hooks.identity().secret, this.me.id, this.info.id, peer);
+      this.talks.set(peer, talk);
+    }
+    return talk ?? null;
+  }
+
+  /** Whether `key` is `user`'s statement that they can open sealed messages; one is looked at once. */
+  private canOpen(user: string, key: DmKey | undefined): boolean {
+    if (!key || !this.info) return false;
+    const known = this.stated.get(user);
+    if (known?.sig === key.sig) return known.holds;
+    const holds = verify(user, dmKeyPayload(this.info.id, key.enc, key.ts), key.sig);
+    if (this.stated.size >= MAX_FORMER) this.stated.clear();
+    this.stated.set(user, { sig: key.sig, holds });
+    return holds;
+  }
+
+  /**
+   * Whether what is written to `peer` goes out sealed: from the first time they were seen to be able
+   * to open it, always, whatever the server says of them or of itself later.
+   */
+  sealsTo(peer: string): boolean {
+    void this.pinned;
+    const key = this.members[peer]?.dm_key;
+    if (this.pins.has(peer)) return true;
+    if (!this.canOpen(peer, key) || !this.talkWith(peer)) return false;
+    this.pins.add(peer);
+    return true;
+  }
+
+  /** The other person of the conversation `channel`, where a message by `author` can be in it. */
+  private peerIn(channel: string, author: string): string | null {
+    const me = this.me?.id;
+    if (!me || !this.info) return null;
+    const peer = this.peers.get(channel) ?? (author !== me && dmChannelId(this.info.id, me, author) === channel ? author : undefined);
+    return peer !== undefined && (author === me || author === peer) ? peer : null;
+  }
+
+  /**
+   * What came as a message or an edit, as it is to be read: opened where it was sealed, and with no
+   * text where it does not open, since what came instead is not for anyone to read.
+   */
+  private opened(what: Purpose, m: { channel: string; author: string; id: string; content: string; meta?: string }): Opened {
+    const { content, meta } = m;
+    if (!isSealed(meta)) return { content, meta, seal: undefined, wire: undefined };
+    const wire = { content, meta };
+    const peer = this.peerIn(m.channel, m.author);
+    const inside = peer === null ? null : (this.talkWith(peer)?.open(what, m.author, m.id, content) ?? null);
+    const whole = inside && inside.text.trim() ? joinMeta(meta, inside.meta) : null;
+    if (!inside || !whole) return { content: '', meta: answersOnly(meta), seal: 'shut', wire };
+    return { content: inside.text, meta: whole.meta, seal: 'open', wire };
+  }
+
+  private open<T extends Message>(m: T): T & Opened {
+    // What is open already stays so.
+    if ((m as Partial<UiMessage>).wire) return m;
+    return { ...m, ...this.opened(m.edit ? 'edit' : 'msg', m) };
+  }
+
+  /** What one of us two signed and sealed is as good as a statement. */
+  private sealSeen(channel: string, author: string): void {
+    const peer = this.peerIn(channel, author);
+    if (peer === null || this.pins.has(peer)) return;
+    this.pins.add(peer);
+    this.pinned += 1;
+  }
+
+  /**
+   * What goes out instead of a text and its `meta`: sealed in a conversation whose other person can
+   * open it, else null. Throws where it is to be sealed and cannot be: it does not go out then.
+   */
+  private sealed(what: Purpose, channelId: string, id: string, text: string, meta: string | undefined): { content: string; meta: string } | null {
+    const peer = this.peers.get(channelId);
+    if (peer === undefined || !this.me || !this.sealsTo(peer)) return null;
+    const { outer, inner } = splitMeta(meta);
+    const content = this.talkWith(peer)?.seal(what, this.me.id, id, inner, text);
+    if (!content) throw new Error(t('chat.message.notSent'));
+    return { content, meta: outer };
+  }
+
+  /** Says once a connection, to a server that has no statement of ours that holds, that we can open what is sealed. */
+  private stateSeal(): void {
+    if (!this.has('dm_enc') || !this.info || !this.me || this.canOpen(this.me.id, this.me.dm_key)) return;
+    const ts = Date.now();
+    this.send({ t: 'dm_key', enc: DM_ENC, ts, sig: sign(this.hooks.identity(), dmKeyPayload(this.info.id, DM_ENC, ts)) });
   }
 
   private handle(msg: ServerMsg): void {
@@ -1202,6 +1331,7 @@ export class ServerConn {
         if (at >= 0) this.channels[at] = { ...ch, last_seq: Math.max(ch.last_seq, this.channels[at].last_seq) };
         else if (this.roomFor('dm')) this.channels.push(ch);
         else break;
+        this.peers.set(ch.id, msg.dm.peer);
         if (this.lastRead[ch.id] === undefined) this.lastRead[ch.id] = msg.dm.read_seq ?? 0;
         if (this.pendingDm === msg.dm.peer) {
           this.pendingDm = null;
@@ -1286,7 +1416,7 @@ export class ServerConn {
         for (const m of msg.messages) {
           if (!this.fits(m) || this.askedPreviews.get(m.id) !== msg.channel || Object.hasOwn(this.previews, m.id)) continue;
           if (this.previewChecks.some((x) => x.id === m.id)) continue;
-          this.previewChecks.push({ ...m, channel: msg.channel });
+          this.previewChecks.push(this.open({ ...m, channel: msg.channel }));
         }
         this.scheduleVerify();
         for (const id of msg.gone) if (this.askedPreviews.get(id) === msg.channel) this.previews[id] = null;
@@ -1302,12 +1432,12 @@ export class ServerConn {
         // fix-10 (R16-11): what we remember of our own words changes only to what we signed.
         const ourEdit = editPayload(this.info?.id ?? '', msg.channel, msg.id, msg.edit.ts, msg.meta ?? '', msg.content);
         if (ours && ours.channel === msg.channel && this.me && verify(this.me.id, ourEdit, msg.edit.sig)) {
-          ours.text = this.wordsOf(msg.content, msg.meta);
+          const now = this.opened('edit', { ...msg, author: this.me.id });
+          ours.text = this.wordsOf(now.content, now.meta, now.seal);
           this.saveMineSoon();
         }
         if (item) {
-          item.content = msg.content;
-          item.meta = msg.meta;
+          Object.assign(item, this.opened('edit', { ...msg, author: item.author }));
           item.edit = msg.edit;
           item.verified = null;
           this.queueVerify(msg.channel, msg.id);
@@ -1317,13 +1447,12 @@ export class ServerConn {
         const shown = this.previews[msg.id];
         if (shown && shown !== 'unsigned') {
           const payload = signedText.edit(this.info?.id ?? '', msg.channel, msg.id, msg.edit.ts, msg.meta, msg.content);
-          this.previews[msg.id] = signedBy(shown.author, payload, msg.edit.sig)
-            ? { author: shown.author, content: msg.content, meta: msg.meta }
-            : 'unsigned';
+          const { content, meta, seal } = this.opened('edit', { ...msg, author: shown.author });
+          this.previews[msg.id] = signedBy(shown.author, payload, msg.edit.sig) ? { author: shown.author, content, meta, seal } : 'unsigned';
         }
         // One whose check has not run yet is checked as edited.
         const waiting = this.previewChecks.find((x) => x.id === msg.id);
-        if (waiting) Object.assign(waiting, { content: msg.content, meta: msg.meta, edit: msg.edit });
+        if (waiting) Object.assign(waiting, this.opened('edit', { ...msg, author: waiting.author }), { edit: msg.edit });
         this.edits.delete(msg.id);
         break;
       }
@@ -1514,6 +1643,8 @@ export class ServerConn {
       case 'error':
         // Said in the reader's language, wherever it ends up being shown.
         if (msg.code === 'guest') msg.message = t('core.guest.refused');
+        // The answer to what was said unasked (`stateSeal`): nobody waits for it.
+        if (msg.ref === 'dm_key') break;
         if (msg.ref && this.ephWaits.has(msg.ref)) {
           this.ephWaits.get(msg.ref)!.fail(new Error(msg.message || msg.code));
           break;
@@ -1856,6 +1987,16 @@ export class ServerConn {
       saveJson(PINS_KEY, pins);
     }
 
+    if (!resync) {
+      const key = `schatter.sealed.${proven}`;
+      this.pins = new Pins(
+        () => loadJson<unknown>(key, null),
+        (text) => saveJson(key, text),
+      );
+      this.talks.clear();
+      this.peers.clear();
+      this.stated.clear();
+    }
     this.fileKey = msg.file_key ?? '';
     this.storage = msg.storage ?? null;
     this.info = msg.server;
@@ -1870,6 +2011,9 @@ export class ServerConn {
       .slice(0, MAX_DMS)
       .map(dmChannel);
     const listed = new Set(dms.map((d) => d.id));
+    // As many as there may be conversations; a server that names new ones for ever is not followed.
+    if (this.peers.size + dms.length > 2 * MAX_DMS) this.peers.clear();
+    for (const d of dms) this.peers.set(d.id, d.peer!);
     // A conversation just opened has no messages yet and is not listed by
     // the server; it stays if the connection never dropped.
     const fresh = resync ? this.channels.filter((c) => c.kind === 'dm' && !listed.has(c.id)).slice(0, MAX_DMS - dms.length) : [];
@@ -1968,6 +2112,10 @@ export class ServerConn {
     this.mentions = mentions;
     if (dirty) this.saveRead();
     if (this.has('archive')) this.moveArchive(proven);
+    // Whoever we have a conversation with and said that they can is remembered now, not only once
+    // the conversation is looked at. So many at most: each is a signature to check.
+    for (const d of dms.slice(0, TALKS_MAX)) if (d.peer) this.sealsTo(d.peer);
+    if (!resync) this.stateSeal();
 
     if (!this.hasChat(this.channel(this.activeChannel))) {
       // Without a text channel, as for a guest who sees the lobby alone: what is written in a voice channel.
@@ -2026,7 +2174,8 @@ export class ServerConn {
     }
   }
 
-  private toUi(m: Message, verified: boolean | null = null): UiMessage {
+  private toUi(came: Message, verified: boolean | null = null): UiMessage {
+    const m = this.open(came);
     this.wantName(m.author);
     const meta = decodeMeta(m.meta);
     // `here` only pinged those online then, which history knows and we do not.
@@ -2040,7 +2189,7 @@ export class ServerConn {
     if (loaded) {
       // What is loaded is checked in the log, where a wrong signature is flagged on the message itself.
       if (loaded.verified === false) return 'unsigned';
-      return { author: loaded.author, content: loaded.content, meta: loaded.meta };
+      return { author: loaded.author, content: loaded.content, meta: loaded.meta, seal: loaded.seal };
     }
     // `in` is what the view follows; an id can also be a name every object knows, which is no preview.
     if (id in this.previews && Object.hasOwn(this.previews, id)) return this.previews[id];
@@ -2072,13 +2221,14 @@ export class ServerConn {
     }, 0);
   }
 
-  private onMessage(m: Message): void {
+  private onMessage(came: Message): void {
     // fix-10 (R16-1): a channel that is not in the list is none of ours. The server names it, and
     // nothing of it is counted, notified or kept: `markRead` could never clear a count for it.
     // Longer than a server takes from anyone: not put in a log and not announced.
-    if (!this.fits(m)) return;
-    const ch = this.channels.find((c) => c.id === m.channel);
+    if (!this.fits(came)) return;
+    const ch = this.channels.find((c) => c.id === came.channel);
     if (!ch) return;
+    const m = this.open(came);
     if (m.seq > ch.last_seq) ch.last_seq = m.seq;
 
     const timer = this.sendTimers.get(m.id);
@@ -2124,7 +2274,8 @@ export class ServerConn {
   }
 
   /** A few words of a message, for a list: what it says, or the files it carries. */
-  wordsOf(content: string, meta: string | undefined): string {
+  wordsOf(content: string, meta: string | undefined, seal?: Seal): string {
+    if (seal === 'shut') return t('chat.sealed.shut');
     return snippet(content ? plainText(content, (id) => this.memberName(id)) : filesLabel(meta, (n) => tn('files.count', n)));
   }
 
@@ -2149,11 +2300,11 @@ export class ServerConn {
   }
 
   /** A message of ours, from any of our devices, sent now or loaded with history. */
-  private noteMine(m: Message): void {
+  private noteMine(m: Heard): void {
     if (!this.me || m.author !== this.me.id || typeof m.id !== 'string') return;
     this.loadMine();
     if (this.mine.has(m.id)) return;
-    this.mine.set(m.id, { channel: m.channel, text: this.wordsOf(m.content, m.meta) });
+    this.mine.set(m.id, { channel: m.channel, text: this.wordsOf(m.content, m.meta, m.seal) });
     for (const id of this.mine.keys()) {
       if (this.mine.size <= MINE_MAX) break;
       this.mine.delete(id);
@@ -2187,7 +2338,7 @@ export class ServerConn {
     const signedItem = item?.verified === true ? item : undefined;
     const knownHere = known && known.channel === r.channel ? known : undefined;
     if (signedItem ? signedItem.author !== me : !knownHere) return;
-    const text = signedItem ? this.wordsOf(signedItem.content, signedItem.meta) : (knownHere?.text ?? '');
+    const text = signedItem ? this.wordsOf(signedItem.content, signedItem.meta, signedItem.seal) : (knownHere?.text ?? '');
     this.hooks.onReactionToMine(this, { channel: r.channel, id: r.id, user: r.user, emoji: r.emoji, on: r.on, text });
   }
 
@@ -2402,12 +2553,16 @@ export class ServerConn {
     if (lim && meta !== undefined && new TextEncoder().encode(meta).length > lim.meta) {
       throw new Error(t('core.msg.metaTooBig'));
     }
-    const sig = sign(
+    const wire = this.sealed('msg', channelId, id, text, meta);
+    const frame: ClientMsg = { t: 'send', channel: channelId, id, ts, content: wire?.content ?? text, sig: '' };
+    const goes = wire ? wire.meta : meta;
+    if (goes !== undefined) frame.meta = goes;
+    const sig = (frame.sig = sign(
       identity,
-      meta === undefined
-        ? messagePayload(this.info.id, channelId, id, ts, text)
-        : messagePayloadV2(this.info.id, channelId, id, ts, meta, text),
-    );
+      goes === undefined
+        ? messagePayload(this.info.id, channelId, id, ts, frame.content)
+        : messagePayloadV2(this.info.id, channelId, id, ts, goes, frame.content),
+    ));
     const item: UiMessage = {
       seq: PENDING_SEQ,
       id,
@@ -2421,6 +2576,7 @@ export class ServerConn {
       sig,
       pending: true,
       verified: true,
+      ...(wire ? { seal: 'open' as const, wire } : {}),
     };
     let log = this.logs[channelId];
     if (!log) {
@@ -2428,8 +2584,6 @@ export class ServerConn {
       log = this.logs[channelId];
     }
     log.items.push(item);
-    const frame: ClientMsg = { t: 'send', channel: channelId, id, ts, content: text, sig };
-    if (meta !== undefined) frame.meta = meta;
     if (!this.send(frame)) {
       this.markFailed(id, t('core.conn.notConnected'));
       return;
@@ -2494,7 +2648,17 @@ export class ServerConn {
 
     const id = ulid();
     const ts = Date.now();
-    const sig = sign(this.hooks.identity(), ephemeralPayload(this.info.id, channelId, id, ts, ttl, meta ?? '', text));
+    const me = this.me.id;
+    // In a sealed conversation everything of it is: the text, what its files are called, and they.
+    const peer = this.peers.get(channelId);
+    const talk = peer !== undefined && this.sealsTo(peer) ? this.talkWith(peer) : undefined;
+    if (talk === null) throw new Error(t('chat.message.notSent'));
+    const goes = talk ? bytes.map((b, i) => talk.sealFile(me, id, i, b)) : bytes;
+    if (talk && goes.reduce((a, b) => a + b.length, 0) > most && files.length) throw new Error(t('chat.eph.tooLarge', { size: formatBytes(most) }));
+    const words = talk ? talk.seal('eph', me, id, meta ?? '', text) : text;
+    if (words === null) throw new Error(t('chat.message.tooLong'));
+    const outer = talk ? outerFiles(await Promise.all(goes.map(async (b) => ({ s: b.length, h: await sha256Hex(b) })))) : meta;
+    const sig = sign(this.hooks.identity(), ephemeralPayload(this.info.id, channelId, id, ts, ttl, outer ?? '', words));
     this.ephAdd({
       id,
       channel: channelId,
@@ -2504,25 +2668,26 @@ export class ServerConn {
       until: ts + ttl * 1000,
       // What we send, we can see: the type comes from the bytes, as for every file shown.
       files: listed.map((f, i) => ({ ...f, got: 0, url: URL.createObjectURL(new Blob([bytes[i]], { type: pictureType(bytes[i]) })) })),
+      ...(talk ? { seal: 'open' as const } : {}),
       mine: true,
       sending: true,
     });
     const item = this.ephFind(id)!;
     try {
-      const frame: ClientMsg = { t: 'eph', channel: channelId, id, ts, ttl, content: text, sig };
-      if (meta !== undefined) frame.meta = meta;
+      const frame: ClientMsg = { t: 'eph', channel: channelId, id, ts, ttl, content: words, sig };
+      if (outer !== undefined) frame.meta = outer;
       const sent = this.send(frame) ? await this.ephWait(id, SEND_TIMEOUT_MS) : null;
       if (!sent) throw new Error(t('core.conn.notConnected'));
       item.to = sent.to;
       if (!sent.relay) return;
       const piece = Math.min(lim?.eph_piece || EPH_PIECE_MAX, EPH_PIECE_MAX);
-      for (const [i, data] of bytes.entries()) {
+      for (const [i, data] of goes.entries()) {
         for (let at = 0; at < data.length; at += piece) {
           if (!item.sending) return;
           const chunk = data.subarray(at, at + piece);
           if (!this.send({ t: 'eph_piece', id, file: i, at, data: toBase64(chunk) })) throw new Error(t('core.conn.brokeOff'));
           await this.ephWait(id, EPH_ACK_MS);
-          item.files[i].got = at + chunk.length;
+          item.files[i].got = Math.min(at + chunk.length, item.files[i].s);
         }
       }
     } catch (e) {
@@ -2585,6 +2750,7 @@ export class ServerConn {
 
   /** Lets go of the pieces of an incoming message's files that are not whole. */
   private ephDrop(item: EphItem, reason?: string): void {
+    this.ephSealed.delete(item.id);
     if (!this.ephParts.delete(item.id)) return;
     for (const f of item.files) {
       if (f.url || f.error) continue;
@@ -2619,9 +2785,11 @@ export class ServerConn {
     if (typeof e.channel !== 'string' || !CHANNEL_ID.test(e.channel) || typeof e.author !== 'string' || !USER_ID.test(e.author)) return;
     if (!Number.isSafeInteger(e.ttl) || e.ttl < 10 || e.ttl > 86400) return;
     if (!Number.isSafeInteger(e.ts) || e.ts > now + EPH_SLACK_MS || e.ts + e.ttl * 1000 + EPH_SLACK_MS < now) return;
-    if (e.content.length > MAX_CONTENT_LEN * 2 || (e.meta !== undefined && typeof e.meta !== 'string')) return;
-    const files = parseEphFiles(e.meta);
-    if (!files || (!e.content.trim() && !files.length)) return;
+    if (e.meta !== undefined && typeof e.meta !== 'string') return;
+    const sealed = isSealed(e.meta);
+    if (e.content.length > (sealed ? MAX_SEALED_LEN : MAX_CONTENT_LEN * 2)) return;
+    const plain = sealed ? [] : parseEphFiles(e.meta);
+    if (!plain || (!sealed && !e.content.trim() && !plain.length)) return;
     if (typeof e.author !== 'string' || typeof e.channel !== 'string' || typeof e.sig !== 'string') return;
     if (!signedBy(e.author, signedText.ephemeral(info.id, e), e.sig)) return;
     if (this.blocked.includes(e.author)) return;
@@ -2637,6 +2805,8 @@ export class ServerConn {
     const held = Object.values(this.ephemeral).flat();
     if (held.length >= EPH_ITEMS_MAX || held.filter((x) => x.author === e.author && !x.mine).length >= EPH_AUTHOR_MAX) return;
 
+    const inside = sealed ? this.openEph(e) : { content: e.content, files: plain, seal: undefined };
+    const { content, files, seal } = inside;
     const total = files.reduce((a, f) => a + f.s, 0);
     // What arrives becomes whole, so both count against what is kept whole.
     const room =
@@ -2649,7 +2819,8 @@ export class ServerConn {
       id: e.id,
       channel: e.channel,
       author: e.author,
-      content: e.content,
+      content,
+      ...(seal ? { seal } : {}),
       at: Number.isSafeInteger(e.at) ? e.at : now,
       // For as long as its author wanted from when it came, and never past when it stops being of now.
       until: Math.min(now + e.ttl * 1000, gone),
@@ -2660,7 +2831,7 @@ export class ServerConn {
     if (files.length && room) {
       this.ephParts.set(e.id, files.map(() => []));
       this.ephHeld += total;
-    }
+    } else this.ephSealed.delete(e.id);
     if (this.channel(e.channel)) return this.ephArrived(e);
     // From someone we have no conversation with yet: it is ours if its id says so.
     const id = dmChannelId(info.id, this.me.id, e.author);
@@ -2668,8 +2839,24 @@ export class ServerConn {
     if (!this.channel(id)) {
       if (!this.roomFor('dm')) return this.dismissEphemeral(e.id);
       this.channels.push(dmChannel({ channel: id, peer: e.author, last_seq: 0, read_seq: 0 }));
+      this.peers.set(id, e.author);
     }
     this.ephArrived(e);
+  }
+
+  /** A sealed one whose signature held, opened; what of it does not fit together does not open at all. */
+  private openEph(e: Ephemeral): { content: string; files: MetaFile[]; seal: Seal } {
+    const shut = { content: '', files: [], seal: 'shut' as const };
+    const peer = this.peerIn(e.channel, e.author);
+    const talk = peer === null ? null : this.talkWith(peer);
+    const inside = talk?.open('eph', e.author, e.id, e.content);
+    const outer = readOuterFiles(e.meta);
+    const files = inside ? parseEphFiles(inside.meta || undefined) : null;
+    if (!talk || !inside || !outer || !files || outer.length !== files.length) return shut;
+    if (files.some((f, i) => sealedFileLen(f.s) !== outer[i].s) || (!files.length && !inside.text.trim())) return shut;
+    this.sealSeen(e.channel, e.author);
+    if (files.length) this.ephSealed.set(e.id, { talk, files: outer });
+    return { content: inside.text, files, seal: 'open' };
   }
 
   private ephArrived(e: Ephemeral): void {
@@ -2689,12 +2876,15 @@ export class ServerConn {
     } catch {
       bytes = new Uint8Array();
     }
-    if (msg.at !== f.got || bytes.length === 0 || f.got + bytes.length > f.s) {
+    // What arrives of a sealed file is a little more than the file.
+    const size = this.ephSealed.get(msg.id)?.files[msg.file]?.s ?? f.s;
+    const have = parts.reduce((a, b) => a + b.length, 0);
+    if (msg.at !== have || bytes.length === 0 || have + bytes.length > size) {
       return this.ephBroken(item, msg.file, t('chat.eph.damaged'));
     }
     parts.push(bytes);
-    f.got += bytes.length;
-    if (f.got === f.s) void this.ephWhole(item, msg.file);
+    f.got = Math.min(have + bytes.length, f.s);
+    if (have + bytes.length === size) void this.ephWhole(item, msg.file);
   }
 
   /** A file that will not arrive whole: its pieces go. */
@@ -2711,8 +2901,12 @@ export class ServerConn {
     const parts = this.ephParts.get(item.id);
     const f = item.files[file];
     if (!parts || !f) return;
-    const bytes = new Uint8Array(await new Blob(parts[file] as BlobPart[]).arrayBuffer());
-    const hash = await sha256Hex(bytes);
+    const came = new Uint8Array(await new Blob(parts[file] as BlobPart[]).arrayBuffer());
+    const sealed = this.ephSealed.get(item.id);
+    // Of a sealed one what arrived is what was signed, and what is inside is what was listed there.
+    const inside = !sealed ? came : (await sha256Hex(came)) === sealed.files[file].h ? sealed.talk.openFile(item.author, item.id, file, f.s, came) : null;
+    const bytes = inside ?? new Uint8Array();
+    const hash = inside ? await sha256Hex(bytes) : '';
     // Dismissed or gone meanwhile: nothing to show it in.
     if (this.ephParts.get(item.id) !== parts || f.url || f.error) return;
     parts[file] = [];
@@ -2723,7 +2917,10 @@ export class ServerConn {
     }
     f.url = URL.createObjectURL(new Blob([bytes], { type: pictureType(bytes) }));
     this.ephKept += f.s;
-    if (item.files.every((x) => x.url || x.error)) this.ephParts.delete(item.id);
+    if (item.files.every((x) => x.url || x.error)) {
+      this.ephParts.delete(item.id);
+      this.ephSealed.delete(item.id);
+    }
   }
 
   private onEphEnd(id: string, reason: string): void {
@@ -3022,9 +3219,11 @@ export class ServerConn {
     const text = content.trim();
     if (!text || !this.info || text === m.content) return;
     const ts = Date.now();
-    const sig = sign(this.hooks.identity(), editPayload(this.info.id, m.channel, m.id, ts, m.meta ?? '', text));
-    const frame: ClientMsg = { t: 'edit', channel: m.channel, id: m.id, ts, content: text, sig };
-    if (m.meta !== undefined) frame.meta = m.meta;
+    // Sealed also where the message was not: nothing goes back into the clear.
+    const { content: goes, meta } = this.sealed('edit', m.channel, m.id, text, m.meta) ?? { content: text, meta: m.meta };
+    const sig = sign(this.hooks.identity(), editPayload(this.info.id, m.channel, m.id, ts, meta ?? '', goes));
+    const frame: ClientMsg = { t: 'edit', channel: m.channel, id: m.id, ts, content: goes, sig };
+    if (meta !== undefined) frame.meta = meta;
     if (this.send(frame)) this.edits.set(m.id, text);
   }
 
@@ -3207,8 +3406,11 @@ export class ServerConn {
   }
 
   /** Whether the author signed this message as it stands: the original, or its last edit. */
-  private signed(serverId: string, m: Message): boolean {
-    return signedBy(m.author, signedText.message(serverId, m), m.edit ? m.edit.sig : m.sig);
+  private signed(serverId: string, m: Heard): boolean {
+    const came = m.wire ? { ...m, ...m.wire } : m;
+    const holds = signedBy(m.author, signedText.message(serverId, came), m.edit ? m.edit.sig : m.sig);
+    if (holds && m.seal === 'open') this.sealSeen(m.channel, m.author);
+    return holds;
   }
 
   /** Verify signatures in small time slices so long histories never block the UI. */
@@ -3226,7 +3428,7 @@ export class ServerConn {
     // The originals of replies come after what is in the log itself.
     while (serverId && this.previewChecks.length > 0 && performance.now() - start < 8) {
       const m = this.previewChecks.shift()!;
-      this.previews[m.id] = this.signed(serverId, m) ? { author: m.author, content: m.content, meta: m.meta } : 'unsigned';
+      this.previews[m.id] = this.signed(serverId, m) ? { author: m.author, content: m.content, meta: m.meta, seal: m.seal } : 'unsigned';
     }
     const reactionsDone = !serverId || this.checkReactions(serverId, start + 8);
     if (serverId && (this.verifyQueue.length + this.previewChecks.length > 0 || !reactionsDone)) {
@@ -3250,6 +3452,8 @@ export class ServerConn {
   /**
    * The server was removed from the list: what this browser kept for it goes too (fix-10: R16-13).
    * `shared`: another entry of the list is the same server, whose keys by id are left alone.
+   * Not whom nothing is written to in the clear any more (`schatter.sealed.<id>`): a server joined
+   * again does not get to begin again.
    */
   forgetStorage(shared = false): void {
     const keys = [`schatter.read.${this.base}`, `schatter.mine.${this.base}`, `schatter.archived.${this.base}`];

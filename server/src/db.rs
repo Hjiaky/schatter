@@ -8,9 +8,9 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::proto::{
-    AuditEntry, Ban, CaseCounts, CaseState, Channel, ChannelKind, Dm, Edit, FileEntry, FileRef,
-    Group, InviteInfo, Item, Member, MemberInfo, MemberName, Message, Reaction, ReactionCount,
-    Role, Skin, Sound,
+    AuditEntry, Ban, CaseCounts, CaseState, Channel, ChannelKind, Dm, DmKey, Edit, FileEntry,
+    FileRef, Group, InviteInfo, Item, Member, MemberInfo, MemberName, Message, Reaction,
+    ReactionCount, Role, Skin, Sound,
 };
 
 // ponytail: one connection behind a lock, and every query runs where it is
@@ -328,6 +328,14 @@ ALTER TABLE users ADD COLUMN bot INTEGER NOT NULL DEFAULT 0;
     r#"
 ALTER TABLE files ADD COLUMN expires INTEGER;
 CREATE INDEX files_expires ON files(expires) WHERE expires IS NOT NULL;
+"#,
+    // 20: a member's signed statement that they have a client that opens
+    // sealed messages (feature `dm_enc`). It outlives leaving: what is
+    // written to them is not to fall back into the clear.
+    r#"
+ALTER TABLE users ADD COLUMN dm_enc INTEGER;
+ALTER TABLE users ADD COLUMN dm_ts INTEGER;
+ALTER TABLE users ADD COLUMN dm_sig TEXT;
 "#,
 ];
 
@@ -977,6 +985,18 @@ impl Db {
         drop_unused_files(&tx)?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Keeps `user`'s statement that they can open sealed messages in the
+    /// place of an older one. False, and nothing written, if it is not
+    /// newer than the one there is.
+    pub fn set_dm_key(&self, user: &str, key: &DmKey) -> Result<bool> {
+        let changed = self.conn().execute(
+            "UPDATE users SET dm_enc = ?2, dm_ts = ?3, dm_sig = ?4
+              WHERE id = ?1 AND (dm_ts IS NULL OR dm_ts < ?3)",
+            params![user, key.enc, key.ts, key.sig],
+        )?;
+        Ok(changed > 0)
     }
 
     /// Gives `user` the picture behind their card (hash, media type, file),
@@ -3030,7 +3050,7 @@ fn row_to_ban(r: &rusqlite::Row<'_>) -> rusqlite::Result<Ban> {
 const MEMBER_COLUMNS: &str = "id, name, role, muted_until,
     (SELECT group_concat(grp) FROM group_members WHERE user = users.id), avatar, card,
     (SELECT tier || ',' || seed || ',' || heat FROM items
-      WHERE items.id = users.worn AND items.user = users.id), join_seq, bot";
+      WHERE items.id = users.worn AND items.user = users.id), join_seq, bot, dm_enc, dm_ts, dm_sig";
 
 /// An item's tier, seed and heat as the database holds them, if they are
 /// what an item can be. Anything else is no item: nobody is sent it.
@@ -3171,6 +3191,10 @@ fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
             .and_then(skin_from),
         join_seq: r.get(8)?,
         bot: r.get(9)?,
+        dm_key: match (r.get(10)?, r.get(11)?, r.get(12)?) {
+            (Some(enc), Some(ts), Some(sig)) => Some(DmKey { enc, ts, sig }),
+            _ => None,
+        },
     })
 }
 

@@ -93,7 +93,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         nav.server = store.current?.takeIf { c -> kept.any { it.address == c } } ?: kept.firstOrNull()?.address
         core.onPin = { address, id -> scope.launch { keep(address) { it.copy(pin = id) } } }
         tones.watch()
-        broken = core.start(_identities.value, kept, context.cacheDir.resolve("core").path)
+        broken = core.start(_identities.value, kept, context.cacheDir.resolve("core").path, context.filesDir.path)
         // What of the microphone is sent: once now, for the next call, and whenever it is changed.
         scope.launch { store.settings.map { it.gate }.distinctUntilChanged().collect { core.voice.gate(it.mode, it.suppress, it.threshold, it.hold, it.level) } }
         connected.start()

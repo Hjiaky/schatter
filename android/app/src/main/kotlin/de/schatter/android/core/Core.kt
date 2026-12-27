@@ -98,8 +98,8 @@ class Core(private val door: Door = NativeDoor) {
 
     // --------------------------------------------------------------- running
 
-    /** [servers]: address, key and whose identity goes there, as they were kept. */
-    fun start(identities: List<Own>, servers: List<Kept>, cache: String): String? {
+    /** [servers]: address, key and whose identity goes there, as they were kept. [keep]: a folder for what the core keeps itself. */
+    fun start(identities: List<Own>, servers: List<Kept>, cache: String, keep: String? = null): String? {
         _servers.value = servers.map { Server(it.address, savedName = it.name) }
         val wrong = door.start(
             buildJsonObject {
@@ -110,6 +110,7 @@ class Core(private val door: Door = NativeDoor) {
                     }
                 }
                 put("cache", cache)
+                put("keep", keep)
             }.toString(),
         )
         if (wrong != null) return wrong
@@ -182,6 +183,7 @@ class Core(private val door: Door = NativeDoor) {
                     info = u.read("info") ?: it.info,
                     channels = u.read("channels") ?: it.channels,
                     dms = u.read("dms") ?: it.dms,
+                    sealed = u.read<Set<String>>("sealed") ?: it.sealed,
                     dmMentions = u.read("dm_mentions") ?: it.dmMentions,
                     groups = u.read("groups") ?: it.groups,
                     members = u.read<List<Member>>("members")?.associateBy(Member::id) ?: it.members,

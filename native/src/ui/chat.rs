@@ -13,6 +13,7 @@ use rune::{
     Color, Cursor, Cx, El, GrowthSpec, KeyEvent, Pixels, ScrollSpec, Span, Tx, col, el, row, text,
     text_input,
 };
+use schatter_core::Seal;
 use schatter_core::wire::{ChannelKind, Message, Request};
 use serde_json::{Value, json};
 
@@ -110,6 +111,10 @@ pub struct MsgRow {
     /// Stands for the text `blocks` were read from.
     pub text: u64,
     pub verified: bool,
+    /// It came in the clear, into a conversation that is sealed.
+    pub clear: bool,
+    /// It came sealed and does not open here: there are no words of it.
+    pub shut: bool,
     pub edited: Option<String>,
     pub pending: bool,
     pub failed: Option<String>,
@@ -147,6 +152,28 @@ pub struct MsgRow {
     pub game: Option<super::game::RowGame>,
     /// Stands for all of the above, to tell rows that changed.
     pub sig: u64,
+}
+
+impl MsgRow {
+    /// What a few small words beside a message say of it: that it came in
+    /// the clear, that it was edited.
+    pub fn beside(&self) -> Option<String> {
+        let clear = self.clear.then(|| t("chat.sealed.clear"));
+        let edited = self.edited.is_some().then(|| t("chat.edited"));
+        match (clear, edited) {
+            (Some(clear), Some(edited)) => Some(format!("{clear} {edited}")),
+            (clear, edited) => clear.or(edited),
+        }
+    }
+
+    /// The same at length, for the tooltip.
+    fn beside_help(&self) -> Option<String> {
+        let clear = self.clear.then(|| t("chat.sealed.clearWhy"));
+        match (clear, self.edited.clone()) {
+            (Some(clear), Some(edited)) => Some(format!("{clear}\n{edited}")),
+            (clear, edited) => clear.or(edited),
+        }
+    }
 }
 
 /// An ephemeral message, ready to draw. Its text is drawn as a message's.
@@ -246,6 +273,9 @@ pub fn short_id(id: &str) -> String {
 pub struct More {
     /// The list is scrolled 64 points or more away from its end.
     pub away: bool,
+    /// The rows were made for a conversation that is sealed, in which what
+    /// came in the clear is marked.
+    pub rows_sealed: Cell<bool>,
     /// Where the list's room ends, in window points.
     pub foot: f32,
     /// `@everyone` / `@here` were picked from the list for what is being
@@ -1155,6 +1185,7 @@ impl Client {
             return (rows, true);
         };
         let dm = s.dm_peer(&channel).is_some();
+        let sealed = state.seals(&channel) == Some(true);
         let c = state.channel(&channel);
         let my_role = state.me.role;
         let acl = s.has("acl");
@@ -1178,18 +1209,24 @@ impl Client {
             .then(|| kept_rows(&self.rows, &log.messages))
             .flatten()
             .filter(|_| {
-                marked.is_none()
+                // What came in the clear is marked from the moment the
+                // conversation is sealed.
+                self.more.rows_sealed.get() == sealed
+                    && marked.is_none()
                     && !log.more_after
                     && !s.ephemeral.iter().any(|e| e.channel == channel)
             });
+        self.more.rows_sealed.set(sealed);
         if log.more_before
             && let Some(oldest) = log.messages.first()
         {
             rows.push(Row::Older { before: oldest.seq });
         } else if log.loaded {
             let voice = c.is_some_and(|c| c.kind == ChannelKind::Voice);
-            rows.push(Row::Edge(if dm {
-                tp("native.dm.notice", &[("server", &cut(&s.name(), 48))])
+            rows.push(Row::Edge(if sealed {
+                t("chat.dm.sealed")
+            } else if dm {
+                format!("{} {}", t("chat.dm.notice"), s.clear_why(&channel))
             } else if state.is_guest() {
                 // The channel may well begin earlier.
                 t("native.guests.begins")
@@ -1226,11 +1263,12 @@ impl Client {
             .enumerate()
             .filter(|(at, _)| kept.is_none_or(|(_, of)| *at == 0 || *at >= of))
             .map(|(_, m)| (Cow::Borrowed(m), None))
-            .chain(
-                pending
-                    .iter()
-                    .map(|p| (Cow::Owned(pending_message(p, &channel, &me)), Some(p))),
-            )
+            .chain(pending.iter().map(|p| {
+                (
+                    Cow::Owned(pending_message(p, &channel, &me, sealed)),
+                    Some(p),
+                )
+            }))
             .collect();
         let now = Instant::now();
         let ephs: Vec<(i64, EphRow)> = s
@@ -1304,6 +1342,11 @@ impl Client {
                 let text = match found {
                     // What was not signed by whom it names is not quoted.
                     Some(Some(o)) if !o.verified => t("chat.preview.unsigned"),
+                    Some(Some(o)) if o.seal == Seal::Shut => format!(
+                        "{}: {}",
+                        cut(&state.name_of(&o.author), 64),
+                        t("chat.sealed.shut")
+                    ),
                     Some(Some(o)) => {
                         let blocks = self
                             .parsed
@@ -1370,6 +1413,8 @@ impl Client {
                 blocks: self.parsed.borrow_mut().get(&format!("m:{}", m.id), &shown),
                 text: text_sig(&shown),
                 verified: m.verified || pend.is_some(),
+                clear: sealed && m.seal == Seal::Plain,
+                shut: m.seal == Seal::Shut,
                 edited: m
                     .edit
                     .as_ref()
@@ -1401,7 +1446,8 @@ impl Client {
                 marked: marked.as_deref() == Some(m.id.as_str()),
                 editing: self.editing.as_deref() == Some(m.id.as_str()),
                 mine,
-                can_edit: mine && can_edit && pend.is_none(),
+                // What was not opened cannot be corrected here.
+                can_edit: mine && can_edit && pend.is_none() && m.seal != Seal::Shut,
                 can_delete,
                 can_react: can_react && pend.is_none(),
                 can_reply: can_reply && pend.is_none(),
@@ -2554,6 +2600,42 @@ impl Client {
                     .min_w(0.0)
                     .ml(S3),
             )
+            // Whether what is written here can be read by the server, and the
+            // way to the key to compare: on the card of the other one.
+            .children(dm_peer.clone().map(|peer| {
+                let on = state.seals(&channel) == Some(true);
+                let (colour, name) = if on {
+                    (th.accent, "lock")
+                } else {
+                    (th.text_2, "lock-open")
+                };
+                let label = t(if on {
+                    "chat.sealed.on"
+                } else {
+                    "chat.sealed.off"
+                });
+                row()
+                    .key("chat-dm-seal")
+                    .center_y()
+                    .gap(S1)
+                    .px(S2)
+                    .py(S1)
+                    .radius(RADIUS_XS)
+                    .hover_fill(th.fill_hover)
+                    .cursor(Cursor::Pointer)
+                    .has_popup(rune::HasPopup::Dialog)
+                    .reachable()
+                    .named(label.clone())
+                    .help(if on {
+                        let who = cut(&state.name_of(&peer), 64);
+                        tp("chat.sealed.onWhy", &[("name", &who)])
+                    } else {
+                        s.clear_why(&channel)
+                    })
+                    .child(icon(name, 16.0, colour))
+                    .child(parts::small(label, colour).nowrap())
+                    .on_press_tx(move |s: &mut Client, tx| s.card_from_chat(&peer, tx))
+            }))
             .child(self.inbox_button(cx))
             // No games in a voice channel, as on the web.
             .children(games.filter(|_| !voice))
@@ -2702,13 +2784,12 @@ impl Client {
                 .justify_center()
                 .no_scroll_anchor()
                 .child(quiet(t("chat.loading"))),
-            Some(Row::Edge(label)) => row()
-                .w_full()
-                .px(S5)
-                .pt(S5)
-                .pb(S4)
-                .justify_center()
-                .child(quiet(label.clone())),
+            Some(Row::Edge(label)) => row().w_full().px(S5).pt(S5).pb(S4).justify_center().child(
+                quiet(label.clone())
+                    .wrap()
+                    .shrink()
+                    .align(rune::Align::Center),
+            ),
             Some(Row::Day(label)) => row()
                 .w_full()
                 .px(S5)
@@ -2954,7 +3035,9 @@ impl Client {
         };
         // Ephemeral, replying or editing: a line that says so, with a way out.
         let mode: Option<El> = if self.eph {
-            let dm = self.server(key).and_then(|s| s.dm_peer(channel)).is_some();
+            let s = self.server(key);
+            let dm = s.and_then(|s| s.dm_peer(channel)).is_some();
+            let seals = s.and_then(|s| s.state.as_ref()?.seals(channel));
             let ttl = self.eph_ttl;
             let shown = EPH_TTLS
                 .iter()
@@ -2962,7 +3045,9 @@ impl Client {
                 .map_or_else(String::new, |(_, k)| t(k));
             Some(
                 mode_bar(
-                    t(if dm {
+                    t(if seals == Some(true) {
+                        "chat.eph.modeSealed"
+                    } else if dm {
                         "chat.eph.modeDm"
                     } else {
                         "chat.eph.mode"
@@ -3418,7 +3503,7 @@ impl MsgRow {
         // them, where writing them all out for every row took longer than
         // everything else about it.
         self.text.hash(&mut h);
-        self.verified.hash(&mut h);
+        (self.verified, self.clear, self.shut).hash(&mut h);
         self.edited.hash(&mut h);
         self.pending.hash(&mut h);
         self.failed.hash(&mut h);
@@ -3521,6 +3606,8 @@ impl Client {
             blocks: self.parsed.borrow_mut().get(&format!("e:{}", e.id), &shown),
             text: text_sig(&shown),
             verified: true,
+            clear: state.seals(&e.channel) == Some(true) && e.seal == Seal::Plain,
+            shut: e.seal == Seal::Shut,
             edited: None,
             pending: false,
             failed: None,
@@ -3688,6 +3775,10 @@ impl Client {
         if s.ephemeral.len() >= 200 {
             s.ephemeral.remove(0);
         }
+        let seal = match s.state.as_ref().and_then(|st| st.seals(channel)) {
+            Some(true) => Seal::Open,
+            _ => Seal::Plain,
+        };
         s.ephemeral.push(EphItem {
             id: id.clone(),
             channel: channel.to_owned(),
@@ -3714,6 +3805,7 @@ impl Client {
             // waited for: there is nothing of it to stop.
             sending: !picks.is_empty(),
             failed: None,
+            seal,
         });
         s.drafts.remove(channel);
         self.send(Cmd::Ephemeral {
@@ -3851,6 +3943,12 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                 .child(parts::small(t("chat.eph.label"), th.text_3).nowrap())
                 .child(parts::small(e.left.clone(), th.text_3).nowrap()),
         )
+        .children(e.m.clear.then(|| {
+            parts::small(t("chat.sealed.clear"), th.text_3)
+                .key(format!("chat-eph-clear-{id}"))
+                .nowrap()
+                .help(t("chat.sealed.clearWhy"))
+        }))
         .child(el().grow(1.0));
     if e.sending {
         let id = id.clone();
@@ -3872,7 +3970,9 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
         );
     }
     let mut body = col().grow(1.0).min_w(0.0).child(head);
-    if !e.m.blocks.is_empty() {
+    if e.m.shut {
+        body = body.child(shut_line(&id, th.text_3));
+    } else if !e.m.blocks.is_empty() {
         body = body.child(super::rich::blocks(&e.m, th));
     }
     if e.m.long {
@@ -4030,7 +4130,7 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
 }
 
 /// A message written here, as it stands in the log until the server has it.
-fn pending_message(p: &Pending, channel: &str, me: &str) -> Message {
+fn pending_message(p: &Pending, channel: &str, me: &str, sealed: bool) -> Message {
     let now = time::now_ms();
     Message {
         seq: i64::MAX,
@@ -4047,6 +4147,7 @@ fn pending_message(p: &Pending, channel: &str, me: &str) -> Message {
         ping: false,
         files: Vec::new(),
         verified: true,
+        seal: if sealed { Seal::Open } else { Seal::Plain },
     }
 }
 
@@ -4166,6 +4267,18 @@ pub fn size_gb(n: u64) -> String {
     }
 }
 
+/// What stands in the place of a message that does not open here: never
+/// what came instead of its text.
+fn shut_line(id: &str, colour: Color) -> El {
+    row()
+        .key(format!("chat-shut-{id}"))
+        .center_y()
+        .gap(S1)
+        .help(t("chat.sealed.shutWhy"))
+        .child(icon("lock", 14.0, colour))
+        .child(parts::small(t("chat.sealed.shut"), colour).wrap().shrink())
+}
+
 /// What the time in the gutter says when the pointer rests on it: the
 /// whole time, and below it when the message was edited.
 fn gutter_help(full: &str, edited: Option<&str>) -> String {
@@ -4232,12 +4345,12 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
     }
     // Small words beside the message: fainter, but not too faint on a lit row.
     let quiet = super::rich::quiet(&m, th);
-    let edited = m
-        .edited
+    let edited = m.beside_help();
+    let edited = edited
         .as_ref()
         .map(|at| (at, super::rich::edited_at(m.head, m.blocked, &m.blocks)));
     let edited_el = |at: &String| {
-        parts::small(t("chat.edited"), quiet)
+        parts::small(m.beside().unwrap_or_default(), quiet)
             .key(format!("chat-edited-{}", m.id))
             .nowrap()
             .help(at.clone())
@@ -4292,7 +4405,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                     // and when it was edited: the "(edited)" at the end of
                     // its words has no tooltip of its own, which would make
                     // it a stop of the keys.
-                    .help(gutter_help(&m.full, m.edited.as_deref())),
+                    .help(gutter_help(&m.full, m.beside_help().as_deref())),
             )
     };
     let mut body = col().grow(1.0).min_w(0.0);
@@ -4376,7 +4489,11 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                 }),
         );
     } else {
-        let mut said = col().child(super::rich::blocks(&m, th));
+        let mut said = col().child(if m.shut {
+            shut_line(&m.id, quiet)
+        } else {
+            super::rich::blocks(&m, th)
+        });
         if m.pending {
             said = said.opacity(0.55);
         }

@@ -95,6 +95,12 @@ impl Identity {
         hex::encode(self.key.sign(payload.as_bytes()).to_bytes())
     }
 
+    /// The scalar behind the key, for X25519 (`dm.rs`), which clamps it:
+    /// the first half of the seed's SHA-512, as Ed25519 has it.
+    pub(crate) fn scalar(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.key.to_scalar_bytes())
+    }
+
     /// The secret seed: for the box of a file (`idfile.rs`).
     pub(crate) fn seed(&self) -> Zeroizing<[u8; 32]> {
         Zeroizing::new(self.key.to_bytes())

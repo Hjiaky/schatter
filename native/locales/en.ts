@@ -37,8 +37,6 @@ export default {
     'Servers that see the same key know it is the same person. A new identity is not linked to your others.',
   'native.identity.tooMany': 'You have as many identities as this program keeps.',
   'native.identity.unnamed': 'Unnamed',
-  'native.dm.notice':
-    'Direct messages are private from other members. The person running {server} could read them until end-to-end encryption arrives.',
   'native.inbox.inDm': 'Direct message · {server}',
   'native.dm.archiveHint': 'Archive (a new message brings it back)',
   'native.share.gone':

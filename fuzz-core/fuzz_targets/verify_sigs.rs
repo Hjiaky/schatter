@@ -42,6 +42,7 @@ fuzz_target!(|i: Input| {
         ping: false,
         files: vec![],
         verified: false,
+        seal: Default::default(),
     };
     if let Some(n) = i.signer {
         let p = person(n);
@@ -91,5 +92,6 @@ fuzz_target!(|i: Input| {
     let _ = verify::ephemeral(&i.server, &Ephemeral {
         id: i.id, channel: i.channel, author: i.author, ts: i.ts, ttl: i.ttl,
         content: i.content, meta: i.meta, sig: i.sig, at: 0,
+        seal: Default::default(), parts: None,
     });
 });

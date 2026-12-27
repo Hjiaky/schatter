@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use schatter_core::Identity;
+use schatter_core::{Identity, Pins};
 use schatter_gate::{Mode, Settings};
 use serde::{Deserialize, Serialize};
 
@@ -558,6 +558,10 @@ impl<V> TruncateTo for BTreeMap<String, V> {
         }
     }
 }
+
+/// Bytes of `sealed-dms`: a line for each server there can be, each as
+/// long as one can be.
+const MAX_PINS: u64 = (Pins::MOST_SERVERS * (66 + 16 * Pins::MOST)) as u64;
 
 /// A server's name as it is kept: as much as the window shows.
 pub const MAX_SAVED_NAME: usize = 64;
@@ -1135,6 +1139,33 @@ impl Store {
     pub fn save_prefs(&self, prefs: &Prefs) -> Result<(), String> {
         let text = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
         write(&self.dir.join("settings.json"), &text)
+    }
+
+    /// Whom nothing is written to in the clear any more, by server
+    /// (`sealed-dms`): read once at the start, and written each time
+    /// someone comes to it. Taking a server out of the rail leaves its
+    /// people in it: one that is joined again does not get to begin again.
+    pub fn pins(&self) -> Pins {
+        let path = self.dir.join("sealed-dms");
+        let pins = match read_up_to(&path, MAX_PINS) {
+            Ok(Some(data)) => Pins::read(&String::from_utf8_lossy(&data)),
+            Ok(None) => {
+                log::warn!("{}: larger than it can be", path.display());
+                Pins::new()
+            }
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("{}: {e}", path.display());
+                }
+                Pins::new()
+            }
+        };
+        pins.on_change(move |text| {
+            if let Err(e) = write(&path, text) {
+                log::warn!("who can read sealed messages was not kept: {e}");
+            }
+        });
+        pins
     }
 
     /// The notifications behind the bell, for `user` (`inbox.rs`); none
