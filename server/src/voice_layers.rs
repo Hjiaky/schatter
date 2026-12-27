@@ -26,6 +26,8 @@ struct Sender {
     mid: Mid,
     /// Sequence, time stamp, picture and base picture, by layer.
     counts: HashMap<Layer, (u64, u32, u16, u8)>,
+    /// Sent under its name; one that comes in one size has none.
+    named: bool,
 }
 
 impl Sender {
@@ -35,7 +37,11 @@ impl Sender {
             (Layer::Mid, (100, 77, 5, 5)),
             (Layer::High, (900, 1_000_000, 900, 100)),
         ]);
-        Self { mid, counts }
+        Self {
+            mid,
+            counts,
+            named: true,
+        }
     }
 
     fn send(&mut self, b: &mut Bench, layer: Layer, shot: Shot) {
@@ -53,7 +59,7 @@ impl Sender {
         let vp8 = |p: &&PayloadParams| p.spec().codec == Codec::Vp8;
         let pt = c.rtc.codec_config().params().iter().find(vp8).unwrap().pt();
         let mut api = c.rtc.direct_api();
-        let rid = Some(Rid::from(layer.name()));
+        let rid = self.named.then(|| Rid::from(layer.name()));
         let stream = api
             .stream_tx_by_mid(self.mid, rid)
             .expect("a layer to send");
@@ -365,6 +371,136 @@ async fn changing_ones_mind_all_the_time_costs_the_others_little() {
     let told = b.said.iter().filter(|e| matches!(e, Event::Wanted { .. }));
     assert_eq!(told.count(), 1, "that the low one is looked at");
     assert_eq!(b.seen(2).len(), 201);
+}
+
+/// A browser hears nothing of its line once the server names a stream of a
+/// video that has ended, and then sends the next one as if it had no line.
+#[tokio::test]
+async fn nothing_is_left_of_a_video_that_ended() {
+    let mut b = Bench::new(2).await;
+    b.run(300).await;
+    for layers in [None, all(Video::Camera)] {
+        b.shows(Video::Camera, layers);
+        b.run(300).await;
+        let mid = b.slot(1, Video::Camera);
+        b.looks(2, Video::Camera, Layer::High);
+        let mut sender = Sender::new(mid);
+        sender.named = layers.is_some();
+        let sent = layers.map_or(vec![Layer::High], Layers::list);
+        b.film(&mut sender, &sent, WHOLE, 3).await;
+        let there = |b: &mut Bench| {
+            let mut api = b.peer(1).rtc.direct_api();
+            let rids = sent
+                .iter()
+                .map(|l| sender.named.then(|| Rid::from(l.name())));
+            rids.filter(|rid| api.stream_rx_by_mid(mid, *rid).is_some())
+                .count()
+        };
+        assert_eq!(there(&mut b), sent.len());
+        b.engine.handle_cmd(Cmd::VideoStop {
+            session: 1,
+            video: Video::Camera,
+        });
+        b.run(300).await;
+        assert_eq!(there(&mut b), 0, "{layers:?}");
+    }
+}
+
+/// What the engine's thread does for one camera and many viewers, in one
+/// size and in three: 1.5 Mbit/s of the large one, 400 and 150 kbit/s of the
+/// others, in packets of 1150 bytes, thirty pictures a second.
+///
+/// `cargo test --release -p schatter-server --lib many_viewers -- --ignored --nocapture`
+/// with `VIEWERS=50`.
+#[tokio::test]
+#[ignore = "a measurement"]
+async fn what_many_viewers_cost() {
+    let viewers = std::env::var("VIEWERS").ok().and_then(|v| v.parse().ok());
+    let viewers: u64 = viewers.unwrap_or(50);
+    // Packets of a picture, by size.
+    let packets = [(Layer::Low, 1), (Layer::Mid, 1), (Layer::High, 5)];
+    println!("one camera, {viewers} viewers; a second of pictures takes the voice thread");
+    for (what, several, small) in [
+        ("one size, all of them", false, 0),
+        ("three sizes, all look large", true, 0),
+        (
+            "three sizes, two of three look small",
+            true,
+            viewers * 2 / 3,
+        ),
+        ("three sizes, all look small", true, viewers),
+    ] {
+        let mut b = Bench::new(viewers as usize + 1).await;
+        // Never what limits this.
+        b.peer(1).budgets[Kind::Camera.index()] = Budget::new(1e9, Instant::now());
+        b.shows(
+            Video::Camera,
+            several.then(|| layers::possible(Video::Camera)),
+        );
+        for lane in &mut b.peer(1).camera.lanes {
+            *lane = Budget::new(1e9, Instant::now());
+        }
+        b.run(300).await;
+        let mid = b.slot(1, Video::Camera);
+        for viewer in 0..viewers {
+            let layer = if viewer < small {
+                Layer::Low
+            } else {
+                Layer::High
+            };
+            b.looks(viewer + 2, Video::Camera, layer);
+            b.step().await;
+        }
+        b.run(600).await;
+        let mut sender = Sender::new(mid);
+        sender.named = several;
+        let shot = |whole| Shot {
+            whole,
+            bytes: 1_150,
+        };
+        let send = |b: &mut Bench, sender: &mut Sender, whole| {
+            for (layer, n) in packets {
+                for i in 0..n {
+                    if several || layer == Layer::High {
+                        sender.send(b, layer, shot(whole && i == 0));
+                    }
+                }
+            }
+        };
+        send(&mut b, &mut sender, true);
+        b.run(100).await;
+        let (mut spent, mut out) = (Duration::ZERO, 0usize);
+        let rounds = 150;
+        let mut buf = [0u8; 2000];
+        for _ in 0..rounds {
+            send(&mut b, &mut sender, false);
+            let c = &mut b.clients[0];
+            c.rtc.handle_input(Input::Timeout(Instant::now())).unwrap();
+            let mut datagrams = Vec::new();
+            while let Output::Transmit(t) = c.rtc.poll_output().unwrap() {
+                datagrams.push(t.contents.to_vec());
+            }
+            let from = c.from;
+            let began = Instant::now();
+            for data in &datagrams {
+                b.engine.handle_datagram(from, data);
+            }
+            b.engine.settle();
+            spent += began.elapsed();
+            for viewer in &b.clients[1..] {
+                while let Ok((n, _)) = viewer.socket.recv_from(&mut buf) {
+                    out += n;
+                }
+            }
+        }
+        let secs = f64::from(rounds) / 30.0;
+        println!(
+            "  {what:<38} {:>6.1} ms ({:>4.1} % of a core), {:>5.1} Mbit/s out",
+            spent.as_secs_f64() * 1000.0 / secs,
+            spent.as_secs_f64() * 100.0 / secs,
+            out as f64 * 8.0 / 1e6 / secs,
+        );
+    }
 }
 
 /// Whatever is in the packets, the engine passes it on or leaves it, and

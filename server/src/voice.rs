@@ -382,6 +382,8 @@ struct Peer {
     /// M-lines the server added to this connection so far, by weight (see
     /// [`MAX_LINES`]). They are never taken out again, only stopped.
     lines: usize,
+    /// The lines of slots that have ended ([`Peer::forget_ended`]).
+    ended: Vec<Mid>,
     /// Streams (RTP SSRCs) this peer has sent from, and how many new ones
     /// it may still start; see [`Peer::takes_stream`].
     streams: HashSet<u32>,
@@ -1420,6 +1422,7 @@ impl Engine {
             connected: false,
             broken: false,
             lines: 0,
+            ended: Vec::new(),
             streams: HashSet::new(),
             new_streams: NEW_STREAMS_AT_ONCE,
             streams_at: Instant::now(),
@@ -1845,11 +1848,7 @@ impl TrackOut {
                 Some(_) => self.moves.allow_within(now, Asks::LONGEST_MOVE),
                 None => self.asks.allow(now),
             };
-            return if asks {
-                Takes::Waits
-            } else {
-                Takes::No
-            };
+            return if asks { Takes::Waits } else { Takes::No };
         }
         self.count_on();
         self.counts.move_on();
@@ -2350,6 +2349,8 @@ impl Peer {
                     if let Some(audio) = audio {
                         change.stop_media(audio);
                     }
+                    self.ended
+                        .extend([Some(video), audio].into_iter().flatten());
                 }
                 shown.state = InState::Stopping;
                 shown.restart = false;
@@ -2364,6 +2365,26 @@ impl Peer {
         };
         self.pending = Some((pending, Instant::now()));
         Some(offer.to_sdp_string())
+    }
+
+    /// Lets go of what was received in slots that have ended. The word on
+    /// which packets arrived names one of the streams there are, whichever
+    /// comes first, and a browser does not listen to one that names a stream
+    /// it has ended: it then takes its line for worse and worse, down to
+    /// where a screen shared after a camera, or after another screen, gets
+    /// next to nothing.
+    fn forget_ended(&mut self) {
+        let mut api = self.rtc.direct_api();
+        let sizes = || Layer::ALL.map(|l| Some(Rid::from(l.name())));
+        for &mid in &self.ended {
+            for rid in sizes().into_iter().chain([None]) {
+                while let Some(ssrc) = api.stream_rx_by_mid(mid, rid).map(|s| s.ssrc()) {
+                    if !api.remove_stream_rx(ssrc) {
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     /// Applies the client's answer. Returns the videos this peer just
@@ -2389,6 +2410,7 @@ impl Peer {
             return Default::default();
         }
 
+        self.forget_ended();
         let mut need_keyframes = Vec::new();
         for out in &mut self.outs {
             if let OutState::Negotiating(mid) = out.state {
