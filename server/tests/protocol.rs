@@ -11548,21 +11548,25 @@ async fn a_camera_shows_stills_to_the_call_and_itself_to_who_asks() {
     assert_eq!(unb64(&max.recv_t("camera_snap").await["data"]), second);
 
     // Whoever joins gets the latest there is, once.
-    ada.in_voice(&lounge).await;
-    ada.send(json!({"t": "expect_no_fence"})).await;
+    // It may come before the answer to the join: every frame from the join on
+    // counts, up to the answer to something asked after that.
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    ada.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
     let mut got = Vec::new();
     loop {
         let frame = ada.recv().await;
         match frame["t"].as_str() {
-            Some("camera_snap") => got.push(unb64(&frame["data"])),
+            Some("camera_snap") => {
+                assert_eq!(frame["user"], mia.id.as_str());
+                got.push(unb64(&frame["data"]));
+            }
+            Some("voice_answer") => ada.send(json!({"t": "expect_no_fence"})).await,
             Some("error") => break,
             _ => {}
         }
     }
-    // (It may have come before the answer that `in_voice` waits for.)
-    if !got.is_empty() {
-        assert_eq!(got, [second]);
-    }
+    assert_eq!(got, [second]);
 
     // Watched and not, for all to see; asking twice is no news.
     max.send(watch_camera(&mia.id, true)).await;
