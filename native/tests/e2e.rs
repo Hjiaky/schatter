@@ -501,6 +501,12 @@ impl Bot {
                     }
                     Some(VoiceEvent::ScreenEnded) => self.screen_ready = false,
                     Some(VoiceEvent::KeyframeWanted) => self.keyframe = true,
+                    // Cameras have a test of their own (`camera.rs`).
+                    Some(
+                        VoiceEvent::CameraReady { .. }
+                        | VoiceEvent::CameraEnded
+                        | VoiceEvent::CameraKeyframeWanted,
+                    ) => {}
                     // What the connection carries is the program's to follow.
                     Some(VoiceEvent::Estimate(_) | VoiceEvent::Link(_)) => {}
                     Some(VoiceEvent::Closed(_)) | None => {

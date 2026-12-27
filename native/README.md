@@ -522,6 +522,9 @@ the tries at a server that is not there to that part of what they are (the
 tries and their number, eight, stay), so that giving up is seen in seconds.
 `SCHATTER_TEST_RELEASE_KEY` takes another key than the release key, in a
 debug build only, so that tests can sign the packages they offer.
+`SCHATTER_CAMERA=test` puts a drawn person in the place of the camera, so
+that nothing is asked of a machine that has none; `SCHATTER_V4L2_DIR` names
+another directory than `/dev` to look for cameras in.
 `--trace` prints one line per event.
 
 `cargo test --release -p schatter-gate -- --nocapture` prints what the gate

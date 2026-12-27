@@ -4,6 +4,7 @@ export default {
 
   'settings.tab.profile': 'Profile',
   'settings.tab.voice': 'Voice',
+  'settings.tab.camera': 'Camera',
   'settings.tab.screen': 'Screen sharing',
   'settings.tab.messages': 'Messages',
   'settings.tab.look': 'Appearance',
@@ -142,6 +143,19 @@ export default {
   'settings.shortcuts.ctrl': 'Ctrl',
   'settings.shortcuts.shift': 'Shift',
   'settings.shortcuts.pageDown': 'Page Down',
+
+  // Settings → Camera.
+  'settings.camera.device': 'Camera',
+  'settings.camera.deviceN': 'Camera {n}',
+  'settings.camera.res': 'Resolution',
+  'settings.camera.resTip': 'How many dots the picture has. 720p is plenty for a face; more needs a faster connection.',
+  'settings.camera.fps': 'Frame rate',
+  'settings.camera.fpsTip': 'Pictures per second. 30 is smooth; 15 needs less.',
+  'settings.camera.upTo': 'With these choices: up to {mbit} Mbit/s for everyone who watches you live.',
+  'settings.camera.look': 'Show the picture',
+  'settings.camera.lookAway': 'Hide the picture',
+  'settings.camera.ask': 'Show me the picture before my camera goes on',
+  'settings.camera.askHint': 'Off, the camera button sends your picture at once.',
 
   'settings.screen.what': 'What you share',
   'settings.screen.detail': 'Text and code',

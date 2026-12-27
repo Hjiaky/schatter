@@ -472,8 +472,17 @@ async fn the_window_with_something_in_it() {
         l == "TRACE settings tab settings.tab.profile"
     })
     .await;
-    for _ in 0..3 {
+    // Voice, camera, screen, messages. The camera's page alone opens no
+    // camera: that takes a press on it.
+    for page in ["voice", "camera", "screen", "messages"] {
         key("Down");
+        if page != "messages" {
+            app.expect(page, |l| {
+                assert!(!l.starts_with("TRACE camera looked at"), "{l}");
+                l == format!("TRACE settings tab settings.tab.{page}")
+            })
+            .await;
+        }
     }
     app.expect("the messages page", |l| {
         l == "TRACE settings tab settings.tab.messages"
@@ -795,7 +804,7 @@ async fn the_window_with_something_in_it() {
         .await;
     xdotool(&["key", "Escape"]);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    click(291, 849);
+    click(269, 849);
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-17-board");
     // Edit, at the top of the board beside the voice panel.

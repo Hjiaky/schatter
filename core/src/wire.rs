@@ -340,6 +340,23 @@ pub enum Request {
         user: String,
         watch: bool,
     },
+    /// Watches a camera, or a screen, of someone in the same voice channel
+    /// (feature `camera`). A screen is asked for with
+    /// [`Request::ScreenWatch`], which every server takes.
+    Watch {
+        user: String,
+        kind: Video,
+        on: bool,
+    },
+    /// Turns the camera on (feature `camera`): a `camera` slot follows in a
+    /// `voice_offer`.
+    CameraStart,
+    CameraStop,
+    /// A still of the camera that is on, for everyone in the call: base64
+    /// of a JPEG ([`schatter_proto::still_ok`]).
+    CameraSnap {
+        data: String,
+    },
     /// Sets (base64 of a PNG, JPEG or GIF, a wide band within
     /// `limits.card*`) or removes the picture behind the own card
     /// (feature `card`).
@@ -600,6 +617,10 @@ pub struct Limits {
     pub upload_chunk: usize,
     pub files_per_msg: usize,
     pub screen_mbit: u32,
+    /// What the server passes on of one camera, in kbit/s, and how many
+    /// screens and cameras one can watch at once; 0 where it does not say.
+    pub camera_kbit: u32,
+    pub watched: usize,
     /// Bytes all files of one ephemeral message may have together; 0 where
     /// the server takes ephemeral messages without files, or none.
     pub eph_files: u64,
@@ -639,6 +660,8 @@ impl Default for Limits {
             upload_chunk: 512 * 1024,
             files_per_msg: 10,
             screen_mbit: 1,
+            camera_kbit: 0,
+            watched: 0,
             eph_files: 0,
             eph_piece: 192 * 1024,
             card: 0,
@@ -1175,6 +1198,39 @@ pub struct VoiceState {
     /// it is theirs: nobody signs it.
     #[serde(default)]
     pub title: Option<String>,
+    /// Their camera is on in this channel, and who chose to watch it.
+    #[serde(default)]
+    pub camera: bool,
+    #[serde(default)]
+    pub camera_viewers: Vec<String>,
+}
+
+/// A picture that moves, of someone in a voice channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Video {
+    Screen,
+    Camera,
+}
+
+/// The bytes of a camera's still, if what a server passed on is one: a
+/// small JPEG that does not unpack into a large picture
+/// ([`schatter_proto::still_ok`]).
+pub fn read_still(data: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    if data.len() > schatter_proto::MAX_STILL_LEN.div_ceil(3) * 4 {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()
+        .filter(|jpeg| schatter_proto::still_ok(jpeg))
+}
+
+/// A still as it goes to the server; `None` for what it would refuse.
+pub fn write_still(jpeg: &[u8]) -> Option<String> {
+    use base64::Engine as _;
+    schatter_proto::still_ok(jpeg).then(|| base64::engine::general_purpose::STANDARD.encode(jpeg))
 }
 
 impl VoiceState {
@@ -1183,6 +1239,8 @@ impl VoiceState {
             && ids(&self.channel)
             && self.viewers.len() <= MAX_LISTED
             && ids(&self.viewers)
+            && self.camera_viewers.len() <= MAX_LISTED
+            && ids(&self.camera_viewers)
     }
 
     /// Takes out a title that cannot be: longer than a title is, not one
@@ -1190,7 +1248,14 @@ impl VoiceState {
     /// share nothing, or are in no channel). They are then shown as
     /// sharing without one. A program shows a title beside a name, so it
     /// is held to what a server holds the sharer to.
+    ///
+    /// Nor has someone in no channel a camera on, or one that is off a
+    /// viewer.
     pub fn mend(&mut self) {
+        self.camera &= self.channel.is_some();
+        if !self.camera {
+            self.camera_viewers = Vec::new();
+        }
         let shares = self.screen && self.channel.is_some();
         if self
             .title
@@ -1214,6 +1279,12 @@ pub struct ScreenSlots {
     pub video: String,
     #[serde(default)]
     pub audio: Option<String>,
+}
+
+/// The m-line of a `voice_offer` that waits for this client's camera.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CameraSlots {
+    pub video: String,
 }
 
 /// Everything a member is told on arrival, and again whenever what they may
@@ -1511,9 +1582,21 @@ pub enum Frame {
         sdp: String,
         #[serde(default)]
         screen: Option<ScreenSlots>,
+        #[serde(default)]
+        camera: Option<CameraSlots>,
     },
     ScreenCodecs {
         accepts: Vec<String>,
+    },
+    /// Someone watching this client's camera cannot show its codec.
+    CameraCodecs {
+        accepts: Vec<String>,
+    },
+    /// The latest still of someone's camera, in the call this client is
+    /// in: always one [`read_still`] reads.
+    CameraSnap {
+        user: String,
+        data: String,
     },
     VoiceClosed {
         #[serde(default)]
@@ -1671,7 +1754,10 @@ impl Frame {
                     && info.invited_by.as_deref().is_none_or(id_fits)
             }
             Frame::Presence { presence } => id_fits(&presence.user),
-            Frame::ScreenCodecs { accepts } => list_fits(accepts, MAX_LIST, MAX_NAME),
+            Frame::CameraSnap { user, .. } => id_fits(user),
+            Frame::ScreenCodecs { accepts } | Frame::CameraCodecs { accepts } => {
+                list_fits(accepts, MAX_LIST, MAX_NAME)
+            }
             Frame::Invite { code } => id_fits(code),
             Frame::Acted { id } => id_fits(id),
             // A page of the audit log is a hundred entries at most, and
@@ -1906,6 +1992,7 @@ impl VoiceState {
         id_fits(&self.user)
             && self.channel.as_deref().is_none_or(id_fits)
             && list_fits(&self.viewers, MAX_VIEWERS, MAX_ID)
+            && list_fits(&self.camera_viewers, MAX_VIEWERS, MAX_ID)
     }
 }
 

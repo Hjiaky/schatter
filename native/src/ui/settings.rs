@@ -20,6 +20,7 @@ use crate::store::Accent;
 pub enum Tab {
     Profile,
     Voice,
+    Camera,
     Screen,
     Messages,
     Look,
@@ -258,6 +259,19 @@ fn settings(s: &mut Client) -> Option<&mut SettingsDialog> {
     match &mut s.dialog {
         Some(Dialog::Settings(d)) => Some(d),
         _ => None,
+    }
+}
+
+/// A number of tenths as the language writes it: `1.5`, `1,5`, `2`.
+pub(super) fn tenths(n: u32) -> String {
+    let point = if super::i18n::language() == "de" {
+        ","
+    } else {
+        "."
+    };
+    match (n / 10, n % 10) {
+        (whole, 0) => whole.to_string(),
+        (whole, part) => format!("{whole}{point}{part}"),
     }
 }
 
@@ -810,6 +824,7 @@ impl Client {
         for (at, (tab, key)) in [
             (Tab::Profile, "settings.tab.profile"),
             (Tab::Voice, "settings.tab.voice"),
+            (Tab::Camera, "settings.tab.camera"),
             (Tab::Screen, "settings.tab.screen"),
             (Tab::Messages, "settings.tab.messages"),
             (Tab::Look, "settings.tab.look"),
@@ -854,6 +869,7 @@ impl Client {
         let page = match d.tab {
             Tab::Profile => self.profile_tab(d, cx),
             Tab::Voice => self.voice_tab(d, &mut list, cx),
+            Tab::Camera => self.camera_tab(d, &mut list, cx),
             Tab::Screen => self.screen_tab(d, &mut list, cx),
             Tab::Messages => self.messages_tab(cx),
             Tab::Look => self.look_tab(d, &mut list, cx),
@@ -1124,7 +1140,7 @@ impl Client {
     /// A `.select`: the chosen one of `options` (value, words) in a box
     /// that opens their list. The list floats over the page, so it is
     /// handed to the dialog (`list`) to draw.
-    fn setting_select(
+    pub(super) fn setting_select(
         &self,
         d: &SettingsDialog,
         list: &mut Option<El>,
@@ -2030,15 +2046,7 @@ impl Client {
             .and_then(|s| s.state.as_ref())
             .map_or(20, |st| st.server.limits.screen_mbit);
         let tenths = (self.share_options().bitrate(passed) as f32 / 100_000.0).round() as u32;
-        let point = if super::i18n::language() == "de" {
-            ","
-        } else {
-            "."
-        };
-        let up_to = match (tenths / 10, tenths % 10) {
-            (whole, 0) => whole.to_string(),
-            (whole, part) => format!("{whole}{point}{part}"),
-        };
+        let up_to = self::tenths(tenths);
         let field = |term: El, select: El| {
             parts::field_with(term.color(th.text_3), select)
                 .grow(1.0)

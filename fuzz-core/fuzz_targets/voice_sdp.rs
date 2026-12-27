@@ -1,7 +1,8 @@
 //! Voice signalling as a server does it: an answer to the join offer, then
 //! offers, datagrams on the socket and time passing, in any order. The
 //! input is split at "\n%%\n": the first part is the answer, each later one
-//! starts with `O` (an offer, with a screen slot if the next byte is `S`),
+//! starts with `O` (an offer, with a screen slot if the next byte is `S`, a
+//! camera's if the one after is `C`),
 //! `R` (a datagram from the server's address), `N` (one from anyone) or `T`
 //! (time). Nothing panics through the guard; `poll` comes to rest; a call
 //! that refuses something says once that it ended.
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
 use schatter_core::voice::{Output, Voice, VoiceEvent};
-use schatter_core::wire::ScreenSlots;
+use schatter_core::wire::{CameraSlots, ScreenSlots};
 use schatter_fuzz_core::violated;
 
 fn local() -> SocketAddr {
@@ -77,7 +78,13 @@ fuzz_target!(|data: &[u8]| {
                     ),
                     None => (None, rest),
                 };
-                refused |= voice.offer(sdp, slots.as_ref()).is_err();
+                let (camera, sdp) = match sdp.strip_prefix('C') {
+                    Some(sdp) => (Some(CameraSlots { video: "3".into() }), sdp),
+                    None => (None, sdp),
+                };
+                refused |= voice
+                    .offer(sdp, slots.as_ref(), camera.as_ref())
+                    .is_err();
             }
             "R" => voice.receive(now, "127.0.0.1:50000".parse().unwrap(), rest.as_bytes()),
             "N" => voice.receive(now, "203.0.113.9:9".parse().unwrap(), rest.as_bytes()),

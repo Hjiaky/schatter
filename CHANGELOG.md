@@ -5,6 +5,16 @@ the server and gets the same changes as soon as the server is updated.
 
 ## Unreleased
 
+**Cameras**
+- You can turn your camera on in a voice channel, also while you share your
+  screen. You see the picture first, and nobody else does until you say so.
+  While it is on, everyone in the channel sees a still picture of you,
+  renewed every half minute; whoever clicks it sees you live. The settings
+  have the camera, its resolution and its frame rate. In the browser, the
+  app and the Rust client; on Android you can watch the others. The server
+  has to be updated first.
+- You can watch up to nine screens and cameras at once.
+
 **Files**
 - Files can be sent for a time only: an hour, a day or a week, chosen above
   the message box once a file is attached. After that the server deletes

@@ -191,6 +191,8 @@ private fun Card(server: Server, user: String, name: String, rights: Rights, see
                 app.core.voice.watch(user, true)
                 app.nav.to(Place.Screen(user))
             }, Modifier.fillMaxWidth(), icon = "screen")
+            // The page asks for the camera itself.
+            if (voice.camera) Button(t("voice.camera.watch", "name" to name), { app.nav.to(Place.Screen(voice.cameraKey)) }, Modifier.fillMaxWidth(), icon = "camera")
             Volume(user, name)
         }
     }

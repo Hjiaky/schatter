@@ -27,6 +27,9 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   sharePick: (pick) => ipcRenderer.invoke('share-pick', pick),
   // Absent where the system names no window: the page offers no setting for it then.
   ...(ipcRenderer.sendSync('share-title-can') ? { shareTitle: () => ipcRenderer.invoke('share-title').catch(() => null) } : {}),
+  // Main opens a camera only after this, and this only does something while the page's user presses
+  // something: that is asked here, in a world the page's own code does not reach.
+  allowCamera: () => (navigator.userActivation?.isActive ? ipcRenderer.invoke('allow-camera').catch(() => false) : Promise.resolve(false)),
   gpuEncoding: () => ipcRenderer.sendSync('gpu-encoding'),
   setGpuEncoding: (on) => ipcRenderer.invoke('gpu-encoding-set', on),
   canUpdate: ipcRenderer.sendSync('update-can'),

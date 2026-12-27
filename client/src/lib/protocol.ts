@@ -53,6 +53,14 @@ export interface Limits {
   upload_chunk?: number;
   files_per_msg?: number;
   screen_mbit?: number;
+  /** kbit/s the server passes on of one camera (feature `camera`). */
+  camera_kbit?: number;
+  /** Bytes of a camera's still, pixels of its longer side, and seconds between two of them. */
+  still?: number;
+  still_side?: number;
+  still_every?: number;
+  /** Screens and cameras one can watch at once. */
+  watched?: number;
   /** Bytes all files of one ephemeral message may have together, and of one piece of them. */
   eph_files?: number;
   eph_piece?: number;
@@ -490,12 +498,20 @@ export interface VoiceState {
    * while `screen`. Their word and the server's that it is theirs; nobody signs it.
    */
   title?: string;
+  /** Whether their camera is on in this channel (feature `camera`), and who chose to watch it. */
+  camera?: boolean;
+  camera_viewers?: string[];
 }
 
 /** Mids of the m-lines in a `voice_offer` that wait for our screen capture. */
 export interface ScreenSlots {
   video: string;
   audio?: string;
+}
+
+/** The same for our camera, which has no sound: that is the microphone's. */
+export interface CameraSlots {
+  video: string;
 }
 
 export type ClientMsg =
@@ -561,6 +577,12 @@ export type ClientMsg =
   /** What the running share shows (feature `screen_title`); empty for nothing any more. */
   | { t: 'screen_title'; title: string }
   | { t: 'screen_watch'; user: string; watch: boolean }
+  /** Feature `camera`. `watch` takes a screen too; for one `screen_watch` works with every server. */
+  | { t: 'watch'; user: string; kind: 'camera' | 'screen'; on: boolean }
+  | { t: 'camera_start' }
+  | { t: 'camera_stop' }
+  /** A still of our camera for everyone in the call: base64 of a JPEG (`still.ts`). */
+  | { t: 'camera_snap'; data: string }
   /** Sit down at a table (feature `table`), making it if there is none, bound to `channel`. */
   | { t: 'table_join'; id: string; channel: string }
   | { t: 'table_leave'; id: string }
@@ -628,8 +650,11 @@ export type ServerMsg =
   | { t: 'presence'; presence: Presence }
   | { t: 'voice_state'; state: VoiceState }
   | { t: 'voice_answer'; sdp: string }
-  | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots }
+  | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots; camera?: CameraSlots }
   | { t: 'screen_codecs'; accepts: string[] }
+  | { t: 'camera_codecs'; accepts: string[] }
+  /** The latest still of the camera of `user`, who is in our call. */
+  | { t: 'camera_snap'; user: string; data: string }
   | { t: 'voice_closed'; reason: string }
   /** Who sits at a table this client asked to sit at, in the order they sat down; none: it is over. */
   | { t: 'table'; id: string; channel: string; users: string[] }
@@ -1031,6 +1056,11 @@ export interface DesktopBridge {
    * older than titles.
    */
   shareTitle?(): Promise<string | null>;
+  /**
+   * Lets the page open the camera once, within the next seconds: main refuses one that was not
+   * asked for in a press. Absent in an app older than cameras, which opens none.
+   */
+  allowCamera?(): Promise<boolean>;
   /**
    * Linux: whether video is encoded on the graphics card, as asked for (`on`, in effect from the
    * next start) and as the app runs now. Null where the system does that without being asked;

@@ -355,7 +355,7 @@ pub fn probe(data: &[u8]) -> Option<(&'static str, u32, u32)> {
         return Some(("image/gif", w.into(), h.into()));
     }
     if data.starts_with(&[0xff, 0xd8, 0xff]) {
-        return jpeg_size(data).map(|(w, h)| ("image/jpeg", w, h));
+        return schatter_proto::jpeg_size(data).map(|(w, h)| ("image/jpeg", w, h));
     }
     None
 }
@@ -531,38 +531,6 @@ pub fn inline(mime: &str) -> bool {
 
 fn be32(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
-}
-
-/// Walks the segments up to the first frame header, which carries the size.
-fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
-    let mut at = 2;
-    loop {
-        if *data.get(at)? != 0xff {
-            return None;
-        }
-        let marker = *data.get(at + 1)?;
-        match marker {
-            // Padding, and markers that stand alone.
-            0xff => at += 1,
-            0x01 | 0xd0..=0xd8 => at += 2,
-            // No marker of a JPEG. A decoder steps over these two bytes as
-            // strays and reads on behind them; taken for a segment with a
-            // length, they would hide the real size behind another.
-            0x00 | 0x02..=0xbf => return None,
-            // Start of frame (all kinds; C4, C8 and CC are other things).
-            0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
-                let h = u16::from_be_bytes(data.get(at + 5..at + 7)?.try_into().ok()?);
-                let w = u16::from_be_bytes(data.get(at + 7..at + 9)?.try_into().ok()?);
-                return Some((w.into(), h.into()));
-            }
-            // The picture data starts, or the file ends, without a frame header.
-            0xda | 0xd9 => return None,
-            _ => {
-                let len = u16::from_be_bytes(data.get(at + 2..at + 4)?.try_into().ok()?);
-                at += 2 + usize::from(len.max(2));
-            }
-        }
-    }
 }
 
 #[cfg(test)]

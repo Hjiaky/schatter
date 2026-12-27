@@ -129,6 +129,7 @@ private fun People(server: Server, name: String, folk: List<VoiceState>, here: B
     val away = screens.flatMap { s -> s.watching.map { it.user } }.toSet()
     Around(server, folk.filter { it.user !in away }, speaking, Modifier.semantics { contentDescription = t("voice.people.label", "name" to name) }, large, if (here) ({ app.nav.to(Place.Call) }) else null)
     Screens(server, screens, here, speaking)
+    if (here) Cameras(server, folk, speaking)
     if (folk.isEmpty()) Say(t("voice.people.none", "name" to name), Modifier.fillMaxWidth(), Small, look.text3, TextAlign.Center)
 }
 

@@ -5206,6 +5206,10 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
                         json!({"t": "screen_title", "title": ""}),
                         json!({"t": "screen_stop"}),
                         json!({"t": "screen_watch", "user": user, "watch": true}),
+                        json!({"t": "camera_start"}),
+                        json!({"t": "camera_snap", "data": b64(&still(320, 180, 900))}),
+                        json!({"t": "camera_stop"}),
+                        json!({"t": "watch", "user": user, "kind": "camera", "on": true}),
                         json!({"t": "voice_sdp", "sdp": "v=0\r\n"}),
                     ])
                     .clone(),
@@ -11471,6 +11475,305 @@ async fn a_share_s_title_changes_only_so_often() {
     assert!(refused >= 2, "a new connection had a full budget");
 }
 
+/// The head of a JPEG that states this size, and `len` bytes in all: as
+/// much of a camera's still as a server looks at.
+fn still(width: u16, height: u16, len: usize) -> Vec<u8> {
+    let mut file = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8];
+    file.extend(height.to_be_bytes());
+    file.extend(width.to_be_bytes());
+    file.extend([1, 1, 0x11, 0]);
+    file.resize(len.max(file.len()), 0);
+    file
+}
+
+fn snap(data: &[u8]) -> Value {
+    json!({"t": "camera_snap", "data": b64(data)})
+}
+
+fn watch_camera(user: &str, on: bool) -> Value {
+    json!({"t": "watch", "user": user, "kind": "camera", "on": on})
+}
+
+/// A camera (feature `camera`) is told to everyone who sees the channel,
+/// its stills to those in the call and to nobody else, its picture to who
+/// asks; and with the camera all of it is over.
+#[tokio::test]
+async fn a_camera_shows_stills_to_the_call_and_itself_to_who_asks() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max", "Ada"]).await;
+    let info = &ready["server"];
+    assert!(lists(info, "camera"));
+    assert_eq!(info["limits"]["camera_kbit"], 2500);
+    assert_eq!(info["limits"]["still_side"], 320);
+    let lounge = channel_id(&ready, "voice");
+    let mut ada = others.pop().unwrap();
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    mia.in_voice(&lounge).await;
+    max.in_voice(&lounge).await;
+
+    mia.send(json!({"t": "camera_start"})).await;
+    let state = owner.voice_state_of(&mia.id).await;
+    // Mia came, Max came, then the camera: the first of hers says nothing
+    // of one, as before there were any.
+    assert_eq!(state["camera"], Value::Null, "{state}");
+    let state = owner.voice_state_of(&mia.id).await;
+    assert_eq!(state["camera"], true, "{state}");
+    assert_eq!(state["screen"], false, "{state}");
+    let offer = mia.recv_t("voice_offer").await;
+    assert!(offer["camera"]["video"].is_string(), "{offer}");
+    assert_eq!(offer["screen"], Value::Null, "{offer}");
+    // Started again (another codec), it is no news.
+    mia.send(json!({"t": "camera_start"})).await;
+    owner.expect_no("voice_state").await;
+
+    // A still goes to the others in the call as it was sent, not back, and
+    // not to who only sees the channel.
+    let first = still(320, 180, 32 * 1024);
+    mia.send(snap(&first)).await;
+    let shown = max.recv_t("camera_snap").await;
+    assert_eq!(shown["user"], mia.id.as_str());
+    assert_eq!(unb64(&shown["data"]), first);
+    owner.expect_no("camera_snap").await;
+    mia.expect_no("camera_snap").await;
+    // The same again is told to nobody; an upright one is one too.
+    mia.send(snap(&first)).await;
+    max.expect_no("camera_snap").await;
+    let second = still(180, 320, 900);
+    mia.send(snap(&second)).await;
+    assert_eq!(unb64(&max.recv_t("camera_snap").await["data"]), second);
+
+    // Whoever joins gets the latest there is, once.
+    ada.in_voice(&lounge).await;
+    ada.send(json!({"t": "expect_no_fence"})).await;
+    let mut got = Vec::new();
+    loop {
+        let frame = ada.recv().await;
+        match frame["t"].as_str() {
+            Some("camera_snap") => got.push(unb64(&frame["data"])),
+            Some("error") => break,
+            _ => {}
+        }
+    }
+    // (It may have come before the answer that `in_voice` waits for.)
+    if !got.is_empty() {
+        assert_eq!(got, [second]);
+    }
+
+    // Watched and not, for all to see; asking twice is no news.
+    max.send(watch_camera(&mia.id, true)).await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert_eq!(state["camera_viewers"], json!([max.id]), "{state}");
+    assert_eq!(state["viewers"], Value::Null, "{state}");
+    max.send(watch_camera(&mia.id, true)).await;
+    max.expect_no("voice_state").await;
+    max.send(watch_camera(&mia.id, false)).await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert_eq!(state["camera_viewers"], Value::Null, "{state}");
+    // The general way to ask works for a screen as `screen_watch` does.
+    mia.send(json!({"t": "screen_start", "audio": false})).await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert!(
+        state["screen"] == true && state["camera"] == true,
+        "{state}"
+    );
+    max.send(json!({"t": "watch", "user": mia.id, "kind": "screen", "on": true}))
+        .await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert_eq!(state["viewers"], json!([max.id]), "{state}");
+
+    // The camera goes off: the screen stays, and whoever joins now is shown
+    // no still of a camera that is not on.
+    max.send(watch_camera(&mia.id, true)).await;
+    max.voice_state_of(&mia.id).await;
+    mia.send(json!({"t": "camera_stop"})).await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert_eq!(state["camera"], Value::Null, "{state}");
+    assert_eq!(state["camera_viewers"], Value::Null, "{state}");
+    assert_eq!(state["viewers"], json!([max.id]), "{state}");
+    mia.send(json!({"t": "camera_stop"})).await;
+    max.expect_no("voice_state").await;
+    owner.in_voice(&lounge).await;
+    owner.expect_no("camera_snap").await;
+
+    // Leaving ends it, still and all.
+    max.send(json!({"t": "camera_start"})).await;
+    assert_eq!(mia.voice_state_of(&max.id).await["screen"], false);
+    max.send(snap(&still(16, 9, 0))).await;
+    mia.recv_t("camera_snap").await;
+    max.send(json!({"t": "voice_leave"})).await;
+    assert_eq!(mia.voice_state_of(&max.id).await["channel"], Value::Null);
+    let (mut late, ready) = again(&server, &max.key, "Max").await;
+    let listed = ready["voice"].as_array().unwrap();
+    assert!(listed.iter().all(|v| v["camera"].is_null()), "{listed:?}");
+    late.in_voice(&lounge).await;
+    late.expect_no("camera_snap").await;
+}
+
+/// What a hostile client tries with a camera: stills that are none, too
+/// large or of no camera, and watching what is not there.
+#[tokio::test]
+async fn a_camera_s_stills_and_watchers_are_held_to_their_form() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let fine = still(320, 180, 900);
+
+    // Not in a call.
+    let refused = mia.refusal_of(json!({"t": "camera_start"})).await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    assert_eq!(refused["ref"], "camera_start", "{refused}");
+    mia.in_voice(&lounge).await;
+    max.in_voice(&lounge).await;
+    // No camera on: a still of nothing.
+    let refused = mia.refusal_of(snap(&fine)).await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    assert_eq!(refused["ref"], "camera_snap", "{refused}");
+    // Nor of another device of the same member, whose camera it is not.
+    mia.send(json!({"t": "camera_start"})).await;
+    let (mut phone, _) = again(&server, &mia.key, "Mia").await;
+    let refused = phone.refusal_of(snap(&fine)).await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+
+    // Each on a connection and a budget of its own would be tedious: the
+    // form is looked at after the budget, which has room for three, and
+    // two of Mia's are gone. So Max shows the rest, twice three.
+    max.send(json!({"t": "camera_start"})).await;
+    for bad in [
+        b64(&png(64, 64)),
+        b64(&still(320, 180, 32 * 1024 + 1)),
+        b64(&still(321, 180, 0)),
+    ] {
+        let refused = max
+            .refusal_of(json!({"t": "camera_snap", "data": bad}))
+            .await;
+        assert_eq!(refused["code"], "bad_request", "{refused}");
+        assert_eq!(refused["ref"], "camera_snap", "{refused}");
+    }
+    owner.in_voice(&lounge).await;
+    owner.send(json!({"t": "camera_start"})).await;
+    for bad in [
+        // Not base64, not in its one spelling, and nothing at all.
+        "/9j/ 4AA".to_owned(),
+        b64(&fine).trim_end_matches('=').to_owned() + "====",
+        String::new(),
+    ] {
+        let refused = owner
+            .refusal_of(json!({"t": "camera_snap", "data": bad}))
+            .await;
+        assert_eq!(refused["code"], "bad_request", "{refused}");
+    }
+    let refused = owner.refusal_of(snap(&fine)).await;
+    assert_eq!(refused["code"], "rate_limited", "{refused}");
+    assert_eq!(refused["ref"], "camera_snap", "{refused}");
+    mia.expect_no("camera_snap").await;
+
+    // Whoever is not in the call, oneself and a kind there is not.
+    let nobody = "f".repeat(64);
+    for user in [nobody, max.id.clone()] {
+        let refused = max.refusal_of(watch_camera(&user, true)).await;
+        assert_eq!(refused["code"], "not_found", "{refused}");
+        assert_eq!(refused["ref"], user.as_str(), "{refused}");
+    }
+    let refused = max
+        .refusal_of(json!({"t": "watch", "user": mia.id, "kind": "thoughts", "on": true}))
+        .await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    // Closing what one does not watch is nothing.
+    max.send(watch_camera(&mia.id, false)).await;
+    max.expect_no("error").await;
+}
+
+/// Silenced or without the `share` permission, nobody shows their camera;
+/// one that is on ends in the frame that says why.
+#[tokio::test]
+async fn a_camera_ends_when_its_owner_is_silenced() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    max.in_voice(&lounge).await;
+    mia.in_voice(&lounge).await;
+    assert_eq!(max.voice_state_of(&mia.id).await["camera"], Value::Null);
+    let start = || json!({"t": "camera_start"});
+    let mute = |on: bool, user: &str| json!({"k": "voice_mute", "user": user, "on": on});
+    let share = |subjects: Value| json!({"k": "acl_set", "channel": lounge, "perm": "share", "subjects": subjects});
+
+    mia.send(start()).await;
+    assert_eq!(max.voice_state_of(&mia.id).await["camera"], true);
+    mia.send(json!({"t": "screen_start", "audio": false})).await;
+    assert_eq!(max.voice_state_of(&mia.id).await["screen"], true);
+    owner.acted(mute(true, &mia.id)).await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert_eq!(state["gagged"], true, "{state}");
+    assert_eq!(state["camera"], Value::Null, "{state}");
+    assert_eq!(state["screen"], false, "{state}");
+    max.expect_no("voice_state").await;
+    for frame in [start(), snap(&still(320, 180, 900))] {
+        let refused = mia.refusal_of(frame).await;
+        assert_eq!(refused["code"], "forbidden", "{refused}");
+    }
+    owner.acted(mute(false, &mia.id)).await;
+    assert_eq!(max.voice_state_of(&mia.id).await["gagged"], Value::Null);
+
+    // The channel lets her share no more: the camera ends, she stays.
+    mia.send(start()).await;
+    assert_eq!(max.voice_state_of(&mia.id).await["camera"], true);
+    owner.acted(share(json!([format!("u:{}", max.id)]))).await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert_eq!(state["camera"], Value::Null, "{state}");
+    assert_eq!(state["listen_only"], Value::Null, "{state}");
+    assert_eq!(state["channel"], lounge.as_str(), "{state}");
+    assert_eq!(mia.refusal_of(start()).await["code"], "forbidden");
+    max.send(start()).await;
+    loop {
+        if mia.voice_state_of(&max.id).await["camera"] == true {
+            break;
+        }
+    }
+}
+
+/// What one channel shows at a time has an end, screens and cameras taken
+/// together: each is sent on to all who watch it.
+#[tokio::test]
+async fn a_channel_shows_only_so_many_videos() {
+    let (_server, _owner, ready, mut others) = server_with_args(
+        &["--max-video-publishers=2", "--camera-max-mbit=1.5"],
+        &["Mia", "Max"],
+    )
+    .await;
+    assert_eq!(ready["server"]["limits"]["camera_kbit"], 1500);
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    mia.in_voice(&lounge).await;
+    max.in_voice(&lounge).await;
+    mia.send(json!({"t": "camera_start"})).await;
+    mia.send(json!({"t": "screen_start", "audio": false})).await;
+    loop {
+        let state = max.voice_state_of(&mia.id).await;
+        if state["screen"] == true && state["camera"] == true {
+            break;
+        }
+    }
+    for (frame, name) in [
+        (json!({"t": "camera_start"}), "camera_start"),
+        (json!({"t": "screen_start", "audio": false}), "screen_start"),
+    ] {
+        let refused = max.refusal_of(frame).await;
+        assert_eq!(refused["code"], "full", "{refused}");
+        assert_eq!(refused["ref"], name, "{refused}");
+    }
+    // What runs may start again.
+    mia.send(json!({"t": "camera_start"})).await;
+    mia.expect_no("error").await;
+    // One ends, another may.
+    mia.send(json!({"t": "screen_stop"})).await;
+    max.voice_state_of(&mia.id).await;
+    max.send(json!({"t": "camera_start"})).await;
+    max.expect_no("error").await;
+}
+
 /// R07-2: who sees the voice channel someone leaves, and not the one they
 /// move to, is told that they left; who sees both, that they moved.
 #[tokio::test]
@@ -12637,6 +12940,7 @@ mod fix14 {
                 json!({"t": "sound_update", "id": "0".repeat(16), "name": "horn",
                        "role": "member"}),
                 json!({"t": "screen_start", "audio": false}),
+                json!({"t": "camera_start"}),
             ]
         };
         for frame in frames(&ada) {
@@ -12760,7 +13064,7 @@ mod fix14 {
     #[tokio::test]
     async fn every_budget_runs_out_and_a_new_connection_brings_none_back() {
         use base64::Engine as _;
-        let names: Vec<String> = (0..18).map(|n| format!("Spender {n}")).collect();
+        let names: Vec<String> = (0..21).map(|n| format!("Spender {n}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let (server, mut owner, ready, mut others) = server_with(&names).await;
         let general = channel_id(&ready, "text");
@@ -12853,6 +13157,27 @@ mod fix14 {
             next(),
             "screen_title: screen_title",
             |_, n| json!({"t": "screen_title", "title": format!("Title {n}")}),
+        )
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "voice: camera_start",
+            |_, _| json!({"t": "camera_start"}),
+        )
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "stills: camera_snap",
+            |_, _| json!({"t": "camera_snap", "data": "no picture"}),
+        )
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "voice_signal: watch",
+            |_, _| json!({"t": "watch", "user": "f".repeat(64), "kind": "camera", "on": true}),
         )
         .await;
         runs_out(
@@ -14183,6 +14508,8 @@ async fn a_guest_does_what_guests_may_even_where_a_list_names_them_for_more() {
     let state = owner.voice_state_of(&gus.id).await;
     assert_eq!(state["listen_only"], Value::Null, "{state}");
     assert_eq!(gus.share_refused().await["code"], "forbidden");
+    let refused = gus.refusal_of(json!({"t": "camera_start"})).await;
+    assert_eq!(refused["code"], "forbidden", "{refused}");
     owner
         .send(json!({"t": "screen_start", "audio": false}))
         .await;

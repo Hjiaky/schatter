@@ -38,6 +38,7 @@ mod retry;
 mod skin;
 mod sounds;
 mod stage;
+mod still;
 mod store;
 mod toast;
 mod ui;

@@ -134,7 +134,13 @@ data class VoiceState(
     val viewers: List<String> = emptyList(),
     /** What their shared screen shows, as they put it. */
     val title: String? = null,
-)
+    val camera: Boolean = false,
+) {
+    /** What this person's camera is known by among what is watched (`voice::camera`); their screen goes by [user]. */
+    val cameraKey: String get() = CAMERA + user
+}
+
+const val CAMERA = "camera:"
 
 @Serializable
 data class Sound(val id: String, val name: String, val color: String? = null, val role: Role = Role.UNKNOWN, val file: String)

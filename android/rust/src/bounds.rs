@@ -179,6 +179,8 @@ fn limits(l: Limits) -> Limits {
         upload_chunk: long(l.upload_chunk),
         files_per_msg: long(l.files_per_msg),
         screen_mbit: l.screen_mbit.min(INT),
+        camera_kbit: l.camera_kbit.min(INT),
+        watched: l.watched.min(INT as usize),
         eph_files: l.eph_files,
         eph_piece: long(l.eph_piece),
         card: long(l.card),

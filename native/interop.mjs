@@ -146,6 +146,8 @@ function startNative(args) {
       SCHATTER_NATIVE_DIR: join(scratch, 'native'),
       SCHATTER_AUDIO: `tone:${TONE_HZ}`,
       SCHATTER_GATE: 'off',
+      // A drawn picture for a camera.
+      SCHATTER_CAMERA: 'test',
     },
   });
   trace.child = child;
@@ -825,6 +827,103 @@ try {
       await olivia.getByTestId(`screen-watch-${moId}`).waitFor({ state: 'detached', timeout: 10000 });
     });
   }
+
+  // --- 5e to 5h. cameras, each way: a still for everyone, and live for who asks ---------------
+  /** Presses there in the program's window. */
+  const pressAt = async (x, y) => {
+    const window = xdotool('search', '--onlyvisible', '--name', '^Schatter$').trim().split('\n').at(-1);
+    xdotool('mousemove', '--window', window, String(Math.round(x)), String(Math.round(y)));
+    await sleep(200);
+    xdotool('click', '1');
+  };
+  /** Presses the tile of Olivia's camera, where the program says it was laid out last. */
+  const pressTile = async (how) => {
+    const line = await waitFor(`a ${how} tile in the program`, () => {
+      const last = trace.since(0, new RegExp(`^camera-tile ${olivia8} `)).at(-1);
+      return last?.endsWith(how) ? last : null;
+    });
+    const [x, y, w, h] = line.split(' ').slice(2, 4).flatMap((two) => two.split(/[,x]/)).map(Number);
+    await pressAt(x + w / 2, y + h / 2);
+  };
+  const filmed = await check('5e. the browser turns its camera on; the program shows the still and gets no picture unasked', async () => {
+    const from = trace.mark();
+    await olivia.getByTestId('camera-button').click();
+    await waitFor('the picture to look at', () => olivia.getByTestId('camera-own-picture').evaluate((v) => v.videoWidth > 0).catch(() => false));
+    await olivia.getByTestId('camera-go').click();
+    await trace.wait('that the camera is on', /^camerastate Olivia on=true viewers=0$/, { from });
+    await trace.wait('a still', new RegExp(`^still from ${olivia8}$`), { from });
+    await sleep(2000);
+    if (trace.since(from, /^screen camera:/).length) throw new Error('pictures came that nobody asked for');
+    return trace.since(from, /^camera-tile /).at(-1);
+  });
+  if (filmed) {
+    await check('5f. the program watches the camera of the browser, and stops', async () => {
+      const from = trace.mark();
+      await pressTile('still');
+      await trace.wait('that Mo watches', /^camerastate Olivia on=true viewers=1$/, { from });
+      const lines = () => trace.since(from, /^screen camera:\S* \d+x\d+ pictures=\d+ /);
+      const count = (l) => Number(l.match(/pictures=(\d+)/)[1]);
+      await waitFor('pictures of the camera, more every second', () => {
+        const seen = lines().map(count);
+        return seen.length >= 3 && seen.at(-1) > seen.at(-3) + 4;
+      }, 30000).finally(() => nativeShot('5f-browser-camera'));
+      await browserShot(olivia, '5f-browser-camera');
+      const said = lines().at(-1);
+      await pressTile('live');
+      await trace.wait('that nobody watches', /^camerastate Olivia on=true viewers=0$/, { from: trace.lines.lastIndexOf(said) });
+      await olivia.getByTestId('camera-button').click();
+      await trace.wait('that the camera is off', /^camerastate Olivia on=false viewers=0$/, { from });
+      return said;
+    });
+  }
+  await check('5g. the program turns its camera on, after a look at it; the browser shows the still, then the camera', async () => {
+    const from = trace.mark();
+    // Its button in the voice panel; the question's last control says yes.
+    await pressAt(206, 772);
+    await trace.wait('the question', /^dialog camera$/, { from });
+    await trace.wait('a look at the camera', /^camera looked at$/, { from });
+    await sleep(800);
+    nativeShot('5g-program-asks');
+    if (trace.since(from, /^camerastate Mo on=true/).length) throw new Error('it was on before it was turned on');
+    key('shift+Tab');
+    key('Return');
+    await trace.wait('the camera on', /^camera on$/, { from });
+    const still = olivia.getByTestId(`camera-still-${moId}`);
+    await still.waitFor({ timeout: 10000 });
+    const size = await still.evaluate((i) => i.decode().then(() => `${i.naturalWidth}x${i.naturalHeight}`));
+    if (size !== '320x180') throw new Error(`the still is ${size}`);
+    await olivia.getByTestId(`camera-watch-${moId}`).click();
+    const video = () =>
+      olivia.getByTestId(`camera-tile-${moId}`).evaluate((tile) => {
+        const v = tile.querySelector('video');
+        if (!v?.videoWidth) return null;
+        const c = document.createElement('canvas');
+        c.width = 32;
+        c.height = 18;
+        const g = c.getContext('2d');
+        g.drawImage(v, 0, 0, 32, 18);
+        // The mark of the drawn camera is at its upper left, as others see it.
+        return { width: v.videoWidth, height: v.videoHeight, time: v.currentTime, mark: [...g.getImageData(3, 3, 1, 1).data].slice(0, 3) };
+      });
+    const first = await waitFor('the camera to play in the browser', async () => {
+      const seen = await video();
+      return seen && seen.time > 0.5 ? seen : null;
+    }, 30000, 200);
+    await sleep(2000);
+    const later = await video();
+    await browserShot(olivia, '5g-program-camera');
+    nativeShot('5g-program-camera');
+    if (later.time - first.time < 1) throw new Error(`the picture stands still: ${JSON.stringify([first, later])}`);
+    if (![240, 200, 60].every((v, i) => Math.abs(v - later.mark[i]) < 40)) throw new Error(`the mark is not where it belongs: ${JSON.stringify(later)}`);
+    await trace.wait('that someone watches', /^camerastate Mo on=true viewers=1$/, { from });
+    return `${JSON.stringify(later)}; the program: ${trace.since(from, /^camera \d/).at(-1)}`;
+  });
+  await check('5h. the program turns its camera off; it is gone in the browser', async () => {
+    const from = trace.mark();
+    await pressAt(206, 772);
+    await trace.wait('the camera off', /^camera off$/, { from });
+    await olivia.getByTestId(`camera-tile-${moId}`).waitFor({ state: 'detached', timeout: 10000 });
+  });
 
   // --- 6. what else happened -------------------------------------------------------
   await check('6a. sound still flows both ways after the screens', async () => {

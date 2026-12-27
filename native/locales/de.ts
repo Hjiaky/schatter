@@ -40,7 +40,6 @@ export default {
     'Direktnachrichten sind vor anderen Mitgliedern privat. Wer {server} betreibt, könnte sie lesen, bis Ende-zu-Ende-Verschlüsselung kommt.',
   'native.inbox.inDm': 'Direktnachricht · {server}',
   'native.dm.archiveHint': 'Archivieren (eine neue Nachricht holt sie zurück)',
-  'native.watch.most': 'Mehr als {n} Bildschirme werden nicht gleichzeitig angesehen.',
   'native.share.gone':
     'Was zum Teilen gewählt war, ist nicht mehr da. Wähle neu: „Bildschirm teilen“, dann „Ändern“ in der ersten Zeile seines Menüs.',
   'native.share.windowNote':
@@ -72,7 +71,7 @@ export default {
   'native.game.noGame': 'In diesem Kanal gibt es kein Spiel zum Mitspielen.',
   'native.guests.mode': 'Gastmodus',
   'native.guests.modeNote': 'Wer nur eine Einladung hat, ist Gast, bis ein Moderator ihn zum Mitglied macht. Gäste sehen nur Kanäle, die für Gäste offen sind.',
-  'native.guests.about': 'Gäste können in Kanälen, die für sie offen sind, schreiben und sprechen und sehen, was dort seit ihrem Beitritt gesagt wurde. Andere Kanäle und ältere Nachrichten sehen sie nicht. Sie können keine Dateien hochladen, ihren Bildschirm nicht teilen, niemanden einladen und keine Direktnachrichten beginnen.',
+  'native.guests.about': 'Gäste können in Kanälen, die für sie offen sind, schreiben und sprechen und sehen, was dort seit ihrem Beitritt gesagt wurde. Andere Kanäle und ältere Nachrichten sehen sie nicht. Sie können keine Dateien hochladen, weder Bildschirm noch Kamera teilen, niemanden einladen und keine Direktnachrichten beginnen.',
   'native.guests.promote_one': 'Den einen bisherigen Gast zum Mitglied machen',
   'native.guests.promote_other': 'Alle {count} bisherigen Gäste zu Mitgliedern machen',
   'native.guests.lobby': 'Lobby anlegen: ein Sprachkanal mit Chat, offen für Gäste',

@@ -607,9 +607,10 @@ async fn a_call_the_server_breaks_is_made_again_a_few_times() {
 
 /// Someone on a computer who shares a screen: pictures shaped like VP8
 /// frames, 25 a second, whole ones only when asked, with a tone of 2000 Hz.
+/// Or has their camera on: the same pictures, a still, and no tone.
 struct Sharer {
     id: String,
-    /// 1: to share; 2: sharing; 3: to stop.
+    /// 1: to share; 2: sharing; 3: to stop; 11, 12 and 13 the camera.
     share: Arc<AtomicU8>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -643,6 +644,11 @@ impl Sharer {
                     event = call.next() => match event {
                         Some(VoiceEvent::ScreenReady { .. }) => sharing.store(2, Ordering::Relaxed),
                         Some(VoiceEvent::KeyframeWanted) => whole = true,
+                        Some(VoiceEvent::CameraReady { .. }) => {
+                            call.send_still(STILL).await.unwrap();
+                            sharing.store(12, Ordering::Relaxed);
+                        }
+                        Some(VoiceEvent::CameraKeyframeWanted) => whole = true,
                         Some(_) => {}
                         None => return,
                     },
@@ -650,6 +656,18 @@ impl Sharer {
                         match sharing.load(Ordering::Relaxed) {
                             1 => { call.start_screen(true).await.unwrap(); sharing.store(0, Ordering::Relaxed); }
                             3 => { call.stop_screen().await.unwrap(); sharing.store(0, Ordering::Relaxed); }
+                            11 => { call.start_camera().await.unwrap(); sharing.store(0, Ordering::Relaxed); }
+                            13 => { call.stop_camera().await.unwrap(); sharing.store(0, Ordering::Relaxed); }
+                            12 => {
+                                if n.is_multiple_of(2) {
+                                    let mut picture = vec![if whole { 0x10 } else { 0x11 }, 2, 0];
+                                    whole = false;
+                                    picture.extend(n.to_le_bytes());
+                                    picture.resize(2000, 0x5a);
+                                    call.send_camera(VideoCodec::Vp8, &picture);
+                                }
+                                n += 1;
+                            }
                             2 => {
                                 if n.is_multiple_of(2) {
                                     let mut picture = vec![if whole { 0x10 } else { 0x11 }, 2, 0];
@@ -686,6 +704,9 @@ impl Sharer {
         }
     }
 }
+
+/// A photograph of 32 by 16 points.
+const STILL: &[u8] = include_bytes!("../../../native/crates/video/tests/camera.jpg");
 
 /// Asks to watch until the phone knows of the share.
 async fn watch(phone: &mut Phone, user: &str) {
@@ -777,6 +798,42 @@ async fn a_watched_screen_arrives() {
         .await;
     assert!(next_picture(&gus).await.key);
     ada.share.store(3, Ordering::Relaxed);
+    gus.call("the end", |u| u["watching"] == json!([])).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_shows_a_still_and_moves_for_who_asks() {
+    let server = server().await;
+    let (mut olivia, mut gus, den) = two(&server).await;
+    let ada = Sharer::join(&mut olivia, &server, &server.url, &den).await;
+    gus.enter(&server, &den);
+    gus.connected().await;
+    let camera = format!("camera:{}", ada.id);
+    // One that is off is not watched, whoever asks.
+    gus.voice(json!({ "t": "watch", "user": camera, "on": true }));
+    ada.share.store(11, Ordering::Relaxed);
+    let still = gus.app.wait("the still", |u| u["t"] == "still").await;
+    assert_eq!(still["user"], ada.id);
+    let data = still["data"].as_str().unwrap();
+    assert_eq!(schatter_core::wire::read_still(data).unwrap(), STILL);
+    assert!(picture(&gus, Duration::from_millis(500)).await.is_none());
+
+    gus.voice(json!({ "t": "watch", "user": camera, "on": true }));
+    gus.call("the watching", |u| u["watching"] == json!([camera]))
+        .await;
+    let first = next_picture(&gus).await;
+    assert!(first.key && first.user == camera && first.data.len() == 2000);
+    gus.voice(json!({ "t": "watch", "user": camera, "on": false }));
+    gus.call("no watching", |u| u["watching"] == json!([]))
+        .await;
+    while picture(&gus, Duration::ZERO).await.is_some() {}
+    assert!(picture(&gus, Duration::from_millis(300)).await.is_none());
+    // Watched again, until it is off.
+    gus.voice(json!({ "t": "watch", "user": camera, "on": true }));
+    gus.call("the watching", |u| u["watching"] == json!([camera]))
+        .await;
+    assert!(next_picture(&gus).await.key);
+    ada.share.store(13, Ordering::Relaxed);
     gus.call("the end", |u| u["watching"] == json!([])).await;
 }
 

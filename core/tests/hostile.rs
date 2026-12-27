@@ -622,6 +622,7 @@ async fn a_voice_connection_a_server_breaks_ends_alone() {
         json!({"t": "voice_answer", "sdp": "x".repeat(600_000)}),
         // An offer where an answer is due.
         json!({"t": "voice_offer", "sdp": "v=0\r\n", "screen": {"video": "é".repeat(100)}}),
+        json!({"t": "voice_offer", "sdp": "v=0\r\n", "camera": {"video": "é".repeat(100)}}),
         json!({"t": "voice_closed", "reason": "r".repeat(10_000)}),
     ] {
         let options = server(move |mut ws| async move {
@@ -3197,6 +3198,7 @@ mod fix07 {
         let offer = Frame::VoiceOffer {
             sdp: "v=0\r\n".into(),
             screen: None,
+            camera: None,
         };
         assert!(call.signal(&offer));
         let closed = tokio::time::timeout(Duration::from_secs(5), async {
@@ -3349,6 +3351,7 @@ mod fix07 {
         assert!(call.signal(&Frame::VoiceOffer {
             sdp: "v=0\r\n".into(),
             screen: None,
+            camera: None,
         }));
         let closed = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
@@ -3486,6 +3489,8 @@ fn honest_of_each() -> Vec<Value> {
         json!({"t": "presence", "presence": {"user": u, "joined_at": 1, "online_since": 2,
                "active_at": 3, "devices": 2}}),
         json!({"t": "screen_codecs", "accepts": ["VP8", "H264 42e01f 1"]}),
+        json!({"t": "camera_codecs", "accepts": ["VP8", "H264 42e01f 1"]}),
+        json!({"t": "camera_snap", "user": u, "data": "/9j/4AAEAAD/wAALCAC0AUABAREA"}),
     ]
 }
 
@@ -3749,6 +3754,26 @@ async fn these_frames_with_the_wrong_types_or_without_what_they_need_are_refused
                 ("accepts", Some(json!(null))),
             ],
         ),
+        (
+            "camera_codecs",
+            vec![("accepts", Some(json!([1]))), ("accepts", None)],
+        ),
+        (
+            // Every client in the call decodes it: only a small JPEG.
+            "camera_snap",
+            vec![
+                ("user", None),
+                ("data", None),
+                ("data", Some(json!(5))),
+                ("data", Some(json!(""))),
+                ("data", Some(json!("%%%"))),
+                ("data", Some(json!(b64(b"\x89PNG\r\n\x1a\n")))),
+                ("data", Some(json!(b64(&jpeg(321, 180, 0))))),
+                ("data", Some(json!(b64(&jpeg(65535, 65535, 0))))),
+                ("data", Some(json!(b64(&jpeg(320, 180, 32 * 1024 + 1))))),
+                ("data", Some(json!(b64(&jpeg(320, 180, 0)[..12])))),
+            ],
+        ),
     ] {
         let good = honest(kind);
         for (way, value) in ways {
@@ -3763,6 +3788,44 @@ async fn these_frames_with_the_wrong_types_or_without_what_they_need_are_refused
     for chunk in bad.chunks(50) {
         all_refused(chunk.to_vec()).await;
     }
+}
+
+/// The head of a JPEG that states this size, and `len` bytes in all.
+fn jpeg(width: u16, height: u16, len: usize) -> Vec<u8> {
+    let mut out = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8];
+    out.extend(height.to_be_bytes());
+    out.extend(width.to_be_bytes());
+    out.extend([1, 1, 0x11, 0]);
+    out.resize(len.max(out.len()), 0);
+    out
+}
+
+/// Whose camera is on is the server's word; that someone who is in no
+/// channel has one on, or that a camera that is off is watched, is not
+/// passed on.
+#[test]
+fn a_camera_of_nobody_there_is_not_on() {
+    let state = |more: Value| {
+        let mut state = json!({"user": "ab".repeat(32), "channel": "v", "camera": true,
+                               "camera_viewers": ["cd".repeat(32)]});
+        for (key, value) in more.as_object().unwrap() {
+            state[key] = value.clone();
+        }
+        let mut state: schatter_core::wire::VoiceState = serde_json::from_value(state).unwrap();
+        assert!(state.sound() && state.fits());
+        state.mend();
+        (state.camera, state.camera_viewers.len())
+    };
+    assert_eq!(state(json!({})), (true, 1));
+    assert_eq!(state(json!({"channel": null})), (false, 0));
+    assert_eq!(state(json!({"camera": false})), (false, 0));
+    // More of them than anyone could be watched by.
+    let many: Vec<String> = vec!["cd".repeat(32); 5000];
+    let crowd: schatter_core::wire::VoiceState = serde_json::from_value(
+        json!({"user": "ab".repeat(32), "channel": "v", "camera": true, "camera_viewers": many}),
+    )
+    .unwrap();
+    assert!(!crowd.fits());
 }
 
 /// A text of `n` bytes.
@@ -3831,6 +3894,9 @@ async fn these_frames_larger_than_any_server_sends_are_not_passed_on() {
             many(5000, json!("VP8")),
         ),
         with(&honest("screen_codecs"), "accepts", many(1, long(big))),
+        with(&honest("camera_codecs"), "accepts", many(1, long(big))),
+        with(&honest("camera_snap"), "user", long(big)),
+        with(&honest("camera_snap"), "data", long(big)),
     ];
     all_refused(bad).await;
 }
@@ -3863,6 +3929,8 @@ async fn these_frames_for_what_is_not_there_change_nothing_held() {
         "member_info",
         "presence",
         "screen_codecs",
+        "camera_codecs",
+        "camera_snap",
     ] {
         // Again and again, for a channel and a message nobody has.
         let frame = Frame::parse(&honest(kind).to_string()).unwrap();
@@ -4330,7 +4398,7 @@ fn the_first_codec_of_a_screen_line_is_one_that_can_be_sent() {
             audio: None,
         };
         let next = mangle(&next);
-        if voice.offer(&next, Some(&slots)).is_err() {
+        if voice.offer(&next, Some(&slots), None).is_err() {
             continue;
         }
         let mut first = None;

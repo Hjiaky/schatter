@@ -1217,6 +1217,10 @@ fn check(
         // What a share is called is shown beside a name: a title that
         // cannot be is taken out, and the rest of the state is passed on.
         Frame::VoiceState { state } => state.mend(),
+        // Every client in a call decodes it: no picture but a small one.
+        Frame::CameraSnap { data, .. } if crate::wire::read_still(data).is_none() => {
+            return Event::Unreadable("a camera's still that is none".into());
+        }
         Frame::Cases {
             cases,
             add,

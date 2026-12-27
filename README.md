@@ -27,7 +27,7 @@ one small program.
 
 **Status: early.** What a community needs every day works end to end: text with
 files, direct messages, voice, screen sharing, moderation, a desktop app, an
-app for Android. Not built: camera video, search, end-to-end encryption, an
+app for Android. Not built: search, end-to-end encryption, an
 app for iPhones, federation.
 See the [roadmap](docs/ARCHITECTURE.md#roadmap).
 
@@ -51,6 +51,9 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   Nobody receives a stream they did not click on. A share can say what it
   shows ("Oxo is showing: Factorio"): the desktop app offers the window's
   title, which you see, change or remove, or switch off for good.
+- **Cameras.** You see your picture before anyone else does. While your camera is
+  on, the others in the call see a still of it, renewed every half minute;
+  whoever clicks it sees you live. It never turns itself on.
 - **Text channels** with history, unread markers that follow you to your
   other devices, and signed messages: every message carries its author's
   signature, so a server cannot forge them. Edit and delete, reply, react
@@ -178,6 +181,8 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--reset-owner` | | | Print a new claim link and exit, for a server whose owner lost their key. The previous owner becomes an admin |
 | `--trust-proxy` | `SCHATTER_TRUST_PROXY` | off | Behind a reverse proxy that sets `X-Forwarded-For`: take client addresses from it, which brings the per-address limit back. Never without such a proxy: the header is then whatever the client sends |
 | `--screen-max-mbit` | `SCHATTER_SCREEN_MAX_MBIT` | `20` | Highest bitrate accepted for one screen share |
+| `--camera-max-mbit` | `SCHATTER_CAMERA_MAX_MBIT` | `2.5` | Highest bitrate accepted for one camera |
+| `--max-video-publishers` | `SCHATTER_MAX_VIDEO_PUBLISHERS` | `16` | Most screens and cameras shown at once in one voice channel, together |
 | `--max-upload-mb` | `SCHATTER_MAX_UPLOAD_MB` | `25` | Largest file one upload may carry |
 | `--upload-daily-mb` | `SCHATTER_UPLOAD_DAILY_MB` | `500` | Most one member may start uploading per day (UTC) |
 | `--storage-quota-gb` | `SCHATTER_STORAGE_QUOTA_GB` | `5` | Room for all uploaded files together |
@@ -445,7 +450,8 @@ lies: `node e2e/hostile.mjs` (what nobody signed is not used),
 `node e2e/render.mjs` (what a server's colours, links and marks can make the
 page draw) and `node e2e/voice-local.mjs` (what the browser's voice keeps
 running, and what it takes from a server). `node e2e/bots.mjs` goes through
-what bots can and cannot do. What each test covers, and what CI
+what bots can and cannot do, `node e2e/camera.mjs` through what a camera
+shows, and to whom. What each test covers, and what CI
 runs, is in [docs/testing.md](docs/testing.md).
 
 ## How it works

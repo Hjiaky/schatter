@@ -46,11 +46,15 @@
   const voiceLine = $derived(
     t(
       voice.status === 'connected'
-        ? voice.sharing
-          ? 'sidebar.voice.sharing'
-          : voice.silenced
-            ? QUIET_SELF[voice.silenced]
-            : 'sidebar.voice.connected'
+        ? voice.sharing && voice.camera.on
+          ? 'sidebar.voice.both'
+          : voice.sharing
+            ? 'sidebar.voice.sharing'
+            : voice.camera.on
+              ? 'sidebar.voice.cameraOn'
+              : voice.silenced
+                ? QUIET_SELF[voice.silenced]
+                : 'sidebar.voice.connected'
         : voice.status === 'connecting'
           ? 'sidebar.voice.connecting'
           : voice.status === 'reconnecting'
@@ -464,6 +468,28 @@
                       <Icon name="screen" size={16} />
                     </span>
                   {/if}
+                  {#if o.camera && here && !self}
+                    {@const watching = !!voice.camera.watching[o.user]}
+                    {@const label = t(watching ? 'voice.camera.stop' : 'voice.camera.watch', { name: conn.memberName(o.user) })}
+                    <button
+                      class="icon-btn screen"
+                      class:watching
+                      data-testid="camera-toggle-{o.user}"
+                      aria-pressed={watching}
+                      aria-label={label}
+                      title={label}
+                      onclick={() => {
+                        voice.camera.watch(o.user, !watching);
+                        if (!watching) app.drawer = 'none';
+                      }}
+                    >
+                      <Icon name="camera" size={16} />
+                    </button>
+                  {:else if o.camera}
+                    <span class="screen quiet" title={t('sidebar.occupant.camera')} data-testid="camera-on-{o.user}">
+                      <Icon name="camera" size={16} />
+                    </span>
+                  {/if}
                 </div>
               </li>
             {/each}
@@ -587,6 +613,22 @@
               onclick={() => (app.soundboard = !app.soundboard)}
             >
               <Icon name="music" />
+            </button>
+          {/if}
+          {#if voice.camera.canShow && !voice.conn?.isGuest}
+            {@const on = voice.camera.on}
+            {@const cameraLabel = t(on ? 'sidebar.voice.cameraStop' : voice.mayShare ? 'sidebar.voice.camera' : 'sidebar.voice.noCamera')}
+            <button
+              class="icon-btn"
+              class:recording={on}
+              data-testid="camera-button"
+              aria-label={cameraLabel}
+              aria-pressed={on}
+              title={cameraLabel}
+              disabled={voice.status !== 'connected' || (!on && !voice.mayShare)}
+              onclick={() => voice.camera.press()}
+            >
+              <Icon name="camera" />
             </button>
           {/if}
           {#if voice.canShare && !voice.conn?.isGuest}
@@ -1039,6 +1081,12 @@
   .screen.watching,
   .icon-btn.sharing {
     color: var(--accent);
+  }
+
+  /* What everyone sees for as long as it is lit. */
+  .icon-btn.recording {
+    background: var(--danger);
+    color: var(--on-danger);
   }
 
   .occupant {

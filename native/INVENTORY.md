@@ -31,17 +31,17 @@ The words in the tables:
 
 ## Summary
 
-1153 lines in all: 1120 present, 2 partial, none absent, 1 that differs on purpose, none in work, 30 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The partial lines are the sound of a share on Windows, written and never run there, and who sees a new channel, of which one choice of four waits for its settings. (Before guest mode and the list of all channels' files, seven lines more: 1114 present, 1 partial. Before the motion of cases and the film's controls, three lines more, and the four differences closed with it: 1110 present, 31 only for a browser. Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1167 lines in all: 1134 present, 2 partial, none absent, none that differs on purpose, none in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The partial lines are the sound of a share on Windows, written and never run there, and who sees a new channel, of which one choice of four waits for its settings. (Before cameras: 1153 lines, 1120 present, 1 that differed. Before guest mode and the list of all channels' files, seven lines more: 1114 present, 1 partial. Before the motion of cases and the film's controls, three lines more, and the four differences closed with it: 1110 present, 31 only for a browser. Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | differs | in work | n/a | lines |
 |---|---|---|---|---|---|---|---|
 | The Electron shell | 29 | 1 | 0 | 0 | 0 | 7 | 37 |
-| The app and the protocol | 277 | 0 | 0 | 0 | 0 | 15 | 292 |
+| The app and the protocol | 282 | 0 | 0 | 0 | 0 | 15 | 297 |
 | The chat | 191 | 0 | 0 | 0 | 0 | 0 | 191 |
-| Sidebar, voice, screens, soundboard | 194 | 0 | 0 | 1 | 0 | 4 | 199 |
+| Sidebar, voice, screens, cameras, soundboard | 203 | 0 | 0 | 0 | 0 | 5 | 208 |
 | People, files, games | 231 | 0 | 0 | 0 | 0 | 0 | 231 |
 | Settings and dialogs | 198 | 1 | 0 | 0 | 0 | 4 | 203 |
-| **In all** | **1120** | **2** | **0** | **1** | **0** | **30** | **1153** |
+| **In all** | **1134** | **2** | **0** | **0** | **0** | **31** | **1167** |
 
 How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens, the small items, the last rows, the four differences closed after them (the archive of conversations a browser kept, counted until then as nothing the native client needs, is taken over now) and the motion of cases and films. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
@@ -162,8 +162,8 @@ Added when it was made true again:
 ### What is missing, by how much it would be missed
 
 (Closed since: a card's place, below or above where neither side has
-room, and `aria-haspopup` on a member's row. Six screens watched at once
-is a difference on purpose: its row says why.)
+room, and `aria-haspopup` on a member's row. Nine screens and cameras watched
+at once are what a server passes on to one person.)
 
 Not counting what is in work (listed after), most missed first. The tables
 below have each of these with where it is in both clients. S is under about
@@ -191,7 +191,7 @@ at Rune.
 
 Nothing is in work now. Built and merged since this was counted, and
 present in the tables now: the cost of watching a screen (a picture made
-at the size it is drawn; the limit of six watched screens stays),
+at the size it is drawn; the limit of watched screens stays),
 films in messages (`film/`, `ui/film.rs`: H.264, VP8, VP9 and AV1 in
 MP4, in fragments or not, QuickTime, Matroska and WebM, sound in AAC,
 MP3, Opus, Vorbis, FLAC and PCM; HEVC is a download), a sound of the
@@ -240,7 +240,7 @@ Function by function. "n/a" is what only a browser in a window needs.
 | The programs that play sound, to pick from (`shareSources`, `sharePick`, at most 64 names of 80) | desktop/main.js:98-112, 591-603 | native/crates/share/src/sound_linux.rs (`sweep`; 32 names of 80), ui/dialogs.rs:1347 (share menu), ui.rs:2825 (`playing`) | present |  |  |
 | A share's sound on Windows: the system's loopback without the app's own sound | desktop/main.js:531-535 | native/crates/share/src/sound_windows.rs, process_loopback.rs (WASAPI process loopback without own sound), tests/loopback.rs | partial | written, never run on a real Windows (`docs/ARCHITECTURE.md` Known gaps) |  |
 | The page's own origin, CSP, the bridge held to the page's frame (`isOurs`, `fromApp`, `ipc`) | desktop/main.js:197-232, 506-518 | — | n/a | no page | |
-| Permissions: microphone, screen, notifications, full screen, clipboard; never a camera | desktop/main.js:234-239, 520-521 | — | n/a | native opens what it uses; it has no camera code | |
+| Permissions: microphone, screen, notifications, full screen, clipboard; the camera for one request after a press (`allowCamera`) | desktop/main.js (`permitCamera`), preload.js | — | n/a | native opens what it uses, the camera only for the person's press (net/camera.rs) | |
 | A notification replaces the one before with the same tag; 50 kept for their click | desktop/main.js:241-248, 613-633 | native/src/desktop.rs (`notify`, `Replaceable`, `show`; 32 kept for their click), desktop/windows.rs (`show`, `toast_tag`) | present | the key is the web's tag (a message's id, `{id} {user} {emoji}` for a reaction, a poke's id, an ephemeral message's id), cut at 100; on Linux it is sent as `replaces_id` and 50 are remembered by key (`REPLACEABLE`), on Windows it is the toast's tag (16 hex digits of a hash, as Windows holds 64 characters of one) and group `schatter`; the Windows half was not run | |
 | Notification shown with title (200) and body (500), strings only | desktop/main.js:612-633 | native/src/desktop.rs:62-70 (`notify`), toast.rs (`bounded`: 200, 400), desktop.rs:116 (`escape`) | present | Linux only; see next row |  |
 | Notifications on Windows | desktop/main.js:626 (Electron's `Notification`) | native/src/desktop/windows.rs:70-150 (`register`, `post`: toasts under an AppUserModelID), desktop.rs:166 | present | Handed to the notification service and taken on GitHub's Windows runner; not seen on a desktop (Known gaps) |  |
@@ -333,6 +333,9 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `screen_start` | voice:534, 619, 1001 | core/voice.rs:970, net.rs:2104, 3526, 3599 | `Cmd::Share` ui.rs:2059 | present | | |
 | `screen_stop` | voice:575 | core/voice.rs:974, net.rs:2114, 3525, 3737 | ui.rs:2059 | present | | |
 | `screen_watch` | voice:637 | core/voice.rs:981, net.rs:2284 | `Cmd::Watch` ui.rs:1671, 3142, 3185 | present | the request works; what a watched screen costs is cut down (`stage.rs` `wants`/`put`, `schatter_video::Yuv::to_rgba`) |  |
+| `camera_start`, `camera_stop` | camera.svelte.ts | core/voice.rs (`start_camera`, `stop_camera`) | `Cmd::Camera(Show)` net/camera.rs | present | | |
+| `camera_snap` | camera.svelte.ts, still.ts | core/voice.rs (`send_still`) | net/camera.rs, still.rs | present | every half minute, from the camera's own pictures | |
+| `watch` (kind `camera`) | camera.svelte.ts | core/voice.rs (`watch_camera`) | `Cmd::Camera(Watch)` ui/cameras.rs | present | | |
 | `table_join` | srv:1638, invite to / join a game | core/session.rs:609; `Cmd::Invite`, `Cmd::JoinTable` | ui/game.rs:235, 262 | present |  |  |
 | `table_leave` | srv:1643 | core/session.rs:618; `Cmd::LeaveTable` | ui/game.rs:129, 145 | present |  |  |
 | `table_send` | srv:1651 | core/session.rs:628 | automatic (the game) | present | | |
@@ -437,6 +440,8 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `voice_state` | srv:1403-1410 | core/state.rs:363 | ui.rs:1983-2008 | present | | |
 | `voice_answer`, `voice_offer` | srv:1411-1416 | core/voice.rs:903-907 | — | present | | |
 | `screen_codecs` | srv:1417-1419; voice:971, 1538 | core/wire.rs:1343 | net.rs:2065, 4058 (`screen_codecs`), 4746 (`SENDS`, `Codecs`, `names`: the web client's `codecKey`) | present | what every viewer who had trouble can show is kept for the call; the share goes on in VP8 by changing its encoder, without asking the server for new slots (the web client starts its share again, since a browser picks the codec from the offer); nothing left, the sharer is told once a share (`native.share.noCodec`) | |
+| `camera_codecs` | voice.svelte.ts | core/wire.rs | net/camera.rs | present | as `screen_codecs` | |
+| `camera_snap` | camera.svelte.ts, still.ts | core/wire.rs (`read_still`) | net/camera.rs (`still_came`), still.rs, stage.rs (64) | present | | |
 | `voice_closed` | srv:1420 | core/voice.rs:908; net.rs:3825-3830 | voice panel | present | | |
 | `table` | srv:1655-1669 | core/session.rs:755; net.rs:1666 | game | present | | |
 | `table_data` | srv:1672-1692 | core/session.rs:772; net.rs:1654 | game | present | | |
@@ -938,7 +943,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Moderator: mute in voice / disconnect from voice | PersonCard.svelte:669-672 | ui/members.rs:1032-1061 (menu and card of the occupant) | present |  |  |
 | Watch / stop watching a screen (button on the occupant, only in the same call) | Sidebar.svelte:505-524; voice.svelte.ts:623-638 | ui/sidebar.rs:583-608; ui.rs:3159 | present |  |  |
 | "Sharing a screen" mark where one cannot watch (not in the call, or oneself) | Sidebar.svelte:525-529 | ui/sidebar.rs:609-619 | present |  |  |
-| At most N screens watched | no limit (64 streams, voice.svelte.ts:1926) | ui.rs (`MAX_WATCHED`, 6, notice `native.watch.most`), net.rs `MAX_DECODERS` | differs | deliberate: each watched screen is a decoder thread of its own that decodes every frame, and six of 1280 × 720 at 30 take 120 % of a core and the window draws 54 frames a second with them (`RELEASE.md` → What it costs); a call holds up to 50 others who may all share, and `docs/ARCHITECTURE.md` → The native client names six decoders as the most a server can make this client run. The browser decodes on the graphics card and has its own end | - |
+| At most nine screens and cameras watched, together | voice.svelte.ts (`mayWatch`, the server's `limits.watched`; no limit where it names none) | ui.rs (`MAX_WATCHED`, 9, and `limits.watched`; notice `voice.camera.most`), net.rs `MAX_DECODERS` | present | each is a decoder thread of its own here, so the nine hold on an older server too | |
 
 ### Sidebar.svelte: voice panel
 
@@ -1019,6 +1024,20 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Shared screens as a "TV" with viewers seated before it; "Watch screen" button; own capture live in it | VoiceStage.svelte:39-62, 150-181 | ui/screens.rs:780-838 | present |  |  |
 | "Nobody is in {name}." and "Join voice" button | VoiceStage.svelte:183-194 | ui/screens.rs:848-867 | present |  |  |
 | Stage hidden while a screen is watched | VoiceStage.svelte:96-97, 121 | ui/screens.rs:624-626 | present |  |  |
+
+### CameraTile.svelte, CameraPicture.svelte, CameraDialog.svelte, CameraSettings.svelte
+
+| What | Web | Native | Status | Note | Size |
+|---|---|---|---|---|---|
+| Camera button in the voice panel, red while it is on; off with a reason where one may not share; none for a guest | Sidebar.svelte | ui/cameras.rs (`camera_button`) | present | | |
+| "Your camera is on", "Sharing your screen and camera" over the panel | Sidebar.svelte | ui/sidebar.rs | present | | |
+| The question before it goes on: the picture, which nobody sees yet, the choice of camera, that stills go out | CameraDialog.svelte | ui/cameras.rs (`camera_view`) | present | | |
+| Settings: camera, resolution, frame rate, a look at it, whether the question comes | CameraSettings.svelte | ui/cameras.rs (`camera_tab`) | present | | |
+| Tiles: one's own as a mirror with who watches and a button to end it; the others as a still, live on a press, back on the next | CameraTile.svelte | ui/cameras.rs (`camera_tile`) | present | | |
+| Live ones large where no screen is watched, else everyone in a row under the screens | ScreenStage.svelte | ui/cameras.rs (`cameras_placed`), ui/screens.rs (`stage_view`) | present | | |
+| A live camera on the full screen | CameraTile.svelte | ui/cameras.rs, ui.rs (`fill_screen`) | present | | |
+| Switch between the front and the back camera of a phone | CameraTile.svelte | — | n/a | a desktop has neither; its cameras are in the list | |
+| Cameras are read | the browser | crates/video/src/camera_linux.rs (V4L2), camera_windows.rs (Media Foundation) | present | Linux run against a stand-in, Windows only compiled (Known gap 39) | |
 
 ### ScreenStage.svelte, ScreenTile.svelte, Viewers.svelte
 

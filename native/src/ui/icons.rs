@@ -57,6 +57,7 @@ mod tests {
             "crown",
             "shield",
             "screen",
+            "camera",
             "eye",
             "lock",
             "reply",

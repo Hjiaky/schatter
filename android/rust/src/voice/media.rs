@@ -136,6 +136,8 @@ impl Media {
         let gain = match source {
             Source::Voice(user) => self.shared.volume(user, false),
             Source::Screen(user) => self.shared.volume(user, true),
+            // A camera has no sound: the microphone is apart.
+            Source::Camera(_) => 0.0,
         };
         self.shared.mixer.set_gain(self.key(track), gain);
     }
@@ -175,6 +177,10 @@ impl Media {
                 let Some(known) = run.tracks.get_mut(&track) else {
                     return;
                 };
+                // A camera has no sound: what comes as one is not decoded.
+                if matches!(known.source, Source::Camera(_)) {
+                    return;
+                }
                 // A screen that is not watched is not heard either,
                 // whatever is sent of it.
                 if let Source::Screen(user) = &known.source
@@ -193,9 +199,9 @@ impl Media {
                 contiguous,
             } => {
                 if let Some(known) = run.tracks.get_mut(&track)
-                    && let Source::Screen(user) = &known.source
+                    && let Some(what) = on_stage(&known.source)
                 {
-                    self.shared.stage.put(user, codec, &data, contiguous);
+                    self.shared.stage.put(&what, codec, &data, contiguous);
                     self.ask_whole(track, known);
                 }
             }
@@ -203,9 +209,12 @@ impl Media {
                 self.mention(Told::Link(link));
             }
             VoiceEvent::Closed(why) => self.tell(Told::Closed(why)),
-            // Of a screen of one's own, which this app does not share: the
-            // server is not answered.
-            VoiceEvent::ScreenReady { .. }
+            // Of a screen or a camera of one's own, neither of which this app
+            // shares: the server is not answered.
+            VoiceEvent::CameraReady { .. }
+            | VoiceEvent::CameraEnded
+            | VoiceEvent::CameraKeyframeWanted
+            | VoiceEvent::ScreenReady { .. }
             | VoiceEvent::ScreenEnded
             | VoiceEvent::KeyframeWanted
             | VoiceEvent::Estimate(_) => {}
@@ -215,12 +224,12 @@ impl Media {
     /// Asks for a whole picture if the screen cannot go on without one,
     /// once a second at most.
     fn ask_whole(&self, track: TrackId, known: &mut Track) {
-        let Source::Screen(user) = &known.source else {
+        let Some(what) = on_stage(&known.source) else {
             return;
         };
         if known.kind == TrackKind::Video
             && known.asked.is_none_or(|at| at.elapsed() >= WHOLE_EVERY)
-            && self.shared.stage.wants_whole(user)
+            && self.shared.stage.wants_whole(&what)
         {
             known.asked = Some(Instant::now());
             self.call.request_keyframe(track);
@@ -288,6 +297,15 @@ impl Media {
     /// Tells the worker what can be left out while it is busy.
     fn mention(&self, told: Told) -> bool {
         self.told.capacity() > KEPT && self.told.try_send((self.number, told)).is_ok()
+    }
+}
+
+/// What the pictures of a source are known by; none for a voice.
+fn on_stage(source: &Source) -> Option<String> {
+    match source {
+        Source::Voice(_) => None,
+        Source::Screen(user) => Some(user.clone()),
+        Source::Camera(user) => Some(super::camera(user)),
     }
 }
 

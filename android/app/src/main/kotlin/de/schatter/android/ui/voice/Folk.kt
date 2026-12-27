@@ -43,6 +43,7 @@ fun markOf(server: Server, v: VoiceState): Mark? = when {
     v.deafened -> Mark("headphones-off", t("sidebar.occupant.deafened"))
     v.muted -> Mark("mic-off", t("sidebar.occupant.muted"))
     v.screen -> Mark("screen", t("sidebar.occupant.sharing"))
+    v.camera -> Mark("camera", t("sidebar.occupant.camera"))
     else -> null
 }
 

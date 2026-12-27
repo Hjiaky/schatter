@@ -113,12 +113,12 @@ fn open_one(which: Which, stream: Stream, fps: f32, bitrate: u32) -> Result<Pump
 
 /// COM and Media Foundation, started on this thread for as long as it is
 /// held.
-struct Session {
+pub(crate) struct Session {
     com: bool,
 }
 
 impl Session {
-    fn start() -> Result<Self, String> {
+    pub(crate) fn start() -> Result<Self, String> {
         // SAFETY: once on this thread for each `Session`, undone in its
         // drop on the same thread (a `Session` is never sent).
         let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();

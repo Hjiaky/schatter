@@ -841,6 +841,7 @@ fn weigh_voice(v: &VoiceState) -> usize {
         + v.title.as_ref().map_or(0, String::len)
         + v.viewers
             .iter()
+            .chain(&v.camera_viewers)
             .map(|u| std::mem::size_of::<String>() + u.len())
             .sum::<usize>()
 }
@@ -1297,6 +1298,8 @@ mod tests {
                 listen_only: false,
                 viewers: vec![],
                 title: None,
+                camera: false,
+                camera_viewers: Vec::new(),
             },
         };
         assert!(state.apply(&voice(Some("voice"))).voice);

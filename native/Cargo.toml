@@ -80,7 +80,7 @@ rune-fx = { workspace = true }
 # Only for the names of what Rune hands src/effects.rs to draw with: the
 # version Rune itself has, with what Rune asks of it.
 wgpu = { version = "~30.0.1", default-features = false }
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 getrandom = "0.4"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }

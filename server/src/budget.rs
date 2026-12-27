@@ -113,6 +113,10 @@ impl TokenBucket {
     }
 }
 
+/// How often a camera's still may be sent over time, in seconds. Clients
+/// send one every half minute.
+pub const STILL_EVERY_SECS: u32 = 20;
+
 /// The budgets of one member.
 pub struct Budgets {
     /// Every frame a client sends, whatever is in it. When exhausted,
@@ -131,6 +135,8 @@ pub struct Budgets {
     /// Saying what a running screen share shows: told to everyone who
     /// sees the voice channel each time.
     pub screen_title: TokenBucket,
+    /// Stills of a camera: each goes to everyone in the call.
+    pub stills: TokenBucket,
     pub profile: TokenBucket,
     /// Settings that are told to nobody else: notifications, blocks, who
     /// may start a conversation, which conversations are put away. Changing
@@ -197,6 +203,9 @@ impl Budgets {
             // typed once and mended once or twice, not run as a ticker
             // through everyone's member list.
             screen_title: TokenBucket::new(5.0, 0.2),
+            // Three in a row: a camera turned off and on again, or turned
+            // around, is shown at once.
+            stills: TokenBucket::new(3.0, 1.0 / f64::from(STILL_EVERY_SECS)),
             profile: TokenBucket::new(3.0, 0.2),
             prefs: TokenBucket::new(30.0, 1.0),
             uploads: TokenBucket::new(60.0, 2.0),
@@ -251,6 +260,7 @@ impl Budgets {
             &self.voice_signal,
             &self.voice_state,
             &self.screen_title,
+            &self.stills,
             &self.profile,
             &self.prefs,
             &self.uploads,

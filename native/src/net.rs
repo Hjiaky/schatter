@@ -21,6 +21,10 @@
 //! game's sounds are played here, with the tones: through the call while
 //! there is one, so that the echo canceller knows them.
 
+mod camera;
+
+pub use camera::{CameraOptions, camera_key};
+
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -236,6 +240,8 @@ pub enum Cmd {
     // Only Linux has a desktop that is asked.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     AskScreen,
+    /// What is about cameras.
+    Camera(CameraCmd),
     Watch {
         user: String,
         on: bool,
@@ -485,6 +491,24 @@ fn sweep(from: f32, to: f32, secs: f32, volume: f32) -> Vec<f32> {
         .collect()
 }
 
+/// What the window asks about cameras ([`Cmd::Camera`]).
+#[derive(Debug)]
+pub enum CameraCmd {
+    /// Which there are: answered with [`Update::Cameras`].
+    List,
+    /// Turns the camera on for its owner to look at, or off again unless
+    /// others see it.
+    Look(bool),
+    /// Shows it to the others, or to nobody any more.
+    Show(bool),
+    Options(CameraOptions),
+    /// Someone else's, live or not.
+    Watch {
+        user: String,
+        on: bool,
+    },
+}
+
 /// How the screen is shared.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShareOptions {
@@ -590,6 +614,8 @@ pub struct VoiceStatus {
     /// Whether sound flows.
     pub connected: bool,
     pub sharing: bool,
+    /// Others see this person's camera, or are about to.
+    pub camera: bool,
     /// Why the microphone or the speakers are not there, if they are not.
     pub no_input: Option<String>,
     pub no_output: Option<String>,
@@ -751,6 +777,10 @@ pub enum Update {
     /// What the share sends, once a second while there is one; `None`
     /// when it ended.
     Share(Option<ShareStats>),
+    /// The cameras there are.
+    Cameras(Vec<schatter_share::Found>),
+    /// The camera failed, and why: it is off.
+    CameraTrouble(String),
     /// How loud each voice is right now (user, 0..1).
     Levels(Vec<(String, f32)>),
     /// Whether the screen of `user` that is watched comes with sound.
@@ -897,14 +927,16 @@ pub enum Update {
 
 /// What one's own shared screen is known by on the stage, in small.
 pub const OWN_SCREEN: &str = "own";
+/// And one's own camera.
+pub const OWN_CAMERA: &str = "own-camera";
 
 /// The widest and highest a shared screen is sent.
 const SHARE_MAX: (u32, u32) = (1280, 720);
 const SHARE_FPS: u32 = 10;
-/// Video tracks decoded at once: as many shares as can be watched
-/// (`ui::MAX_WATCHED`), and a server that sends more gets no more threads
-/// for them.
-const MAX_DECODERS: usize = 6;
+/// Video tracks decoded at once: as many screens and cameras as can be
+/// watched (`ui::MAX_WATCHED`), and a server that sends more gets no more
+/// threads for them.
+const MAX_DECODERS: usize = crate::ui::MAX_WATCHED;
 /// Updates the window has not taken yet.
 const UPDATES: usize = 1024;
 /// Updates of this side's own kept while the window takes nothing: the
@@ -1277,6 +1309,11 @@ struct InCall {
     connected_at: Option<Instant>,
     tracks: HashMap<TrackId, Track>,
     share: Option<Share>,
+    /// There is a slot for this person's camera, what everyone who watches
+    /// it can show, and what the offer listed first: as for the screen.
+    camera: bool,
+    camera_accepts: Codecs,
+    camera_offered: Option<VideoCodec>,
     /// What the way to the server was last thought to carry.
     estimate: Option<u64>,
     /// The codecs this client sends (`SENDS`) that every viewer who could
@@ -1306,6 +1343,10 @@ enum Side {
     /// An encoded frame of the screen's sound (20 ms, stereo).
     #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     ScreenSound(Vec<u8>),
+    /// The same three of the camera, and a still of it.
+    Filmed(VideoCodec, Vec<u8>),
+    CameraSent(Second),
+    Still(Vec<u8>),
     /// A share ended with an error; which one is told by its `stop`, so
     /// that one stopped before does not end the next.
     ShareFailed(Arc<()>, String),
@@ -1410,6 +1451,17 @@ struct Worker {
     /// front; `None` once it is let go.
     talk_elsewhere: Option<Instant>,
     want_share: bool,
+    /// The camera, while it runs; whether others are to see it, whether
+    /// its owner looks at it, whether its end was asked for here, and until
+    /// when it waits for a call.
+    camera: Option<camera::Lens>,
+    camera_options: CameraOptions,
+    want_camera: bool,
+    looking: bool,
+    camera_stopping: bool,
+    camera_waits: Option<tokio::time::Instant>,
+    /// When a still of whom was last read.
+    stills_read: HashMap<String, Instant>,
     /// Whether the server was asked to end the screen and has not said
     /// yet that it did.
     share_stopping: bool,
@@ -1603,6 +1655,13 @@ impl Worker {
             talk_held: false,
             talk_elsewhere: None,
             want_share: false,
+            camera: None,
+            camera_options: CameraOptions::default(),
+            want_camera: false,
+            looking: false,
+            camera_stopping: false,
+            camera_waits: None,
+            stills_read: HashMap::new(),
             share_stopping: false,
             rejoin_at: None,
             parked: None,
@@ -1907,6 +1966,7 @@ impl Worker {
                     self.parked = None;
                     self.trace(|| "share let go".into());
                 }
+                _ = until(self.camera_waits) => self.camera_waited(),
                 _ = until(self.rejoin_at) => {
                     self.rejoin_at = None;
                     self.join().await;
@@ -2424,6 +2484,32 @@ impl Worker {
                         self.want_share = false;
                         self.voice_status();
                     }
+                    Frame::Error {
+                        reference, message, ..
+                    } if reference.as_deref() == Some("camera_start")
+                        && self.call.as_ref().is_some_and(|c| c.server == server) =>
+                    {
+                        self.camera_refused(message);
+                        return;
+                    }
+                    // A still that came too soon is followed by the next:
+                    // nothing to tell anybody.
+                    Frame::Error { reference, .. }
+                        if reference.as_deref() == Some("camera_snap") =>
+                    {
+                        return;
+                    }
+                    Frame::CameraSnap { user, data } => {
+                        self.still_came(&server, user, data);
+                        return;
+                    }
+                    Frame::CameraCodecs { accepts }
+                        if self.call.as_ref().is_some_and(|c| c.server == server) =>
+                    {
+                        self.camera_codecs(accepts);
+                        return;
+                    }
+                    Frame::VoiceState { state } => self.still_gone(&server, state),
                     Frame::FileTicket { id, url } => {
                         self.ticket(&server, id, Ok(url.clone()));
                         return;
@@ -3069,7 +3155,6 @@ impl Worker {
                         // it comes is still wanted after it.)
                         self.share_stopping = true;
                         call.share = None;
-                        call.call.want_bitrate(0);
                         Request::ScreenStop
                     };
                     let server = call.server.clone();
@@ -3083,10 +3168,12 @@ impl Worker {
                     if !asked {
                         self.tell(gone());
                     }
+                    self.want_room();
                     self.voice_status();
                 }
             }
             Cmd::ShareOptions(options) => self.share_with(options),
+            Cmd::Camera(cmd) => self.camera_command(cmd),
             Cmd::AskScreen => {
                 #[cfg(target_os = "linux")]
                 if let Err(why) = self.store.set_portal_token(None) {
@@ -4433,6 +4520,9 @@ impl Worker {
             connected_at: None,
             tracks: HashMap::new(),
             share: None,
+            camera: false,
+            camera_accepts: Codecs::ALL,
+            camera_offered: None,
             estimate: None,
             devices: Some(devices),
         });
@@ -4649,6 +4739,7 @@ impl Worker {
                     channel: Some(call.channel.clone()),
                     connected: call.connected,
                     sharing: call.share.is_some(),
+                    camera: self.want_camera,
                     no_input: call.devices.as_ref().and_then(|d| missing(d.input())),
                     no_output: call.devices.as_ref().and_then(|d| missing(d.output())),
                 }
@@ -4673,6 +4764,7 @@ impl Worker {
     fn forget_voice(&mut self) {
         self.want_voice = None;
         self.want_share = false;
+        self.want_camera = false;
         self.parked = None;
         self.rejoin_at = None;
         self.voice_tries = 0;
@@ -4740,9 +4832,6 @@ impl Worker {
             options.sound,
             call.estimate,
         );
-        // The core looks for room for all of it; until it has found some
-        // the share sends what the estimate allows.
-        call.call.want_bitrate(rate.wanted());
         let ranked = self
             .conns
             .get(&call.server)
@@ -4766,11 +4855,14 @@ impl Worker {
                 (rate, ceiling),
                 options,
                 codec,
-                self.stage.clone(),
-                self.store.clone(),
+                (self.stage.clone(), self.store.clone()),
                 Arc::new(std::sync::Mutex::new(call.call.screen_behind())),
+                None,
             ),
         });
+        // The core looks for room for all of it; until it has found some
+        // the share sends what the estimate allows.
+        self.want_room();
     }
 
     /// Takes how the screen is to be shared. A share that runs follows:
@@ -4796,8 +4888,8 @@ impl Worker {
             // in that order. The end that comes between is this side's.
             self.share_stopping = true;
             call.share = None;
-            call.call.want_bitrate(0);
             let (server, audio) = (call.server.clone(), options.sound);
+            self.want_room();
             self.send_to(&server, |handle| async move {
                 if handle.request(Request::ScreenStop).await.is_ok() {
                     let _ = handle
@@ -4829,8 +4921,8 @@ impl Worker {
                 options.sound,
                 call.estimate,
             );
-            call.call.want_bitrate(rate.wanted());
             share.tune(&options, rate, ceiling);
+            self.want_room();
             self.trace(|| "share tuned".into());
         }
     }
@@ -4857,10 +4949,11 @@ impl Worker {
         if let Some(mut call) = self.call.take() {
             for track in call.tracks.values() {
                 track.live.store(false, Ordering::Relaxed);
-                if let Source::Screen(user) = &track.source {
-                    self.stage.remove(user);
+                if let Some(key) = camera::on_stage(&track.source) {
+                    self.stage.remove(&key);
                 }
             }
+            self.stage.drop_stills();
             self.mixer.clear();
             // A sound of the soundboard stops with the call, and is not
             // heard in the next.
@@ -4883,6 +4976,8 @@ impl Worker {
             self.leave(&call.server, call.call);
             self.trace(|| "voice left".into());
         }
+        self.camera_stopping = false;
+        self.camera_waits_for_a_call();
     }
 
     async fn voice_event(&mut self, event: Option<VoiceEvent>) {
@@ -4900,6 +4995,9 @@ impl Worker {
                             .await;
                     });
                 }
+                if self.want_camera {
+                    self.ask_camera();
+                }
                 self.trace(|| "voice connected".into());
                 self.voice_status();
             }
@@ -4911,10 +5009,10 @@ impl Worker {
                 let live = Arc::new(AtomicBool::new(true));
                 let mut decoder = None;
                 if kind == TrackKind::Video
-                    && let Source::Screen(user) = &source
+                    && let Some(key) = camera::on_stage(&source)
                 {
                     decoder = decode_on_a_thread(
-                        user.clone(),
+                        key,
                         self.stage.clone(),
                         keyframe_asker(&self.side_tx, track),
                         live.clone(),
@@ -4958,9 +5056,9 @@ impl Worker {
                     ended.live.store(false, Ordering::Relaxed);
                     self.mixer.remove(track_key(track));
                     if ended.kind == TrackKind::Video
-                        && let Source::Screen(user) = &ended.source
+                        && let Some(key) = camera::on_stage(&ended.source)
                     {
-                        self.stage.remove(user);
+                        self.stage.remove(&key);
                     }
                     if ended.kind == TrackKind::Audio
                         && let Source::Screen(user) = &ended.source
@@ -5014,12 +5112,13 @@ impl Worker {
                     Some(Track {
                         decoder: decoder @ None,
                         kind: TrackKind::Video,
-                        source: Source::Screen(user),
+                        source,
                         live,
                         ..
-                    }) => {
+                    }) if live.load(Ordering::Relaxed) => {
+                        // (Or a camera that is watched again.)
                         *decoder = decode_on_a_thread(
-                            user.clone(),
+                            camera::on_stage(source).unwrap_or_default(),
                             self.stage.clone(),
                             keyframe_asker(&self.side_tx, track),
                             live.clone(),
@@ -5056,7 +5155,7 @@ impl Worker {
             }
             Some(VoiceEvent::ScreenEnded) => {
                 call.share = None;
-                call.call.want_bitrate(0);
+                self.want_room();
                 self.tell(Update::Share(None));
                 self.stage.remove(OWN_SCREEN);
                 if taken_away(&mut self.want_share, &mut self.share_stopping) {
@@ -5070,12 +5169,13 @@ impl Worker {
                     share.whole_picture();
                 }
             }
+            Some(
+                event @ (VoiceEvent::CameraReady { .. }
+                | VoiceEvent::CameraEnded
+                | VoiceEvent::CameraKeyframeWanted),
+            ) => self.camera_event(event),
             Some(VoiceEvent::Estimate(bits)) => {
-                call.estimate = Some(bits);
-                if let Some(share) = &mut call.share {
-                    let plan = share.rate.estimate(Instant::now(), bits);
-                    share.steer(plan);
-                }
+                self.estimated(bits);
             }
             Some(VoiceEvent::Link(link)) => {
                 if self.trace {
@@ -5252,6 +5352,12 @@ impl Worker {
                 self.tell(Update::EphFailed { server, id, why });
                 return;
             }
+            Side::Filmed(..) | Side::CameraSent(_) | Side::Still(_) => {
+                return self.camera_side(side);
+            }
+            Side::ShareFailed(of, why) if self.is_camera(&of) => {
+                return self.camera_failed(&why);
+            }
             // A share that waits for a call and cannot go on: nobody is
             // shown it now, and the next call looks at the screen afresh.
             Side::ShareFailed(of, _)
@@ -5291,7 +5397,7 @@ impl Worker {
                     return;
                 }
                 call.share = None;
-                call.call.want_bitrate(0);
+                self.want_room();
                 self.tell(Update::Share(None));
                 self.stage.remove(OWN_SCREEN);
                 self.want_share = false;
@@ -5354,6 +5460,9 @@ impl Worker {
             | Side::PartDone(..)
             | Side::Sound(..)
             | Side::FileDecoded(..)
+            | Side::Filmed(..)
+            | Side::CameraSent(..)
+            | Side::Still(..)
             | Side::EphFailed(..) => {}
         }
     }
@@ -5391,7 +5500,7 @@ impl Worker {
             .iter()
             .filter_map(|(id, track)| match &track.source {
                 Source::Voice(user) => Some((user.clone(), self.mixer.level(track_key(*id)))),
-                Source::Screen(_) => None,
+                Source::Screen(_) | Source::Camera(_) => None,
             })
             .collect();
         // This person: whether the gate hears them, as the others would
@@ -5809,7 +5918,8 @@ static SHARES: AtomicUsize = AtomicUsize::new(0);
 
 /// Starts sharing the screen (`crates/share`), and passes on what the share
 /// makes: its pictures and its sound to the call, a small picture to the
-/// window, once a second what it did.
+/// window, once a second what it did. A `camera` is shared the same way, and
+/// its stills with it.
 // `store` keeps the Wayland portal's token: only Linux has one.
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 fn share_on_a_thread(
@@ -5817,9 +5927,9 @@ fn share_on_a_thread(
     (mut rate, ceiling): (Rate, u32),
     options: ShareOptions,
     codec: VideoCodec,
-    stage: Stage,
-    store: Arc<Store>,
+    (stage, store): (Stage, Arc<Store>),
     behind: Behind,
+    camera: Option<camera::LensTaker>,
 ) -> Share {
     #[cfg(test)]
     SHARES.fetch_add(1, Ordering::SeqCst);
@@ -5848,7 +5958,15 @@ fn share_on_a_thread(
         restore: None,
         sound: encoder.is_some(),
         programs: options.programs.clone(),
-        preview: Some((432, 320)),
+        // A camera is a mirror to its owner, before the others see it and
+        // while they do.
+        preview: Some(if camera.is_some() {
+            (640, 640)
+        } else {
+            (432, 320)
+        }),
+        preview_every: Duration::from_millis(if camera.is_some() { 66 } else { 1000 }),
+        unseen: camera.is_some(),
     };
     let sound = {
         let side = side.clone();
@@ -5873,6 +5991,7 @@ fn share_on_a_thread(
         store,
         live: AtomicBool::new(true),
         behind: behind.clone(),
+        camera,
     };
     let running = schatter_share::Share::start(what, how, taker, sound)
         .inspect_err(|why| {
@@ -5901,6 +6020,8 @@ struct ToTheCall {
     store: Arc<Store>,
     live: AtomicBool,
     behind: Behind,
+    /// It is the camera, not the screen.
+    camera: Option<camera::LensTaker>,
 }
 
 impl schatter_share::Taker for ToTheCall {
@@ -5916,16 +6037,29 @@ impl schatter_share::Taker for ToTheCall {
         };
         // A connection that cannot take them loses pictures here, not
         // sound.
-        let _ = self.side.try_send(Side::Picture(codec, frame));
+        let _ = self.side.try_send(if self.camera.is_some() {
+            Side::Filmed(codec, frame)
+        } else {
+            Side::Picture(codec, frame)
+        });
     }
 
     fn preview(&mut self, picture: schatter_share::Picture) {
-        self.stage.show(OWN_SCREEN, picture, &self.live);
+        match &self.camera {
+            Some(camera) => camera.look(picture, &self.side, &self.stage, &self.live),
+            None => {
+                self.stage.show(OWN_SCREEN, picture, &self.live);
+            }
+        }
     }
 
     fn second(&mut self, did: Second) {
         // The window can do without one that finds no room.
-        let _ = self.side.try_send(Side::ShareSent(did));
+        let _ = self.side.try_send(if self.camera.is_some() {
+            Side::CameraSent(did)
+        } else {
+            Side::ShareSent(did)
+        });
     }
 
     #[cfg(target_os = "linux")]

@@ -103,6 +103,15 @@ pub struct Config {
     #[arg(long, env = "SCHATTER_SCREEN_MAX_MBIT", default_value_t = 20)]
     pub screen_max_mbit: u32,
 
+    /// Highest bitrate accepted for one camera, in Mbit/s.
+    #[arg(long, env = "SCHATTER_CAMERA_MAX_MBIT", default_value_t = 2.5)]
+    pub camera_max_mbit: f64,
+
+    /// Most screens and cameras that may be shown in one voice channel at a
+    /// time, together. Each is sent on to everyone who watches it.
+    #[arg(long, env = "SCHATTER_MAX_VIDEO_PUBLISHERS", default_value_t = 16)]
+    pub max_video_publishers: u32,
+
     /// Largest file one upload may carry, in MB.
     #[arg(long, env = "SCHATTER_MAX_UPLOAD_MB", default_value_t = 25)]
     pub max_upload_mb: u64,
@@ -289,6 +298,17 @@ impl Config {
             self.only_features = Some(only);
         }
         Ok(self)
+    }
+
+    /// Kilobits a second passed on of one camera: at least a small picture,
+    /// at most a gigabit, and the default for what is no number.
+    pub fn camera_kbit(&self) -> u32 {
+        let kbit = self.camera_max_mbit * 1000.0;
+        if kbit.is_finite() {
+            kbit.clamp(100.0, 1_000_000.0) as u32
+        } else {
+            2500
+        }
     }
 
     /// What whoever starts the server should know about the settings

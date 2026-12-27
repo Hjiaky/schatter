@@ -167,6 +167,13 @@ pub struct Prefs {
     /// Shares are encoded by the graphics card, where it can (Linux:
     /// VA-API); by the processor otherwise.
     pub screen_gpu: bool,
+    /// The camera's id, empty for the first there is; how many lines and
+    /// pictures a second it gives; and whether its button shows its picture
+    /// first, to its owner alone.
+    pub camera_device: String,
+    pub camera_res: String,
+    pub camera_fps: u32,
+    pub camera_preview: bool,
     /// What to share: `screen`, `monitor:<n>` or `window:<id>`.
     pub share_target: String,
     pub share_pointer: bool,
@@ -300,6 +307,10 @@ impl Default for Prefs {
             screen_game_fps: 60,
             screen_mbit: 0,
             screen_gpu: false,
+            camera_device: String::new(),
+            camera_res: "720".into(),
+            camera_fps: 30,
+            camera_preview: true,
             share_target: "screen".into(),
             share_pointer: true,
             share_sound: false,
@@ -403,6 +414,13 @@ impl Prefs {
         }
         if ![15, 30, 60].contains(&self.screen_game_fps) {
             self.screen_game_fps = d.screen_game_fps;
+        }
+        self.camera_device = short(&self.camera_device, 1024);
+        if !matches!(self.camera_res.as_str(), "360" | "720" | "1080") {
+            self.camera_res = d.camera_res.clone();
+        }
+        if ![15, 30].contains(&self.camera_fps) {
+            self.camera_fps = d.camera_fps;
         }
         if ![0, 2, 4, 6, 8, 12, 16].contains(&self.screen_mbit) {
             self.screen_mbit = 0;

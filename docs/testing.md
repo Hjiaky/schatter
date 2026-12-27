@@ -48,7 +48,11 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   steps: what a server injects or rewrites and nobody signed is not used, not in a
   notification, the inbox, one's own words, a deletion or another channel's history);
   `node e2e/render.mjs` (5 steps: what a hostile server's colours, links and marks can make the
-  page draw); `node e2e/voice-local.mjs` (9 steps: microphones and the share's sound stopped
+  page draw); `node e2e/camera.mjs` (12 steps, with Chromium's drawn camera: nobody sees it before the
+  question is answered, the still, watching and stopping, a camera beside a screen, a smaller
+  size, another codec, how many can be watched, off by leaving and by a moderator, on again with
+  a connection made anew, the look at it in the settings; `--shots DIR` saves pictures of the
+  stage with one to nine people); `node e2e/voice-local.mjs` (9 steps: microphones and the share's sound stopped
   when a call no longer uses them, voice offers of the wrong type, streams named after no
   member, the key to talk in a text field, and one the desktop app says is held and then says
   nothing more of); `node e2e/talk.mjs` (7 steps: the desktop app in a call with a terminal in front; the key to
@@ -108,7 +112,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   card's encoder may do wrong is done by a stand-in on both systems
   (`crates/video/src/card_stand_in.rs`).
 
-Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `guests.mjs` and `bots.mjs`; `desktop/check.mjs
+Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `guests.mjs`, `bots.mjs` and `camera.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
 
 ## What the client costs
@@ -205,6 +209,22 @@ Nothing here can be checked by a program on the real server.
   another monitor: the picture stays whole. Volume, mute, full screen and stop work in it. Closed, or
   its button with the arrow back: the screen is in the app again. The sharer stops: it closes. Both
   clients; in the web client also in Firefox and in the desktop app.
+- [ ] **Camera.** With a real camera, in each client that sends (browser on Linux, Windows and a
+  Mac, Firefox, Safari, the desktop app, the native client on Linux and on Windows): A presses the
+  camera button, sees themselves as in a mirror, and B sees nothing yet. A turns it on: the
+  camera's lamp is on, the button is red, B sees a still within a few seconds and A the right way
+  round (hold up some writing) once B clicks it. B clicks again: the still is back. A turns it off:
+  the lamp goes out at once and the tile is gone for B. A closes the question instead: the lamp
+  goes out as well. The camera unplugged while it is on: A is told, and B's tile goes.
+- [ ] **Camera taken or refused.** Another program has the camera, or the system or the browser
+  refuses it: the question says which, and nothing is sent.
+- [ ] **Camera of a phone.** In a phone's browser, held upright and lying: B sees A upright in both.
+  The button for the other camera switches from the front to the back one, and only the front one
+  is a mirror. The app put in the background: what B sees then, and that it comes back.
+- [ ] **Many cameras.** Five people or more with their cameras on, all watched: faces move, voices
+  do not break up, and the machine stays usable. With a watched screen as well.
+- [ ] **Camera on Android.** In the app, B's still is on the channel's page and the page of the
+  call; tapped, B moves, upright. The app shows it in the small window when it is left.
 - [ ] **Red dot on the tab.** In a call and not muted, or sharing a screen: the tab's icon has a
   red dot. Muted and not sharing, or out of the call: it is gone.
 - [ ] **Screen share with sound.** A shares a browser tab with audio. B hears it.
@@ -671,7 +691,8 @@ participant: text, voice, mute, the microphone test, watching and sharing a scre
 sound's volume, a server restart, a second start; then `tests/look.rs`: formatting, replies,
 mentions, reactions, editing, settings, a second server, the file browser and the soundboard;
 `tests/bots.rs`: a member marked as a bot from its menu, its commands pressed and typed, and what
-arrives at the bot; and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
+arrives at the bot; `tests/camera.rs`: a drawn camera looked at, turned on, seen as a still and
+watched, the other's watched and let go of, and off with the call; and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
 the web client in a browser). Neither has a sound card, a graphics card or a person. Among
 `cargo test --workspace` there, the game host's tests in `crates/game/tests/hostile.rs` stop or
 refuse modules and messages that break the rules, with no panic and no hang (an import called in a loop is stopped as soon as a plain

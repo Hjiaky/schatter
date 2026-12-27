@@ -275,7 +275,10 @@ impl Server {
         let voice = voice::start(
             cfg.voice_port.unwrap_or(addr.port()),
             voice::candidate_ips(&cfg.voice_ip),
-            cfg.screen_max_mbit,
+            voice::Rates {
+                screen: f64::from(cfg.screen_max_mbit.max(1)) * 125_000.0,
+                camera: f64::from(cfg.camera_kbit()) * 125.0,
+            },
             voice_tx,
         )
         .await?;

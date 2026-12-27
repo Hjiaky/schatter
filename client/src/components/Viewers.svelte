@@ -3,31 +3,36 @@
   import type { ServerConn } from '../lib/server.svelte';
   import Icon from './Icon.svelte';
 
-  /** Who watches the screen of `user`: a count in the top right corner, the names on hover or focus. */
-  let { user, conn }: { user: string; conn: ServerConn } = $props();
+  /**
+   * Who watches the screen of `user`, or their `camera`: a count in the top right corner, the names
+   * on hover or focus. A camera nobody watches says nothing: there are many, and small.
+   */
+  let { user, conn, camera = false }: { user: string; conn: ServerConn; camera?: boolean } = $props();
 
-  const names = $derived((conn.voice[user]?.viewers ?? []).map((id) => conn.memberName(id)));
+  const names = $derived(((camera ? conn.voice[user]?.camera_viewers : conn.voice[user]?.viewers) ?? []).map((id) => conn.memberName(id)));
 </script>
 
-<div class="viewers">
-  <button
-    type="button"
-    class="count"
-    data-testid="viewers-{user}"
-    aria-label={names.length ? t('people.viewers.watching', { names: names.join(', ') }) : t('people.viewers.none')}
-  >
-    <Icon name="eye" size={14} />
-    {names.length}
-  </button>
-  {#if names.length}
-    <!-- The button's label says the same. -->
-    <span class="names scroll" data-testid="viewer-names-{user}" aria-hidden="true">
-      {#each names as name, i (i)}
-        <span>{name}</span>
-      {/each}
-    </span>
-  {/if}
-</div>
+{#if !camera || names.length}
+  <div class="viewers">
+    <button
+      type="button"
+      class="count"
+      data-testid="{camera ? 'camera-' : ''}viewers-{user}"
+      aria-label={names.length ? t('people.viewers.watching', { names: names.join(', ') }) : t('people.viewers.none')}
+    >
+      <Icon name="eye" size={14} />
+      {names.length}
+    </button>
+    {#if names.length}
+      <!-- The button's label says the same. -->
+      <span class="names scroll" data-testid="viewer-names-{user}" aria-hidden="true">
+        {#each names as name, i (i)}
+          <span>{name}</span>
+        {/each}
+      </span>
+    {/if}
+  </div>
+{/if}
 
 <style>
   /* Lies over the whole picture and lets the pointer through, so that the names are measured
