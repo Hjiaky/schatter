@@ -19,6 +19,14 @@ const MAX: usize = 1024;
 pub struct Dpapi;
 
 impl Ring for Dpapi {
+    /// It keeps nothing, so there is nothing it could forget: that a later
+    /// run opens it is enough.
+    fn since(&self) -> Option<String> {
+        static RUN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        RUN.get_or_init(|| Some(format!("run:{}", hex(super::random::<16>().ok()?.as_ref()))))
+            .clone()
+    }
+
     fn service(&self) -> &'static str {
         "dpapi"
     }

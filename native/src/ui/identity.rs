@@ -735,6 +735,8 @@ impl Client {
         let mut said = match keeping {
             Keeping::Sealed => t("settings.keyring.sealed"),
             Keeping::Next => t("settings.keyring.next"),
+            Keeping::Boot => t("settings.keyring.boot"),
+            Keeping::Unsure => t("settings.keyring.unsure"),
             Keeping::Unwritten => t("native.keyring.unwritten"),
             Keeping::Folder => t("native.keyring.folder"),
             Keeping::Open(why) => t(&format!("settings.keyring.{}", why.name())),

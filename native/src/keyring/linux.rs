@@ -36,6 +36,9 @@ const PROGRAM: &str = "schatter-native";
 pub struct SecretService {
     /// Another bus than this session's: a test brings its own.
     pub bus: Option<String>,
+    /// Another file than the kernel's that says which run of the computer
+    /// this is: a test's too.
+    pub boot: Option<std::path::PathBuf>,
 }
 
 impl Ring for SecretService {
@@ -52,6 +55,17 @@ impl Ring for SecretService {
     fn find(&self, entry: &str, ask: bool) -> Result<Key, Why> {
         let (entry, bus) = (entry.to_owned(), self.bus.clone());
         within(ask, move || Talk::new(bus)?.find(&entry, ask))
+    }
+
+    /// A keyring may outlive this program with what it has in its memory
+    /// only, and the login too (one that is let linger keeps its
+    /// services), but not the computer's being started anew.
+    fn since(&self) -> Option<String> {
+        let kernels = std::path::Path::new("/proc/sys/kernel/random/boot_id");
+        let id = std::fs::read_to_string(self.boot.as_deref().unwrap_or(kernels)).ok()?;
+        let id = id.trim();
+        let one = id.len() == 36 && id.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit());
+        one.then(|| format!("boot:{id}"))
     }
 
     fn forget(&self, entry: &str) {
@@ -552,6 +566,7 @@ mod tests {
         // No bus; a bus and nothing on it.
         let nowhere = SecretService {
             bus: Some("unix:path=/nowhere/at/all".into()),
+            ..SecretService::default()
         };
         assert_eq!(nowhere.keep(&key(1), true).err(), Some(Why::None));
         assert_eq!(nowhere.find("00", true).err(), Some(Why::None));

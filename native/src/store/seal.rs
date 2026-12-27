@@ -5,12 +5,13 @@
 //!
 //! The first rule is that nobody loses who they are:
 //!
-//! - No file is sealed with a key that only this run of the program has
-//!   seen. What a keyring gives back a moment later it may hold in its
-//!   memory and nowhere else. So a new key is on trial first: an identity
-//!   that is nobody's is sealed with it (`identity.keyring.json`), and only
-//!   once a later start has opened that are one's own sealed. Until then
-//!   they lie there as they are, and the settings say so.
+//! - No file is sealed with a key the keyring may hold in its memory and
+//!   nowhere else, as far as anyone can tell. So a new key is on trial
+//!   first: an identity that is nobody's is sealed with it
+//!   (`identity.keyring.json`), and only once that was opened after the
+//!   computer was started anew (on Windows: by a later start of the
+//!   program, [`Ring::since`]) are one's own sealed. Until then they lie
+//!   there as they are, and the settings say so.
 //! - Only a file that was written, read back and opened takes the place of
 //!   the one before.
 //! - A sealed file that does not open is never written over, and nobody
@@ -36,7 +37,8 @@ use crate::keyring::{Key, Ring, Why};
 /// What a key is found by: the kind of keyring, and the entry in it.
 type At = (String, String);
 
-/// What a new key is tried on: an identity that is nobody's.
+/// What a new key is tried on: an identity that is nobody's, and what the
+/// key has to outlast (`{"since":…,"trial":{…}}`, `Ring::since`).
 const TRIAL: &str = "identity.keyring.json";
 
 #[derive(Default)]
@@ -54,10 +56,9 @@ pub(super) struct Vault {
 struct Held {
     /// Each opened a file, or was made here and given back.
     keys: BTreeMap<At, Key>,
-    /// The key files are sealed with: one an earlier start has used.
+    /// The key files are sealed with: one that is known to last.
     with: Option<At>,
-    /// There is a key made in this run: the next start sees whether the
-    /// keyring still has it.
+    /// There is a key, or could be one, of which that is not known yet.
     on_trial: bool,
     /// Why there is none, once that is known.
     why: Option<Why>,
@@ -72,6 +73,10 @@ pub enum Keeping {
     /// As it is, until the next start has seen that the keyring keeps what
     /// it was given.
     Next,
+    /// The same, until a start after the computer's own has.
+    Boot,
+    /// As it is, since the system does not say when it was started.
+    Unsure,
     /// As it is, and why.
     Open(Why),
     /// As it is: the sealed file could not be written.
@@ -124,6 +129,18 @@ fn at_of(file: &Locked) -> Option<At> {
     Some((service.to_owned(), entry.to_owned()))
 }
 
+/// The file of a key on trial, and what the key has to outlast.
+fn trial(text: &str) -> Option<(Locked, Option<String>)> {
+    // As an earlier version wrote it, which did not ask for that.
+    if let Some(file) = sealed(text) {
+        return Some((file, None));
+    }
+    let all: serde_json::Value = serde_json::from_str(text).ok()?;
+    let since = all.get("since").and_then(|s| s.as_str());
+    let since = since.filter(|s| !s.is_empty()).map(str::to_owned);
+    Some((sealed(&all.get("trial")?.to_string())?, since))
+}
+
 /// `identity….json.<process>.<number>.tmp`, as `write_over` names what it
 /// writes beside an identity's file.
 fn left_behind(name: &str) -> bool {
@@ -134,7 +151,9 @@ fn left_behind(name: &str) -> bool {
             .and_then(|rest| rest.rsplit_once('.'))
             .filter(|(_, n)| number(n))
             .and_then(|(rest, _)| rest.rsplit_once('.'))
-            .is_some_and(|(file, process)| number(process) && file.ends_with(".json"))
+            .is_some_and(|(file, process)| {
+                number(process) && (file.ends_with(".json") || left_behind(file))
+            })
 }
 
 /// Whether an identity's file has its key in it as it is.
@@ -222,16 +241,39 @@ impl Store {
             return Some(Keeping::Unwritten);
         }
         if held.on_trial {
-            return Some(Keeping::Next);
+            let since = self.vault.ring.as_ref().and_then(|ring| ring.since());
+            return Some(match since {
+                None => Keeping::Unsure,
+                Some(since) if since.starts_with("boot:") => Keeping::Boot,
+                Some(_) => Keeping::Next,
+            });
         }
         held.why.map(Keeping::Open)
     }
 
-    /// Identities beside the first, and ones put aside, whose keys lie on
-    /// the disk as they are.
+    /// Identities beside the first, ones put aside, and what an end in the
+    /// middle of a write left of one, whose keys lie on the disk as they
+    /// are.
     pub fn open_beside(&self) -> usize {
+        // Not one that is being written right now.
+        let _files = self.identity_files();
         let all = self.slots().into_iter().chain(self.previous());
-        all.filter(|path| lies_open(path)).count()
+        let left = self.left_behind();
+        all.chain(left).filter(|path| lies_open(path)).count()
+    }
+
+    /// What an end in the middle of a write left beside the first identity
+    /// and beside those of `identities/`.
+    fn left_behind(&self) -> Vec<PathBuf> {
+        let slots = self.slots();
+        let dirs = slots.iter().filter_map(|main| main.parent());
+        std::iter::once(self.dir.as_path())
+            .chain(dirs)
+            .filter_map(|dir| std::fs::read_dir(dir).ok())
+            .flat_map(|entries| entries.filter_map(Result::ok).take(4096))
+            .filter(|e| left_behind(&e.file_name().to_string_lossy()))
+            .map(|e| e.path())
+            .collect()
     }
 
     /// Identities beside the first whose files are sealed and do not open.
@@ -297,27 +339,18 @@ impl Store {
     pub fn open_ring(&self, ask: bool) -> Result<(), Why> {
         let at = |path: &Path| sealed(&read(path).ok()??);
         let first = at(&self.dir.join("identity.json"));
-        // Where the first is not sealed, the key made by an earlier start.
-        // Nothing hangs on that one: the person is not asked for it.
-        let trial = || at(&self.dir.join(TRIAL)).filter(|_| self.vault.seals);
-        let found = match (&first, trial()) {
-            (Some(first), _) => Some((first, self.find_key(first, ask))),
-            (None, Some(ref trial)) if !lock(&self.vault.held).on_trial => {
-                let found = self.find_key(trial, false);
-                let mut held = lock(&self.vault.held);
-                held.why = found.as_ref().err().copied();
-                if found.is_ok() {
-                    held.with = at_of(trial);
-                }
-                None
-            }
-            _ => None,
-        };
-        if let Some((first, found)) = found {
+        if let Some(first) = first {
+            let found = self.find_key(&first, ask);
             let mut held = lock(&self.vault.held);
             held.why = found.as_ref().err().copied();
             found?;
-            held.with = at_of(first);
+            held.with = at_of(&first);
+        } else if self.vault.seals && !lock(&self.vault.held).on_trial {
+            // The key made by an earlier start. Nothing hangs on that one:
+            // the person is not asked for it.
+            if let Some(found) = self.try_again(false) {
+                lock(&self.vault.held).why = found.err();
+            }
         }
         // The others where it goes without a question of its own.
         for other in self.slots().iter().filter_map(|path| at(path)) {
@@ -335,8 +368,38 @@ impl Store {
         Ok(())
     }
 
+    /// Asks for the key on trial, if there is one. Once it has outlasted
+    /// what it has to, it is the one to seal with; else it stays on trial.
+    fn try_again(&self, ask: bool) -> Option<Result<(), Why>> {
+        let text = read(&self.dir.join(TRIAL)).ok()??;
+        let (file, since) = trial(&text)?;
+        if let Err(why) = self.find_key(&file, ask) {
+            return Some(Err(why));
+        }
+        let now = self.vault.ring.as_ref().and_then(|ring| ring.since());
+        if since.is_some() && now.is_some() && since != now {
+            lock(&self.vault.held).with = at_of(&file);
+            return Some(Ok(()));
+        }
+        lock(&self.vault.held).on_trial = true;
+        // It was not said before what it has to outlast: from now on it is.
+        if since.is_none()
+            && let Some(now) = now
+            && let Ok(all) = serde_json::from_str::<serde_json::Value>(&text)
+            && let Err(e) = self.write_trial(&now, all.get("trial").unwrap_or(&all))
+        {
+            log::warn!("no key on trial: {e}");
+        }
+        Some(Ok(()))
+    }
+
+    fn write_trial(&self, since: &str, file: &serde_json::Value) -> Result<(), String> {
+        let text = serde_json::json!({ "since": since, "trial": file }).to_string();
+        write_checked(&self.dir.join(TRIAL), &text, |back| back == text)
+    }
+
     /// Seals every identity's file that is still open, or puts a new key on
-    /// trial for the next start. An error says why they stay as they are.
+    /// trial. An error says why they stay as they are.
     pub fn seal_all(&self, ask: bool) -> Result<(), Why> {
         if !self.vault.seals {
             return Err(Why::None);
@@ -351,6 +414,8 @@ impl Store {
         let mut all = vec![self.dir.join("identity.json")];
         all.extend(self.slots());
         all.extend(self.previous());
+        // Sealed where they are: whose they are is not lost with them.
+        all.extend(self.left_behind());
         let mut left = 0;
         for path in all {
             let Ok(Some(text)) = read(&path) else {
@@ -385,22 +450,18 @@ impl Store {
             }
             held.why
         };
-        let path = self.dir.join(TRIAL);
-        if let Some(trial) = read(&path).ok().flatten().and_then(|text| sealed(&text)) {
-            // Asked for at the start, and not to be had: only with the
-            // person's word is it asked for again.
-            if let Some(why) = why.filter(|why| !ask && *why != Why::Wrong) {
-                return Err(why);
-            }
-            match self.find_key(&trial, ask) {
-                Ok(_) => {
-                    lock(&self.vault.held).with = at_of(&trial);
-                    return Ok(true);
-                }
-                // The keyring did not keep it. Nothing was sealed with it.
-                Err(Why::Wrong) => {}
-                Err(why) => return Err(why),
-            }
+        // One asked for at the start, and not to be had: only with the
+        // person's word is it asked for again.
+        if let Some(why) = why.filter(|why| !ask && *why != Why::Wrong)
+            && self.dir.join(TRIAL).is_file()
+        {
+            return Err(why);
+        }
+        match self.try_again(ask) {
+            Some(Ok(())) => return Ok(lock(&self.vault.held).with.is_some()),
+            // The keyring did not keep it. Nothing was sealed with it.
+            None | Some(Err(Why::Wrong)) => {}
+            Some(Err(why)) => return Err(why),
         }
         let ring = self.vault.ring.as_ref().ok_or(Why::None)?;
         let key: Key = crate::keyring::random()?;
@@ -414,11 +475,13 @@ impl Store {
             back => return useless(back.err().unwrap_or(Why::Wrong)),
         }
         let nobody = Identity::generate("").map_err(|_| Why::None)?;
-        let Ok(text) = nobody.sealed(ring.service(), &entry, &key) else {
+        let text = nobody.sealed(ring.service(), &entry, &key);
+        let Some(file) = text.ok().and_then(|t| serde_json::from_str(&t).ok()) else {
             return useless(Why::Wrong);
         };
-        let opens = |back: &str| sealed(back).is_some_and(|f| f.open_with(&key).is_ok());
-        if let Err(e) = write_checked(&path, &text, opens) {
+        // Where the system does not say, it is on trial for as long.
+        let since = ring.since().unwrap_or_default();
+        if let Err(e) = self.write_trial(&since, &file) {
             log::warn!("no key on trial: {e}");
             lock(&self.vault.held).unwritten = true;
             return useless(Why::Wrong);
@@ -545,8 +608,17 @@ mod tests {
         dir
     }
 
-    /// The program started once more, with this keyring.
+    /// The computer started anew and the program with it, with this keyring.
     fn start(dir: &Path, bus: &Bus) -> Arc<Store> {
+        static BOOTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        bus.boot(Some(
+            BOOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ));
+        again(dir, bus)
+    }
+
+    /// Only the program started once more.
+    fn again(dir: &Path, bus: &Bus) -> Arc<Store> {
         let store = Store::at(dir).unwrap();
         Arc::new(store.with_ring(Some(Box::new(bus.ring())), true))
     }
@@ -592,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn what_lay_open_is_sealed_once_a_later_start_has_the_key() {
+    fn what_lay_open_is_sealed_once_the_key_outlasted_the_computer() {
         let (dir, bus) = (scratch("moves"), Bus::start());
         let own = older(&dir);
         let was = files(&dir);
@@ -601,7 +673,7 @@ mod tests {
         assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
         // The key is known to nothing but this run and the keyring's
         // memory: all lies there as it did, and that is said.
-        assert_eq!(store.keeping(), Some(Keeping::Next));
+        assert_eq!(store.keeping(), Some(Keeping::Boot));
         for (path, data) in &was {
             assert_eq!(&std::fs::read(path).unwrap(), data);
         }
@@ -612,6 +684,17 @@ mod tests {
         assert!(readable(&dir, &lu.secret_hex()));
         store.remove_identity(lu.id()).unwrap();
         assert_eq!(bus.count(), 1, "one key for all");
+        // Nor does the program started again: the keyring still runs.
+        for _ in 0..2 {
+            let store = again(&dir, &bus);
+            assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+            assert_eq!(store.seal_all(true), Ok(()));
+            assert_eq!(store.keeping(), Some(Keeping::Boot));
+            for (path, data) in &was {
+                assert_eq!(&std::fs::read(path).unwrap(), data);
+            }
+            assert_eq!(bus.count(), 1);
+        }
         let store = start(&dir, &bus);
         assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
         // The thread is over once it has said so.
@@ -633,7 +716,7 @@ mod tests {
         let aside = std::fs::read_to_string(aside).unwrap();
         assert_eq!(store.open_text(&aside).unwrap().id(), own[2].id());
         // A name changed, and one more made: sealed at once, with a key
-        // that starts before this one have used.
+        // that is known to last.
         let mut renamed = own[1].clone();
         renamed.name = "Pia B".into();
         store.save_identity(&renamed).unwrap();
@@ -648,20 +731,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A keyring that has a key only as long as it runs: what it was given
-    /// is gone at the next start, and nobody was sealed with it.
+    /// A keyring that has a key only as long as it runs: however often the
+    /// program is started in one login, nobody is sealed with a key that
+    /// is gone at the next.
     #[test]
     fn a_keyring_that_forgets_costs_nobody_anything() {
         let (dir, bus) = (scratch("forgets"), Bus::start());
         let own = older(&dir);
         for _ in 0..3 {
-            let store = start(&dir, &bus);
-            assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
-            assert_eq!(store.keeping(), Some(Keeping::Next));
-            for identity in &own {
-                assert!(readable(&dir, &identity.secret_hex()));
+            for store in [start(&dir, &bus), again(&dir, &bus), again(&dir, &bus)] {
+                assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+                assert_eq!(store.keeping(), Some(Keeping::Boot));
+                for identity in &own {
+                    assert!(readable(&dir, &identity.secret_hex()));
+                }
+                assert_eq!(bus.count(), 1, "the one of now");
             }
-            assert_eq!(bus.count(), 1, "the one of now");
             bus.reset();
         }
         // It learned to keep them.
@@ -669,13 +754,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Where nobody can tell whether the computer was started anew, the
+    /// keys stay as they are, and that is said.
     #[test]
-    fn a_new_identity_is_sealed_from_the_second_start_on() {
+    fn a_system_that_does_not_say_when_it_was_started_seals_nothing() {
+        let (dir, bus) = (scratch("unsure"), Bus::start());
+        let own = older(&dir);
+        bus.boot(None);
+        for _ in 0..3 {
+            let store = again(&dir, &bus);
+            assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+            assert_eq!(store.keeping(), Some(Keeping::Unsure));
+            assert!(readable(&dir, &own[0].secret_hex()));
+            assert_eq!(bus.count(), 1);
+        }
+        // It says so from now on, or the key is on trial since a version
+        // that did not ask: it counts from here.
+        settled(&dir, &bus);
+        // And what is sealed stays so.
+        bus.boot(None);
+        let store = again(&dir, &bus);
+        assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+        assert_eq!(store.keeping(), Some(Keeping::Sealed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_key_on_trial_from_an_earlier_version_is_tried_from_now_on() {
+        let (dir, bus) = (scratch("earlier"), Bus::start());
+        let own = older(&dir);
+        start(&dir, &bus).begin(true).recv().unwrap().unwrap();
+        let path = dir.join(TRIAL);
+        let all: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        std::fs::write(&path, all["trial"].to_string()).unwrap();
+        let store = start(&dir, &bus);
+        assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+        assert_eq!(store.keeping(), Some(Keeping::Boot));
+        assert!(readable(&dir, &own[0].secret_hex()));
+        let store = start(&dir, &bus);
+        assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+        assert_eq!((store.keeping(), bus.count()), (Some(Keeping::Sealed), 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A key left in a file that never got its name is counted, and sealed
+    /// where it is: it may be all there is of somebody.
+    #[test]
+    fn what_was_left_of_a_new_identity_is_counted_and_sealed() {
+        let (dir, bus) = (scratch("half"), Bus::start());
+        older(&dir);
+        settled(&dir, &bus);
+        let half = Identity::generate("Half").unwrap();
+        let slot = dir.join(IDENTITIES).join(&half.id()[..16]);
+        std::fs::create_dir_all(&slot).unwrap();
+        let left = slot.join("identity.json.17.0.tmp");
+        std::fs::write(&left, half.export()).unwrap();
+        let store = again(&dir, &bus);
+        assert_eq!(store.open_ring(true), Ok(()));
+        assert_eq!(store.keeping(), Some(Keeping::Sealed));
+        assert_eq!(store.open_beside(), 1);
+        assert_eq!(store.seal_all(true), Ok(()));
+        assert_eq!(store.open_beside(), 0);
+        assert!(!readable(&dir, &half.secret_hex()));
+        let kept = std::fs::read_to_string(&left).unwrap();
+        assert_eq!(store.open_text(&kept).unwrap().id(), half.id());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_identity_is_sealed_once_the_key_is_known_to_last() {
         let (dir, bus) = (scratch("first"), Bus::start());
         let store = start(&dir, &bus);
         assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
         let made = store.identity("Mo").unwrap();
-        assert_eq!(store.keeping(), Some(Keeping::Next));
+        assert_eq!(store.keeping(), Some(Keeping::Boot));
         let store = start(&dir, &bus);
         assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
         assert!(!readable(&dir, &made.secret_hex()));
@@ -859,7 +1012,7 @@ mod tests {
         // Sealed again, with a key the new keyring has; the one beside it
         // still waits for the old one, and is not touched.
         assert_eq!(store.seal_all(false), Ok(()));
-        assert_eq!(store.keeping(), Some(Keeping::Next));
+        assert_eq!(store.keeping(), Some(Keeping::Boot));
         assert_eq!(store.unopened(), 1);
         let store = start(&dir, &anew);
         assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
@@ -881,6 +1034,7 @@ mod tests {
         let own = older(&dir);
         let before = files(&dir);
         let stays = |bus: &Bus, seals: bool, why: Why, keeping: Keeping| {
+            bus.boot(Some(7));
             let store = Store::at(&dir).unwrap();
             let store = Arc::new(store.with_ring(Some(Box::new(bus.ring())), seals));
             assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
@@ -908,9 +1062,9 @@ mod tests {
         bus.way(|w| w.locked = true);
         let store = start(&dir, &bus);
         assert_eq!(store.seal_all(true), Ok(()));
-        assert_eq!(store.keeping(), Some(Keeping::Next));
+        assert_eq!(store.keeping(), Some(Keeping::Boot));
         // Locked at the next start too: the key on trial waits, and once
-        // the person opens the keyring it was opened by a later start.
+        // the person opens the keyring it has outlasted the computer.
         bus.way(|w| w.locked = true);
         let store = start(&dir, &bus);
         assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
@@ -936,6 +1090,40 @@ mod tests {
         assert_eq!(store.shut().unwrap().why, Why::Wrong);
         assert!(store.identity_or_aside("x").is_err());
         assert!(path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// With DPAPI, which has no memory to lose: a later run of the program is
+/// enough, and the same run is not.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn a_later_run_of_the_program_is_enough() {
+        let dir = std::env::temp_dir().join(format!("schatter-seal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let begun = || {
+            let store = Store::at(&dir).unwrap();
+            let store = Arc::new(store.with_ring(crate::keyring::system(), true));
+            assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+            store
+        };
+        let made = begun().identity("Mo").unwrap();
+        for _ in 0..2 {
+            assert_eq!(begun().keeping(), Some(Keeping::Next));
+        }
+        // As if another run had made it.
+        let path = dir.join(TRIAL);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut all: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(all["since"].as_str().unwrap().starts_with("run:"));
+        all["since"] = "run:another".into();
+        std::fs::write(&path, all.to_string()).unwrap();
+        let store = begun();
+        assert_eq!(store.keeping(), Some(Keeping::Sealed));
+        assert_eq!(store.identity("x").unwrap().id(), made.id());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -350,8 +350,30 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     all
 }
 
+/// What a new key is tried on: nobody's.
+fn trial(dir: &Path) -> PathBuf {
+    dir.join("identity.keyring.json")
+}
+
+/// As if the computer were started anew before the program's next start:
+/// the key on trial was put there before that. (Its file names the start it
+/// was made in, and this one is the only one there is.)
+fn reboot(dir: &Path) {
+    let text = std::fs::read_to_string(trial(dir)).unwrap();
+    let mut all: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(
+        all["since"].as_str().unwrap().starts_with("boot:"),
+        "{text}"
+    );
+    all["since"] = "boot:another".into();
+    std::fs::write(trial(dir), all.to_string()).unwrap();
+}
+
 fn no_open_key(dir: &Path) {
     for (path, data) in files(dir) {
+        if path == trial(dir) {
+            continue;
+        }
         let text = String::from_utf8(data).unwrap();
         match IdentityFile::read(&text) {
             Ok(IdentityFile::Locked(file)) => assert!(file.keyring().is_some()),
@@ -395,20 +417,23 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     )
     .unwrap();
 
-    // At the first start all stays as it is, and the settings say that it
-    // is on its way: nobody has seen yet that the keyring keeps a key.
+    // At first all stays as it is, however often the program is started, and
+    // the settings say that it is on its way: nobody has seen yet that the
+    // keyring keeps a key.
     let older = files(&dir);
     let login = Login::new(&scratch, Keyring::Open);
-    let app = App::start(&login, &dir, &[]);
-    assert_eq!(app.says("identity"), own[0].id());
-    app.stands();
-    let now = files(&dir);
-    assert!(older.iter().all(|(path, was)| now[path] == *was));
-    settings(&app);
-    picture("0-settings-next");
-    drop(app);
+    for _ in 0..2 {
+        let app = App::start(&login, &dir, &[]);
+        assert_eq!(app.says("identity"), own[0].id());
+        app.stands();
+        let now = files(&dir);
+        assert!(older.iter().all(|(path, was)| now[path] == *was));
+        settings(&app);
+        picture("0-settings-boot");
+    }
 
-    // Sealed at the second, and the same person.
+    // Sealed once the computer was started anew, and the same person.
+    reboot(&dir);
     let exported = scratch.join("me.schatter-identity");
     login.saves(&exported);
     let app = App::start(&login, &dir, &[]);
@@ -523,14 +548,15 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     drop(app);
     drop(login);
 
-    // Set up anew: sealed again at the second start, with what the new one
-    // keeps; and what the old one kept waits where it is.
+    // Set up anew: sealed again with what the new one keeps, once that is
+    // known; and what the old one kept waits where it is.
     std::fs::remove_dir_all(scratch.join("home/.local/share/keyrings")).unwrap();
     let login = Login::new(&scratch, Keyring::Open);
     let app = App::start(&login, &dir, &[]);
     assert_eq!(app.says("identity"), own[0].id());
     app.stands();
     drop(app);
+    reboot(&dir);
     let app = App::start(&login, &dir, &[]);
     assert_eq!(app.says("identity"), own[0].id());
     app.stands();
@@ -557,15 +583,11 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     let kept: Vec<_> = files(&dir).into_values().collect();
     // But for the one a new key was tried on, which is nobody's: that keyring
     // is gone, and the new one gets a trial of its own.
-    let trial = dir.join("identity.keyring.json");
-    let of = |data: &[u8]| match IdentityFile::read(std::str::from_utf8(data).unwrap()) {
-        Ok(IdentityFile::Locked(file)) => file.id().unwrap().to_owned(),
-        _ => panic!("the trial is no sealed file"),
-    };
-    assert!(own.iter().all(|o| o.id() != of(&before[&trial])));
+    let tried = String::from_utf8(before[&trial(&dir)].clone()).unwrap();
+    assert!(own.iter().all(|o| !tried.contains(o.id())));
     let gone: Vec<_> = before
         .iter()
-        .filter(|(path, was)| **path != trial && !kept.contains(was))
+        .filter(|(path, was)| **path != trial(&dir) && !kept.contains(was))
         .map(|(path, _)| path.strip_prefix(&dir).unwrap())
         .collect();
     assert!(gone.is_empty(), "no longer there: {gone:?}");
