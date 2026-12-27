@@ -70,6 +70,7 @@ export default {
     'Your key is being sealed with this system’s keyring. It still lies on the disk as it is, until this computer has been restarted and the keyring opens it again.',
   'settings.keyring.unsure':
     'This system does not say whether it was restarted since your key was sealed. The keyring might still forget it, so your key lies on the disk as it is.',
+  'settings.keyring.unwritten': 'There is no room to store the sealed key, so your key lies on the disk as it is.',
   'settings.keyring.none': 'This system has no keyring, so your key lies on the disk as it is.',
   'settings.keyring.locked': 'This system’s keyring is locked, so your key lies on the disk as it is.',
   'settings.keyring.late': 'This system’s keyring does not answer, so your key lies on the disk as it is.',

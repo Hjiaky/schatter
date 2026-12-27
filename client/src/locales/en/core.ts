@@ -81,6 +81,13 @@ export default {
   'core.view.failed': 'This part could not be shown: the server sent something it cannot be drawn from.',
   'core.view.again': 'Try again',
   'core.identity.setAsideTitle': 'Your saved identity could not be read',
+  'core.identity.held':
+    'There is an identity here that could not be read, and no room to put it aside. So it stays as it is, and you are someone new only until you close Schatter: nothing of that is stored. If you exported your identity, make room and import that file in the settings.',
+  'core.identity.unkeptTitle': 'Only until you close Schatter',
+  'core.identity.session':
+    'This browser does not let Schatter store anything. Who you are here is gone once you close or reload this page, unless you export your identity in the settings.',
+  'core.identity.nameUnkept': 'There is no room left to store your new name. After the next start your old one is back.',
+  'core.start.failed': 'Schatter could not start. Your identity is still stored as it was.',
   'core.identity.setAside':
     'This browser held an identity that could not be read. It was kept as it was, under “{key}” in this site’s storage, and a new identity was made in its place. If you exported your identity, import that file in the settings.',
 

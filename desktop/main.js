@@ -680,7 +680,11 @@ function start() {
         return null; // there is none
       }
     });
-    ipc.handle('storage-kept', () => fs.rmSync(STORAGE_FILE, { force: true }));
+    ipc.handle('storage-kept', () => {
+      // What the page wrote may still be on its way to the disk.
+      ses.flushStorageData();
+      fs.rmSync(STORAGE_FILE, { force: true });
+    });
     // The key to talk while another program is in front (talk.js). The page says which key and
     // when it is needed; it is told what the key does.
     const talk = talkKey({

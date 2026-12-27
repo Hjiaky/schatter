@@ -37,7 +37,7 @@
     if (!now) {
       // Who was asked for is there: a file still being opened replaces nobody.
       gone = true;
-      await keyring.clean();
+      await keyring.clean().catch((e) => console.error('[schatter] the keyring', e));
       return onopen();
     }
     why = now;
