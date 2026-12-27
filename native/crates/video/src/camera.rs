@@ -14,7 +14,8 @@
 //! listed.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::Instant;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::bytestream::ZCursor;
@@ -86,6 +87,51 @@ impl Trouble {
     }
 }
 
+/// Whose turn it is with the cameras: whether this program has one open. A
+/// camera belongs to one at a time, also within a program, and is free only
+/// once whoever had it has really let go: that is on a thread of its own,
+/// after it was told to stop. Whoever opens the next one waits for that,
+/// rather than being told that "another application" has it.
+static TAKEN: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// How long the one before may take.
+const TURN_WITHIN: Duration = Duration::from_secs(5);
+
+/// The turn, until it is dropped.
+struct Turn(());
+
+impl Turn {
+    /// Waits for it, unless `wanted` says that nobody wants it any more.
+    fn take(wanted: &dyn Fn() -> bool) -> Result<Self, String> {
+        let (taken, freed) = &TAKEN;
+        let since = Instant::now();
+        let mut taken = taken.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if !wanted() {
+                return Err("nobody wants the camera any more".into());
+            }
+            if !*taken {
+                *taken = true;
+                return Ok(Self(()));
+            }
+            if since.elapsed() >= TURN_WITHIN {
+                return Err(BUSY.into());
+            }
+            taken = freed
+                .wait_timeout(taken, Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *TAKEN.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        TAKEN.1.notify_all();
+    }
+}
+
 /// Whether the drawn camera stands in for the machine's.
 fn drawn() -> bool {
     std::env::var("SCHATTER_CAMERA").as_deref() == Ok("test")
@@ -127,8 +173,9 @@ enum Source {
 impl Camera {
     /// Turns on the camera `id`, or for an empty one the first there is.
     /// One that was chosen and is not there is not another in its place:
-    /// whoever asked decides.
-    pub fn open(id: &str, want: Want) -> Result<Self, String> {
+    /// whoever asked decides. One that this program still has open is waited
+    /// for, for as long as `wanted` says that this is still to go on.
+    pub fn open(id: &str, want: Want, wanted: &dyn Fn() -> bool) -> Result<Self, String> {
         if drawn() {
             let mut picture = Picture {
                 width: want.width.clamp(16, 1920) & !1,
@@ -143,7 +190,8 @@ impl Camera {
                 last: 0,
             }));
         }
-        system::Camera::open(id, want).map(|c| Self(Source::System(Box::new(c))))
+        let turn = Turn::take(wanted)?;
+        system::Camera::open(id, want, turn).map(|c| Self(Source::System(Box::new(c))))
     }
 
     /// Its newest picture, and whether that is another than at the last

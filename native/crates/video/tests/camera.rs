@@ -49,7 +49,7 @@ fn built() -> Option<&'static Path> {
 /// down, or `None` where there is no stand-in.
 fn run(case: &str, mode: &str) -> Option<String> {
     let library = built()?;
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("v4l2-{mode}"));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("v4l2-{case}-{mode}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for node in ["video0", "video1", "videotape"] {
@@ -118,6 +118,14 @@ fn a_camera_that_is_taken_or_goes_away_says_so() {
     run("goes", "unplugged");
 }
 
+#[test]
+fn a_camera_opened_again_waits_for_the_one_before() {
+    let Some(said) = run("again", "yuyv") else {
+        return;
+    };
+    assert!(!said.contains("busy"), "{said}");
+}
+
 fn pixel(p: &Picture, x: u32, y: u32) -> [u8; 3] {
     let at = ((y * p.width + x) * 4) as usize;
     [p.bgra[at], p.bgra[at + 1], p.bgra[at + 2]]
@@ -150,10 +158,12 @@ fn inside() {
         "films" => {
             // Its second node, and what only looks like one, are not listed.
             assert_eq!(cameras(), there);
-            let missing = Camera::open("another", WANT).map(|_| ()).unwrap_err();
+            let missing = Camera::open("another", WANT, &|| true)
+                .map(|_| ())
+                .unwrap_err();
             assert_eq!(Trouble::of(&missing), Trouble::None);
             for id in ["", id] {
-                let mut camera = Camera::open(id, WANT).unwrap();
+                let mut camera = Camera::open(id, WANT, &|| true).unwrap();
                 let (first, new) = camera.look().unwrap();
                 halves(first);
                 assert!(new, "the first picture is new");
@@ -171,11 +181,11 @@ fn inside() {
         }
         "taken" => {
             assert_eq!(cameras(), there);
-            let why = Camera::open("", WANT).map(|_| ()).unwrap_err();
+            let why = Camera::open("", WANT, &|| true).map(|_| ()).unwrap_err();
             assert_eq!(Trouble::of(&why), Trouble::Busy, "{why}");
         }
         "goes" => {
-            let mut camera = Camera::open(id, WANT).unwrap();
+            let mut camera = Camera::open(id, WANT, &|| true).unwrap();
             let end = Instant::now() + Duration::from_secs(5);
             let why = loop {
                 match camera.look() {
@@ -185,6 +195,29 @@ fn inside() {
                 assert!(Instant::now() < end, "it goes on without its camera");
             };
             assert_eq!(Trouble::of(&why), Trouble::Lost, "{why}");
+        }
+        // As the settings do it: the one before was told to stop, and is
+        // let go of on its own thread a moment later.
+        "again" => {
+            for n in 0..10 {
+                let mut before = Camera::open(id, WANT, &|| true).unwrap();
+                before.look().unwrap();
+                let lets_go = std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(20 + n * 10));
+                    drop(before);
+                });
+                let mut camera = Camera::open(id, WANT, &|| true).expect("the same camera again");
+                halves(camera.look().unwrap().0);
+                lets_go.join().unwrap();
+            }
+            // One that nobody waits for any more is not opened, and whoever
+            // else has it is still told as it is.
+            let held = Camera::open(id, WANT, &|| true).unwrap();
+            let since = Instant::now();
+            let wanted = || since.elapsed() < Duration::from_millis(200);
+            assert!(Camera::open(id, WANT, &wanted).is_err());
+            assert!(since.elapsed() < Duration::from_secs(1));
+            drop(held);
         }
         other => panic!("no case {other}"),
     }

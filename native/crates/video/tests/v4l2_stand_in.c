@@ -14,6 +14,8 @@
  *   busy       another program has it
  *   unplugged  gone after three pictures
  *   damaged    two of three pictures are marked as broken, or cut short
+ * It is one program's at a time, and one open file's: choosing a format takes
+ * it, as the kernel's driver of USB cameras does, and closing it gives it back.
  * video1 is the second node such a camera has, which gives no pictures.
  */
 #define _GNU_SOURCE
@@ -34,6 +36,7 @@
 #define PAD 32
 
 static uint32_t width, height, format, stride;
+static int owner = -1;
 static int queued[BUFFERS], order[BUFFERS], waiting, streaming, given;
 
 static void say(const char *what, long value) {
@@ -140,6 +143,11 @@ static int answer(int fd, int at, unsigned long call, void *arg) {
     case VIDIOC_S_FMT: {
       struct v4l2_format *f = arg;
       if (is("busy")) return fail(EBUSY);
+      if (owner >= 0 && owner != fd) {
+        say("busy", fd);
+        return fail(EBUSY);
+      }
+      owner = fd;
       if (f->type != V4L2_BUF_TYPE_VIDEO_CAPTURE) return wrong("type of S_FMT", f->type);
       if (f->fmt.pix.pixelformat != offered()) return wrong("format of S_FMT", f->fmt.pix.pixelformat);
       width = f->fmt.pix.width;
@@ -215,6 +223,13 @@ static int answer(int fd, int at, unsigned long call, void *arg) {
       return 0;
   }
   return wrong("a call there is not", call);
+}
+
+int close(int fd) {
+  static int (*real)(int);
+  if (!real) real = (int (*)(int))dlsym(RTLD_NEXT, "close");
+  if (fd >= 0 && fd == owner) owner = -1;
+  return real(fd);
 }
 
 int ioctl(int fd, unsigned long call, ...) {

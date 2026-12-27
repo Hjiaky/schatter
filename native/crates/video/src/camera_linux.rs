@@ -20,7 +20,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{BUSY, DENIED, Found, LOST, Layout, Mode, NONE, Reader, Want, choose};
+use super::{BUSY, DENIED, Found, LOST, Layout, Mode, NONE, Reader, Turn, Want, choose};
 use crate::Picture;
 
 const MAX_NODES: usize = 64;
@@ -420,6 +420,8 @@ pub(super) struct Camera {
     /// When it last gave a picture that read, or was turned on.
     last: Instant,
     began: bool,
+    /// After the device: until it is closed the next one waits.
+    _turn: Turn,
 }
 
 impl Drop for Camera {
@@ -430,7 +432,7 @@ impl Drop for Camera {
 }
 
 impl Camera {
-    pub fn open(id: &str, want: Want) -> Result<Self, String> {
+    pub fn open(id: &str, want: Want, turn: Turn) -> Result<Self, String> {
         let (found, refused) = all();
         let Some((node, _)) = found.into_iter().find(|(_, f)| id.is_empty() || f.id == id) else {
             // None that may be used is another thing than none.
@@ -503,6 +505,7 @@ impl Camera {
             picture: None,
             last: Instant::now(),
             began: false,
+            _turn: turn,
         })
     }
 

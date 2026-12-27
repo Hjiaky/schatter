@@ -52,7 +52,7 @@ pub(crate) struct Told {
     pub whole_small: AtomicBool,
     /// Nobody takes pictures for now: nothing is looked at.
     pub paused: AtomicBool,
-    /// Nothing is encoded yet ([`Options::unseen`]).
+    /// Nothing is encoded, yet or any more ([`Options::unseen`]).
     pub unseen: AtomicBool,
     pub how: Mutex<How>,
 }
@@ -194,9 +194,12 @@ impl SmallOnes {
 
 /// Looks at the screen until `told.stop` is set or something fails, and
 /// hands `taker` each look that is due as an encoded picture. Whatever
-/// fails is told once, and ends it.
+/// fails is told once, and ends it; to one that was told to stop nothing is
+/// wrong any more.
 pub(crate) fn run(options: Options, told: Arc<Told>, mut taker: impl Taker) {
-    if let Err(why) = share(&options, &told, &mut taker) {
+    if let Err(why) = share(&options, &told, &mut taker)
+        && !told.stop.load(Ordering::Relaxed)
+    {
         taker.failed(why);
     }
 }
@@ -211,7 +214,8 @@ fn open(options: &Options, told: &Told, taker: &mut impl Taker) -> Result<Screen
             height: how.max.1,
             fps: how.fps,
         };
-        return Camera::open(id, want).map(Screen::Camera);
+        let wanted = || !told.stop.load(Ordering::Relaxed);
+        return Camera::open(id, want, &wanted).map(Screen::Camera);
     }
     #[cfg(target_os = "linux")]
     if options.target == "portal" || schatter_video::wayland::is_wayland() {
@@ -274,6 +278,7 @@ fn share(options: &Options, told: &Told, taker: &mut impl Taker) -> Result<(), S
             taker.preview(schatter_video::fit(seen, w, h));
         }
         if told.unseen.load(Ordering::Relaxed) {
+            (encoder, small_ones) = (None, None);
             since = Instant::now();
             due = next(due, Instant::now(), how.looks());
             std::thread::sleep(due.saturating_duration_since(Instant::now()));

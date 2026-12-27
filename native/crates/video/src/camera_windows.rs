@@ -18,7 +18,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::{GUID, PWSTR};
 
-use super::{BUSY, DENIED, Found, LOST, Layout, Mode, NONE, Reader, Want, choose};
+use super::{BUSY, DENIED, Found, LOST, Layout, Mode, NONE, Reader, Turn, Want, choose};
 use crate::Picture;
 use crate::mf::Session;
 
@@ -161,12 +161,14 @@ impl Drop for Camera {
 }
 
 impl Camera {
-    pub fn open(id: &str, want: Want) -> Result<Self, String> {
+    pub fn open(id: &str, want: Want, turn: Turn) -> Result<Self, String> {
         let slot = Arc::new(Slot::default());
         let (there, id) = (slot.clone(), id.to_owned());
         std::thread::Builder::new()
             .name("camera".into())
             .spawn(move || {
+                // Until Windows was given it back the next one waits.
+                let _turn = turn;
                 if let Err(why) = film(&there, &id, want) {
                     there.put(Err(why));
                 }

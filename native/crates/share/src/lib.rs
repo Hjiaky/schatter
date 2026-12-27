@@ -441,6 +441,11 @@ impl Share {
         self.told.unseen.store(false, Ordering::Relaxed);
     }
 
+    /// Only looked at again, as at first: nothing of it is encoded.
+    pub fn unseen(&self) {
+        self.told.unseen.store(true, Ordering::Relaxed);
+    }
+
     /// Whose sound is heard from now on, where it can be told apart
     /// (Linux): the share and its pictures go on as they are.
     pub fn hear(&self, programs: Pick) {
