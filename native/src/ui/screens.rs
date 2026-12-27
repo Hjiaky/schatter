@@ -25,8 +25,33 @@ impl Client {
     pub(super) fn stage_view(&self, _cx: &mut Cx<Client>) -> Option<El> {
         // Those in windows of their own are not here.
         let here = self.watched_here();
-        if here.is_empty() {
+        // Everyone whose camera is on stands under the screens, small;
+        // where there is no screen, the live ones take its place.
+        let (mut large, mut small) = self.cameras_placed(!here.is_empty());
+        if here.is_empty() && large.is_empty() && small.is_empty() {
             return None;
+        }
+        if self.stage_full {
+            small.clear();
+            if let Some(one) = &self.stage_focus {
+                large.retain(|user| crate::net::camera_key(user) == *one);
+            }
+        }
+        if here.is_empty() {
+            let mut stage = col().w_full().gap(S2);
+            stage = if self.stage_full {
+                stage.key("stage-full").h_full().fill(self.th.media)
+            } else if large.is_empty() {
+                stage.key("stage-small").px(S5).pb(S2)
+            } else {
+                let under = if small.is_empty() { 0.0 } else { 90.0 + S2 };
+                stage.key("stage-cameras").h(STAGE + under).px(S5).pb(S2)
+            };
+            return Some(
+                stage
+                    .children((!large.is_empty()).then(|| self.cameras_large(&large)))
+                    .children((!small.is_empty()).then(|| self.cameras_small(&small))),
+            );
         }
         let several = here.len() > 1;
         let users: Vec<String> = match &self.stage_focus {
@@ -45,7 +70,8 @@ impl Client {
         rows = if self.stage_full {
             rows.key("stage-full").h_full().fill(self.th.media)
         } else {
-            rows.h(STAGE).px(S5).pb(S2)
+            let under = if small.is_empty() { 0.0 } else { 90.0 + S2 };
+            rows.h(STAGE + under).px(S5).pb(S2)
         };
         for users in users.chunks(per_row.max(1)) {
             let mut tiles = row().grow(1.0).min_h(0.0).w_full().gap(S2);
@@ -54,7 +80,7 @@ impl Client {
             }
             rows = rows.child(tiles);
         }
-        Some(rows)
+        Some(rows.children((!small.is_empty()).then(|| self.cameras_small(&small))))
     }
 
     /// Whose screen it is, and what the share is called, if its sharer
@@ -679,7 +705,7 @@ impl Client {
         self.voice.server.as_deref() == Some(key) && self.voice.channel.as_deref() == Some(channel)
     }
 
-    fn speaks(&self, user: &str, muted: bool) -> bool {
+    pub(super) fn speaks(&self, user: &str, muted: bool) -> bool {
         !muted && self.levels.get(user).copied().unwrap_or(0.0) > 0.02
     }
 
@@ -691,7 +717,7 @@ impl Client {
             return None;
         }
         let here = self.here(key, channel);
-        if here && !self.watched_here().is_empty() {
+        if here && !(self.watched_here().is_empty() && self.cameras.is_empty()) {
             return None;
         }
         let mut people = state.voices_in(channel).take(MAX_ON_STAGE).peekable();
@@ -713,7 +739,7 @@ impl Client {
         let th = &self.th;
         let state = self.server(key)?.state.as_ref()?;
         let here = self.here(key, &c.id);
-        if here && !self.watched_here().is_empty() {
+        if here && !(self.watched_here().is_empty() && self.cameras.is_empty()) {
             return None;
         }
         let me = state.me.id.clone();
@@ -754,6 +780,8 @@ impl Client {
                 Some(("mic-off", t("sidebar.occupant.muted")))
             } else if v.screen {
                 Some(("screen", t("sidebar.occupant.sharing")))
+            } else if v.camera {
+                Some(("camera", t("sidebar.occupant.camera")))
             } else {
                 None
             };

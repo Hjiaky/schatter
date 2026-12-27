@@ -369,6 +369,13 @@ impl Reader {
     }
 }
 
+/// A JPEG as a picture: one of a size this crate works with, whatever its
+/// bytes are. For the stills of cameras, which come from other people.
+pub fn read_jpeg(jpeg: &[u8]) -> Result<Picture, String> {
+    let size = stated_size(jpeg).ok_or("not a JPEG")?;
+    Reader::default().read(Layout::Jpeg, jpeg, size, 0)
+}
+
 /// The size a JPEG states, before anything of it is decoded.
 fn stated_size(data: &[u8]) -> Option<(u32, u32)> {
     data.starts_with(&[0xff, 0xd8])

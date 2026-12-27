@@ -8,6 +8,7 @@
 //! obeyed, and cut to lengths a window can show.
 
 pub mod apart;
+mod cameras;
 pub mod card;
 pub mod cases;
 pub mod chat;
@@ -56,7 +57,7 @@ use tokio::sync::mpsc;
 
 use crate::attention::Trigger;
 use crate::fetch::{self, Progress, Wanted};
-use crate::net::{Cmd, ConnStatus, Key, Update, VoiceStatus};
+use crate::net::{CameraCmd, Cmd, ConnStatus, Key, Update, VoiceStatus};
 use crate::stage::Stage;
 use crate::store::{Prefs, Store};
 use i18n::{t, tn, tp};
@@ -1055,8 +1056,9 @@ impl Pictures {
     }
 }
 
-/// Screens watched at once: as many as there are decoders.
-pub const MAX_WATCHED: usize = 6;
+/// Screens and cameras watched at once: as many as there are decoders, and
+/// as a server passes on to one person.
+pub const MAX_WATCHED: usize = 9;
 
 /// Pictures kept at once. Beyond that the one not drawn longest goes.
 const MAX_PICTURES: usize = 400;
@@ -1105,6 +1107,8 @@ pub enum Dialog {
     NewDm(TextEdit),
     Collection(cases::Collection),
     GiftCases(cases::GiftCases),
+    /// The camera, before anyone else sees it.
+    Camera(cameras::CameraAsk),
 }
 
 impl Dialog {
@@ -1130,6 +1134,7 @@ impl Dialog {
             Dialog::NewDm(_) => "new-dm",
             Dialog::Collection(_) => "collection",
             Dialog::GiftCases(_) => "gift-cases",
+            Dialog::Camera(_) => "camera",
         }
     }
 }
@@ -1310,6 +1315,16 @@ pub struct Client {
     /// The screens being watched, at most [`MAX_WATCHED`], and the picture
     /// of each that is drawn.
     watching: Vec<String>,
+    /// The cameras being watched live, of the same number.
+    cameras: Vec<String>,
+    /// The cameras this machine has, as far as it was asked, and why the
+    /// one chosen shows nothing.
+    camera_list: Vec<schatter_share::Found>,
+    camera_trouble: Option<String>,
+    /// The settings show its picture; and whether the net thread was told
+    /// that it is looked at.
+    camera_shown: bool,
+    camera_looks: bool,
     /// Those of them that stand in windows of their own; how many such
     /// windows were opened, for their keys; and the stage's changes they
     /// were last told of.
@@ -1666,6 +1681,11 @@ impl Client {
             levels: HashMap::new(),
             heard: HashSet::new(),
             watching: Vec::new(),
+            cameras: Vec::new(),
+            camera_list: Vec::new(),
+            camera_trouble: None,
+            camera_shown: false,
+            camera_looks: false,
             apart: Vec::new(),
             apart_opened: 0,
             apart_seen: 0,
@@ -2239,6 +2259,18 @@ impl Client {
             Update::Game(started) => self.game_started(*started, tx),
             Update::GameOver { server, table, why } => self.game_over(&server, &table, &why),
             Update::Share(stats) => self.share_stats = stats,
+            Update::Cameras(found) => {
+                self.trace(|| format!("cameras {}", found.len()));
+                self.camera_list = found;
+            }
+            Update::CameraTrouble(why) => {
+                // Said where the camera is looked at, or as a notice.
+                if self.camera_looks {
+                    self.camera_trouble = Some(why);
+                } else {
+                    self.say_notice(why);
+                }
+            }
             Update::VoiceError { text, failed } => {
                 self.trace(|| format!("voice-error {failed} {text}"));
                 self.voice_failure = Some((cut(&text, 300), failed));
@@ -2265,6 +2297,9 @@ impl Client {
                 if voice.connected && !self.voice.connected {
                     for user in self.watching.clone() {
                         self.send(Cmd::Watch { user, on: true });
+                    }
+                    for user in self.cameras.clone() {
+                        self.send_camera(CameraCmd::Watch { user, on: true });
                     }
                 }
                 if voice.connected && !self.voice.connected {
@@ -2602,6 +2637,12 @@ impl Client {
             .collect();
         for user in gone {
             self.unwatch_one(&user);
+        }
+        let on = self.camera_users();
+        for user in self.cameras.clone() {
+            if !on.contains(&user) {
+                self.unwatch_camera(&user);
+            }
         }
     }
 
@@ -3170,6 +3211,12 @@ impl Client {
                     v.viewers.len(),
                     v.title.as_deref().map(|title| cut(title, 64))
                 );
+                println!(
+                    "TRACE camerastate {} on={} viewers={}",
+                    state.name_of(&v.user),
+                    v.camera,
+                    v.camera_viewers.len()
+                );
             }
             Frame::Error {
                 code,
@@ -3177,6 +3224,13 @@ impl Client {
                 reference,
             } => {
                 self.trace(|| format!("error {code} {message}"));
+                // A camera that may not be watched: refused by whose it is,
+                // and said below like any other refusal.
+                if self.voice.server.as_deref() == Some(key.as_str())
+                    && let Some(user) = reference.as_deref()
+                {
+                    self.camera_watch_refused(user);
+                }
                 // The refusal of a fetch of who reacted names nothing. One
                 // for a message that was deleted meanwhile is quiet, as on
                 // the web (`reactJob.gone`).
@@ -3902,7 +3956,7 @@ impl Client {
     /// The watched screens over the whole screen, `user`'s alone or all
     /// of them, or back into the window.
     pub(crate) fn fill_screen(&mut self, user: Option<String>, on: bool, tx: &mut Tx) {
-        self.stage_full = on && !self.watched_here().is_empty();
+        self.stage_full = on && !(self.watched_here().is_empty() && self.cameras.is_empty());
         // One screen alone belongs to the full screen: in the window the
         // tiles stand beside each other, as on the web.
         self.stage_focus = if self.stage_full { user } else { None };
@@ -3914,6 +3968,9 @@ impl Client {
     fn unwatch(&mut self) {
         for user in std::mem::take(&mut self.watching) {
             self.send(Cmd::Watch { user, on: false });
+        }
+        for user in std::mem::take(&mut self.cameras) {
+            self.send_camera(CameraCmd::Watch { user, on: false });
         }
         self.stage_focus = None;
     }
@@ -3943,7 +4000,7 @@ impl Client {
             .voices_in(&channel)
             .find(|v| v.screen && v.user != me && !self.watching.contains(&v.user))
             .map(|v| v.user.clone())
-            .filter(|_| self.watching.len() < MAX_WATCHED);
+            .filter(|_| self.watching.len() + self.cameras.len() < MAX_WATCHED);
         let user = match user {
             Some(user) => user,
             None => match next {
@@ -3956,16 +4013,12 @@ impl Client {
         };
         if self.watching.contains(&user) {
             self.unwatch_one(&user);
-        } else if self.watching.len() < MAX_WATCHED {
+        } else if self.room_to_watch() {
             self.send(Cmd::Watch {
                 user: user.clone(),
                 on: true,
             });
             self.watching.push(user);
-        } else {
-            // Each one is decoded on a thread of its own: said, where
-            // there is no more room.
-            self.say_notice(tp("native.watch.most", &[("n", &MAX_WATCHED.to_string())]));
         }
     }
 
@@ -4748,6 +4801,7 @@ impl Client {
             self.told_silenced = silenced;
             self.send(Cmd::Silenced(silenced));
         }
+        self.camera_look_follows();
         if self.own_large && !self.voice.sharing {
             self.own_large = false;
             changed = true;

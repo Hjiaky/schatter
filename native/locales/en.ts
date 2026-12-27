@@ -41,7 +41,6 @@ export default {
     'Direct messages are private from other members. The person running {server} could read them until end-to-end encryption arrives.',
   'native.inbox.inDm': 'Direct message · {server}',
   'native.dm.archiveHint': 'Archive (a new message brings it back)',
-  'native.watch.most': 'No more than {n} screens are watched at once.',
   'native.share.gone':
     'What was chosen to share is not there any more. Choose again: “Share your screen”, then “Change” in the first line of its menu.',
   'native.share.windowNote':

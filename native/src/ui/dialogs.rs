@@ -2244,6 +2244,7 @@ impl Client {
             Dialog::NewDm(q) => (self.new_dm_view(q, cx), 416.),
             Dialog::Collection(d) => (self.collection_view(d, cx), 960.),
             Dialog::GiftCases(d) => (self.gift_cases_view(d, cx), 416.),
+            Dialog::Camera(d) => (self.camera_view(d, cx), 416.),
         };
         // The emoji picker floats over the window without a veil, beside
         // the button it was opened from: above it, its right edges in line,
@@ -2269,6 +2270,7 @@ impl Client {
                 | Dialog::Settings(_)
                 | Dialog::Collection(_)
                 | Dialog::GiftCases(_)
+                | Dialog::Camera(_)
         );
         let body = if fieldless {
             col()

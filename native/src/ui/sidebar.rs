@@ -812,6 +812,38 @@ impl Client {
                     );
                 }
             }
+            if v.camera {
+                if here && !mine {
+                    let u = user.clone();
+                    let watching = self.cameras.contains(&user);
+                    let words = tp(
+                        if watching {
+                            "voice.camera.stop"
+                        } else {
+                            "voice.camera.watch"
+                        },
+                        &[("name", &name)],
+                    );
+                    row = row.child(
+                        parts::icon_btn_c(
+                            format!("camera-{user}"),
+                            "camera",
+                            if watching { th.accent } else { th.text_3 },
+                            th,
+                        )
+                        .size(24.0, 24.0)
+                        .named(words)
+                        .checked(watching)
+                        .on_press(move |s: &mut Client| s.toggle_camera_watch(&u)),
+                    );
+                } else {
+                    row = row.child(
+                        el().key(format!("filming-{user}"))
+                            .help(t("sidebar.occupant.camera"))
+                            .child(icon("camera", 14.0, th.live)),
+                    );
+                }
+            }
             // Whoever sits here opens their card beside the row (their
             // volume is in it, in one's own call), and their menu.
             {
@@ -945,8 +977,12 @@ impl Client {
         let th = &self.th;
         // Whether the server passes on nothing of this person, and why.
         let silenced = self.silenced();
-        let (status, live) = if self.voice.sharing {
+        let (status, live) = if self.voice.sharing && self.voice.camera {
+            (t("sidebar.voice.both"), true)
+        } else if self.voice.sharing {
             (t("sidebar.voice.sharing"), true)
+        } else if self.voice.camera {
+            (t("sidebar.voice.cameraOn"), true)
         } else if self.voice.connected
             && let Some(why) = silenced.clone()
         {
@@ -1128,6 +1164,7 @@ impl Client {
         // from the switches before it.
         // A guest shares nothing, and is not offered to.
         let guest = self.server(&server).is_some_and(|s| s.is_guest());
+        buttons = buttons.children(self.camera_button());
         buttons = buttons.children((!guest).then_some(share_button)).child(
             el().key("leave")
                 .role("button")

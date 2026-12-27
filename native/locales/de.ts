@@ -40,7 +40,6 @@ export default {
     'Direktnachrichten sind vor anderen Mitgliedern privat. Wer {server} betreibt, könnte sie lesen, bis Ende-zu-Ende-Verschlüsselung kommt.',
   'native.inbox.inDm': 'Direktnachricht · {server}',
   'native.dm.archiveHint': 'Archivieren (eine neue Nachricht holt sie zurück)',
-  'native.watch.most': 'Mehr als {n} Bildschirme werden nicht gleichzeitig angesehen.',
   'native.share.gone':
     'Was zum Teilen gewählt war, ist nicht mehr da. Wähle neu: „Bildschirm teilen“, dann „Ändern“ in der ersten Zeile seines Menüs.',
   'native.share.windowNote':
