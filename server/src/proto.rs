@@ -79,6 +79,7 @@ pub const FEATURES: &[&str] = &[
     "files_all",
     "bot",
     "files_ttl",
+    "camera",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -104,6 +105,21 @@ pub const MAX_INVITES_PER_MOD: usize = 1000;
 /// People in one voice channel. Everyone hears everyone through the
 /// server, and each coming and going costs all the others a track.
 pub const MAX_VOICE_MEMBERS: usize = 50;
+/// Screens and cameras one person watches at once. Each takes lines in
+/// their voice connection, which has room for so many (`voice.rs`,
+/// `MAX_LINES`): with everyone in a full channel to hear, these to see and
+/// a screen and a camera of one's own, a new connection stays below where
+/// it would have to start over.
+pub const MAX_WATCHED: usize = 9;
+
+/// A picture that moves, of someone in a voice channel. (Their voice is
+/// always there, a video only for who asks to watch it.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Video {
+    Screen,
+    Camera,
+}
 
 /// Channels and groups a server can have. Both are listed whole in every
 /// `ready`.
@@ -263,6 +279,15 @@ pub struct Limits {
     /// Mbit/s the server passes on of one screen share; what is sent beyond
     /// that is dropped.
     pub screen_mbit: u32,
+    /// The same of one camera, in kbit/s.
+    pub camera_kbit: u32,
+    /// Bytes of a camera's still, and pixels of its longer side.
+    pub still: usize,
+    pub still_side: u32,
+    /// Seconds between two stills of one camera at least, over time.
+    pub still_every: u32,
+    /// Screens and cameras one can watch at once.
+    pub watched: usize,
     /// Bytes all files of one ephemeral message may have together.
     pub eph_files: u64,
     /// Bytes of one piece of such a file, before base64.
@@ -314,6 +339,11 @@ pub fn limits(cfg: &Config) -> Limits {
         upload_chunk: UPLOAD_CHUNK,
         files_per_msg: FILES_PER_MSG,
         screen_mbit: cfg.screen_max_mbit.max(1),
+        camera_kbit: cfg.camera_kbit(),
+        still: schatter_proto::MAX_STILL_LEN,
+        still_side: schatter_proto::MAX_STILL_SIDE,
+        still_every: crate::budget::STILL_EVERY_SECS,
+        watched: MAX_WATCHED,
         eph_files: crate::ephemeral::MAX_BYTES,
         eph_piece: crate::ephemeral::PIECE,
         card: MAX_CARD_LEN,
@@ -742,6 +772,12 @@ pub struct VoiceState {
     /// Absent when they said nothing, as for a client from before it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Whether their camera is on in this channel (feature `camera`), and
+    /// who chose to watch it, by user id.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub camera: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub camera_viewers: Vec<String>,
 }
 
 /// Which m-lines of a `voice_offer` are waiting for the client's screen
@@ -752,6 +788,13 @@ pub struct ScreenSlots {
     pub video: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio: Option<String>,
+}
+
+/// The m-line of a `voice_offer` that waits for the client's camera, like
+/// [`ScreenSlots`]. A camera has no sound: that is the microphone's.
+#[derive(Debug, Clone, Serialize)]
+pub struct CameraSlots {
+    pub video: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1063,6 +1106,23 @@ pub enum ClientMsg {
     ScreenWatch {
         user: String,
         watch: bool,
+    },
+    /// The same for either video of `user` (feature `camera`).
+    Watch {
+        user: String,
+        kind: Video,
+        on: bool,
+    },
+    /// Turn the camera on in the current voice channel (feature `camera`).
+    /// The server answers with a `voice_offer` carrying a `camera` slot.
+    CameraStart,
+    CameraStop,
+    /// A still picture of the camera that is on, for everyone in the call,
+    /// whether they watch or not: base64 of a JPEG
+    /// ([`schatter_proto::still_ok`]). One every
+    /// [`crate::budget::STILL_EVERY_SECS`] seconds; the next replaces it.
+    CameraSnap {
+        data: String,
     },
     /// Sit down at table `id` (feature `table`), making it if there is
     /// none, bound to `channel`. Answered with `table` to everyone there.
@@ -1493,11 +1553,13 @@ pub enum ServerMsg {
     /// Server-initiated renegotiation (participants or streams came or went).
     /// Remote tracks are grouped into streams whose id says what they are:
     /// `{user}` for a voice; `screen-` plus the user id as unpadded base64url
-    /// for a screen (its video and audio).
+    /// for a screen (its video and audio); `cam-` and the same for a camera.
     VoiceOffer {
         sdp: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         screen: Option<ScreenSlots>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        camera: Option<CameraSlots>,
     },
     /// Someone watching this session's screen cannot show the video codec
     /// it is sent in (feature `codecs`). `accepts` lists what that viewer
@@ -1505,6 +1567,17 @@ pub enum ServerMsg {
     /// mode}`. The client picks from it and starts the share again.
     ScreenCodecs {
         accepts: Vec<String>,
+    },
+    /// The same of this session's camera.
+    CameraCodecs {
+        accepts: Vec<String>,
+    },
+    /// The latest still of `user`'s camera, to everyone else in their
+    /// call, and to whoever joins it. It is over when their `voice_state`
+    /// says that the camera is off, or that they left.
+    CameraSnap {
+        user: String,
+        data: String,
     },
     /// The voice connection of this session ended.
     VoiceClosed {

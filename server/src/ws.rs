@@ -8,10 +8,12 @@ use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use schatter_proto::{command_ok, is_invisible, valid_id};
+use schatter_proto::{MAX_STILL_LEN, MAX_STILL_SIDE, command_ok, is_invisible, valid_id};
 use tokio::sync::mpsc;
 
-use crate::app::{App, CaseChange, Out, Outbox, Perm, all_listed, open_to_guests, restricted};
+use crate::app::{
+    App, Asked, CaseChange, Out, Outbox, Perm, all_listed, open_to_guests, restricted,
+};
 use crate::auth;
 use crate::budget::{Budgets, TokenBucket};
 use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
@@ -810,6 +812,52 @@ impl Conn {
             Ok(())
         } else {
             Err(Reject::new("rate_limited", "Slow down a little."))
+        }
+    }
+
+    /// Whether `me` may show others a screen or their camera in the call
+    /// they are in now. Nothing a silenced member sends is passed on: it
+    /// would be announced to everyone and shown to nobody.
+    fn may_show(&self, me: &Member) -> Reply {
+        active(me)?;
+        let app = &self.app;
+        match app.voice_channel_of(&self.user) {
+            Some(channel)
+                if !app.allowed(me, Perm::Share, &channel)
+                    || !app.allowed(me, Perm::Speak, &channel)
+                    || app.voice_silenced(&self.user) =>
+            {
+                Err(Reject::forbidden())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn show(&self, me: &Member, video: Video, audio: bool, title: Option<String>) -> Reply {
+        self.may_show(me)?;
+        match self.app.show(self.session, video, true, audio, title) {
+            Asked::Done => Ok(()),
+            Asked::Nowhere => Err(Reject::bad("Join a voice channel first.")),
+            Asked::Full => Err(Reject::new(
+                "full",
+                "As many screens and cameras as this server allows are shown in this channel already.",
+            )),
+        }
+    }
+
+    fn watch(&self, user: &str, video: Video, on: bool) -> Reply {
+        self.limit(&self.budgets.voice_signal)?;
+        match self.app.watch(self.session, user, video, on) {
+            Asked::Full => Err(Reject::new(
+                "full",
+                format!("You can watch {MAX_WATCHED} screens and cameras at once."),
+            )),
+            // Unwatching someone who already left is not an error.
+            Asked::Nowhere if on => Err(Reject::not_found(match video {
+                Video::Screen => "Screen",
+                Video::Camera => "Camera",
+            })),
+            _ => Ok(()),
         }
     }
 
@@ -1762,42 +1810,46 @@ impl Conn {
 
             ClientMsg::ScreenStart { audio, title } => (|| {
                 self.limit(&self.budgets.voice)?;
-                active(&me)?;
                 let title = clean_screen_title(title.as_deref())?;
-                // Nothing a silenced member sends is passed on: their share
-                // would be announced to everyone and shown to nobody.
-                if let Some(channel) = app.voice_channel_of(&self.user)
-                    && (!app.allowed(&me, Perm::Share, &channel)
-                        || !app.allowed(&me, Perm::Speak, &channel)
-                        || app.voice_silenced(&self.user))
-                {
-                    return Err(Reject::forbidden());
-                }
-                if !app.screen_share(self.session, true, audio, title) {
-                    return Err(Reject::bad("Join a voice channel first."));
-                }
-                Ok(())
+                self.show(&me, Video::Screen, audio, title)
             })()
             .map_err(|r: Reject| r.with_ref("screen_start")),
 
             ClientMsg::ScreenStop => {
-                app.screen_share(self.session, false, false, None);
+                app.show(self.session, Video::Screen, false, false, None);
                 Ok(())
             }
 
+            ClientMsg::CameraStart => (|| {
+                self.limit(&self.budgets.voice)?;
+                self.show(&me, Video::Camera, false, None)
+            })()
+            .map_err(|r: Reject| r.with_ref("camera_start")),
+
+            ClientMsg::CameraStop => {
+                app.show(self.session, Video::Camera, false, false, None);
+                Ok(())
+            }
+
+            ClientMsg::CameraSnap { data } => (|| {
+                self.limit(&self.budgets.stills)?;
+                self.may_show(&me)?;
+                let data = check_still(data)?;
+                // The camera is this connection's: another device of the
+                // same member, or someone who shows nothing, has none.
+                if !app.camera_still(self.session, data) {
+                    return Err(Reject::bad("Turn your camera on first."));
+                }
+                Ok(())
+            })()
+            .map_err(|r: Reject| r.with_ref("camera_snap")),
+
             ClientMsg::ScreenTitle { title } => (|| {
                 self.limit(&self.budgets.screen_title)?;
-                active(&me)?;
                 let title = clean_screen_title(title.as_deref())?;
                 // Whoever may not share here now names no share either,
                 // whatever was so when theirs started.
-                if let Some(channel) = app.voice_channel_of(&self.user)
-                    && (!app.allowed(&me, Perm::Share, &channel)
-                        || !app.allowed(&me, Perm::Speak, &channel)
-                        || app.voice_silenced(&self.user))
-                {
-                    return Err(Reject::forbidden());
-                }
+                self.may_show(&me)?;
                 // The share is this connection's: another device of the
                 // same member, or someone who shares nothing, has none.
                 if !app.screen_title(self.session, title) {
@@ -1807,13 +1859,11 @@ impl Conn {
             })()
             .map_err(|r: Reject| r.with_ref("screen_title")),
 
-            ClientMsg::ScreenWatch { user, watch } => {
-                self.limit(&self.budgets.voice_signal)?;
-                // Unwatching someone who already left is not an error.
-                if !app.screen_watch(self.session, &user, watch) && watch {
-                    return Err(Reject::not_found("Screen"));
-                }
-                Ok(())
+            ClientMsg::ScreenWatch { user, watch } => self.watch(&user, Video::Screen, watch),
+
+            // The refusal says whose is not being watched.
+            ClientMsg::Watch { user, kind, on } => {
+                self.watch(&user, kind, on).map_err(|r| r.with_ref(&user))
             }
 
             ClientMsg::TableJoin { id, channel } => self
@@ -4232,6 +4282,28 @@ fn check_poke_text(text: &str) -> Reply {
         )));
     }
     Ok(())
+}
+
+/// A camera's still, as it is passed on: base64 of a small JPEG
+/// ([`schatter_proto::still_ok`]), in the one spelling the server's own
+/// encoder gives it. It is not decoded any further.
+fn check_still(base64: String) -> Result<String, Reject> {
+    use base64::Engine as _;
+    let refused = || {
+        Reject::bad(format!(
+            "A still is a JPEG of at most {} KB and {MAX_STILL_SIDE} pixels a side.",
+            MAX_STILL_LEN / 1024
+        ))
+    };
+    if base64.len() > MAX_STILL_LEN.div_ceil(3) * 4 {
+        return Err(refused());
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(&base64)
+        .ok()
+        .filter(|data| schatter_proto::still_ok(data))
+        .map(|_| base64)
+        .ok_or_else(refused)
 }
 
 /// What a sharer says their screen shows, as it is passed on: trimmed, and

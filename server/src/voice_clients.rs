@@ -17,6 +17,8 @@ struct Client {
     socket: Std,
     pending: Option<SdpPendingOffer>,
     offers: Vec<Option<(String, Option<String>)>>,
+    /// The camera's slot, as the last offer named it.
+    camera: Option<String>,
     /// Leaves offers unanswered, in here.
     holds: Option<Vec<String>>,
     /// RTP by mid.
@@ -43,7 +45,10 @@ impl Bench {
             dirty: false,
             queue: Vec::new(),
             dtls_cert,
-            video_rate: 2_500_000.0,
+            rates: Rates {
+                screen: 2_500_000.0,
+                camera: 312_500.0,
+            },
             joins: 0,
         };
         let mut b = Bench {
@@ -89,6 +94,7 @@ impl Bench {
             socket,
             pending: Some(pending),
             offers: vec![],
+            camera: None,
             holds: None,
             got: HashMap::new(),
             stun: vec![],
@@ -145,9 +151,11 @@ impl Bench {
                     session,
                     sdp,
                     screen,
+                    camera,
                     ..
                 } => {
                     let i = session as usize - 1;
+                    self.clients[i].camera = camera;
                     self.clients[i].offers.push(screen);
                     if let Some(h) = &mut self.clients[i].holds {
                         h.push(sdp);
@@ -300,6 +308,7 @@ fn no_number_is_used_twice() {
         channel: "c".into(),
         voice: true,
         screen: None,
+        camera: false,
     };
     let mut out = TrackOut::new(&p, Kind::Voice);
     let sent: Vec<_> = [
@@ -317,16 +326,21 @@ fn no_number_is_used_twice() {
 #[tokio::test]
 async fn stop_then_start_opens_the_share_once() {
     let mut b = Bench::new(2).await;
-    b.engine.handle_cmd(Cmd::ScreenStart {
+    b.engine.handle_cmd(Cmd::VideoStart {
+        video: Video::Screen,
         session: 1,
         audio: false,
     });
     b.run(200).await;
     b.clients[0].offers.clear();
     let lines = b.peer(1).lines;
-    b.engine.handle_cmd(Cmd::ScreenStop { session: 1 });
+    b.engine.handle_cmd(Cmd::VideoStop {
+        session: 1,
+        video: Video::Screen,
+    });
     b.engine.drive(); // the offer that takes the slots away is out
-    b.engine.handle_cmd(Cmd::ScreenStart {
+    b.engine.handle_cmd(Cmd::VideoStart {
+        video: Video::Screen,
         session: 1,
         audio: false,
     });
@@ -340,7 +354,8 @@ async fn stop_then_start_opens_the_share_once() {
 #[tokio::test]
 async fn who_stopped_watching_is_sent_nothing() {
     let mut b = Bench::new(3).await;
-    b.engine.handle_cmd(Cmd::ScreenStart {
+    b.engine.handle_cmd(Cmd::VideoStart {
+        video: Video::Screen,
         session: 1,
         audio: false,
     });
@@ -348,6 +363,7 @@ async fn who_stopped_watching_is_sent_nothing() {
     b.engine.handle_cmd(Cmd::Watch {
         session: 2,
         origin: 1,
+        video: Video::Screen,
         watch: true,
     });
     b.run(200).await;
@@ -379,6 +395,7 @@ async fn who_stopped_watching_is_sent_nothing() {
     b.engine.handle_cmd(Cmd::Watch {
         session: 2,
         origin: 1,
+        video: Video::Screen,
         watch: false,
     });
     b.run(50).await;
@@ -389,4 +406,189 @@ async fn who_stopped_watching_is_sent_nothing() {
     }
     let after = got(&b) - before;
     assert_eq!(after, 0, "sent to someone who is not listed as a viewer");
+}
+
+impl Bench {
+    fn camera(&mut self, session: SessionId, on: bool) {
+        let video = Video::Camera;
+        self.engine.handle_cmd(if on {
+            Cmd::VideoStart {
+                session,
+                video,
+                audio: false,
+            }
+        } else {
+            Cmd::VideoStop { session, video }
+        });
+    }
+    fn watch_camera(&mut self, session: SessionId, origin: SessionId, watch: bool) {
+        self.engine.handle_cmd(Cmd::Watch {
+            session,
+            origin,
+            video: Video::Camera,
+            watch,
+        });
+    }
+    /// Packets client `from` sends on `mid`, and how many of them client
+    /// `to` got, on whatever line.
+    async fn passed(&mut self, from: usize, mid: Mid, to: usize) -> usize {
+        let got = |b: &Bench| b.clients[to].got.values().sum::<usize>();
+        let before = got(self);
+        for _ in 0..20 {
+            self.send(from, mid);
+            self.step().await;
+        }
+        self.run(20).await;
+        got(self) - before
+    }
+    fn slot(&mut self, session: SessionId, video: Video) -> Mid {
+        match self.peer(session).video(video).state {
+            InState::Open(v, _) => v,
+            s => panic!("{s:?}"),
+        }
+    }
+}
+
+/// A camera goes to who asked for it, next to a screen of the same person
+/// and apart from it, and is named in the offer as what it is.
+#[tokio::test]
+async fn a_camera_and_a_screen_are_watched_apart() {
+    let mut b = Bench::new(3).await;
+    b.camera(1, true);
+    b.engine.handle_cmd(Cmd::VideoStart {
+        session: 1,
+        video: Video::Screen,
+        audio: true,
+    });
+    b.run(300).await;
+    let (camera, screen) = (b.slot(1, Video::Camera), b.slot(1, Video::Screen));
+    assert_ne!(camera, screen);
+    assert_eq!(b.clients[0].camera, Some(camera.to_string()));
+    // Nobody asked: nobody gets either.
+    assert_eq!(b.passed(0, camera, 1).await, 0);
+    assert_eq!(b.passed(0, screen, 1).await, 0);
+    b.watch_camera(2, 1, true);
+    b.engine.handle_cmd(Cmd::Watch {
+        session: 3,
+        origin: 1,
+        video: Video::Screen,
+        watch: true,
+    });
+    b.run(300).await;
+    assert_eq!(b.passed(0, camera, 1).await, 20);
+    assert_eq!(b.passed(0, screen, 1).await, 0);
+    assert_eq!(b.passed(0, camera, 2).await, 0);
+    assert_eq!(b.passed(0, screen, 2).await, 20);
+    let name = |b: &mut Bench, s: SessionId, kind: Kind| {
+        let outs = &b.peer(s).outs;
+        outs.iter()
+            .find(|o| o.kind == kind)
+            .map(|o| o.stream_id.clone())
+    };
+    assert_eq!(name(&mut b, 2, Kind::Camera), Some(camera_stream_id("u1")));
+    assert_eq!(name(&mut b, 2, Kind::ScreenVideo), None);
+    // The screen ends, the camera goes on.
+    b.engine.handle_cmd(Cmd::VideoStop {
+        session: 1,
+        video: Video::Screen,
+    });
+    b.run(300).await;
+    assert_eq!(b.passed(0, camera, 1).await, 20);
+    // A moderator's mute stops it like all else.
+    b.engine.handle_cmd(Cmd::SetGagged {
+        session: 1,
+        gagged: true,
+    });
+    assert_eq!(b.passed(0, camera, 1).await, 0);
+}
+
+/// Opened and closed again and again, a camera costs its viewer one line:
+/// lines are never given back, and a connection has only so many.
+#[tokio::test]
+async fn a_camera_looked_at_again_needs_no_new_line() {
+    let mut b = Bench::new(2).await;
+    b.camera(1, true);
+    b.run(200).await;
+    let camera = b.slot(1, Video::Camera);
+    b.watch_camera(2, 1, true);
+    b.run(200).await;
+    let lines = b.peer(2).lines;
+    let offers = b.clients[1].offers.len();
+    for _ in 0..40 {
+        b.watch_camera(2, 1, false);
+        b.step().await;
+        assert_eq!(b.peer(2).watching.len(), 0);
+        b.watch_camera(2, 1, true);
+        b.step().await;
+    }
+    assert_eq!(b.passed(0, camera, 1).await, 20);
+    b.watch_camera(2, 1, false);
+    assert_eq!(
+        b.passed(0, camera, 1).await,
+        0,
+        "sent to nobody who watches"
+    );
+    assert_eq!(
+        (b.peer(2).lines, b.clients[1].offers.len()),
+        (lines, offers)
+    );
+    // The camera goes off: now the line is given up, and the next camera is
+    // asked for anew.
+    b.camera(1, false);
+    b.camera(1, true);
+    b.run(400).await;
+    assert!(b.peer(2).outs.iter().all(|o| o.kind != Kind::Camera));
+    let camera = b.slot(1, Video::Camera);
+    assert_eq!(b.passed(0, camera, 1).await, 0);
+    b.watch_camera(2, 1, true);
+    b.run(200).await;
+    assert_eq!(b.passed(0, camera, 1).await, 20);
+}
+
+/// Turned off and on while a viewer keeps an offer waiting: their track is
+/// of the camera that ended, whose numbers have nothing to do with the
+/// next one's, so they get another.
+#[tokio::test]
+async fn a_new_camera_does_not_come_on_the_track_of_the_last() {
+    let mut b = Bench::new(3).await;
+    b.camera(1, true);
+    b.watch_camera(2, 1, true);
+    b.run(300).await;
+    let first = b.peer(2).outs.iter().find(|o| o.kind == Kind::Camera);
+    let first = first.and_then(TrackOut::mid).unwrap();
+    b.clients[1].holds = Some(vec![]);
+    b.engine.handle_cmd(Cmd::Leave { session: 3 });
+    b.clients.truncate(2);
+    b.run(50).await;
+    assert!(b.peer(2).pending.is_some());
+    b.camera(1, false);
+    b.run(100).await;
+    b.camera(1, true);
+    b.run(100).await;
+    b.watch_camera(2, 1, true);
+    b.run(50).await;
+    let camera = b.slot(1, Video::Camera);
+    assert_eq!(b.passed(0, camera, 1).await, 0);
+    // Now it answers, that offer and the next.
+    let held = b.clients[1].holds.take().unwrap();
+    for sdp in held {
+        b.answer(1, &sdp);
+    }
+    b.run(300).await;
+    assert_eq!(b.passed(0, camera, 1).await, 20);
+    let now = b.peer(2).outs.iter().filter(|o| o.kind == Kind::Camera);
+    let now: Vec<_> = now.filter_map(TrackOut::mid).collect();
+    assert!(now.len() == 1 && now[0] != first, "{now:?}, first {first}");
+}
+
+/// What a full channel with all one may watch takes is less than a
+/// connection has: it would otherwise start over the moment it began.
+#[test]
+fn all_one_may_have_fits_into_a_connection() {
+    use crate::proto::{MAX_VOICE_MEMBERS, MAX_WATCHED};
+    let (voice, video) = (weight(MediaKind::Audio), weight(MediaKind::Video));
+    let own = 2 * video + voice;
+    let most = (MAX_VOICE_MEMBERS - 1) * voice + MAX_WATCHED * (video + voice) + own;
+    let least = (0..1000).map(|s| MAX_LINES - stagger(s)).min().unwrap();
+    assert!(most <= least, "{most} of {least}");
 }
