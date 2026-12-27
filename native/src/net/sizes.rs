@@ -69,14 +69,13 @@ impl Share {
         self.room = has_room(self.room, bits, small, least, self.ceiling);
         let made = self.small && (self.room || !self.how.large);
         self.how.small = made.then(|| {
-            let (part, most, fps) = if self.films() {
-                let lines = self.how.max.1.max(CAMERA_LINES + 1);
-                ((CAMERA_LINES, lines), SMALL_CAMERA, self.how.fps)
+            let (lines, most, fps) = if self.films() {
+                (Some(CAMERA_LINES), SMALL_CAMERA, self.how.fps)
             } else {
-                ((1, 2), SMALL_SCREEN, self.how.fps.min(SMALL_SCREEN_FPS))
+                (None, SMALL_SCREEN, self.how.fps.min(SMALL_SCREEN_FPS))
             };
             Small {
-                part,
+                lines,
                 fps,
                 bitrate: most.min(if self.how.large { bits / 2 } else { bits }),
             }

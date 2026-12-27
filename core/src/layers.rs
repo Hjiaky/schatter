@@ -79,6 +79,10 @@ const FINE_FOR: Duration = Duration::from_secs(10);
 const FINE_FOR_MOST: Duration = Duration::from_secs(240);
 /// Short again this soon after more was asked for: that was too early.
 const TOO_EARLY: Duration = Duration::from_secs(20);
+/// The shortest way there and back is the shortest of the last one to two of
+/// these. A line can go another, longer way from one moment to the next, and
+/// what it was once is then nothing to hold it to for good.
+const BEST_OF: Duration = Duration::from_secs(60);
 
 /// What this client's line carries, as far as its own measurements say: one
 /// for the whole connection, since all pictures come over the same line.
@@ -90,8 +94,10 @@ pub struct Line {
     /// When it last changed, and whether that was up.
     changed: Option<(Instant, bool)>,
     wait: Duration,
-    /// The shortest way there and back so far.
-    best: Option<u32>,
+    /// The shortest way there and back: since when, and of the time before
+    /// that.
+    best: Option<(Instant, u32)>,
+    best_before: Option<u32>,
 }
 
 impl Default for Line {
@@ -103,6 +109,7 @@ impl Default for Line {
             changed: None,
             wait: FINE_FOR,
             best: None,
+            best_before: None,
         }
     }
 }
@@ -113,18 +120,28 @@ impl Line {
         self.most
     }
 
+    /// The shortest way there and back lately ([`BEST_OF`]), now that `rtt`
+    /// was measured.
+    fn best(&mut self, now: Instant, rtt: u32) -> u32 {
+        let (since, best) = match self.best {
+            Some((since, best)) if now.saturating_duration_since(since) < BEST_OF => {
+                (since, best.min(rtt))
+            }
+            before => {
+                self.best_before = before.map(|(_, best)| best);
+                (now, rtt)
+            }
+        };
+        self.best = Some((since, best));
+        self.best_before.map_or(best, |before| before.min(best))
+    }
+
     /// One more measurement at `now`: of a thousand packets sent to this
     /// client, how many were missed, and how long the way there and back
     /// takes. `None` for what was not measured. Returns whether
     /// [`Line::most`] changed.
     pub fn read(&mut self, now: Instant, lost: Option<u16>, rtt_ms: Option<u32>) -> bool {
-        if let Some(rtt) = rtt_ms {
-            self.best = Some(self.best.map_or(rtt, |best| best.min(rtt)));
-        }
-        let late = match (rtt_ms, self.best) {
-            (Some(rtt), Some(best)) => rtt.saturating_sub(best),
-            _ => 0,
-        };
+        let late = rtt_ms.map_or(0, |rtt| rtt.saturating_sub(self.best(now, rtt)));
         let lost = lost.unwrap_or(0);
         let bad = lost >= LOST_BAD || late >= LATE_BAD;
         let fine = lost < LOST_FINE && late < LATE_FINE;
@@ -170,13 +187,16 @@ impl Line {
     }
 }
 
-/// Why a picture is smaller than its place has use for.
+/// Why a picture is not in the size that was wished for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
     /// This client's own line is slow.
     Line,
     /// The large one does not arrive from who sends it.
     Sender,
+    /// The small one does not, which was chosen or is all the line carries:
+    /// they get the large one, and with it more data than they wished for.
+    Large,
 }
 
 /// What a person is told of a watched picture's size.
@@ -203,6 +223,10 @@ struct One {
     asked: Layer,
     asked_at: Instant,
     shown: Option<(Layer, Vec<Layer>)>,
+    /// The server refused what was asked and has not sent a picture in any
+    /// size yet: perhaps it would not have this client watch at all. Nothing
+    /// is asked for then, since asking for a size is asking to watch.
+    refused: bool,
     told: SizeSeen,
 }
 
@@ -256,6 +280,7 @@ impl Sizes {
             asked,
             asked_at: now,
             shown: None,
+            refused: false,
             told: SizeSeen::default(),
         };
         self.of.insert(key.to_owned(), one);
@@ -285,15 +310,18 @@ impl Sizes {
     pub fn shown(&mut self, key: &str, layer: Layer, layers: &[Layer]) {
         if let Some(one) = self.of.get_mut(key) {
             one.shown = Some((layer, layers.to_vec()));
+            one.refused = false;
         }
     }
 
     /// The server would not hear of another size of a picture of `user`
-    /// just now: it is asked for again.
+    /// just now, or of our watching it. It is asked for again where it is
+    /// known that we do.
     pub fn refused(&mut self, user: &str) {
         for one in self.of.values_mut().filter(|one| one.user == user) {
-            if let Some((layer, _)) = one.shown {
-                one.asked = layer;
+            match one.shown {
+                Some((layer, _)) => one.asked = layer,
+                None => one.refused = true,
             }
         }
     }
@@ -310,7 +338,7 @@ impl Sizes {
         let most = self.line.most();
         let one = self.of.get_mut(key)?;
         let layer = ask(one.kind, choice, one.fits, most);
-        if layer == one.asked {
+        if layer == one.asked || one.refused {
             return None;
         }
         (one.asked, one.asked_at) = (layer, now);
@@ -336,6 +364,17 @@ impl Sizes {
 impl One {
     fn why(&self, choice: Choice, now: Instant) -> Option<Why> {
         let (layer, all) = self.shown.as_ref()?;
+        if all.len() < 2 {
+            return None;
+        }
+        let late = now.saturating_duration_since(self.asked_at) >= COMES_WITHIN;
+        // What there is of a size: it, or the next larger.
+        let there = |of: Layer| all.iter().filter(|l| **l >= of).min().unwrap_or(layer);
+        // Less was asked for than its place has use for, and more comes.
+        let less = choice == Choice::Small || (choice == Choice::Auto && self.asked < self.fits);
+        if less && layer > there(self.asked) {
+            return late.then_some(Why::Large);
+        }
         if choice == Choice::Small {
             return None;
         }
@@ -344,15 +383,12 @@ impl One {
         } else {
             self.fits
         };
-        // What there is of that size: it, or the next larger.
-        let due = all.iter().filter(|l| **l >= fits).min().unwrap_or(layer);
-        if layer >= due {
+        if layer >= there(fits) {
             return None;
         }
         if choice == Choice::Auto && self.asked < fits {
             return Some(Why::Line);
         }
-        let late = now.saturating_duration_since(self.asked_at) >= COMES_WITHIN;
         late.then_some(Why::Sender)
     }
 }
@@ -446,6 +482,21 @@ mod tests {
         assert_eq!(over(&mut far, start, 20..40, 0, 800), []);
     }
 
+    /// The line goes another way from here on, that is longer for good.
+    #[test]
+    fn a_longer_way_is_no_queue_for_ever() {
+        let start = Instant::now();
+        let mut line = Line::default();
+        assert_eq!(over(&mut line, start, 0..100, 0, 30), []);
+        assert_eq!(over(&mut line, start, 100..107, 200, 30).len(), 2);
+        // Neither short nor fine, against what it was before.
+        let ups = over(&mut line, start, 107..400, 0, 280);
+        assert_eq!(ups.iter().map(|(_, l)| *l).collect::<Vec<_>>(), [Mid, High]);
+        assert!(ups[1].0 <= 107 + 2 * 60 + 30, "{ups:?}");
+        // One that is in a queue for a while is found out all the same.
+        assert_eq!(over(&mut line, start, 400..403, 0, 700), [(402, Mid)]);
+    }
+
     #[test]
     fn more_too_early_is_waited_for_longer_each_time() {
         let start = Instant::now();
@@ -537,5 +588,62 @@ mod tests {
         // What one chose is no fault.
         sizes.choose("a", Choice::Small);
         assert_eq!(sizes.news("a", later).unwrap().why, None);
+    }
+
+    /// The small one is asked for and the large one comes: the sender's line
+    /// has no room for both.
+    #[test]
+    fn who_wanted_less_is_told_that_more_comes() {
+        let now = Instant::now();
+        let later = now + COMES_WITHIN;
+        let mut sizes = Sizes::default();
+        sizes.begin("a", Video::Screen, "a", now);
+        sizes.shown("a", High, &[Low, High]);
+        sizes.choose("a", Choice::Small);
+        assert!(sizes.asks("a", now).is_some());
+        assert_eq!(sizes.news("a", now).unwrap().why, None, "on its way");
+        assert_eq!(sizes.news("a", later).unwrap().why, Some(Why::Large));
+        sizes.shown("a", Low, &[Low, High]);
+        assert_eq!(sizes.news("a", later).unwrap().why, None);
+        // The line carries no more than that, says this client.
+        sizes.shown("a", High, &[Low, High]);
+        sizes.choose("a", Choice::Auto);
+        assert_eq!(sizes.news("a", later).unwrap().why, Some(Why::Large));
+        // A small tile is no wish for less data; and a sender that has no
+        // middle one sends the large one as it should.
+        sizes.place("a", 100.0);
+        assert_eq!(sizes.news("a", later).unwrap().why, None);
+        sizes.begin("camera:a", Video::Camera, "a", now);
+        sizes.shown("camera:a", High, &[Low, High]);
+        sizes.of.get_mut("camera:a").unwrap().asked = Mid;
+        assert_eq!(sizes.news("camera:a", later).unwrap().why, None);
+        // Started again in one size: nothing to choose, nothing to say.
+        sizes.choose("a", Choice::Small);
+        sizes.news("a", later);
+        sizes.shown("a", High, &[High]);
+        let seen = sizes.news("a", later).unwrap();
+        assert!(!seen.several && seen.why.is_none());
+    }
+
+    /// The server would not have us watch: asking for a size would be asking
+    /// for that again, behind the back of who has given up on it.
+    #[test]
+    fn what_was_refused_is_not_asked_for_by_itself() {
+        let now = Instant::now();
+        let mut sizes = Sizes::default();
+        sizes.begin("camera:a", Video::Camera, "a", now);
+        sizes.refused("a");
+        sizes.place("camera:a", 90.0);
+        assert_eq!(sizes.asks("camera:a", now), None);
+        // Another size of what does come is asked for again.
+        sizes.shown("camera:a", High, &[Low, High]);
+        assert!(sizes.asks("camera:a", now).is_some());
+        sizes.refused("a");
+        assert!(sizes.asks("camera:a", now).is_some());
+        // As is what is watched anew.
+        sizes.end("camera:a");
+        sizes.begin("camera:a", Video::Camera, "a", now);
+        sizes.place("camera:a", 90.0);
+        assert!(sizes.asks("camera:a", now).is_some());
     }
 }
