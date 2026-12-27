@@ -1,5 +1,5 @@
 import { BLINK_MS, shouldBlink, type AttentionTrigger } from './attention';
-import { holdsIdentity, identitySetAside, keepPrevious, loadIdentity, readIdentity, saveIdentity, type Identity, type Locked } from './identity';
+import { holdsIdentity, identitySetAside, loadIdentity, readIdentity, saveIdentity, type Identity, type Locked } from './identity';
 import { filesLabel, sha256Hex } from './files';
 import { SvelteMap } from 'svelte/reactivity';
 import { Inbox } from './inbox.svelte';
@@ -14,7 +14,7 @@ import { Settings } from './settings.svelte';
 import { cleanName, fingerprint, hasStored, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
 import { Voice } from './voice.svelte';
 import { createIdentity } from './identity';
-import { keyring } from './keyring.svelte';
+import { AVATAR_KEY, CARD_KEY, keyring } from './keyring.svelte';
 import { GameSession, loadModule } from './game/session.svelte';
 import { invitationIn, invitationTo, newTableId, playable, type Invitation } from './game/invitation';
 import { REPEATS, keyAction, keyTypes, type KeyAction } from './keys';
@@ -22,8 +22,6 @@ import { GAMES, type GameId, type GameInfo, type Hashes } from './game/games';
 
 const SERVERS_KEY = 'schatter.servers';
 const ACTIVE_KEY = 'schatter.active';
-const AVATAR_KEY = 'schatter.avatar';
-const CARD_KEY = 'schatter.card';
 
 interface SavedServer {
   base: string;
@@ -1363,8 +1361,9 @@ export class App {
         /* storage blocked: nothing was kept anyway */
       }
     }
-    // The one that goes is kept beside it: an import does not lose a key that was never exported.
-    if (next.pub !== this.identity.pub && this.identity.name) keepPrevious(this.identity);
+    // The one that goes is kept beside it, as the native client keeps `identity.previous-<key>.json`:
+    // an import does not lose a key that was never exported.
+    if (next.pub !== this.identity.pub && this.identity.name) keyring.keepPrevious(this.identity);
     this.identity = next;
     saveIdentity(next);
     this.inbox.setUser(next.pub);

@@ -59,8 +59,10 @@ export async function probe(env = process.env, ms = PROBE_MS) {
 export function keyring({ crypt, restart, platform = process.platform, ready = platform === 'linux' ? probe : async () => null }) {
   /** What is being waited for, by what it was asked with. */
   const waiting = new Map();
-  /** safeStorage has chosen its key and did not open what it was given: only a new start changes that. */
-  let stuck = false;
+  /** safeStorage got no key from the keyring: only a new start asks for it again. */
+  let refused = false;
+  /** What it did not open with the key it has, which stays the same until a new start. */
+  const dead = new Set();
 
   const once = (name, fn) => {
     if (!waiting.has(name)) {
@@ -97,9 +99,9 @@ export function keyring({ crypt, restart, platform = process.platform, ready = p
      */
     async unseal(sealed, { ms = PROBE_MS, quiet = false, again = false } = {}) {
       if (typeof sealed !== 'string' || sealed.length > 4096 || !/^[A-Za-z0-9+/]+={0,2}$/.test(sealed)) return { why: 'wrong' };
-      if (stuck) {
+      if (refused || dead.has(sealed)) {
         if (again === true) restart();
-        return { why: stuck };
+        return { why: refused ? 'locked' : 'wrong' };
       }
       const name = `open ${sealed}`;
       if (!waiting.has(name)) {
@@ -114,8 +116,9 @@ export function keyring({ crypt, restart, platform = process.platform, ready = p
         return { text: opened.result, again: opened.shouldReEncrypt === true };
       } catch {
         // Not opened: is the keyring there at all, or did the person say no to it?
-        stuck = (await encrypt('x').catch(() => null)) ? 'wrong' : 'locked';
-        return { why: stuck };
+        refused = !(await encrypt('x').catch(() => null));
+        if (!refused && dead.size < 100) dead.add(sealed);
+        return { why: refused ? 'locked' : 'wrong' };
       }
     },
   };

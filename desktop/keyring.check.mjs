@@ -109,4 +109,7 @@ assert.equal(restarts, 0);
 await wrong.unseal(sealed, { again: true });
 assert.equal(restarts, 1);
 assert.deepEqual(await ring({ mark: 'v10' }).unseal(sealed), { why: 'locked' });
+// One it does not open says nothing of another: the one from before a new key was made still opens.
+const both = ring({ crypt: { decryptStringAsync: async (b) => (b.length === 9 ? Promise.reject(new Error('no')) : { result: KEY, shouldReEncrypt: false }) } });
+assert.deepEqual([await both.unseal(Buffer.from('v11nothin').toString('base64')), (await both.unseal(sealed)).text], [{ why: 'wrong' }, KEY]);
 console.log('keyring ok');

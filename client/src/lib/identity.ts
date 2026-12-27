@@ -4,7 +4,7 @@ import { t, type Key } from './i18n.svelte';
 import { MAX_NAME_LEN, nameProblem } from './protocol';
 import { IdFileError, looksLikeIdentity, passwordProblem, readIdFile, type Locked } from './idfile';
 import type { Answer, Asked } from './idfile.worker';
-import { IDENTITY_KEY, PREVIOUS_KEY, UNREADABLE_KEY, keyring } from './keyring.svelte';
+import { IDENTITY_KEY, UNREADABLE_KEY, keyring } from './keyring.svelte';
 
 export { looksLikeIdentity, passwordProblem, type Locked };
 
@@ -173,19 +173,5 @@ export async function holdsIdentity(file: Blob): Promise<boolean> {
     return looksLikeIdentity(await file.text());
   } catch {
     return false;
-  }
-}
-
-/**
- * Keeps `id` beside the one that takes its place, as the native client keeps
- * `identity.previous-<key>.json`: an import does not lose a key that was not exported.
- * One already kept under that name is left as it is.
- */
-export function keepPrevious(id: Identity): void {
-  const at = `${PREVIOUS_KEY}.${id.pub.slice(0, 8)}`;
-  try {
-    if (localStorage.getItem(at) === null) localStorage.setItem(at, keyring.previous(id));
-  } catch {
-    /* storage full or blocked: nothing more can be done here */
   }
 }

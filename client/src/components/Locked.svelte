@@ -32,7 +32,10 @@
     const now = await keyring.open({ ms: again ? 3000 : 60_000, again });
     busy = false;
     if (gone) return;
-    if (!now) return onopen();
+    if (!now) {
+      await keyring.clean();
+      return onopen();
+    }
     why = now;
     if (now === 'late') void look(false);
   }

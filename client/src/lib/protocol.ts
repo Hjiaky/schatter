@@ -1035,7 +1035,7 @@ export interface DesktopBridge {
   unseal?(sealed: string, how?: { ms?: number; quiet?: boolean; again?: boolean }): Promise<{ text: string; again: boolean } | { why: KeyringWhy }>;
   /**
    * Empties this page's storage so that nothing written over stays in its file, once `all` of it is
-   * kept aside; the page writes it back. `storageLeft` is that copy at the next start, null where
+   * kept aside; the page writes it back. False where there is no new file. `storageLeft` is that copy at the next start, null where
    * there is none, and `storageKept` drops it.
    */
   renewStorage?(all: Record<string, string>): Promise<boolean>;

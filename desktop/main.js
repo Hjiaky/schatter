@@ -665,9 +665,11 @@ function start() {
         fs.rmSync(STORAGE_FILE, { force: true });
         return false;
       }
-      // Whatever comes of it, the page writes everything again.
-      await ses.clearStorageData({ storages: ['localstorage'] }).catch(() => {});
-      return true;
+      // The page writes everything again, whatever comes of it; with a no it asks again next time.
+      return ses.clearStorageData({ storages: ['localstorage'] }).then(
+        () => true,
+        () => false,
+      );
     });
     ipc.sync('storage-left', () => {
       try {
