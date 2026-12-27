@@ -34,7 +34,7 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   (signatures by the rule `proto::verify` uses, with the small-order, torsion and non-canonical
   vectors), `keyring` (how the desktop app keeps the key over many starts, with a keyring that is
   late, locked, forgets or answers too late, and a storage that remembers all that was written
-  to it; and 400 lives at random from a fixed beginning, more with `LIVES=8000`, each of which may
+  to it; and 300 lives at random from a fixed beginning, more with `LIVES=8000`, each of which may
   end at any write), `colour` (colours a server gives go into styles only as `#rrggbb`) and `commands`
   (what may stand on a bot's button, by the same list as the server's test, and what is listed
   while typing). Each is
@@ -74,7 +74,7 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   out and comes in at the first start, in the settings and dropped on the window, the page not
   standing still meanwhile; what asks too much or is of a later version is refused; without room to store another identity
   nobody is replaced; a keyring that does not answer is waited for once);
-  `node e2e/keyring.mjs` (9 steps: the desktop app with GNOME's real keyring, open, locked,
+  `node e2e/keyring.mjs` (10 steps: the desktop app with GNOME's real keyring, open, locked,
   gone, set up anew and forgetting with the login; that the computer was started anew is made
   believe, by the number stored beside the sealed key; it needs an X display, `dbus-daemon`, `gnome-keyring-daemon`,
   `gcr-prompter` and `xdotool`); `node e2e/guests.mjs` (15 steps, against a server in guest mode, which the others
@@ -400,7 +400,9 @@ off a phone. What it could not:
   that is in use: nobody is asked anything, Settings → Profile says that the key waits for a restart
   of the computer, also after logging out and in, and after one that it is sealed; and you are who you were on every server. `Passwords and Keys`
   lists "Schatter: key to your identities".
-- [ ] **KDE Plasma** with KWallet, 5 and 6: the same. Without a wallet set up, neither program may
+- [ ] **KDE Plasma** with KWallet, 5 and 6: the same with the native client. The desktop app leaves
+  the key as it is and says why; after "Seal it now" and a restart, press it once more, and the
+  next start opens it. Does the native client's start ever bring up a question of KWallet's? Without a wallet set up, neither program may
   open its wizard by itself; "Seal it now" may. KeePassXC as the Secret Service: locked, both say
   so and wait.
 - [ ] **Logged in without a password** (automatic login): the keyring is locked at the start. The

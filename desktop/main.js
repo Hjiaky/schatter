@@ -882,7 +882,7 @@ async function runChecks(win) {
     const key = '5a'.repeat(32);
     const [bad, made] = await run(`Promise.all([schatterDesktop.seal('not a key'), schatterDesktop.seal('${key}')])`);
     if (bad.why !== 'wrong') return `sealed what is no key: ${JSON.stringify(bad)}`;
-    if ('why' in made) return ['none', 'locked', 'late'].includes(made.why) ? '' : `not sealed: ${made.why}`;
+    if ('why' in made) return ['none', 'locked', 'late', 'asks'].includes(made.why) ? '' : `not sealed: ${made.why}`;
     const back = await run(`schatterDesktop.unseal(${JSON.stringify(made.sealed)})`);
     return back.text === key && !made.sealed.includes(key) ? '' : `came back as ${JSON.stringify(back)}`;
   });

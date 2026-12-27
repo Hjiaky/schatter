@@ -947,7 +947,8 @@ the keyring included:
   at a start is offered once to switch the sealing off, and the settings offer it always. The choice
   is stored first. Then every identity here is stored as it is, and each seal goes only once the plain key
   was read back; a start that ends in between goes on with it. Off, nothing is sealed and the
-  keyring is not asked for, until "Seal it now". The settings say what that means: whoever gets at
+  keyring is not asked for, until "Seal it now" has sealed something: a question that was closed,
+  or no keyring, leaves it off. The settings say what that means: whoever gets at
   the disk can be that person.
 - The plain key goes only once what was sealed was opened again after everything a keyring may
   have had in its memory only was gone. On Linux that is a start of the program after the
@@ -1114,7 +1115,11 @@ being available. It asks the keyring once a run and stays with what it got, so
 main asks the Secret Service first, over `desktop/dbus.js`, whether there is a
 default collection and whether it is open: one that is not there yet is not
 asked, and one that is locked is asked only for a key that is needed or when the
-person pressed for it. What was asked for once and refused can only be asked
+person pressed for it. On KDE `safeStorage` does not use the Secret Service but
+KWallet itself (`org.kde.kwalletd5` and `6`), whatever the Secret Service says:
+measured with Electron 44 on a bus that was listened to, and named by
+`getSelectedStorageBackend`. Whether KWallet would ask the person cannot be told
+beforehand, so there the app seals only on "Seal it now". What was asked for once and refused can only be asked
 again by a new start, which "Try again" makes. And its calls wait for a person
 without an end, so each has one here. A new key is therefore stored plain and
 sealed at first, with the run of the computer it was sealed in (`keyringSince`); a
@@ -4593,7 +4598,11 @@ numbers:
     the computer's is not seen: it counts as one that asks for nothing, and
     the next time it is locked the person is asked, and offered to switch
     the sealing off. One put aside that no longer opens stays sealed when it
-    is switched off. KWallet,
+    is switched off. On KDE the
+    desktop app does not seal by itself, so a key lies on the disk as it is
+    until "Seal it now"; after that, whether KWallet asked for a password at a
+    start is only guessed from how long it took. The native client talks to
+    the Secret Service there too, and goes by whether that says it is locked. KWallet,
     KeePassXC and Windows itself were
     not tried (DPAPI ran under Wine), nor was a Mac, where nothing seals.
     A password's work in a phone's browser was not measured; the

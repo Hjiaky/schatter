@@ -460,22 +460,24 @@ impl Store {
         if !self.vault.seals {
             return Err(Why::None);
         }
-        if self.off() {
-            if !ask {
-                return Ok(());
-            }
-            if let Err(e) = self.choose(Some(Choice::Offered)) {
-                log::warn!("still switched off: {e}");
-                return Err(Why::Wrong);
-            }
+        let was_off = self.off();
+        if was_off && !ask {
+            return Ok(());
         }
         lock(&self.vault.held).unwritten = false;
         let known = self.key_to_seal_with(ask);
         lock(&self.vault.held).why = known.err();
-        if !known? {
+        let known = known?;
+        // Only now is it switched on again: a question that was closed
+        // changes nothing.
+        if was_off && let Err(e) = self.choose(Some(Choice::Offered)) {
+            log::warn!("still switched off: {e}");
+            return Err(Why::Wrong);
+        }
+        if !known {
             return Ok(());
         }
-        let _files = self.identity_files();
+        let files = self.identity_files();
         let mut all = vec![self.dir.join("identity.json")];
         all.extend(self.slots());
         all.extend(self.previous());
@@ -496,6 +498,14 @@ impl Store {
             }
         }
         if left > 0 {
+            drop(files);
+            // The first one is not sealed: then it is switched off as before.
+            if was_off && lies_open(&self.dir.join("identity.json")) {
+                if let Err(e) = self.seal_off() {
+                    log::warn!("{e}");
+                }
+                return Err(Why::Wrong);
+            }
             lock(&self.vault.held).unwritten = true;
             return Err(Why::Wrong);
         }
@@ -1321,6 +1331,40 @@ mod tests {
         for identity in own.iter().chain([&lu]) {
             assert!(!readable(&dir, &identity.secret_hex()));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A question that was closed, or no keyring at all, does not switch it
+    /// on again: nobody is sealed by itself after that.
+    #[test]
+    fn switched_off_it_stays_so_until_something_was_sealed() {
+        let (dir, bus) = (scratch("still-off"), Bus::start());
+        let own = older(&dir);
+        start(&dir, &bus).begin(true).recv().unwrap().unwrap();
+        let store = start(&dir, &bus);
+        store.seal_off().unwrap();
+        let is_off = |store: &Store| {
+            assert_eq!(store.keeping(), Some(Keeping::Off));
+            assert!(own.iter().all(|i| readable(&dir, &i.secret_hex())));
+        };
+        bus.way(|w| (w.locked, w.dismissed) = (true, true));
+        let store = start(&dir, &bus);
+        assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+        assert_eq!(store.seal_all(true), Err(Why::Locked));
+        is_off(&store);
+        let store = start(&dir, &Bus::empty());
+        assert_eq!(store.seal_all(true), Err(Why::None));
+        is_off(&store);
+        bus.way(|w| (w.locked, w.dismissed) = (false, false));
+        for _ in 0..3 {
+            let store = start(&dir, &bus);
+            assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+            is_off(&store);
+        }
+        // Sealed, it is on.
+        let store = start(&dir, &bus);
+        assert_eq!(store.seal_all(true), Ok(()));
+        assert_eq!(store.keeping(), Some(Keeping::Sealed));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

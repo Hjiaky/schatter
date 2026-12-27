@@ -113,6 +113,22 @@ assert.deepEqual(await ring({ mark: 'v10' }).unseal(sealed), { why: 'locked' });
 const both = ring({ crypt: { decryptStringAsync: async (b) => (b.length === 9 ? Promise.reject(new Error('no')) : { result: KEY, shouldReEncrypt: false }) } });
 assert.deepEqual([await both.unseal(Buffer.from('v11nothin').toString('base64')), (await both.unseal(sealed)).text], [{ why: 'wrong' }, KEY]);
 
+// The question closed, Chromium seals with its own password: the keyring is still locked, not gone.
+assert.deepEqual(await ring({ mark: 'v10' }, 'locked').seal(KEY, true), { why: 'locked' });
+
+// On KDE it is KWallet that is used, whatever the Secret Service says. Whether that would ask the
+// person cannot be told, so nothing is asked of it but on their word; after that it has its key.
+for (const backend of ['kwallet', 'kwallet5', 'kwallet6']) {
+  const over = { crypt: { getSelectedStorageBackend: () => backend } };
+  const kde = ring(over);
+  assert.deepEqual([await kde.seal(KEY), await kde.unseal(sealed, { quiet: true }), kde.c.calls], [{ why: 'asks' }, { why: 'asks' }, 0]);
+  assert.deepEqual(await kde.seal(KEY, true), { sealed });
+  assert.deepEqual([await kde.seal(KEY), await kde.unseal(sealed, { quiet: true })], [{ sealed }, { text: KEY, again: false }]);
+  // A sealed identity is needed all the same.
+  assert.equal((await ring(over).unseal(sealed)).text, KEY);
+}
+assert.deepEqual(await ring({ crypt: { getSelectedStorageBackend: () => 'gnome_libsecret' } }).seal(KEY), { sealed });
+
 // What a key has to outlast: on Linux this run of the computer, elsewhere this run of the app.
 if (process.platform === 'linux') {
   assert.match(since(), /^boot:[0-9a-f-]{36}$/);

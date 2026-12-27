@@ -618,10 +618,19 @@ impl Client {
         self.sealing = beside(
             self,
             move || store.seal_all(ask),
-            |s, said, _| {
+            move |s, said, _| {
                 s.sealing = false;
                 s.look_at_keys();
                 s.trace(|| format!("sealed {}", said.map_or_else(Why::name, |()| "all")));
+                // Still switched off: the line in the settings does not say
+                // what went wrong.
+                if let Err(why) = said
+                    && ask
+                    && s.keeping == Some(Keeping::Off)
+                {
+                    let why = t(&format!("settings.keyring.{}", why.name()));
+                    s.profile_say(NoteAbout::Identity, true, why);
+                }
             },
         );
     }
@@ -811,29 +820,29 @@ impl Client {
                 keeping,
                 Keeping::Open(_) | Keeping::Unwritten | Keeping::Off
             );
+        let press = |button: El, go: fn(El) -> El| {
+            if self.sealing {
+                super::dialogs::faded(button, th)
+            } else {
+                go(button)
+            }
+        };
+        let mut buttons = row().gap(S2);
         if to_seal {
             let seal = parts::btn("set-id-seal", t("settings.keyring.seal"), Kind::Plain, th);
-            section = section.child(row().child(if self.sealing {
-                super::dialogs::faded(seal, th)
-            } else {
-                seal.on_press(|s: &mut Client| s.seal_now(true))
+            buttons = buttons.child(press(seal, |b| {
+                b.on_press(|s: &mut Client| s.seal_now(true))
             }));
         }
-        if matches!(
-            keeping,
-            Keeping::Sealed | Keeping::Next | Keeping::Boot | Keeping::Unsure
-        ) {
-            let stop = parts::btn(
-                "set-id-unseal",
-                t("settings.keyring.unseal"),
-                Kind::Quiet,
-                th,
-            );
-            section = section.child(row().child(if self.sealing {
-                super::dialogs::faded(stop, th)
-            } else {
-                stop.on_press_tx(|s: &mut Client, tx| s.ask_seal_off(false, tx))
+        if !matches!(keeping, Keeping::Off | Keeping::Folder) {
+            let stop = t("settings.keyring.unseal");
+            let stop = parts::btn("set-id-unseal", stop, Kind::Quiet, th);
+            buttons = buttons.child(press(stop, |b| {
+                b.on_press_tx(|s: &mut Client, tx| s.ask_seal_off(false, tx))
             }));
+        }
+        if keeping != Keeping::Folder {
+            section = section.child(buttons);
         }
         Some(section)
     }

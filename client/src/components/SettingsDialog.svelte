@@ -304,8 +304,10 @@
   /** Asked for here, so the system may ask back: for its password, or for a new one. */
   async function sealNow() {
     sealing = true;
-    await keyring.seal(app.identity, true);
+    const why = await keyring.seal(app.identity, true);
     sealing = false;
+    // Still switched off: the line above does not say what went wrong.
+    importError = why && keyring.how === 'off' ? t(`settings.keyring.${why}`) : null;
   }
 
   /** Asked whether to switch the sealing off. */
@@ -561,13 +563,14 @@
                   <button class="btn danger" data-testid="keyring-unseal-go" onclick={stopSealing}>{t('settings.keyring.unseal')}</button>
                 </div>
               </div>
-            {:else if how === 'sealed' || how === 'next' || how === 'boot' || how === 'unsure'}
-              <div class="line">
-                <button class="btn quiet" data-testid="keyring-unseal" onclick={() => (stopping = true)}>{t('settings.keyring.unseal')}</button>
-              </div>
             {:else}
               <div class="line">
-                <button class="btn" disabled={sealing} data-testid="keyring-seal" onclick={sealNow}>{t('settings.keyring.seal')}</button>
+                {#if how !== 'sealed' && how !== 'next' && how !== 'boot' && how !== 'unsure'}
+                  <button class="btn" disabled={sealing} data-testid="keyring-seal" onclick={sealNow}>{t('settings.keyring.seal')}</button>
+                {/if}
+                {#if how !== 'off'}
+                  <button class="btn quiet" data-testid="keyring-unseal" onclick={() => (stopping = true)}>{t('settings.keyring.unseal')}</button>
+                {/if}
               </div>
             {/if}
           {/if}

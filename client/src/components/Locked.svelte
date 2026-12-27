@@ -86,7 +86,7 @@
     {#if locked}
       <IdentityUnlock {locked} onopen={take} oncancel={() => (locked = null)} />
     {:else}
-      <p role="status" data-testid="locked-why" data-why={why}>{t(`core.keyring.${why}`)}</p>
+      <p role="status" data-testid="locked-why" data-why={why}>{t(`core.keyring.${why === 'asks' ? 'locked' : why}`)}</p>
       <p class="hint">{t('core.keyring.kept')}</p>
       <button class="btn primary" disabled={busy} data-testid="locked-again" onclick={() => look(true)}>{t('core.view.again')}</button>
       <button class="btn" data-testid="locked-file" onclick={() => fileInput?.click()}>{t('core.keyring.file')}</button>
