@@ -568,7 +568,7 @@
                 ? t('sidebar.voice.stateDeafened')
                 : voice.muted
                   ? t('sidebar.voice.stateMuted')
-                  : t('sidebar.voice.stateOn')} · {/if}{voiceChannelName}{voice.conn && voice.conn !== conn ? ` · ${voice.conn.name}` : ''}
+                  : t('sidebar.voice.stateOn')}{' · '}{/if}{voiceChannelName}{voice.conn && voice.conn !== conn ? ` · ${voice.conn.name}` : ''}
           </span>
         {/if}
       </div>
