@@ -108,7 +108,7 @@ const de: Record<keyof typeof en, string> = {
     'Andere hören dich nur, solange du diese Taste gedrückt hältst. In den Textfeldern von Schatter schreibt eine Taste, die schreibt, nur; eine wie F8 geht auch dort.',
   'settings.voice.pttHintPortal': 'Andere hören dich nur, solange du diese Taste gedrückt hältst, egal welches Programm im Vordergrund ist.',
   'settings.voice.pttHintPortalOther':
-    'Andere hören dich nur, solange du die Taste gedrückt hältst, die dein Desktop nimmt. Sie steht unten und wirkt, egal welches Programm im Vordergrund ist. Die Taste hier wirkt nur in diesem Fenster.',
+    'Andere hören dich nur, solange du die Taste gedrückt hältst, die dein Desktop nimmt. Sie steht unten und wirkt, egal welches Programm im Vordergrund ist. Ist es eine andere als diese hier, wirkt diese nur in diesem Fenster.',
   'settings.voice.elsewhere': 'Auch, während ein anderes Programm im Vordergrund ist, etwa ein Spiel',
   'settings.voice.elsewhereLook':
     'Nur im Anruf und nur diese eine Taste: Schatter sieht nach, ob sie gedrückt ist, und merkt sich nichts davon. Das andere Programm bekommt die Taste weiterhin.',

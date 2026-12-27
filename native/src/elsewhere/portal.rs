@@ -336,7 +336,7 @@ fn given(bound: &Answer, id: &str) -> Option<Option<String>> {
 
 /// A key as the portal is asked for it: by the names of xkbcommon
 /// (the XDG shortcuts specification).
-fn trigger(key: &str) -> String {
+pub fn trigger(key: &str) -> String {
     let mut chars = key.chars();
     if let (Some(c), None) = (chars.next(), chars.next()) {
         // On the layouts that have these alone they wait for a letter.

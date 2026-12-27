@@ -263,16 +263,50 @@ fn settings(s: &mut Client) -> Option<&mut SettingsDialog> {
     }
 }
 
-/// Whether the key the desktop says it uses is another than the one asked
-/// for, which the settings name `key`. What a desktop says is meant for
-/// reading ("F8", "Press F8"), and may be in any language: where it cannot
-/// be told, it is another (`isOtherKey` in `keys.ts`).
-fn other_key(stands: Option<&Standing>, key: &str) -> bool {
+/// Whether the key a desktop says it uses is the one it was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Took {
+    Same,
+    Other,
+    /// Not to be told from what the desktop calls it.
+    Unsure,
+}
+
+/// The names the key to talk goes by: as the settings say it, and as the
+/// desktop is asked for it (xkbcommon's: `space`, `dead_circumflex`).
+fn key_names(key: &str) -> [String; 2] {
+    [key_label(key), crate::elsewhere::asked_as(key)]
+}
+
+/// Whether the desktop took the key asked for, which goes by `names`. What a
+/// desktop says is meant for reading ("F8", "Press F8") and may be in any
+/// language (`tookKey` in `keys.ts`).
+fn took(stands: Option<&Standing>, names: &[String]) -> Took {
     let Some(Standing::Heard(Some(used))) = stands else {
-        return false;
+        return Took::Same;
     };
-    let (used, key) = (used.trim().to_lowercase(), key.trim().to_lowercase());
-    used != key && !used.ends_with(&format!(" {key}"))
+    let plain = |s: &str| s.trim().to_lowercase().replace('_', " ");
+    let used = plain(used);
+    let same = |name: &String| {
+        let name = plain(name);
+        !name.is_empty() && (used == name || used.ends_with(&format!(" {name}")))
+    };
+    // One sign, or a key with a number: those are called the same everywhere.
+    let f_key = |word: &str| {
+        word.strip_prefix('f')
+            .is_some_and(|n| matches!(n.len(), 1 | 2) && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if names.iter().any(same) {
+        Took::Same
+    } else if used.chars().count() == 1
+        || used
+            .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
+            .any(f_key)
+    {
+        Took::Other
+    } else {
+        Took::Unsure
+    }
 }
 
 /// Where the key to talk is heard. A desktop that hands it on keeps it from
@@ -281,10 +315,10 @@ fn ptt_says(
     way: Option<Way>,
     stands: Option<&Standing>,
     elsewhere: bool,
-    key: &str,
+    names: &[String],
 ) -> &'static str {
     match way {
-        Some(Way::Portal) if elsewhere && other_key(stands, key) => {
+        Some(Way::Portal) if elsewhere && took(stands, names) != Took::Same => {
             "settings.voice.pttHintPortalOther"
         }
         Some(Way::Portal) if elsewhere && stands != Some(&Standing::Refused) => {
@@ -1199,7 +1233,7 @@ impl Client {
         };
         if stands != Some(&Standing::Refused)
             && crate::elsewhere::writes(&self.prefs.ptt_key)
-            && !(portal && other_key(stands, &key_label(&self.prefs.ptt_key)))
+            && !(portal && took(stands, &key_names(&self.prefs.ptt_key)) == Took::Other)
         {
             rows.push(hint(if portal {
                 "settings.voice.elsewhereWritesPortal"
@@ -1333,7 +1367,7 @@ impl Client {
                                 self.elsewhere_way,
                                 self.elsewhere_stands.as_ref(),
                                 elsewhere,
-                                &label,
+                                &key_names(&self.prefs.ptt_key),
                             )),
                             th,
                         )
@@ -3213,32 +3247,56 @@ mod tests {
             (Some(Way::Look), None, false, here),
         ] {
             assert_eq!(
-                ptt_says(way, stands, on, "F8"),
+                ptt_says(way, stands, on, &["F8".into()]),
                 says,
                 "{way:?} {stands:?} {on}"
             );
         }
-        // The desktop's word for the key it uses: the one asked for, or
-        // another, and then the key here is not said to be it.
+        // The key it uses is another than the one here, or may be.
         let other = "settings.voice.pttHintPortalOther";
-        for (used, says) in [
-            ("F8", portal),
-            (" f8 ", portal),
-            ("Press F8", portal),
-            ("Drücke F8", portal),
-            ("F9", other),
-            ("Ctrl+F8", other),
-            ("Press <Control>F8", other),
-            ("F9 (the desktop's own)", other),
-            ("XF8", other),
-        ] {
+        for (used, says) in [("F8", portal), ("F9", other), ("Leertaste", other)] {
             let heard = Standing::Heard(Some(used.into()));
+            let names = ["F8".to_owned()];
             assert_eq!(
-                ptt_says(Some(Way::Portal), Some(&heard), true, "F8"),
+                ptt_says(Some(Way::Portal), Some(&heard), true, &names),
                 says,
                 "{used}"
             );
         }
+    }
+
+    /// The desktop's word for the key it uses: the one asked for, another, or
+    /// not to be told (`client/scripts/keys.check.mjs` has the same).
+    #[test]
+    fn the_key_a_desktop_took_is_told_by_every_name_it_goes_by() {
+        use Took::{Other, Same, Unsure};
+        for (names, used, is) in [
+            (&["F8"][..], "F8", Same),
+            (&["F8"], " f8 ", Same),
+            (&["F8"], "Press F8", Same),
+            (&["F8"], "Drücke F8", Same),
+            (&["F8"], "F9", Other),
+            (&["F8"], "Ctrl+F8", Other),
+            (&["F8"], "Press <Control>F8", Other),
+            (&["F8"], "F9 (the desktop's own)", Other),
+            (&["F8"], "XF8", Unsure),
+            // By the name it was asked for: what is written on the key is in
+            // the language of the settings.
+            (&["Leertaste", "space"], "space", Same),
+            (&["Leertaste", "space"], "Press space", Same),
+            (&["Space", ""], "Espacio", Unsure),
+            (&["^", "dead_circumflex"], "dead_circumflex", Same),
+            (&["^", "dead_circumflex"], "Dead circumflex", Same),
+            (&["^", "dead_circumflex"], "^", Same),
+            (&["^", "dead_circumflex"], "x", Other),
+            (&["`", "grave"], "grave", Same),
+        ] {
+            let heard = Standing::Heard(Some(used.into()));
+            let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+            assert_eq!(took(Some(&heard), &names), is, "{names:?}: {used}");
+        }
+        #[cfg(target_os = "linux")]
+        assert_eq!(key_names("^")[1], "dead_circumflex");
     }
 
     /// An identity's file is told by what is in it, not by its name, and

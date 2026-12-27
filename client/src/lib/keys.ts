@@ -132,11 +132,16 @@ export function keyAction(e: Press, desktop: boolean): KeyAction | null {
 }
 
 /**
- * Whether the key a desktop says it uses is another than the one asked for, as the settings name
- * that one. What a desktop says is meant for reading ("F8", "Press F8"), and may be in any language:
- * where it cannot be told, it is another.
+ * Whether the key a desktop says it uses is the one asked for: `same`, surely `other`, or not to be
+ * told (`unsure`). `asked`: every name that one goes by, as the settings say it, as it types and as the
+ * desktop was asked for it (xkbcommon's: `space`, `dead_circumflex`). What a desktop says is meant for
+ * reading ("F8", "Press F8") and may be in any language. The native client has the same (`took`).
  */
-export function isOtherKey(asked: string, used: string): boolean {
-  const [key, words] = [asked, used].map((x) => x.trim().toLowerCase());
-  return words !== key && !words.endsWith(` ${key}`);
+export function tookKey(asked: (string | null | undefined)[], used: string): 'same' | 'other' | 'unsure' {
+  const plain = (x: string) => x.trim().toLowerCase().replaceAll('_', ' ');
+  const words = plain(used);
+  const names = asked.map((x) => plain(x ?? '')).filter(Boolean);
+  if (names.some((name) => words === name || words.endsWith(` ${name}`))) return 'same';
+  // One sign, or a key with a number: those are called the same everywhere.
+  return [...words].length === 1 || /(^|[^a-z0-9])f\d{1,2}([^a-z0-9]|$)/.test(words) ? 'other' : 'unsure';
 }

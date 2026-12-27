@@ -1040,6 +1040,8 @@ export interface TalkKey {
   state: 'off' | 'asked' | 'on' | 'refused';
   /** What the desktop calls the key it chose, where it is the desktop that chooses; else empty. */
   key: string;
+  /** By which name it was asked for, there; absent in an app older than this. */
+  asked?: string;
 }
 
 /**

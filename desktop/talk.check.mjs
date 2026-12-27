@@ -161,7 +161,7 @@ for (const bad of [null, undefined, 7, 'F8', {}, { code: 7 }, { code: '' }, { co
   down = true;
   await until('held after the lock', () => now().held);
   await talk.set({ ...key, call: false });
-  assert.deepEqual(now(), { held: false, state: 'off', key: '' });
+  assert.deepEqual(now(), { held: false, state: 'off', key: '', asked: '' });
   await sleep(50);
   assert.equal(opened, 0);
   await talk.set({ ...key, code: 'Fn' });
@@ -243,6 +243,7 @@ if (process.platform === 'linux') {
     assert.equal(now().state, 'asked');
     await until('the key', () => now().state === 'on');
     assert.equal(now().key, 'F9');
+    assert.equal(now().asked, 'dead_circumflex', 'by the name it was asked for');
     assert.deepEqual(bus.asked, [{ id: 'talk-Backquote', wish: 'dead_circumflex', words: 'Push-to-Talk', ours: true }]);
     assert.deepEqual(bus.apps, ['schatter-desktop']);
     bus.key(true);

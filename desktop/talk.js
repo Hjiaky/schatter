@@ -326,13 +326,13 @@ export function talkKey({ front, tell, appId = '', env = process.env, platform =
   /** What runs: ends it. Null while nothing does. */
   let stop = null;
   let locked = false;
-  const now = { held: false, state: 'off', key: '' };
+  const now = { held: false, state: 'off', key: '', asked: '' };
   let said = 0;
 
-  const say = (held, state = now.state, key = now.key) => {
+  const say = (held, state = now.state, key = now.key, asked = key && now.asked) => {
     const changed = held !== now.held || state !== now.state || key !== now.key;
     if (!changed && !(held && Date.now() - said >= BEAT_MS)) return;
-    Object.assign(now, { held, state, key });
+    Object.assign(now, { held, state, key, asked });
     said = Date.now();
     tell({ ...now });
   };
@@ -412,7 +412,7 @@ export function talkKey({ front, tell, appId = '', env = process.env, platform =
         lock,
         stands: (how, called = '') => {
           if (over) return;
-          if (how === 'on') return say(false, 'on', called);
+          if (how === 'on') return say(false, 'on', called, trigger(key.code, key.types));
           // Refused: asking on would only bring its question again.
           say(false, how === 'refused' ? 'refused' : 'asked', '');
           if (how === 'gone') timer = setTimeout(begin, AGAIN_MS);

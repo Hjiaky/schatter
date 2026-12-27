@@ -102,9 +102,9 @@ export default {
   'settings.voice.pttHintAlso':
     'Others hear you only while you hold this key. In Schatter’s own text fields, a key that writes only writes; one like F8 works there too.',
   'settings.voice.pttHintPortal': 'Others hear you only while you hold this key, whichever program is in front.',
-  // The key the desktop took is another one, named under it (`elsewhereKey`)
+  // The key the desktop took is another one, or it cannot be told whether it is; named under it (`elsewhereKey`)
   'settings.voice.pttHintPortalOther':
-    'Others hear you only while you hold the key your desktop uses, named below, whichever program is in front. The key here works in this window only.',
+    'Others hear you only while you hold the key your desktop uses, named below, whichever program is in front. If that is another than this one, this one works in this window only.',
   'settings.voice.elsewhere': 'Also while another program is in front, a game for instance',
   'settings.voice.elsewhereLook':
     'Only in a call and only this one key: Schatter looks whether it is held down, and keeps nothing of it. The other program still gets the key.',

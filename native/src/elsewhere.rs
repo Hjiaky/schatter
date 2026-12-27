@@ -57,6 +57,15 @@ pub enum Way {
     Nowhere,
 }
 
+/// The name a desktop that hands the key on is asked for it by, for telling
+/// whether the one it took is that one; the key's own where none is asked.
+pub fn asked_as(key: &str) -> String {
+    #[cfg(target_os = "linux")]
+    return portal::trigger(key);
+    #[cfg(not(target_os = "linux"))]
+    key.to_owned()
+}
+
 /// How it stands with the key of a watch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Standing {
