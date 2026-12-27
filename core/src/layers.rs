@@ -5,6 +5,7 @@
 //! The web client decides the same way by the same numbers
 //! (`client/src/lib/layers.ts`); a change here is a change there.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::wire::{Layer, Video};
@@ -169,6 +170,193 @@ impl Line {
     }
 }
 
+/// Why a picture is smaller than its place has use for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// This client's own line is slow.
+    Line,
+    /// The large one does not arrive from who sends it.
+    Sender,
+}
+
+/// What a person is told of a watched picture's size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SizeSeen {
+    /// It comes in several: there is something to choose.
+    pub several: bool,
+    pub choice: Choice,
+    pub why: Option<Why>,
+}
+
+/// For how long a size that was asked for may be on its way before it is
+/// said that it does not come.
+const COMES_WITHIN: Duration = Duration::from_secs(5);
+/// Choices kept: more people than one watches in an evening.
+const MAX_CHOICES: usize = 256;
+
+/// One picture that is watched.
+#[derive(Debug)]
+struct One {
+    kind: Video,
+    user: String,
+    fits: Layer,
+    asked: Layer,
+    asked_at: Instant,
+    shown: Option<(Layer, Vec<Layer>)>,
+    told: SizeSeen,
+}
+
+/// The pictures that are watched and the size each is asked for in, by a
+/// name the application gives them. It holds one for each [`Sizes::begin`]
+/// that no [`Sizes::end`] followed: as many as are watched.
+#[derive(Debug, Default)]
+pub struct Sizes {
+    line: Line,
+    of: HashMap<String, One>,
+    choices: HashMap<String, Choice>,
+}
+
+impl Sizes {
+    fn choice(&self, key: &str) -> Choice {
+        self.choices.get(key).copied().unwrap_or_default()
+    }
+
+    /// Nothing is watched any more, and the next connection's line is
+    /// another. What was chosen stays, for as long as the program runs.
+    pub fn clear(&mut self) {
+        self.of.clear();
+        self.line = Line::default();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.of.is_empty()
+    }
+
+    pub fn keys(&self) -> Vec<String> {
+        self.of.keys().cloned().collect()
+    }
+
+    /// The size to ask for as a picture begins to be watched.
+    pub fn begin(&mut self, key: &str, kind: Video, user: &str, now: Instant) -> Layer {
+        // Its place is drawn only after this: guessed until then, as a
+        // stage lays it out.
+        let screens = self.of.values().any(|one| one.kind == Video::Screen);
+        let fits = match (kind, self.of.len()) {
+            (Video::Screen, _) => Layer::High,
+            _ if screens => Layer::Low,
+            (Video::Camera, 0) => Layer::High,
+            (Video::Camera, 1..=3) => Layer::Mid,
+            (Video::Camera, _) => Layer::Low,
+        };
+        let asked = ask(kind, self.choice(key), fits, self.line.most());
+        let one = One {
+            kind,
+            user: user.to_owned(),
+            fits,
+            asked,
+            asked_at: now,
+            shown: None,
+            told: SizeSeen::default(),
+        };
+        self.of.insert(key.to_owned(), one);
+        asked
+    }
+
+    pub fn end(&mut self, key: &str) {
+        self.of.remove(key);
+    }
+
+    pub fn choose(&mut self, key: &str, choice: Choice) {
+        if choice == Choice::Auto {
+            self.choices.remove(key);
+        } else if self.choices.len() < MAX_CHOICES || self.choices.contains_key(key) {
+            self.choices.insert(key.to_owned(), choice);
+        }
+    }
+
+    /// A picture is drawn `height` of the screen's pixels high.
+    pub fn place(&mut self, key: &str, height: f32) {
+        if let Some(one) = self.of.get_mut(key) {
+            one.fits = for_height(one.kind, height, Some(one.fits));
+        }
+    }
+
+    /// The server says which size is sent now, and which there are.
+    pub fn shown(&mut self, key: &str, layer: Layer, layers: &[Layer]) {
+        if let Some(one) = self.of.get_mut(key) {
+            one.shown = Some((layer, layers.to_vec()));
+        }
+    }
+
+    /// The server would not hear of another size of a picture of `user`
+    /// just now: it is asked for again.
+    pub fn refused(&mut self, user: &str) {
+        for one in self.of.values_mut().filter(|one| one.user == user) {
+            if let Some((layer, _)) = one.shown {
+                one.asked = layer;
+            }
+        }
+    }
+
+    /// One more measurement of the line ([`Line::read`]).
+    pub fn measured(&mut self, now: Instant, lost: Option<u16>, rtt_ms: Option<u32>) -> bool {
+        self.line.read(now, lost, rtt_ms)
+    }
+
+    /// Whether a picture is to be asked for in another size now: whose,
+    /// which of theirs, and in which.
+    pub fn asks(&mut self, key: &str, now: Instant) -> Option<(String, Video, Layer)> {
+        let choice = self.choice(key);
+        let most = self.line.most();
+        let one = self.of.get_mut(key)?;
+        let layer = ask(one.kind, choice, one.fits, most);
+        if layer == one.asked {
+            return None;
+        }
+        (one.asked, one.asked_at) = (layer, now);
+        Some((one.user.clone(), one.kind, layer))
+    }
+
+    /// What the person is to be told of a picture, where that is news.
+    pub fn news(&mut self, key: &str, now: Instant) -> Option<SizeSeen> {
+        let choice = self.choice(key);
+        let one = self.of.get_mut(key)?;
+        let seen = SizeSeen {
+            several: one.shown.as_ref().is_some_and(|(_, all)| all.len() > 1),
+            choice,
+            why: one.why(choice, now),
+        };
+        (seen != one.told).then(|| {
+            one.told = seen;
+            seen
+        })
+    }
+}
+
+impl One {
+    fn why(&self, choice: Choice, now: Instant) -> Option<Why> {
+        let (layer, all) = self.shown.as_ref()?;
+        if choice == Choice::Small {
+            return None;
+        }
+        let fits = if choice == Choice::Large {
+            Layer::High
+        } else {
+            self.fits
+        };
+        // What there is of that size: it, or the next larger.
+        let due = all.iter().filter(|l| **l >= fits).min().unwrap_or(layer);
+        if layer >= due {
+            return None;
+        }
+        if choice == Choice::Auto && self.asked < fits {
+            return Some(Why::Line);
+        }
+        let late = now.saturating_duration_since(self.asked_at) >= COMES_WITHIN;
+        late.then_some(Why::Sender)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,5 +477,65 @@ mod tests {
         // Nor does a clock that stands still or a number that is none.
         assert!(!line.read(start, Some(u16::MAX), Some(u32::MAX)));
         assert!(!line.read(start, Some(u16::MAX), Some(u32::MAX)));
+    }
+
+    #[test]
+    fn a_picture_is_asked_for_as_its_place_and_the_choice_say() {
+        let now = Instant::now();
+        let mut sizes = Sizes::default();
+        assert_eq!(
+            sizes.begin("camera:a", Video::Camera, "a", now),
+            Layer::High
+        );
+        assert_eq!(sizes.begin("camera:b", Video::Camera, "b", now), Layer::Mid);
+        assert_eq!(sizes.begin("a", Video::Screen, "a", now), Layer::High);
+        assert_eq!(sizes.begin("camera:c", Video::Camera, "c", now), Layer::Low);
+        // The screen and the camera of one person are two.
+        assert_eq!(sizes.of.len(), 4);
+        let key = "camera:a";
+        assert_eq!(
+            sizes.asks(key, now).map(|(_, _, layer)| layer),
+            None,
+            "asked for as it is"
+        );
+        sizes.place(key, 90.0);
+        assert_eq!(
+            sizes.asks(key, now).map(|(_, _, layer)| layer),
+            Some(Layer::Low)
+        );
+        sizes.choose(key, Choice::Large);
+        assert_eq!(
+            sizes.asks(key, now).map(|(_, _, layer)| layer),
+            Some(Layer::High)
+        );
+        assert_eq!(sizes.asks(key, now).map(|(_, _, layer)| layer), None);
+        assert_eq!(sizes.asks("nobody", now), None);
+    }
+
+    #[test]
+    fn a_picture_that_is_small_against_its_place_says_why() {
+        let now = Instant::now();
+        let later = now + COMES_WITHIN;
+        let mut sizes = Sizes::default();
+        sizes.begin("a", Video::Screen, "a", now);
+        assert_eq!(sizes.news("a", now), None);
+        let both = vec![Layer::Low, Layer::High];
+        let one = sizes.of.get_mut("a").unwrap();
+        one.shown = Some((Layer::High, both.clone()));
+        let seen = sizes.news("a", now).unwrap();
+        assert!(seen.several && seen.why.is_none());
+        assert_eq!(sizes.news("a", now), None, "said once");
+        // The small one although the large one was asked for: said once it
+        // has had the time to come.
+        let one = sizes.of.get_mut("a").unwrap();
+        one.shown = Some((Layer::Low, both));
+        assert_eq!(sizes.news("a", now), None);
+        assert_eq!(sizes.news("a", later).unwrap().why, Some(Why::Sender));
+        // Asked for because of the line.
+        sizes.of.get_mut("a").unwrap().asked = Layer::Low;
+        assert_eq!(sizes.news("a", later).unwrap().why, Some(Why::Line));
+        // What one chose is no fault.
+        sizes.choose("a", Choice::Small);
+        assert_eq!(sizes.news("a", later).unwrap().why, None);
     }
 }

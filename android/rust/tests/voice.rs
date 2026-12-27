@@ -14,6 +14,7 @@ use schatter_android::Engine;
 use schatter_android::voice::{FRAME, Picture};
 use schatter_audio::{VoiceEncoder, purity};
 use schatter_core::voice::{Call, VideoCodec, VoiceEvent};
+use schatter_core::wire::{Layer, Video};
 use schatter_core::{Identity, Options, Session};
 use schatter_gate::corpus;
 use serde_json::{Value, json};
@@ -648,7 +649,7 @@ impl Sharer {
                             call.send_still(STILL).await.unwrap();
                             sharing.store(12, Ordering::Relaxed);
                         }
-                        Some(VoiceEvent::CameraKeyframeWanted) => whole = true,
+                        Some(VoiceEvent::CameraKeyframeWanted | VoiceEvent::SmallKeyframeWanted { .. }) => whole = true,
                         Some(_) => {}
                         None => return,
                     },
@@ -656,7 +657,7 @@ impl Sharer {
                         match sharing.load(Ordering::Relaxed) {
                             1 => { call.start_screen(true).await.unwrap(); sharing.store(0, Ordering::Relaxed); }
                             3 => { call.stop_screen().await.unwrap(); sharing.store(0, Ordering::Relaxed); }
-                            11 => { call.start_camera().await.unwrap(); sharing.store(0, Ordering::Relaxed); }
+                            11 => { call.start_camera_in(&[Layer::Low, Layer::High]).await.unwrap(); sharing.store(0, Ordering::Relaxed); }
                             13 => { call.stop_camera().await.unwrap(); sharing.store(0, Ordering::Relaxed); }
                             12 => {
                                 if n.is_multiple_of(2) {
@@ -665,6 +666,8 @@ impl Sharer {
                                     picture.extend(n.to_le_bytes());
                                     picture.resize(2000, 0x5a);
                                     call.send_camera(VideoCodec::Vp8, &picture);
+                                    picture.resize(500, 0x5a);
+                                    call.send_layer(Video::Camera, Layer::Low, VideoCodec::Vp8, &picture);
                                 }
                                 n += 1;
                             }
@@ -823,6 +826,26 @@ async fn a_camera_shows_a_still_and_moves_for_who_asks() {
         .await;
     let first = next_picture(&gus).await;
     assert!(first.key && first.user == camera && first.data.len() == 2000);
+    // It comes in two sizes, and the small one is there for the asking.
+    let size = gus.app.wait("its size", |u| u["t"] == "size").await;
+    let said = json!([size["user"], size["several"], size["choice"], size["why"]]);
+    assert_eq!(said, json!([camera, true, "auto", null]));
+    gus.voice(json!({ "t": "size", "user": camera, "choice": "small" }));
+    let size = gus.app.wait("the choice", |u| u["t"] == "size").await;
+    assert_eq!(size["choice"], "small");
+    let until = Instant::now() + Duration::from_secs(10);
+    while next_picture(&gus).await.data.len() != 500 {
+        assert!(Instant::now() < until, "the small one never came");
+    }
+    gus.voice(json!({ "t": "size", "user": camera, "choice": "auto" }));
+    while next_picture(&gus).await.data.len() != 2000 {
+        assert!(Instant::now() < until, "the large one never came back");
+    }
+    // Drawn as small as a thumbnail, it is asked for as one.
+    gus.voice(json!({ "t": "placed", "user": camera, "height": 90.0 }));
+    while next_picture(&gus).await.data.len() != 500 {
+        assert!(Instant::now() < until, "the small one never came again");
+    }
     gus.voice(json!({ "t": "watch", "user": camera, "on": false }));
     gus.call("no watching", |u| u["watching"] == json!([]))
         .await;

@@ -217,6 +217,7 @@ impl Media {
             | VoiceEvent::ScreenReady { .. }
             | VoiceEvent::ScreenEnded
             | VoiceEvent::KeyframeWanted
+            | VoiceEvent::SmallKeyframeWanted { .. }
             | VoiceEvent::Estimate(_) => {}
         }
     }

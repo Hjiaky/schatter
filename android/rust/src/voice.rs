@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use schatter_core::layers::{Choice, Sizes, Why};
 use schatter_core::voice::{Call, VideoCodec};
 use schatter_core::wire::{Frame, Request, Video};
 use schatter_core::{Error, Handle};
@@ -98,6 +99,16 @@ pub enum Cmd {
     Keyframe {
         user: String,
     },
+    /// In which size what is watched is to come: `auto`, `large` or `small`.
+    Size {
+        user: String,
+        choice: String,
+    },
+    /// How many of the phone's pixels high it is drawn.
+    Placed {
+        user: String,
+        height: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -134,6 +145,16 @@ pub enum Update {
     /// A picture of someone whose camera is on, sent to everyone in the call
     /// every half minute: a JPEG in base64, of a size the core checked.
     Still { user: String, data: String },
+    /// In which size something watched comes: whether there are several to
+    /// choose from, what was chosen, and, where it is smaller than there is
+    /// room for, whose doing that is: `line` (this phone's) or `sender`.
+    Size {
+        user: String,
+        several: bool,
+        choice: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        why: Option<&'static str>,
+    },
     /// Who is speaking, one's own id included; five times a second at most
     /// and only when it changed.
     Speaking { users: Vec<String> },
@@ -208,6 +229,10 @@ pub(crate) struct Voice {
     push: bool,
     talk: bool,
     watching: BTreeSet<String>,
+    /// In which size each of them comes.
+    sizes: Sizes,
+    /// The server said something of a size.
+    resized: bool,
     /// Screens to watch again once a call that broke is back.
     rewatch: BTreeSet<String>,
     /// Somebody is told to be speaking.
@@ -283,6 +308,8 @@ pub(crate) enum Event {
     Refused(String),
     /// A still of someone.
     Still(String, String),
+    /// The server said something of a size.
+    Sizes,
 }
 
 /// Sends what is asked of one server.
@@ -345,6 +372,8 @@ impl Voice {
             push: false,
             talk: false,
             watching: BTreeSet::new(),
+            sizes: Sizes::default(),
+            resized: false,
             rewatch: BTreeSet::new(),
             spoke: false,
             look: false,
@@ -406,6 +435,32 @@ impl Voice {
                 }
                 true
             }
+            Frame::LayerShown {
+                user,
+                kind,
+                layer,
+                layers,
+            } => {
+                if here {
+                    let key = match kind {
+                        Video::Screen => user.clone(),
+                        Video::Camera => camera(user),
+                    };
+                    self.sizes.shown(&key, *layer, layers);
+                    self.resized = true;
+                }
+                true
+            }
+            // Of what this phone sends, which is its voice.
+            Frame::LayersWanted { .. } => true,
+            Frame::Error {
+                code,
+                reference: Some(user),
+                ..
+            } if here && code == "rate_limited" => {
+                self.sizes.refused(user);
+                false
+            }
             Frame::VoiceState { .. } | Frame::Ready(_) => {
                 self.look |= here;
                 false
@@ -439,6 +494,9 @@ impl Voice {
         }
         if let Some((user, data)) = self.stills.pop_first() {
             return Event::Still(user, data);
+        }
+        if std::mem::take(&mut self.resized) {
+            return Event::Sizes;
         }
         tokio::select! {
             Some((number, told)) = self.told_rx.recv() => Event::Told(number, told),
@@ -496,6 +554,8 @@ impl Voice {
         self.shared.set_line(None);
         self.shared.stage.clear();
         self.watching.clear();
+        self.sizes.clear();
+        self.resized = false;
         self.silenced = false;
         if let Some(call) = self.call.take() {
             self.sound.stop();
@@ -643,6 +703,19 @@ impl Worker {
                 self.voice.set_open();
             }
             Cmd::Keyframe { user } => self.voice.shared.stage.broken(&user),
+            Cmd::Size { user, choice } => {
+                let choice = match choice.as_str() {
+                    "large" => Choice::Large,
+                    "small" => Choice::Small,
+                    _ => Choice::Auto,
+                };
+                self.voice.sizes.choose(&user, choice);
+                self.voice_sizes().await;
+            }
+            Cmd::Placed { user, height } => {
+                self.voice.sizes.place(&user, height);
+                self.voice_sizes().await;
+            }
         }
     }
 
@@ -660,6 +733,7 @@ impl Worker {
                 }
             }
             Event::Look => self.voice_look().await,
+            Event::Sizes => self.voice_sizes().await,
             Event::Still(user, data) => {
                 // Of someone else in the call whose camera is on, and a
                 // picture: anything else is not looked at.
@@ -854,6 +928,10 @@ impl Worker {
                     loss_down: of_one(link.lost_in),
                 };
                 voice.out.tell(engine::Update::Voice(update)).await;
+                voice
+                    .sizes
+                    .measured(Instant::now(), link.lost_in, link.rtt_ms);
+                self.voice_sizes().await;
             }
             Told::Closed(why) => self.voice_closed(&why).await,
         }
@@ -934,6 +1012,11 @@ impl Worker {
             return false;
         };
         let handle = self.handle(&call.server);
+        let several = self
+            .conns
+            .get(&call.server)
+            .and_then(|c| c.state.as_ref())
+            .is_some_and(|state| state.server.has("simulcast"));
         let voice = &mut self.voice;
         let changed = if on {
             shares && voice.watching.len() < MAX_WATCHED && voice.watching.insert(user.to_owned())
@@ -948,19 +1031,63 @@ impl Worker {
         } else {
             voice.shared.stage.unwatch(user);
         }
-        let request = match user.strip_prefix(CAMERA) {
-            Some(user) => Request::Watch {
-                user: user.to_owned(),
-                kind: Video::Camera,
-                on,
-            },
-            None => Request::ScreenWatch {
-                user: user.to_owned(),
+        let (whose, kind) = match user.strip_prefix(CAMERA) {
+            Some(whose) => (whose, Video::Camera),
+            None => (user, Video::Screen),
+        };
+        if !on {
+            voice.sizes.end(user);
+        }
+        let layer = (on && several).then(|| voice.sizes.begin(user, kind, whose, Instant::now()));
+        let request = match kind {
+            Video::Screen if layer.is_none() => Request::ScreenWatch {
+                user: whose.to_owned(),
                 watch: on,
+            },
+            _ => Request::Watch {
+                user: whose.to_owned(),
+                kind,
+                on,
+                layer,
             },
         };
         voice.ask(handle, request);
         true
+    }
+
+    /// Asks for what is watched in the size there is use for now, and tells
+    /// the app what changed.
+    async fn voice_sizes(&mut self) {
+        let call = self.voice.call.as_ref();
+        let handle = call.and_then(|c| self.handle(&c.server));
+        let now = Instant::now();
+        for key in self.voice.sizes.keys() {
+            if let Some((user, kind, layer)) = self.voice.sizes.asks(&key, now) {
+                let watch = Request::Watch {
+                    user,
+                    kind,
+                    on: true,
+                    layer: Some(layer),
+                };
+                self.voice.ask(handle.clone(), watch);
+            }
+            if let Some(seen) = self.voice.sizes.news(&key, now) {
+                let size = Update::Size {
+                    user: key,
+                    several: seen.several,
+                    choice: match seen.choice {
+                        Choice::Auto => "auto",
+                        Choice::Large => "large",
+                        Choice::Small => "small",
+                    },
+                    why: seen.why.map(|why| match why {
+                        Why::Line => "line",
+                        Why::Sender => "sender",
+                    }),
+                };
+                self.voice.out.tell(engine::Update::Voice(size)).await;
+            }
+        }
     }
 
     /// What the voice channels say changed: a watched screen that ended, or
@@ -976,6 +1103,7 @@ impl Worker {
             .collect();
         for user in &over {
             self.voice.watching.remove(user);
+            self.voice.sizes.end(user);
             self.voice.shared.stage.unwatch(user);
         }
         let Some((server, channel)) = &self.voice.wanted else {

@@ -25,7 +25,7 @@ mod camera;
 mod sizes;
 
 pub use camera::{CameraOptions, camera_key};
-pub use sizes::{SizeSeen, Why};
+pub use schatter_core::layers::{SizeSeen, Why};
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
@@ -1490,7 +1490,7 @@ struct Worker {
     /// When a still of whom was last read.
     stills_read: HashMap<String, Instant>,
     /// In which sizes the pictures that are watched come.
-    sizes: sizes::Sizes,
+    sizes: schatter_core::layers::Sizes,
     /// Whether the server was asked to end the screen and has not said
     /// yet that it did.
     share_stopping: bool,
@@ -1691,7 +1691,7 @@ impl Worker {
             camera_stopping: false,
             camera_waits: None,
             stills_read: HashMap::new(),
-            sizes: sizes::Sizes::default(),
+            sizes: Default::default(),
             share_stopping: false,
             rejoin_at: None,
             parked: None,
@@ -2523,7 +2523,7 @@ impl Worker {
                     } if code == "rate_limited"
                         && self.call.as_ref().is_some_and(|c| c.server == server) =>
                     {
-                        self.size_refused(user);
+                        self.sizes.refused(user);
                     }
                     Frame::Error {
                         reference, message, ..

@@ -870,10 +870,11 @@ async fn what_a_size_looks_like() {
             look == "dark-en"
         );
         // The pointer on it, for its buttons.
-        let said = app.said.borrow();
-        let tile = said.iter().rev().find(|l| l.starts_with("TRACE tile "));
-        let line = tile.expect("its tile").clone();
-        drop(said);
+        let line = {
+            let said = app.said.borrow();
+            let tile = said.iter().rev().find(|l| l.starts_with("TRACE tile "));
+            tile.expect("its tile").clone()
+        };
         let place = line.split(' ').rev().skip(1).take(2);
         let place = place.flat_map(|two| two.split([',', 'x']));
         let place: Vec<f32> = place.map(|n| n.parse().unwrap()).collect();

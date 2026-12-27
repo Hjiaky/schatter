@@ -149,6 +149,17 @@ data class CallState(
     val on: Boolean get() = status != CallStatus.IDLE
 }
 
+/** In which size something watched comes (`voice.size`). */
+@Serializable
+data class SizeState(
+    /** There are several to choose from. */
+    val several: Boolean = false,
+    /** `auto`, `large` or `small`. */
+    val choice: String = "auto",
+    /** Smaller than there is room for: because of this phone's `line`, or of its `sender`. */
+    val why: String? = null,
+)
+
 @Serializable
 data class LinkState(
     val rtt: Float? = null,
