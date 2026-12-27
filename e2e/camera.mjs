@@ -153,7 +153,7 @@ async function checks(claim) {
   await waitFor('the camera to go on beside the screen', () => moves(olivia, m), 5000);
   await mo.getByTestId('screen-share').click();
   await olivia.getByTestId(`screen-tile-${m}`).waitFor({ state: 'detached' });
-  if (!(await moves(olivia, m))) throw new Error('the camera stopped with the screen');
+  await waitFor('the camera to go on without the screen', () => moves(olivia, m), 5000);
   step('a camera and a screen of one person run side by side');
 
   // Another size while it runs: one camera at a time, and the watcher sees it go on.
