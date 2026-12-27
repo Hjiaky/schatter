@@ -9,6 +9,7 @@
 //! - [`State`]: what a client knows about a server, kept up from the frames.
 //! - [`wire`]: the frames of the protocol.
 //! - [`verify`]: the signature checks, for whoever keeps messages.
+//! - [`dm`]: conversations sealed between their two people.
 //! - [`ephemeral`]: messages kept by nobody, and their files on the way in.
 //! - [`voice`]: a voice connection: microphone, the others' voices, screens.
 //! - [`http`]: plain HTTP to a server, for pictures, files and uploads.
@@ -18,6 +19,7 @@
 //! it keeps has an end; what goes wrong comes back as an [`Error`].
 
 mod address;
+pub mod dm;
 pub mod ephemeral;
 mod error;
 pub mod http;
@@ -31,6 +33,7 @@ pub mod voice;
 pub mod wire;
 
 pub use address::{Address, private_host};
+pub use dm::{Pins, Seal};
 pub use error::{Error, Result};
 pub use identity::Identity;
 pub use idfile::IdentityFile;

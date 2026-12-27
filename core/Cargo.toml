@@ -23,6 +23,10 @@ base64 = "0.22"
 # already; `parallel` stays off, so that no threads are started for it.
 argon2 = { version = "0.6", default-features = false, features = ["zeroize"] }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+# The key of a conversation (`src/dm.rs`): X25519 of two identities, and
+# HKDF. Both are crates that voice has here already.
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
+hkdf = "0.13"
 unicode-normalization = { version = "0.1", default-features = false }
 zeroize = "1"
 str0m = { version = "0.25", default-features = false, features = ["rust-crypto"] }

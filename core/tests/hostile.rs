@@ -4744,3 +4744,587 @@ async fn commands_are_offered_only_where_a_bot_signed_them() {
             .is_none_or(|l| { l.messages.iter().all(|m| state.commands_of(m).is_empty()) })
     );
 }
+
+// ------------------------------------------- sealed conversations (dm_enc)
+
+mod sealed {
+    use super::*;
+    use schatter_core::dm::{Conversation, Purpose};
+    use schatter_core::{Pins, Seal, State};
+
+    const CAN: i64 = 1_700_000_000_000;
+
+    struct Two {
+        /// Who is connected, and whom they talk to.
+        ada: Identity,
+        mo: Identity,
+        server: Identity,
+        channel: String,
+    }
+
+    impl Two {
+        fn new() -> Self {
+            let [ada, mo, server] = [me(), me(), me()];
+            let channel = schatter_proto::dm_channel_id(server.id(), ada.id(), mo.id());
+            Self {
+                ada,
+                mo,
+                server,
+                channel,
+            }
+        }
+
+        fn talk(&self) -> Conversation {
+            Conversation::new(&self.mo, self.server.id(), self.ada.id()).unwrap()
+        }
+
+        /// Mo as the server tells of him, with a statement signed by `by`.
+        fn mo_who_can(&self, by: &Identity, server: &str) -> Value {
+            let sig = by.sign(&schatter_proto::dm_key_payload(server, 1, CAN));
+            json!({"id": self.mo.id(), "name": "Mo", "role": "member",
+                   "dm_key": {"enc": 1, "ts": CAN, "sig": sig}})
+        }
+
+        fn ready(&self, mo: Value) -> Value {
+            let mut ready = ready(self.server.id(), self.ada.id());
+            ready["members"] = json!([mo]);
+            ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+            ready["dms"] = json!([self.dm()]);
+            ready
+        }
+
+        fn dm(&self) -> Value {
+            json!({"channel": self.channel, "peer": self.mo.id(), "last_seq": 1})
+        }
+
+        /// A message in the conversation, `content` and `meta` as given,
+        /// under `author`'s name and signature.
+        fn message(
+            &self,
+            seq: i64,
+            author: &Identity,
+            id: &str,
+            content: &str,
+            meta: &str,
+        ) -> Value {
+            self.message_in(&self.channel, seq, author, id, content, meta)
+        }
+
+        fn message_in(
+            &self,
+            channel: &str,
+            seq: i64,
+            author: &Identity,
+            id: &str,
+            content: &str,
+            meta: &str,
+        ) -> Value {
+            let sig = author.sign(&schatter_proto::message_payload_v2(
+                self.server.id(),
+                channel,
+                id,
+                CAN,
+                meta,
+                content,
+            ));
+            json!({"t": "message", "m": {"seq": seq, "id": id, "channel": channel,
+                "author": author.id(), "content": content, "meta": meta, "ts": CAN,
+                "at": CAN, "sig": sig}})
+        }
+    }
+
+    async fn login(ws: &mut Ws, two: &Two, first: Value) {
+        let hello = hear(ws).await;
+        let nonce = "ab".repeat(32);
+        let hers = hello["nonce"].as_str().unwrap().to_owned();
+        let proof = schatter_proto::server_proof_payload(&hers, &nonce);
+        let server = info(two.server.id());
+        let sig = two.server.sign(&proof);
+        let challenge =
+            json!({"t": "challenge", "v": 1, "server": server, "nonce": nonce, "sig": sig});
+        say(ws, challenge).await;
+        hear(ws).await;
+        say(ws, first).await;
+    }
+
+    async fn text(session: &mut Session) -> schatter_core::wire::Message {
+        loop {
+            match next(session).await {
+                Event::Frame(Frame::Message { m }) => return m,
+                Event::Closed(why) => panic!("{why:?}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Once it was seen that he can, nothing a server says leads back into
+    /// the clear: not a member without the statement, not a `ready` without
+    /// him, his conversation or the feature, not the next session.
+    #[tokio::test]
+    async fn a_server_cannot_talk_anyone_back_into_the_clear() {
+        let two = Two::new();
+        let (ada, channel) = (two.ada.clone(), two.channel.clone());
+        let pins = Pins::new();
+        for round in 0..2 {
+            let two = Two {
+                ada: two.ada.clone(),
+                mo: two.mo.clone(),
+                server: two.server.clone(),
+                channel: two.channel.clone(),
+            };
+            let bare = json!({"id": two.mo.id(), "name": "Mo", "role": "member"});
+            let mut options = server(move |mut ws| async move {
+                // In the second round he never says a thing.
+                let first = match round {
+                    0 => two.ready(two.mo_who_can(&two.mo, two.server.id())),
+                    _ => two.ready(bare.clone()),
+                };
+                login(&mut ws, &two, first).await;
+                say(&mut ws, json!({"t": "member", "member": bare})).await;
+                let mut none = two.ready(bare);
+                none["dms"] = json!([]);
+                none["members"] = json!([]);
+                say(&mut ws, none).await;
+                let gone = json!({"id": two.mo.id(), "name": "Mo", "role": "member", "gone": true});
+                say(&mut ws, json!({"t": "member", "member": gone})).await;
+                say(
+                    &mut ws,
+                    json!({"t": "read", "channel": two.channel, "seq": 1}),
+                )
+                .await;
+                let talk = Conversation::new(&two.mo, two.server.id(), two.ada.id()).unwrap();
+                for what in [Purpose::Message, Purpose::Edit, Purpose::Ephemeral] {
+                    let sent = hear(&mut ws).await;
+                    assert!(!sent.to_string().contains("secret"), "{sent}");
+                    let (id, content) = (sent["id"].as_str(), sent["content"].as_str());
+                    let opened = talk.open(what, two.ada.id(), id.unwrap(), content.unwrap());
+                    assert_eq!(opened.unwrap().1, "a secret", "{what:?}");
+                    assert_eq!(sent["meta"], r#"{"enc":1}"#);
+                }
+                say(&mut ws, json!({"t": "poked", "id": "x"})).await;
+                park(ws).await;
+            })
+            .await;
+            options.pins = pins.clone();
+            let (mut session, _) = Session::connect(&ada, &options).await.unwrap();
+            // All that the server had to say about him has been heard.
+            loop {
+                if let Event::Frame(Frame::Read { .. }) = next(&mut session).await {
+                    break;
+                }
+            }
+            session.say(&channel, "a secret", None).await.unwrap();
+            session.edit(&channel, MSG, "a secret", None).await.unwrap();
+            session.ephemeral(&channel, "a secret", 60).await.unwrap();
+            loop {
+                match next(&mut session).await {
+                    Event::Frame(Frame::Poked { .. }) => break,
+                    Event::Closed(why) => panic!("{why:?}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// A statement somebody else signed, or one for another server, is
+    /// none, and is not remembered.
+    #[tokio::test]
+    async fn a_statement_he_did_not_make_is_none() {
+        let two = Two::new();
+        let other = me();
+        let forged = [
+            two.mo_who_can(&other, two.server.id()),
+            two.mo_who_can(&two.server, two.server.id()),
+            two.mo_who_can(&two.mo, other.id()),
+            json!({"id": two.mo.id(), "name": "Mo", "role": "member",
+                   "dm_key": {"enc": 0, "ts": -5, "sig": "x"}}),
+        ];
+        for mo in forged {
+            let pins = Pins::new();
+            let first = two.ready(mo.clone());
+            let (ada, peer) = (two.ada.clone(), two.mo.id().to_owned());
+            let (key, channel) = (two.server.clone(), two.channel.clone());
+            let of = Two {
+                ada: ada.clone(),
+                mo: two.mo.clone(),
+                server: key.clone(),
+                channel: channel.clone(),
+            };
+            let mut options = server(move |mut ws| async move {
+                login(&mut ws, &of, first).await;
+                say(&mut ws, json!({"t": "member", "member": mo})).await;
+                let sent = hear(&mut ws).await;
+                assert_eq!(sent["content"], "hello");
+                say(&mut ws, json!({"t": "poked", "id": "x"})).await;
+                park(ws).await;
+            })
+            .await;
+            options.pins = pins.clone();
+            let (mut session, ready) = Session::connect(&ada, &options).await.unwrap();
+            let state = State::new(ready);
+            assert_eq!(state.seals(&channel), Some(false));
+            assert!(matches!(
+                next(&mut session).await,
+                Event::Frame(Frame::Member { .. })
+            ));
+            session.say(&channel, "hello", None).await.unwrap();
+            next(&mut session).await;
+            assert!(!pins.has(key.id(), &peer));
+        }
+    }
+
+    /// Whatever a server or the other person makes of a sealed text, it is
+    /// opened as what its author sealed or not at all, and what is not
+    /// opened is never shown as a text.
+    #[tokio::test]
+    async fn what_does_not_open_is_not_shown_as_a_text() {
+        let two = Two::new();
+        let talk = two.talk();
+        let id = |n: usize| format!("msg{n:017}");
+        let seal = |what, author: &Identity, id: &str, text: &str| {
+            talk.seal(what, author.id(), id, "", text).unwrap()
+        };
+        let enc = r#"{"enc":1}"#;
+        let (ada, mo) = (&two.ada, &two.mo);
+        let hi = |n: usize| seal(Purpose::Message, mo, &id(n), "hi");
+        let outsider = me();
+        let mut stolen = two.message(9, mo, &id(9), &hi(9), enc);
+        stolen["m"]["author"] = json!(outsider.id());
+        let big = "A".repeat(60_000);
+        let bad = vec![
+            // Sealed under another id, as another's, as another thing.
+            two.message(1, mo, &id(1), &hi(2), enc),
+            two.message(
+                2,
+                mo,
+                &id(2),
+                &seal(Purpose::Message, ada, &id(2), "hi"),
+                enc,
+            ),
+            two.message(3, mo, &id(3), &seal(Purpose::Edit, mo, &id(3), "hi"), enc),
+            two.message(
+                4,
+                mo,
+                &id(4),
+                &seal(Purpose::Ephemeral, mo, &id(4), "hi"),
+                enc,
+            ),
+            // Not sealed at all, or as nobody seals.
+            two.message(5, mo, &id(5), "just a text", enc),
+            two.message(6, mo, &id(6), "", enc),
+            two.message(7, mo, &id(7), &big, enc),
+            two.message(8, mo, &id(8), &hi(8), r#"{"enc":2}"#),
+            stolen,
+            two.message(
+                10,
+                mo,
+                &id(10),
+                &hi(10),
+                r#"{"enc":"1","re":"msg00000000000000001"}"#,
+            ),
+            // Nothing but white space inside, or a NUL.
+            two.message(
+                11,
+                mo,
+                &id(11),
+                &seal(Purpose::Message, mo, &id(11), " \n"),
+                enc,
+            ),
+            two.message(
+                12,
+                mo,
+                &id(12),
+                &seal(Purpose::Message, mo, &id(12), "a\0b"),
+                enc,
+            ),
+            // In a channel, where nobody has a key, and with the name of
+            // the field written another way.
+            two.message_in("c", 13, mo, &id(13), &hi(13), enc),
+            two.message(14, mo, &id(14), "just a text", r#"{"\u0065nc":1}"#),
+        ];
+        let count = bad.len();
+        let good = two.message(20, mo, &id(20), &hi(20), enc);
+        // Signed by nobody: it opens, and is not a word of his.
+        let mut unsigned = two.message(21, mo, &id(21), &hi(21), enc);
+        unsigned["m"]["sig"] = json!("00".repeat(64));
+        let first = two.ready(json!({"id": mo.id(), "name": "Mo", "role": "member"}));
+        let of = Two {
+            ada: two.ada.clone(),
+            mo: two.mo.clone(),
+            server: two.server.clone(),
+            channel: two.channel.clone(),
+        };
+        let pins = Pins::new();
+        let mut options = server(move |mut ws| async move {
+            login(&mut ws, &of, first).await;
+            for frame in bad {
+                say(&mut ws, frame).await;
+            }
+            say(&mut ws, unsigned).await;
+            hear(&mut ws).await;
+            say(&mut ws, good).await;
+            park(ws).await;
+        })
+        .await;
+        options.pins = pins.clone();
+        let (mut session, ready) = Session::connect(&two.ada, &options).await.unwrap();
+        let mut state = State::new(ready);
+        for n in 0..count {
+            let m = text(&mut session).await;
+            assert_eq!((m.seal, m.content.as_str()), (Seal::Shut, ""), "{n}");
+            let answered = (n == 9).then(|| r#"{"re":"msg00000000000000001"}"#.to_owned());
+            assert_eq!(m.meta, answered, "{n}");
+            state.apply(&Frame::Message { m });
+        }
+        let m = text(&mut session).await;
+        assert!(!m.verified && m.seal == Seal::Open);
+        assert!(!pins.has(two.server.id(), two.mo.id()), "nobody signed one");
+        session.request(Request::Active).await.unwrap();
+        let m = text(&mut session).await;
+        assert!(m.verified && m.seal == Seal::Open);
+        assert_eq!(m.content, "hi");
+        assert!(pins.has(two.server.id(), two.mo.id()));
+        for m in &state.log(&two.channel).unwrap().messages {
+            assert!(m.content.is_empty());
+        }
+    }
+
+    /// An edit does not say whose message it is. One that opens as the
+    /// other's is not taken for this one's, and a frame that never came
+    /// through a session is not kept as a text.
+    #[tokio::test]
+    async fn an_edit_opens_for_the_message_it_is_of() {
+        let two = Two::new();
+        let talk = two.talk();
+        let enc = r#"{"enc":1}"#;
+        let (mo, ada) = (&two.mo, &two.ada);
+        let sealed =
+            |by: &Identity, text: &str| talk.seal(Purpose::Edit, by.id(), MSG, "", text).unwrap();
+        let edited = |by: &Identity, content: &str, ts: i64| {
+            let sig = by.sign(&schatter_proto::edit_payload(
+                two.server.id(),
+                &two.channel,
+                MSG,
+                ts,
+                enc,
+                content,
+            ));
+            json!({"t": "edited", "channel": two.channel, "id": MSG, "content": content,
+                   "meta": enc, "edit": {"ts": ts, "sig": sig}})
+        };
+        let first = talk
+            .seal(Purpose::Message, mo.id(), MSG, "", "one")
+            .unwrap();
+        let frames = vec![
+            two.message(1, mo, MSG, &first, enc),
+            edited(mo, &sealed(mo, "two"), CAN + 1),
+            // Hers, of his message; his, sealed as hers; and what it was
+            // sealed as the first time.
+            edited(ada, &sealed(ada, "not mine"), CAN + 2),
+            edited(mo, &sealed(ada, "not mine"), CAN + 3),
+            edited(mo, &first, CAN + 4),
+            edited(mo, &sealed(mo, "three"), CAN + 5),
+        ];
+        let ready_frame = two.ready(two.mo_who_can(mo, two.server.id()));
+        let of = Two {
+            ada: two.ada.clone(),
+            mo: two.mo.clone(),
+            server: two.server.clone(),
+            channel: two.channel.clone(),
+        };
+        let raw = frames[1].to_string();
+        let options = server(move |mut ws| async move {
+            login(&mut ws, &of, ready_frame).await;
+            for frame in frames {
+                say(&mut ws, frame).await;
+            }
+            park(ws).await;
+        })
+        .await;
+        let (mut session, ready) = Session::connect(&two.ada, &options).await.unwrap();
+        let mut state = State::new(ready);
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            let Event::Frame(frame) = next(&mut session).await else {
+                panic!()
+            };
+            state.apply(&frame);
+            let m = &state.log(&two.channel).unwrap().messages[0];
+            seen.push((m.content.clone(), m.seal, m.verified));
+        }
+        let of = |text: &str, seal, verified| (text.to_owned(), seal, verified);
+        assert_eq!(
+            seen,
+            [
+                of("one", Seal::Open, true),
+                of("two", Seal::Open, true),
+                of("", Seal::Shut, false),
+                of("", Seal::Shut, true),
+                of("", Seal::Shut, true),
+                of("three", Seal::Open, true),
+            ]
+        );
+        state.apply(&Frame::parse(&raw).unwrap());
+        let m = &state.log(&two.channel).unwrap().messages[0];
+        assert_eq!(m.content, "three", "older than what is there");
+    }
+
+    /// The same for an ephemeral message: a list of files that is not that
+    /// of what was sealed, or is no list.
+    #[tokio::test]
+    async fn an_ephemeral_message_that_does_not_open_says_nothing() {
+        use schatter_core::ephemeral;
+        let two = Two::new();
+        let talk = two.talk();
+        let mo = two.mo.clone();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let h = "ab".repeat(32);
+        let inner = json!({"files": [{"n": "a", "s": 3, "h": h, "m": "x"}]}).to_string();
+        let eph = |n: usize, inner: &str, outer: Value| {
+            let id = format!("eph{n:017}");
+            let content = talk
+                .seal(Purpose::Ephemeral, mo.id(), &id, inner, "psst")
+                .unwrap();
+            let meta = outer.to_string();
+            let sig = mo.sign(&schatter_proto::ephemeral_payload(
+                two.server.id(),
+                &two.channel,
+                &id,
+                now,
+                60,
+                &meta,
+                &content,
+            ));
+            json!({"t": "eph", "e": {"id": id, "channel": two.channel, "author": mo.id(),
+                "ts": now, "ttl": 60, "content": content, "meta": meta, "sig": sig, "at": now}})
+        };
+        let one = |s: u64| json!({"s": s, "h": h});
+        let bad = vec![
+            // Files outside that are not inside, and the other way round;
+            // of another size; more than can be; and no list at all.
+            eph(1, "", json!({"enc": 1, "files": [one(16_424)]})),
+            eph(2, &inner, json!({"enc": 1})),
+            eph(3, &inner, json!({"enc": 1, "files": [one(3)]})),
+            eph(
+                4,
+                &inner,
+                json!({"enc": 1, "files": [one(16_424), one(16_424)]}),
+            ),
+            eph(5, &inner, json!({"enc": 1, "files": [one(u64::MAX)]})),
+            eph(6, "x", json!({"enc": 1, "files": [one(16_424)]})),
+            eph(
+                7,
+                &inner,
+                json!({"enc": 1, "files": [one(16_424)], "n": "a"}),
+            ),
+            eph(8, "", json!({"enc": 9})),
+        ];
+        let count = bad.len();
+        let good = eph(9, &inner, json!({"enc": 1, "files": [one(16_424)]}));
+        let first = two.ready(json!({"id": mo.id(), "name": "Mo", "role": "member"}));
+        let of = Two {
+            ada: two.ada.clone(),
+            mo: two.mo.clone(),
+            server: two.server.clone(),
+            channel: two.channel.clone(),
+        };
+        let options = server(move |mut ws| async move {
+            login(&mut ws, &of, first).await;
+            for frame in bad {
+                say(&mut ws, frame).await;
+            }
+            say(&mut ws, good).await;
+            park(ws).await;
+        })
+        .await;
+        let (mut session, _) = Session::connect(&two.ada, &options).await.unwrap();
+        for n in 0..count {
+            let Event::Frame(Frame::Eph { e }) = next(&mut session).await else {
+                panic!("{n}")
+            };
+            assert_eq!((e.seal, e.content.as_str()), (Seal::Shut, ""), "{n}");
+            assert!(e.meta.is_none() && e.parts.is_none());
+        }
+        let Event::Frame(Frame::Eph { e }) = next(&mut session).await else {
+            panic!()
+        };
+        assert_eq!((e.seal, e.content.as_str()), (Seal::Open, "psst"));
+        let listed = ephemeral::files(e.meta.as_deref()).unwrap();
+        // Bytes that are not those sealed break the file and nothing else:
+        // too many, too few for its size, and the right number of others.
+        let zeros = vec![0u8; 16_424];
+        let mut incoming = ephemeral::Incoming::of(&e, &listed);
+        let broken = incoming.take(0, 0, &ephemeral::encode(&zeros));
+        assert_eq!(broken, Err((0, ephemeral::Broken::NotSigned)));
+        let mut incoming = ephemeral::Incoming::of(&e, &listed);
+        let long = vec![0u8; 16_425];
+        let broken = incoming.take(0, 0, &ephemeral::encode(&long));
+        assert_eq!(broken, Err((0, ephemeral::Broken::OutOfOrder)));
+    }
+
+    /// It is said once that this identity can, to a server that lists the
+    /// feature and has no statement of it that holds. A refusal is nobody's
+    /// news.
+    #[tokio::test]
+    async fn a_statement_is_made_once_and_its_refusal_is_not_passed_on() {
+        let two = Two::new();
+        let theirs = {
+            let payload = schatter_proto::dm_key_payload(two.server.id(), 1, CAN);
+            json!({"enc": 1, "ts": CAN, "sig": two.ada.sign(&payload)})
+        };
+        let forged = json!({"enc": 1, "ts": CAN, "sig": "00".repeat(64)});
+        for (features, there, says) in [
+            (json!(["dm_enc"]), Value::Null, true),
+            (json!(["dm_enc"]), forged, true),
+            (json!(["dm_enc"]), theirs, false),
+            (json!([]), Value::Null, false),
+        ] {
+            let mut first = two.ready(json!({"id": two.mo.id(), "name": "Mo", "role": "member"}));
+            first["server"]["features"] = features;
+            first["me"]["dm_key"] = there;
+            let of = Two {
+                ada: two.ada.clone(),
+                mo: two.mo.clone(),
+                server: two.server.clone(),
+                channel: two.channel.clone(),
+            };
+            let (ada, key) = (two.ada.id().to_owned(), two.server.id().to_owned());
+            let options = server(move |mut ws| async move {
+                login(&mut ws, &of, first.clone()).await;
+                if says {
+                    let said = hear(&mut ws).await;
+                    assert_eq!((&said["t"], &said["enc"]), (&json!("dm_key"), &json!(1)));
+                    let ts = said["ts"].as_i64().unwrap();
+                    let payload = schatter_proto::dm_key_payload(&key, 1, ts);
+                    assert!(schatter_proto::verify(
+                        &ada,
+                        &payload,
+                        said["sig"].as_str().unwrap()
+                    ));
+                }
+                let no =
+                    json!({"t": "error", "code": "rate_limited", "message": "x", "ref": "dm_key"});
+                say(&mut ws, no).await;
+                // Still none, or so it says: it is not said again.
+                say(&mut ws, first).await;
+                say(&mut ws, json!({"t": "poked", "id": "x"})).await;
+                assert_eq!(hear(&mut ws).await["t"], "active");
+                park(ws).await;
+            })
+            .await;
+            let (mut session, _) = Session::connect(&two.ada, &options).await.unwrap();
+            assert!(matches!(
+                next(&mut session).await,
+                Event::Frame(Frame::Ready(_))
+            ));
+            assert!(matches!(
+                next(&mut session).await,
+                Event::Frame(Frame::Poked { .. })
+            ));
+            session.request(Request::Active).await.unwrap();
+        }
+    }
+}

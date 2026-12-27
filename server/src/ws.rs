@@ -1005,6 +1005,31 @@ impl Conn {
         Ok(two.into_iter().find(|user| user != &self.user))
     }
 
+    /// A statement that this member has a client that opens sealed messages.
+    /// It is what others go by when they write to them, so one timed out
+    /// may make it too: it is about reading.
+    fn dm_key(&self, key: DmKey) -> Reply {
+        let app = &self.app;
+        self.limit(&self.budgets.profile)?;
+        if key.enc != DM_ENC {
+            return Err(Reject::bad("This server knows no such form of sealing."));
+        }
+        check_ts(key.ts)?;
+        // One from the future could never be replaced.
+        if key.ts > db::now_ms().saturating_add(ephemeral::CLOCK_SLACK_MS) {
+            return Err(Reject::bad("Your clock is too far ahead."));
+        }
+        let payload = auth::dm_key_payload(app.key.id(), key.enc, key.ts);
+        if !auth::verify(&self.user, &payload, &key.sig) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        // One that is no newer than the one there is changes nothing.
+        if app.db.set_dm_key(&self.user, &key)? {
+            self.broadcast_member(&self.user)?;
+        }
+        Ok(())
+    }
+
     fn send_dm_settings(&self) -> Reply {
         let app = &self.app;
         app.send_to_user(
@@ -1743,6 +1768,10 @@ impl Conn {
                 self.broadcast_member(&self.user)
             }
 
+            ClientMsg::DmKey { enc, ts, sig } => self
+                .dm_key(DmKey { enc, ts, sig })
+                .map_err(|r| r.with_ref("dm_key")),
+
             // The frames of clients from before `act`: the same actions,
             // unsigned, and for that reason not taken anymore.
             ClientMsg::ChannelCreate {}
@@ -2360,6 +2389,7 @@ impl Conn {
                 avatar: None,
                 card: None,
                 skin: None,
+                dm_key: None,
                 ..member.clone()
             },
         });
@@ -2398,6 +2428,7 @@ impl Conn {
                             avatar: None,
                             card: None,
                             skin: None,
+                            dm_key: None,
                             ..me.clone()
                         },
                     });
@@ -3191,7 +3222,7 @@ impl Conn {
             return Err(Reject::bad("A newer edit of this message exists."));
         }
         let info = meta.map(check_meta).transpose()?.unwrap_or_default();
-        check_content(content, !info.files.is_empty())?;
+        check_text(content, &info, of.kind)?;
         // An edit may drop files, never add or change one: each of its
         // entries is one of the stored meta's, as signed, in the same order.
         // Only the latest meta is stored, and edits only shrink the list, so
@@ -3480,7 +3511,7 @@ impl Conn {
             }
             None => auth::message_payload(app.key.id(), channel, id, ts, content),
         };
-        check_content(content, !info.files.is_empty())?;
+        check_text(content, &info, target.kind)?;
         let mut answered = None;
         if let Some(original) = &info.re {
             // A reply points at a message that is there, in this channel.
@@ -3608,11 +3639,15 @@ impl Conn {
                 "An ephemeral message is shown for 10 seconds to a day.",
             ));
         }
-        let files = match meta {
+        let (files, sealed) = match meta {
             Some(meta) => check_eph_meta(meta)?,
-            None => Vec::new(),
+            None => (Vec::new(), false),
         };
-        check_content(content, !files.is_empty())?;
+        if sealed {
+            check_sealed(content)?;
+        } else {
+            check_content(content, !files.is_empty())?;
+        }
         // What is above costs nothing but reading the frame; what follows
         // asks the database, checks a signature and sends to everyone.
         if !self.budgets.messages.take() {
@@ -3624,6 +3659,9 @@ impl Conn {
         active(me)?;
         let target = self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
         self.dm_reachable(channel)?;
+        if sealed && target.kind != ChannelKind::Dm {
+            return Err(not_sealed_here());
+        }
         // Not even past the server, and not in a conversation either.
         if !files.is_empty() {
             self.no_guest(me)?;
@@ -4363,6 +4401,40 @@ fn check_content(content: &str, has_files: bool) -> Reply {
     Ok(())
 }
 
+/// The text of a message or an edit, in the clear or sealed.
+fn check_text(content: &str, info: &MetaInfo, kind: ChannelKind) -> Reply {
+    if !info.enc {
+        return check_content(content, !info.files.is_empty());
+    }
+    if kind != ChannelKind::Dm {
+        return Err(not_sealed_here());
+    }
+    check_sealed(content)
+}
+
+/// In a channel nobody could open it: only two people have a key between
+/// them.
+fn not_sealed_here() -> Reject {
+    Reject::bad("Only direct messages can be sealed.")
+}
+
+/// A sealed text: base64 in its one spelling, of one of the lengths there
+/// are. What is inside is nothing this server can know.
+fn check_sealed(content: &str) -> Reply {
+    use base64::Engine as _;
+    let bytes = (content.len() <= schatter_proto::MAX_SEALED_LEN)
+        .then(|| {
+            base64::engine::general_purpose::STANDARD
+                .decode(content)
+                .ok()
+        })
+        .flatten();
+    if !bytes.is_some_and(|b| schatter_proto::sealed_len_ok(b.len())) {
+        return Err(Reject::bad("That is not a sealed message."));
+    }
+    Ok(())
+}
+
 /// Files of a channel listed at once: one frame, which has to stay far
 /// below what a connection may have queued.
 const MAX_FILES_LIST: usize = 2000;
@@ -4398,6 +4470,8 @@ struct MetaInfo {
     ttl: Option<i64>,
     /// Commands a bot offers as buttons under the message.
     cmds: Vec<String>,
+    /// The text is sealed: only its two people can open it.
+    enc: bool,
 }
 
 impl Default for MetaInfo {
@@ -4411,6 +4485,7 @@ impl Default for MetaInfo {
             dir: "/".to_owned(),
             ttl: None,
             cmds: Vec::new(),
+            enc: false,
         }
     }
 }
@@ -4485,10 +4560,15 @@ fn check_file(v: &serde_json::Value) -> Reply<MetaFile> {
     })
 }
 
+/// Size and SHA-256 of a file of an ephemeral message.
+type EphFile = (u64, [u8; 32]);
+
 /// The `meta` of an ephemeral message: `{"files":[...]}` and nothing else,
-/// each file with its name, size, SHA-256, type and maybe `sp`. Returns
-/// size and hash of each.
-fn check_eph_meta(meta: &str) -> Reply<Vec<(u64, [u8; 32])>> {
+/// each file with its name, size, SHA-256, type and maybe `sp`. Of one that
+/// is sealed, `"enc":1` and maybe files, each with the size and the SHA-256
+/// of what goes over the wire and nothing else. Returns size and hash of
+/// each, and whether it is sealed.
+fn check_eph_meta(meta: &str) -> Reply<(Vec<EphFile>, bool)> {
     use serde_json::Value;
     let bad = || Reject::bad("Invalid file in the message metadata.");
     if meta.len() > MAX_META_LEN || !auth::one_line(meta) {
@@ -4496,7 +4576,11 @@ fn check_eph_meta(meta: &str) -> Reply<Vec<(u64, [u8; 32])>> {
     }
     let map: serde_json::Map<String, Value> = serde_json::from_str(meta)
         .map_err(|_| Reject::bad("Message metadata must be a JSON object."))?;
-    if map.keys().any(|k| k != "files") {
+    let sealed = check_enc(&map, &["files"])?;
+    if sealed && !map.contains_key("files") {
+        return Ok((Vec::new(), true));
+    }
+    if map.keys().any(|k| k != "files" && k != "enc") {
         return Err(Reject::bad("Invalid message metadata."));
     }
     let Some(Value::Array(list)) = map.get("files") else {
@@ -4511,18 +4595,22 @@ fn check_eph_meta(meta: &str) -> Reply<Vec<(u64, [u8; 32])>> {
         let Value::Object(f) = f else {
             return Err(bad());
         };
-        if f.keys()
-            .any(|k| !matches!(k.as_str(), "n" | "s" | "h" | "m" | "sp"))
-        {
+        if f.keys().any(|k| match k.as_str() {
+            "s" | "h" => false,
+            "n" | "m" | "sp" => sealed,
+            _ => true,
+        }) {
             return Err(bad());
         }
         let text = |key: &str| f.get(key).and_then(Value::as_str);
         let h = text("h").filter(|h| auth::is_hex(h, 64)).ok_or_else(bad)?;
-        text("n").filter(|n| valid_file_name(n)).ok_or_else(bad)?;
-        // Shown by every client and never trusted, so only its size is checked.
-        text("m")
-            .filter(|m| (1..=100).contains(&m.len()))
-            .ok_or_else(bad)?;
+        if !sealed {
+            text("n").filter(|n| valid_file_name(n)).ok_or_else(bad)?;
+            // Shown by every client and never trusted, so only its size is checked.
+            text("m")
+                .filter(|m| (1..=100).contains(&m.len()))
+                .ok_or_else(bad)?;
+        }
         let s = f
             .get("s")
             .and_then(Value::as_u64)
@@ -4545,7 +4633,7 @@ fn check_eph_meta(meta: &str) -> Reply<Vec<(u64, [u8; 32])>> {
             "The files of an ephemeral message are at most 8 MB together.",
         ));
     }
-    Ok(out)
+    Ok((out, sealed))
 }
 
 /// `meta` is stored and passed on byte for byte; it is only checked here.
@@ -4630,7 +4718,26 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         dir: dir.to_owned(),
         ttl,
         cmds,
+        enc: check_enc(&map, &["re"])?,
     })
+}
+
+/// Whether `meta` says that the text is sealed, in the form this server
+/// knows. Beside it stands only what the server has to see: everything
+/// else goes inside.
+fn check_enc(map: &serde_json::Map<String, serde_json::Value>, beside: &[&str]) -> Reply<bool> {
+    match map.get("enc") {
+        None => Ok(false),
+        Some(v)
+            if v.as_u64() == Some(DM_ENC.into())
+                && map
+                    .keys()
+                    .all(|k| k == "enc" || beside.contains(&k.as_str())) =>
+        {
+            Ok(true)
+        }
+        Some(_) => Err(Reject::bad("Invalid metadata of a sealed message.")),
+    }
 }
 
 /// Only a bot's messages offer commands: a button under a person's words

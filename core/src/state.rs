@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::dm::Seal;
 use crate::verify;
 use crate::wire::{
     Channel, ChannelKind, Dm, FileRef, Frame, Group, MAX_GROUPS, Member, Message, ReactionCount,
@@ -115,6 +116,8 @@ pub struct State {
     /// Who is in which voice channel, by user.
     pub voice: BTreeMap<String, VoiceState>,
     pub file_key: String,
+    /// Which conversations are sealed ([`State::seals`]).
+    seals: Option<crate::dm::Seals>,
     logs: HashMap<String, Log>,
     /// The channels whose logs were opened ([`State::use_log`]) or paged,
     /// the longest ago first; only channels that have a log.
@@ -139,6 +142,7 @@ impl State {
             dms: Vec::new(),
             voice: BTreeMap::new(),
             file_key: String::new(),
+            seals: None,
             logs: HashMap::new(),
             log_use: Vec::new(),
             former: HashMap::new(),
@@ -156,7 +160,9 @@ impl State {
     /// listed; what does not fit the bounds of [`crate::wire`] not at all.
     fn ready(&mut self, ready: Ready) {
         let was_guest = self.is_guest();
+        self.seals = ready.seals;
         self.me = ready.me;
+        self.me.dm_key = None;
         self.server = ready.server;
         let mut seen = HashSet::new();
         self.channels = ready
@@ -232,10 +238,12 @@ impl State {
     }
 
     /// Takes in a member, or one again, within [`MAX_MEMBERS_BYTES`].
-    fn put_member(&mut self, member: Member) {
+    fn put_member(&mut self, mut member: Member) {
         if !member.fits() {
             return;
         }
+        // For the session, which has read it.
+        member.dm_key = None;
         let old = self.members.get(&member.id).map_or(0, weigh_member);
         let bytes = self.members_bytes - old + weigh_member(&member);
         if bytes <= MAX_MEMBERS_BYTES {
@@ -282,6 +290,15 @@ impl State {
 
     pub fn channels_of(&self, kind: ChannelKind) -> impl Iterator<Item = &Channel> {
         self.channels.iter().filter(move |c| c.kind == kind)
+    }
+
+    /// Whether what is written into this conversation goes out sealed, as
+    /// of now; `None` for a channel. Without a session (a state made from
+    /// frames alone) nothing is.
+    pub fn seals(&self, channel: &str) -> Option<bool> {
+        self.dms.iter().find(|d| d.channel == channel)?;
+        let of = |seals: &crate::dm::Seals| seals.of(channel);
+        Some(self.seals.as_ref().and_then(of).unwrap_or(false))
     }
 
     /// The messages known of a channel.
@@ -410,6 +427,7 @@ impl State {
                     if member.id == self.me.id {
                         let was_guest = self.is_guest();
                         self.me = member.clone();
+                        self.me.dm_key = None;
                         changed.messages = self.guest_changed(was_guest);
                     }
                     self.put_member(member.clone());
@@ -596,6 +614,7 @@ impl State {
                 content,
                 meta,
                 edit,
+                opened,
             } => {
                 let server_id = self.server.id.clone();
                 let fits = frame.fits();
@@ -608,6 +627,19 @@ impl State {
                     m.edit = Some(edit.clone());
                     // Here the author is known, so here it is checked.
                     m.verified = verify::message(&server_id, m);
+                    // What was signed is what came. What is read is what
+                    // was inside, if it is this author's.
+                    m.seal = Seal::Plain;
+                    if crate::dm::is_sealed(meta.as_deref()) {
+                        match opened.as_ref().filter(|o| o.author == m.author) {
+                            Some(opened) => {
+                                m.content = opened.content.clone();
+                                m.meta = opened.meta.clone();
+                                m.seal = Seal::Open;
+                            }
+                            None => crate::dm::shut(m),
+                        }
+                    }
                     self.settle(channel);
                     changed.messages = true;
                 }
@@ -775,6 +807,11 @@ impl State {
 /// is replaced, so a message heard live and again in a page is one.
 fn insert(log: &mut Log, mut m: Message) {
     m.mend();
+    // A session opened it or said that it does not open. Whoever hands this
+    // frames may not be one: what is sealed is not kept as a text.
+    if m.seal == Seal::Plain && crate::dm::is_sealed(m.meta.as_deref()) {
+        crate::dm::shut(&mut m);
+    }
     if let Some(at) = log.messages.iter().position(|known| known.id == m.id) {
         log.messages.remove(at);
     }
@@ -913,6 +950,7 @@ fn react(reactions: &mut Vec<ReactionCount>, emoji: &str, on: bool, mine: bool) 
 mod tests {
     use super::*;
     use crate::Identity;
+    use crate::dm::Seal;
     use crate::wire::{Edit, Role};
     use schatter_proto as proto;
 
@@ -931,6 +969,7 @@ mod tests {
             avatar: None,
             card: None,
             skin: None,
+            dm_key: None,
         }
     }
 
@@ -984,6 +1023,7 @@ mod tests {
             ping: false,
             files: vec![],
             verified: false,
+            seal: Seal::Plain,
         };
         m.verified = verify::message(SERVER, &m);
         m
@@ -1260,6 +1300,7 @@ mod tests {
                     SERVER, "general", &id, ts, "", content,
                 )),
             },
+            opened: None,
         };
         // Her own edit holds.
         state.apply(&edit(&me, 2, "what I meant"));

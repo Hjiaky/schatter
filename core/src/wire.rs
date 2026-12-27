@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::dm::Seal;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelKind {
@@ -169,6 +171,9 @@ pub enum Request {
         ts: i64,
         sig: String,
     },
+    /// States that this identity has a client that opens sealed messages
+    /// (feature `dm_enc`). A session does so by itself.
+    DmKey(DmKey),
     History {
         channel: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -705,6 +710,28 @@ pub struct Member {
     /// The item they wear. Only ever within its ranges; see [`Skin`].
     #[serde(default)]
     pub skin: Option<Skin>,
+    /// Their statement that they have a client that opens sealed messages
+    /// (feature `dm_enc`). A session reads it: [`crate::dm`].
+    #[serde(default)]
+    pub dm_key: Option<DmKey>,
+}
+
+/// Who signed it has a client that opens sealed messages up to the form
+/// `enc`, as of `ts`, on one server ([`schatter_proto::dm_key_payload`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmKey {
+    pub enc: u32,
+    pub ts: i64,
+    pub sig: String,
+}
+
+impl DmKey {
+    /// Whether it is what such a statement can be.
+    pub fn sound(&self) -> bool {
+        self.enc >= 1
+            && (0..=schatter_proto::MAX_TIME_MS).contains(&self.ts)
+            && schatter_proto::is_hex(&self.sig, 128)
+    }
 }
 
 /// What an item looks like follows from these three; how is the
@@ -832,6 +859,9 @@ impl Member {
         }
         if self.skin.is_some_and(|skin| !skin.sound()) {
             self.skin = None;
+        }
+        if self.dm_key.as_ref().is_some_and(|key| !key.sound()) {
+            self.dm_key = None;
         }
     }
 }
@@ -1076,6 +1106,10 @@ pub struct Message {
     /// that puts words in someone's mouth is shown up by this.
     #[serde(skip_deserializing)]
     pub verified: bool,
+    /// How it came: in the clear, or sealed ([`crate::dm`]). `content` and
+    /// `meta` are what was inside where it was opened. Filled in here.
+    #[serde(skip)]
+    pub seal: Seal,
 }
 
 /// The `meta` of a message that offers `commands` as buttons, for a bot to
@@ -1145,6 +1179,13 @@ pub struct Ephemeral {
     /// When the server passed it on (unix ms). Not signed.
     #[serde(default)]
     pub at: i64,
+    /// As of a [`Message`].
+    #[serde(skip)]
+    pub seal: Seal,
+    /// What opens its files, where they come sealed: for
+    /// [`crate::ephemeral::Incoming::of`].
+    #[serde(skip)]
+    pub parts: Option<crate::dm::Parts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1322,6 +1363,10 @@ pub struct Ready {
     /// The group whose members earn cases.
     #[serde(default)]
     pub cases_group: Option<String>,
+    /// Which conversations are sealed. Not from the server: filled in by
+    /// the session this came through.
+    #[serde(skip)]
+    pub seals: Option<crate::dm::Seals>,
 }
 
 impl Ready {
@@ -1402,7 +1447,9 @@ pub enum Frame {
     },
     /// The text of a message was replaced. The frame does not name the
     /// author, so whoever keeps the message checks the new signature with
-    /// [`crate::verify::edited`].
+    /// [`crate::verify::edited`]. In a sealed conversation `content` and
+    /// `meta` are what was signed, not what is to be read: that is in
+    /// `opened`, if it opens as sealed by one of the two.
     Edited {
         channel: String,
         id: String,
@@ -1410,6 +1457,8 @@ pub enum Frame {
         #[serde(default)]
         meta: Option<String>,
         edit: Edit,
+        #[serde(skip)]
+        opened: Option<crate::dm::Opened>,
     },
     FileTicket {
         id: String,
@@ -1794,6 +1843,7 @@ impl Frame {
                 content,
                 meta,
                 edit,
+                ..
             } => {
                 id_fits(channel)
                     && id_fits(id)

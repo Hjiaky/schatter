@@ -5193,6 +5193,8 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
                              "sha256": "ab".repeat(32)}),
                 53 => json!({"t": "files_list", "channel": channel}),
                 54 => json!({"t": "reactions_get", "id": message}),
+                55 if rng.chance(50) => json!({"t": "dm_key", "enc": 1, "ts": ts,
+                    "sig": who.sign(&auth::dm_key_payload(sid, 1, ts))}),
                 55 => json!({"t": "set_name", "name": "Crowd"}),
                 56 => json!({"t": "voice_join", "channel": known.voice,
                              "sdp": include_str!("fixtures/chrome_offer.sdp")}),
@@ -15470,12 +15472,15 @@ async fn who_joined_before_there_was_guest_mode_sees_from_the_day_they_came() {
     owner.recv_t("message").await;
     stop(&dir).await;
     let db = database(&server);
-    // As version 16 left it: without what 17 to 19 brought.
+    // As version 16 left it: without what 17 to 20 brought.
     db.execute_batch(
         "ALTER TABLE users DROP COLUMN join_seq;
          ALTER TABLE users DROP COLUMN bot;
          DROP INDEX files_expires;
          ALTER TABLE files DROP COLUMN expires;
+         ALTER TABLE users DROP COLUMN dm_enc;
+         ALTER TABLE users DROP COLUMN dm_ts;
+         ALTER TABLE users DROP COLUMN dm_sig;
          DELETE FROM meta WHERE key = 'guests';
          PRAGMA user_version = 16;",
     )
@@ -15908,4 +15913,385 @@ async fn a_file_whose_time_is_over_is_not_handed_out_until_it_is_swept() {
     app.db.end_files_of("aminuteaminute01").unwrap();
     let (s, _, _) = http(&server, "GET", &get_file(&h, "a.bin", &key), b"").await;
     assert_eq!(s, 404);
+}
+
+// ------------------------------------------- sealed conversations (dm_enc)
+
+/// What a sealed text looks like from outside, of the size `text` filled up
+/// to. The server never opens one, so here nothing is inside.
+fn sealed(text: usize) -> String {
+    b64(&blob(text + 40))
+}
+
+impl Client {
+    async fn dm_key(&mut self, enc: u32, ts: i64) {
+        let sig = self.sign(&auth::dm_key_payload(&self.server_id, enc, ts));
+        self.send(json!({"t": "dm_key", "enc": enc, "ts": ts, "sig": sig}))
+            .await;
+    }
+
+    /// The conversation with `peer`.
+    async fn talk_to(&mut self, peer: &str) -> String {
+        self.send(json!({"t": "dm_open", "user": peer})).await;
+        self.recv_t("dm").await["dm"]["channel"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// Edits a message, with `meta`; the first `edited` or `error` after.
+    async fn edit_text(&mut self, channel: &str, id: &str, content: &str, meta: &str) -> Value {
+        let ts = now_ms();
+        let payload = auth::edit_payload(&self.server_id, channel, id, ts, meta, content);
+        let sig = self.sign(&payload);
+        self.send(json!({"t": "edit", "channel": channel, "id": id, "ts": ts,
+                         "content": content, "meta": meta, "sig": sig}))
+            .await;
+        loop {
+            let frame = self.recv().await;
+            if frame["t"] == "edited" || frame["t"] == "error" {
+                return frame;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn who_can_open_sealed_messages_says_so_and_is_passed_on() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    assert!(lists(&ready["server"], "dm_enc"));
+    let mut mia = others.pop().unwrap();
+    assert!(ready["me"].get("dm_key").is_none());
+
+    let now = now_ms();
+    mia.dm_key(1, now).await;
+    let has = |m: &Value| m["dm_key"].is_object();
+    let member = owner.member_like(&mia.id.clone(), has).await;
+    assert_eq!(member["dm_key"]["enc"], 1);
+    assert_eq!(member["dm_key"]["ts"], now);
+    assert!(auth::verify(
+        &mia.id,
+        &auth::dm_key_payload(&mia.server_id, 1, now),
+        member["dm_key"]["sig"].as_str().unwrap(),
+    ));
+
+    // The same again, and an older one, change nothing and are told nobody.
+    mia.dm_key(1, now).await;
+    owner.expect_no("member").await;
+    mia.dm_key(1, now - 1).await;
+    owner.expect_no("member").await;
+
+    // Whoever comes later is told with the member, and so is she herself:
+    // her other devices need not say it again.
+    let (_, ready) = again(&server, &owner.key, "Olivia").await;
+    let listed = ready["members"].as_array().unwrap();
+    let there = listed.iter().find(|m| m["id"] == mia.id.as_str()).unwrap();
+    assert_eq!(there["dm_key"]["ts"], now);
+    let (mut mia, ready) = again(&server, &mia.key, "Mia").await;
+    assert_eq!(ready["me"]["dm_key"]["ts"], now);
+
+    // Leaving does not take it back: what was written to her sealed is not
+    // to be followed by something in the clear once she is here again.
+    mia.act(json!({"k": "leave"})).await;
+    owner
+        .member_like(&mia.id.clone(), |m| m["gone"] == true)
+        .await;
+    let code = invite_by(&mut owner).await;
+    let join = Join {
+        name: "Mia",
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let (_, ready) = Client::connect(&server, mia.key.clone(), join).await;
+    assert_eq!(ready["me"]["dm_key"]["ts"], now);
+}
+
+#[tokio::test]
+async fn a_statement_that_is_none_is_refused() {
+    let names = ["Mia", "Max", "Ida", "Ben"];
+    let (server, owner, _, mut others) = server_with(&names).await;
+    let now = now_ms();
+    let sid = owner.server_id.clone();
+    let good = |c: &Client, server: &str, enc: u32, ts: i64| {
+        c.sign(&auth::dm_key_payload(server, enc, ts))
+    };
+    let frame =
+        |enc: u32, ts: i64, sig: String| json!({"t": "dm_key", "enc": enc, "ts": ts, "sig": sig});
+    let day = 86_400_000;
+    // Three each: the budget is that of a name, three at once.
+    for (n, who) in others.iter_mut().enumerate() {
+        let bad = match n {
+            // Signed by nobody, by someone else, for another server.
+            0 => [
+                frame(1, now, "00".repeat(64)),
+                frame(1, now, good(&owner, &sid, 1, now)),
+                frame(1, now, good(who, &"ab".repeat(32), 1, now)),
+            ],
+            // For another form or another time, and no signature at all.
+            1 => [
+                frame(1, now, good(who, &sid, 2, now)),
+                frame(1, now, good(who, &sid, 1, now - 1)),
+                frame(1, now, String::new()),
+            ],
+            // A form this server does not know, a time not yet come.
+            2 => [
+                frame(0, now, good(who, &sid, 0, now)),
+                frame(2, now, good(who, &sid, 2, now)),
+                frame(1, now + day, good(who, &sid, 1, now + day)),
+            ],
+            // Times there are none, and a fourth beyond the budget.
+            _ => [
+                frame(1, i64::MAX, good(who, &sid, 1, i64::MAX)),
+                frame(1, -1, good(who, &sid, 1, -1)),
+                frame(1, i64::MIN, good(who, &sid, 1, i64::MIN)),
+            ],
+        };
+        for frame in bad {
+            who.send(frame.clone()).await;
+            let error = who.recv_t("error").await;
+            assert_eq!(error["ref"], "dm_key", "{frame}: {error}");
+            let code = error["code"].as_str().unwrap();
+            let fault = ["bad_request", "bad_signature"].contains(&code);
+            assert!(fault, "{frame}: {error}");
+        }
+        who.dm_key(1, now).await;
+        assert_eq!(who.recv_t("error").await["code"], "rate_limited");
+        // Not even its shape.
+        for frame in [
+            json!({"t": "dm_key"}),
+            json!({"t": "dm_key", "enc": "1", "ts": now, "sig": "x"}),
+            json!({"t": "dm_key", "enc": -1, "ts": now, "sig": "x"}),
+            json!({"t": "dm_key", "enc": 1, "ts": 1.5, "sig": "x"}),
+        ] {
+            who.send(frame).await;
+            assert_eq!(who.recv_t("error").await["code"], "bad_request");
+        }
+    }
+    let (_, ready) = again(&server, &owner.key, "Olivia").await;
+    let listed = ready["members"].as_array().unwrap();
+    assert!(listed.iter().all(|m| m.get("dm_key").is_none()), "{ready}");
+}
+
+#[tokio::test]
+async fn a_sealed_message_goes_through_a_conversation_as_it_is() {
+    let (server, _owner, _, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let dm = mia.talk_to(&max.id).await;
+    let enc = json!({"enc": 1});
+
+    // Every length there is, the longest of them four thousand characters
+    // of four bytes each and more: none is refused as a long text.
+    for (n, size) in schatter_proto::SEALED_SIZES.into_iter().enumerate() {
+        let id = format!("sealedsealed{n:04}");
+        let text = sealed(size);
+        let sent = mia.send_meta(&dm, &id, &text, &enc).await;
+        assert_eq!(sent["t"], "message", "{size}: {}", sent["message"]);
+        let m = max.recv_t("message").await["m"].clone();
+        assert_eq!(m["content"], text.as_str());
+        assert_eq!(m["meta"], enc.to_string());
+        // The budget of messages, eight at once, is not what is tested.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    // What it answers stays visible, and is checked like any answer.
+    let re = json!({"re": "sealedsealed0000", "enc": 1});
+    let sent = max
+        .send_meta(&dm, "sealedanswer0001", &sealed(128), &re)
+        .await;
+    assert_eq!(sent["t"], "message", "{sent}");
+    let re = json!({"re": "nosuchmessage001", "enc": 1});
+    let sent = max
+        .send_meta(&dm, "sealedanswer0002", &sealed(128), &re)
+        .await;
+    assert_eq!(sent["code"], "not_found", "{sent}");
+
+    // Edited to another sealed text, and one in the clear to a sealed one.
+    let edited = mia
+        .edit_text(&dm, "sealedsealed0001", &sealed(512), &enc.to_string())
+        .await;
+    assert_eq!(edited["t"], "edited", "{edited}");
+    mia.say(&dm, "clearlyclear0001", "in the clear").await;
+    mia.recv_t("message").await;
+    let edited = mia
+        .edit_text(&dm, "clearlyclear0001", &sealed(128), &enc.to_string())
+        .await;
+    assert_eq!(edited["t"], "edited", "{edited}");
+    let stored: String = database(&server)
+        .query_row(
+            "SELECT content FROM messages WHERE id = 'clearlyclear0001'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, sealed(128));
+}
+
+#[tokio::test]
+async fn what_is_not_sealed_as_it_should_be_is_refused() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let dm = mia.talk_to(&owner.id).await;
+    let enc = json!({"enc": 1});
+    let good = sealed(128);
+    // Refused at a pace that is not refused for its pace.
+    let pause = || tokio::time::sleep(Duration::from_millis(520));
+
+    // In a channel nobody could open it.
+    let sent = mia.send_meta(&text, "sealedinchannel1", &good, &enc).await;
+    assert_eq!(sent["code"], "bad_request", "{sent}");
+    mia.say(&text, "plaininchannel01", "hi").await;
+    mia.recv_t("message").await;
+    let edited = mia
+        .edit_text(&text, "plaininchannel01", &good, &enc.to_string())
+        .await;
+    assert_eq!(edited["code"], "bad_request", "{edited}");
+    mia.eph(&text, &good, Some(&enc.to_string())).await;
+    assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+
+    // Not base64, not in its one spelling, not of a length there is, far
+    // too long, a text in the clear that says it is none.
+    let padded = sealed(256);
+    let unpadded = padded.trim_end_matches('=').to_owned();
+    assert_eq!(unpadded.len() + 1, padded.len());
+    // Its last digit carries two bits that are nobody's: another spelling
+    // of the same bytes.
+    let last = unpadded.as_bytes()[unpadded.len() - 1];
+    let other = format!("{}{}=", &unpadded[..unpadded.len() - 1], (last + 1) as char);
+    let mut broken = good.clone();
+    broken.insert(4, '\n');
+    for (n, content) in [
+        String::new(),
+        "hello".to_owned(),
+        "!".repeat(224),
+        b64(&blob(128 + 40 + 1)),
+        b64(&blob(24_576 + 40 + 1)),
+        unpadded,
+        other,
+        broken,
+        "A".repeat(200_000),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        pause().await;
+        let id = format!("notsealedatall{n:02}");
+        let sent = mia.send_meta(&dm, &id, &content, &enc).await;
+        assert_eq!(sent["code"], "bad_request", "{n}: {sent}");
+    }
+
+    // Beside `enc` stands only what is answered: a mention, a command, a
+    // file or anything else would be there for the server to read.
+    for (n, meta) in [
+        json!({"enc": 2}),
+        json!({"enc": 0}),
+        json!({"enc": true}),
+        json!({"enc": "1"}),
+        json!({"enc": null}),
+        json!({"enc": 1, "at": [owner.id]}),
+        json!({"enc": 1, "all": true}),
+        json!({"enc": 1, "cmds": ["/help"]}),
+        json!({"enc": 1, "x": "a word to the server"}),
+        json!({"enc": 1, "files": [{"n": "a", "s": 1, "h": "ab".repeat(32), "m": "x"}]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        pause().await;
+        let id = format!("sealedwithmeta{n:02}");
+        let sent = mia.send_meta(&dm, &id, &good, &meta).await;
+        assert_eq!(sent["t"], "error", "{meta}");
+        assert_eq!(sent["code"], "bad_request", "{meta}: {sent}");
+    }
+    // Of all this she heard one message, in the channel.
+    assert_eq!(owner.recv_t("message").await["m"]["content"], "hi");
+    owner.expect_no("message").await;
+}
+
+/// The bytes that are kept are what the day counts, not the few that were
+/// written.
+#[tokio::test]
+async fn a_sealed_message_counts_as_what_it_takes() {
+    let (_server, mut owner, _, mut others) =
+        server_with_args(&["--text-daily-kb=2"], &["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let dm = mia.talk_to(&owner.id).await;
+    let enc = json!({"enc": 1});
+    // 168 bytes are 224 of base64, and a row counts 250 on top.
+    for n in 0..4 {
+        let id = format!("sealedonbudget{n:02}");
+        let sent = mia.send_meta(&dm, &id, &sealed(128), &enc).await;
+        assert_eq!(sent["t"], "message", "{sent}");
+    }
+    let sent = mia
+        .send_meta(&dm, "sealedonbudget99", &sealed(128), &enc)
+        .await;
+    assert_eq!(sent["code"], "daily_limit", "{sent}");
+    owner.recv_t("message").await;
+}
+
+#[tokio::test]
+async fn sealed_ephemeral_messages_say_no_more_than_they_must() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let dm = mia.talk_to(&owner.id).await;
+    mia.say(&dm, "firstfirstfirst1", "hi").await;
+    owner.recv_t("message").await;
+
+    // A text alone.
+    mia.eph(&dm, &sealed(128), Some(r#"{"enc":1}"#)).await;
+    assert_eq!(mia.recv_t("eph_sent").await["relay"], false);
+    let e = owner.recv_t("eph").await["e"].clone();
+    assert_eq!(
+        (&e["content"], &e["meta"]),
+        (&json!(sealed(128)), &json!(r#"{"enc":1}"#))
+    );
+
+    // With a file, of which the server is told size and hash.
+    let file = blob(PIECE + 1000);
+    let one = json!({"s": file.len(), "h": sha256(&file)});
+    let meta = json!({"enc": 1, "files": [one]}).to_string();
+    let id = mia.eph(&dm, &sealed(256), Some(&meta)).await;
+    assert_eq!(mia.recv_t("eph_sent").await["relay"], true);
+    assert_eq!(owner.recv_t("eph").await["e"]["meta"], meta.as_str());
+    mia.piece(&id, 0, 0, &file[..PIECE]).await;
+    mia.acked(&id).await;
+    mia.piece(&id, 0, PIECE, &file[PIECE..]).await;
+    mia.acked(&id).await;
+    owner.recv_t("eph_piece").await;
+    owner.recv_t("eph_piece").await;
+
+    let named = json!({"n": "secret.txt", "m": "text/plain", "s": 1, "h": "ab".repeat(32)});
+    let only = json!({"s": 1, "h": "ab".repeat(32)});
+    for (content, meta) in [
+        // A name and a type have no business outside.
+        (sealed(128), json!({"enc": 1, "files": [named]})),
+        // Without a seal they have to be there.
+        ("hi".to_owned(), json!({"files": [only]})),
+        (sealed(128), json!({"enc": 1, "files": []})),
+        (
+            sealed(128),
+            json!({"enc": 1, "files": [{"s": 0, "h": "ab".repeat(32)}]}),
+        ),
+        (
+            sealed(128),
+            json!({"enc": 1, "files": [{"s": 1, "h": "ab"}]}),
+        ),
+        (sealed(128), json!({"enc": 1, "files": [only, only]})),
+        (
+            sealed(128),
+            json!({"enc": 1, "files": [{"s": 9_000_000, "h": "ab".repeat(32)}]}),
+        ),
+        (sealed(128), json!({"enc": 1, "re": "firstfirstfirst1"})),
+        (sealed(128), json!({"enc": 2})),
+        ("in the clear".to_owned(), json!({"enc": 1})),
+        (String::new(), json!({"enc": 1, "files": [only]})),
+    ] {
+        tokio::time::sleep(Duration::from_millis(520)).await;
+        mia.eph(&dm, &content, Some(&meta.to_string())).await;
+        let error = mia.recv_t("error").await;
+        assert_eq!(error["code"], "bad_request", "{meta}: {error}");
+    }
+    owner.expect_no("eph").await;
 }

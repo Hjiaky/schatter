@@ -23,6 +23,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::address::Address;
+use crate::dm::{Packed, Pins, Purpose, Seals, Vault};
 use crate::error::{Error, Result, brief};
 use crate::identity::{Identity, random_hex};
 use crate::verify;
@@ -48,6 +49,9 @@ pub struct Options {
     /// Certificates to trust besides the usual authorities (DER), for a
     /// server with a certificate of its own making.
     pub extra_roots: Vec<Vec<u8>>,
+    /// Whom nothing is written to in the clear any more: one for the whole
+    /// program, kept between its runs. See [`Pins`].
+    pub pins: Pins,
     pub timeouts: Timeouts,
 }
 
@@ -84,6 +88,7 @@ impl Options {
             claim: None,
             expect_server: None,
             extra_roots: Vec::new(),
+            pins: Pins::new(),
             timeouts: Timeouts::default(),
         }
     }
@@ -149,6 +154,8 @@ struct Shared {
     identity: Identity,
     server_id: String,
     peer: SocketAddr,
+    /// What seals and opens its conversations.
+    vault: Arc<Vault>,
 }
 
 /// A connected, logged-in session. Dropping it (and every [`Handle`] made
@@ -264,13 +271,25 @@ impl Session {
         let mut shelf = Shelf::default();
         shelf.ready(&ready);
         let seen = Seen::default();
+        let vault = Arc::new(Vault::new(identity, &info.id, options.pins.clone()));
+        vault.ready(&mut ready);
+        ready.seals = Some(Seals(vault.clone()));
 
         let shared = Arc::new(Shared {
             identity: identity.clone(),
             server_id: info.id,
             peer,
+            vault,
         });
         let (requests, request_rx) = mpsc::channel(QUEUE);
+        // The others learn that this identity can open what is sealed. Said
+        // once: the server keeps it, and a session that has it already
+        // says nothing.
+        if ready.server.has("dm_enc")
+            && let Some(statement) = shared.vault.statement(&ready, now_ms())
+        {
+            let _ = requests.try_send(Request::DmKey(statement));
+        }
         let (event_tx, events) = mpsc::channel(QUEUE);
         let queued = Arc::new(Queued::default());
         // Whatever ends the session, whoever takes its events hears so.
@@ -363,6 +382,10 @@ impl Handle {
 
     /// Writes a message into a channel; returns its id. `meta` is compact
     /// JSON next to the text (what it replies to, its files), signed with it.
+    ///
+    /// Into a conversation it goes sealed as soon as the other person is
+    /// known to be able to open it, and from then on always
+    /// ([`crate::dm`]). So do an edit and an ephemeral message.
     pub async fn say(&self, channel: &str, content: &str, meta: Option<&str>) -> Result<String> {
         let id = new_id()?;
         self.say_as(&id, channel, content, meta).await?;
@@ -385,6 +408,14 @@ impl Handle {
         if let Some(meta) = meta {
             check_line(meta)?;
         }
+        let sealed = self
+            .shared
+            .vault
+            .seal(Purpose::Message, channel, &id, meta, content)?;
+        let (meta, content) = match &sealed {
+            Some((meta, content)) => (Some(meta.as_str()), content.as_str()),
+            None => (meta, content),
+        };
         let server = self.server_id();
         let payload = match meta {
             None => proto::message_payload(server, channel, &id, ts, content),
@@ -415,6 +446,14 @@ impl Handle {
             check_line(meta)?;
         }
         let ts = now_ms();
+        let sealed = self
+            .shared
+            .vault
+            .seal(Purpose::Edit, channel, id, meta, content)?;
+        let (meta, content) = match &sealed {
+            Some((meta, content)) => (Some(meta.as_str()), content.as_str()),
+            None => (meta, content),
+        };
         let payload = proto::edit_payload(
             self.server_id(),
             channel,
@@ -496,30 +535,41 @@ impl Handle {
     }
 
     /// Sends an ephemeral message to whoever may see `channel` and is
-    /// connected now; returns its id. `files` are listed and signed with
-    /// the text; their bytes follow with [`Handle::eph_piece`] once the
-    /// server answers with [`crate::wire::Frame::EphSent`], one piece per
-    /// [`crate::wire::Frame::EphAck`]. `ttl`: seconds it is to be shown.
-    pub async fn ephemeral(
-        &self,
-        channel: &str,
-        content: &str,
-        files: &[crate::ephemeral::File],
-        ttl: u32,
-    ) -> Result<String> {
+    /// connected now; returns its id. One with files goes out with
+    /// [`Handle::ephemeral_as`]. `ttl`: seconds it is to be shown.
+    pub async fn ephemeral(&self, channel: &str, content: &str, ttl: u32) -> Result<String> {
         let id = new_id()?;
-        self.ephemeral_as(&id, channel, content, files, ttl).await?;
+        self.ephemeral_as(&id, channel, content, &Packed::default(), ttl)
+            .await?;
         Ok(id)
     }
 
+    /// Makes the files of the ephemeral message `id` ready to go into
+    /// `channel`: as they are, or sealed where the conversation is. `data`
+    /// are their bytes, one for each. Sealing costs what encrypting them
+    /// does, some milliseconds for the 8 MB there can be.
+    pub fn pack(
+        &self,
+        channel: &str,
+        id: &str,
+        files: &[crate::ephemeral::File],
+        data: Vec<Arc<Vec<u8>>>,
+    ) -> Result<Packed> {
+        self.shared.vault.pack(channel, id, files, data)
+    }
+
     /// [`Handle::ephemeral`] under an id the caller made with [`new_id`],
-    /// so that it can show the message before the server answers.
+    /// so that it can show the message before the server answers. The files
+    /// of [`Handle::pack`] are listed and signed with the text; what it
+    /// packed ([`Packed::data`]) follows with [`Handle::eph_piece`] once the
+    /// server answers with [`crate::wire::Frame::EphSent`], one piece per
+    /// [`crate::wire::Frame::EphAck`].
     pub async fn ephemeral_as(
         &self,
         id: &str,
         channel: &str,
         content: &str,
-        files: &[crate::ephemeral::File],
+        files: &Packed,
         ttl: u32,
     ) -> Result<()> {
         use crate::ephemeral as eph;
@@ -528,13 +578,10 @@ impl Handle {
         if !(eph::MIN_TTL..=eph::MAX_TTL).contains(&ttl) {
             return Err(Error::Invalid("how long it is shown"));
         }
-        let meta = (!files.is_empty()).then(|| eph::meta(files));
-        // What the server would refuse, and what others would not read.
-        if let Some(meta) = &meta
-            && eph::files(Some(meta)).is_none()
-        {
-            return Err(Error::Invalid("the files"));
-        }
+        let (content, meta) = self
+            .shared
+            .vault
+            .seal_ephemeral(channel, id, files, content)?;
         let ts = now_ms();
         let payload = proto::ephemeral_payload(
             self.server_id(),
@@ -543,14 +590,14 @@ impl Handle {
             ts,
             ttl,
             meta.as_deref().unwrap_or(""),
-            content,
+            &content,
         );
         self.request(Request::Eph {
             channel: channel.to_owned(),
             id: id.to_owned(),
             ts,
             ttl,
-            content: content.to_owned(),
+            content,
             meta,
             sig: self.shared.identity.sign(&payload),
         })
@@ -1027,8 +1074,13 @@ async fn run(
                     }
                     Ok(frame) => {
                         unreadable = 0;
-                        let me = shared.identity.id();
-                        let event = check(&shared.server_id, me, frame, now_ms(), &mut shelf, &mut seen, &mut channels);
+                        // The answer to what was said unasked, that this
+                        // identity can open what is sealed: nobody waits
+                        // for it.
+                        if matches!(&frame, Frame::Error { reference: Some(r), .. } if r == "dm_key") {
+                            continue;
+                        }
+                        let event = check(&shared, frame, now_ms(), &mut shelf, &mut seen, &mut channels);
                         // A server that names another id than the one it
                         // proved is no longer the one that was let in.
                         ends = matches!(event, Event::Forged { what: "server", .. });
@@ -1122,14 +1174,15 @@ impl Channels {
 /// Checks the signatures a frame carries and says so in it; what is passed
 /// on as someone's without their signature is not passed on.
 fn check(
-    server_id: &str,
-    me: &str,
+    shared: &Shared,
     mut frame: Frame,
     now: i64,
     shelf: &mut Shelf,
     seen: &mut Seen,
     channels: &mut Channels,
 ) -> Event {
+    let (server_id, me) = (shared.server_id.as_str(), shared.identity.id());
+    let vault = &shared.vault;
     // What is only passed on is not, if it is larger than any server sends.
     if !frame.bounded() {
         return Event::Unreadable("a frame larger than any server sends".into());
@@ -1150,6 +1203,8 @@ fn check(
         Frame::Ready(ready) => {
             ready.mend();
             shelf.ready(ready);
+            vault.ready(ready);
+            ready.seals = Some(Seals(vault.clone()));
         }
         // The same for what the server says of itself later.
         Frame::Server { server } if server.id != server_id => {
@@ -1213,7 +1268,10 @@ fn check(
             return Event::Unreadable("an edit larger than a message can be".into());
         }
         Frame::Members { members } => members.retain(|m| m.sound()),
-        Frame::Member { member } => member.mend(),
+        Frame::Member { member } => {
+            member.mend();
+            vault.member(member);
+        }
         // What a share is called is shown beside a name: a title that
         // cannot be is taken out, and the rest of the state is passed on.
         Frame::VoiceState { state } => state.mend(),
@@ -1276,6 +1334,7 @@ fn check(
             if !seen.first(e, now) {
                 return Event::Unreadable("an ephemeral message a second time".into());
             }
+            vault.open_ephemeral(e);
         }
         // A conversation is known by the id its two people give it; under
         // any other a server could file one person's public words as said
@@ -1288,16 +1347,34 @@ fn check(
         Frame::Dm { dm } if dm.channel != proto::dm_channel_id(server_id, me, &dm.peer) => {
             return Event::Unreadable("a conversation under an id that is not its own".into());
         }
+        // Not known to be one, it would be written in as in a channel.
+        Frame::Dm { dm } if !vault.dm(dm) => {
+            return Event::Unreadable("more conversations than anyone has".into());
+        }
         Frame::Dm { dm } => dm.mend(),
         Frame::Message { m } => {
             m.verified = verify::message(server_id, m);
             channels.note(m);
+            vault.open_message(m);
         }
+        Frame::Edited {
+            channel,
+            id,
+            content,
+            meta,
+            edit,
+            opened,
+        } => *opened = vault.open_edit(channel, id, content, meta.as_deref(), edit),
         Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
             messages.retain(|m| m.sound());
-            for m in messages.iter_mut().take(MAX_CHECKED) {
-                m.verified = verify::message(server_id, m);
-                channels.note(m);
+            for (at, m) in messages.iter_mut().enumerate() {
+                if at < MAX_CHECKED {
+                    m.verified = verify::message(server_id, m);
+                    channels.note(m);
+                    vault.open_message(m);
+                } else if crate::dm::is_sealed(m.meta.as_deref()) {
+                    crate::dm::shut(m);
+                }
             }
         }
         // Who reacted, to a message this session has seen, and so knows the
