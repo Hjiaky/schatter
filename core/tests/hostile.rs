@@ -614,15 +614,58 @@ async fn a_server_that_goes_quiet_or_floods_is_left() {
     assert_eq!(session.say("c", "x", None).await.err(), Some(Error::Closed));
 }
 
+/// An offer where an answer is due is of the call before, on its way when
+/// that was left: it is passed over. A server that says nothing else has the
+/// call wait for its answer no longer than any other.
+#[tokio::test]
+async fn offers_where_an_answer_is_due_neither_end_a_call_nor_keep_it() {
+    let options = server(|mut ws| async move {
+        handshake(&mut ws, &me()).await;
+        assert_eq!(hear(&mut ws).await["t"], "voice_join");
+        for slots in ["screen", "camera"] {
+            let mut offer = json!({"t": "voice_offer", "sdp": "v=0\r\n"});
+            offer[slots] = json!({"video": "é".repeat(100)});
+            say(&mut ws, offer).await;
+        }
+        say(&mut ws, json!({"t": "invite", "code": "abc"})).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    let mut call = Call::join(&session.handle(), "voicechannel").await.unwrap();
+    let began = std::time::Instant::now();
+    for _ in 0..2 {
+        match next(&mut session).await {
+            Event::Frame(frame) => assert!(call.signal(&frame)),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(
+        next(&mut session).await,
+        Event::Frame(Frame::Invite { code: "abc".into() })
+    );
+    let closed = tokio::time::timeout(Duration::from_secs(40), async {
+        loop {
+            match call.next().await {
+                Some(VoiceEvent::Closed(why)) => break why,
+                Some(_) => {}
+                None => panic!("the call ended without saying so"),
+            }
+        }
+    })
+    .await
+    .expect("the call hung");
+    assert_eq!(closed, "timeout");
+    assert!(began.elapsed() > Duration::from_secs(10), "at the offers");
+    assert_eq!(call.next().await, None);
+}
+
 #[tokio::test]
 async fn a_voice_connection_a_server_breaks_ends_alone() {
     for answer in [
         json!({"t": "voice_answer", "sdp": "not sdp"}),
         json!({"t": "voice_answer", "sdp": "v=0\r\n"}),
         json!({"t": "voice_answer", "sdp": "x".repeat(600_000)}),
-        // An offer where an answer is due.
-        json!({"t": "voice_offer", "sdp": "v=0\r\n", "screen": {"video": "é".repeat(100)}}),
-        json!({"t": "voice_offer", "sdp": "v=0\r\n", "camera": {"video": "é".repeat(100)}}),
         json!({"t": "voice_closed", "reason": "r".repeat(10_000)}),
     ] {
         let options = server(move |mut ws| async move {

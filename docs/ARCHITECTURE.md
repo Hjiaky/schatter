@@ -1679,7 +1679,10 @@ It holds the server to what the server holds clients to:
    three, it is stopped and the server is told from here. A call's answer
    to an offer waits for room in a connection the server does not read,
    the call does not: its media and signalling go on, and a second offer
-   before the answer could be read ends it (`overrun`).
+   before the answer could be read ends it (`overrun`). An offer that comes
+   before the server has answered the join is of the call before, on its way
+   when that was left, and is passed over; a join that is not answered ends
+   after 20 seconds all the same.
 4. **What would break a signature is not sent, and not believed.** A line
    break in a field that is signed as one line is refused here before it
    is signed. Before a signature that comes back counts, each field of the
