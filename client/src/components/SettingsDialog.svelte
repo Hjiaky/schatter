@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import { autofocus } from '../lib/actions';
   import { app } from '../lib/app.svelte';
   import type { AttentionTrigger } from '../lib/attention';
   import { IDENTITY_EXT, IDENTITY_MOST, readIdentity, type Identity, type Locked } from '../lib/identity';
@@ -305,6 +306,13 @@
     sealing = false;
   }
 
+  /** Asked whether to switch the sealing off. */
+  let stopping = $state(false);
+  async function stopSealing() {
+    stopping = false;
+    importError = (await keyring.switchOff(app.identity)) ? null : t('core.keyring.notKept');
+  }
+
   /** The window's keys where this page runs (lib/keys.ts), named in its language: "Strg+Umschalt+S". */
   const windowKeys = KEYS.flatMap((k) => {
     const key = desktop ? k.desktop : k.browser;
@@ -543,7 +551,19 @@
           {#if keyring.how}
             {@const how = keyring.how}
             <p class="hint" data-testid="keyring" data-how={how}>{t(`settings.keyring.${how}`)} {t('settings.keyring.backup')}</p>
-            {#if how !== 'sealed' && how !== 'next' && how !== 'boot' && how !== 'unsure'}
+            {#if stopping}
+              <div class="ask" role="alertdialog" aria-labelledby="unseal-ask">
+                <p id="unseal-ask"><strong>{t('settings.keyring.unsealTitle')}</strong> {t('settings.keyring.unsealBody')}</p>
+                <div class="line">
+                  <button class="btn quiet" use:autofocus onclick={() => (stopping = false)}>{t('common.cancel')}</button>
+                  <button class="btn danger" data-testid="keyring-unseal-go" onclick={stopSealing}>{t('settings.keyring.unseal')}</button>
+                </div>
+              </div>
+            {:else if how === 'sealed' || how === 'next' || how === 'boot' || how === 'unsure'}
+              <div class="line">
+                <button class="btn quiet" data-testid="keyring-unseal" onclick={() => (stopping = true)}>{t('settings.keyring.unseal')}</button>
+              </div>
+            {:else}
               <div class="line">
                 <button class="btn" disabled={sealing} data-testid="keyring-seal" onclick={sealNow}>{t('settings.keyring.seal')}</button>
               </div>

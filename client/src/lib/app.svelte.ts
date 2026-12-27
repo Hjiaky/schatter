@@ -246,6 +246,18 @@ export class App {
     // fix-10 (R11-5): a stored identity that could not be read was kept aside, not overwritten; the person is told where.
     if (keyring.held !== null) this.tell(t('core.identity.setAsideTitle'), t('core.identity.held'));
     else if (identitySetAside) this.tell(t('core.identity.setAsideTitle'), t('core.identity.setAside', { key: identitySetAside }));
+    else if (keyring.offer) {
+      // Nobody has to enter a password to be here: whoever had to is told how to do without, once.
+      keyring.offered();
+      this.dialog = {
+        kind: 'confirm',
+        title: t('core.keyring.offerTitle'),
+        body: `${t('core.keyring.offer')} ${t('settings.keyring.unsealBody')}`,
+        action: t('settings.keyring.unseal'),
+        danger: true,
+        run: () => void keyring.switchOff(this.identity).then((done) => done || this.tell(t('settings.keyring.unseal'), t('core.keyring.notKept'))),
+      };
+    }
   }
 
   /** The browser only: the server this page came from now serves another build of it. */

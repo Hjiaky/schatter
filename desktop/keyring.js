@@ -82,6 +82,9 @@ export function keyring({ crypt, restart, platform = process.platform, ready = p
   /** What it did not open with the key it has, which stays the same until a new start. */
   const dead = new Set();
 
+  /** What was opened only after the system had asked the person. */
+  const asked = new Set();
+
   const once = (name, fn) => {
     if (!waiting.has(name)) {
       const going = fn().finally(() => waiting.delete(name));
@@ -126,12 +129,13 @@ export function keyring({ crypt, restart, platform = process.platform, ready = p
         const not = await ready();
         // A locked one is asked: then the system puts its question to the person.
         if (not && (not !== 'locked' || quiet === true)) return { why: not };
+        if (not) asked.add(sealed);
       }
       const wait = Math.min(Math.max(Number(ms) || 0, 0), WAIT_MAX_MS);
       try {
         const opened = await within(wait, once(name, () => crypt.decryptStringAsync(Buffer.from(sealed, 'base64'))));
         if (opened === LATE) return { why: 'late' };
-        return { text: opened.result, again: opened.shouldReEncrypt === true };
+        return { text: opened.result, again: opened.shouldReEncrypt === true, ...(asked.has(sealed) ? { asked: true } : {}) };
       } catch {
         // Not opened: is the keyring there at all, or did the person say no to it?
         refused = !(await encrypt('x').catch(() => null));

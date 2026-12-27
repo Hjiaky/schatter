@@ -1053,9 +1053,9 @@ export interface DesktopBridge {
    * Opens what was sealed, waiting `ms` at most; what is still waited for goes on with the next
    * call. `quiet`: not if the system would have to ask the person first. `again`: the person asked
    * for another try, for which the app may start anew. The answer's `again` says that it is to be
-   * sealed anew.
+   * sealed anew, and `asked` that the system had to ask the person first.
    */
-  unseal?(sealed: string, how?: { ms?: number; quiet?: boolean; again?: boolean }): Promise<{ text: string; again: boolean } | { why: KeyringWhy }>;
+  unseal?(sealed: string, how?: { ms?: number; quiet?: boolean; again?: boolean }): Promise<{ text: string; again: boolean; asked?: boolean } | { why: KeyringWhy }>;
   /**
    * What has to be over before a keyring that gives something back is known to have kept it: on
    * Linux, where some have it in their memory only, this run of the computer (`boot:…`); elsewhere

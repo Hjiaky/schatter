@@ -12,6 +12,12 @@
 //!   computer was started anew (on Windows: by a later start of the
 //!   program, [`Ring::since`]) are one's own sealed. Until then they lie
 //!   there as they are, and the settings say so.
+//! - Nobody has to enter a password for this, the keyring's own included:
+//!   by themselves files are sealed only with a key that was given back
+//!   without a question to the person, by a keyring that was not found
+//!   locked since the computer was started. Else only their word does it.
+//!   A keyring may be locked later all the same: whoever had to open it is
+//!   offered once to switch the sealing off ([`Store::seal_off`]).
 //! - Only a file that was written, read back and opened takes the place of
 //!   the one before.
 //! - A sealed file that does not open is never written over, and nobody
@@ -38,8 +44,20 @@ use crate::keyring::{Key, Ring, Why};
 type At = (String, String);
 
 /// What a new key is tried on: an identity that is nobody's, and what the
-/// key has to outlast (`{"since":…,"trial":{…}}`, `Ring::since`).
+/// key has to outlast (`{"since":…,"trial":{…}}`, `Ring::since`). `asked`
+/// beside it: when the keyring was last found locked at a start.
 const TRIAL: &str = "identity.keyring.json";
+
+/// What the person chose about the sealing (`{"choice":"off"}`).
+const CHOICE: &str = "keyring.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    /// Nothing is sealed, and the keyring is left alone.
+    Off,
+    /// They were offered that, once.
+    Offered,
+}
 
 #[derive(Default)]
 pub(super) struct Vault {
@@ -79,6 +97,8 @@ pub enum Keeping {
     Unsure,
     /// As it is, and why.
     Open(Why),
+    /// As it is: the person switched the sealing off.
+    Off,
     /// As it is: the sealed file could not be written.
     Unwritten,
     /// As it is, because the folder was chosen by hand
@@ -130,15 +150,31 @@ fn at_of(file: &Locked) -> Option<At> {
 }
 
 /// The file of a key on trial, and what the key has to outlast.
-fn trial(text: &str) -> Option<(Locked, Option<String>)> {
+struct Trial {
+    file: Locked,
+    since: Option<String>,
+    asked: Option<String>,
+}
+
+fn trial(text: &str) -> Option<Trial> {
     // As an earlier version wrote it, which did not ask for that.
     if let Some(file) = sealed(text) {
-        return Some((file, None));
+        return Some(Trial {
+            file,
+            since: None,
+            asked: None,
+        });
     }
     let all: serde_json::Value = serde_json::from_str(text).ok()?;
-    let since = all.get("since").and_then(|s| s.as_str());
-    let since = since.filter(|s| !s.is_empty()).map(str::to_owned);
-    Some((sealed(&all.get("trial")?.to_string())?, since))
+    let word = |name: &str| {
+        let word = all.get(name).and_then(|s| s.as_str());
+        word.filter(|s| !s.is_empty()).map(str::to_owned)
+    };
+    Some(Trial {
+        file: sealed(&all.get("trial")?.to_string())?,
+        since: word("since"),
+        asked: word("asked"),
+    })
 }
 
 /// `identity….json.<process>.<number>.tmp`, as `write_over` names what it
@@ -191,6 +227,9 @@ impl Store {
 
     /// What a file is to hold for `identity`: sealed, where there is a key.
     pub(super) fn text_of(&self, identity: &Identity) -> String {
+        if self.off() {
+            return identity.export();
+        }
         let held = lock(&self.vault.held);
         let sealed = held.with.as_ref().and_then(|at| {
             let key = held.keys.get(at)?;
@@ -235,6 +274,9 @@ impl Store {
         }
         if !self.vault.seals {
             return Some(Keeping::Folder);
+        }
+        if self.off() {
+            return Some(Keeping::Off);
         }
         let held = lock(&self.vault.held);
         if held.unwritten {
@@ -345,7 +387,7 @@ impl Store {
             held.why = found.as_ref().err().copied();
             found?;
             held.with = at_of(&first);
-        } else if self.vault.seals && !lock(&self.vault.held).on_trial {
+        } else if self.vault.seals && !self.off() && !lock(&self.vault.held).on_trial {
             // The key made by an earlier start. Nothing hangs on that one:
             // the person is not asked for it.
             if let Some(found) = self.try_again(false) {
@@ -372,12 +414,26 @@ impl Store {
     /// what it has to, it is the one to seal with; else it stays on trial.
     fn try_again(&self, ask: bool) -> Option<Result<(), Why>> {
         let text = read(&self.dir.join(TRIAL)).ok()??;
-        let (file, since) = trial(&text)?;
+        let Trial { file, since, asked } = trial(&text)?;
+        let now = self.vault.ring.as_ref().and_then(|ring| ring.since());
+        let all = || serde_json::from_str::<serde_json::Value>(&text).ok();
         if let Err(why) = self.find_key(&file, ask) {
+            // Whoever opens it by other means meanwhile did not mean this.
+            if why == Why::Locked
+                && !ask
+                && asked != now
+                && let (Some(now), Some(mut all)) = (&now, all())
+                && all.get("trial").is_some()
+            {
+                all["asked"] = now.as_str().into();
+                let text = all.to_string();
+                if let Err(e) = write_checked(&self.dir.join(TRIAL), &text, |back| back == text) {
+                    log::warn!("not noted that the keyring was locked: {e}");
+                }
+            }
             return Some(Err(why));
         }
-        let now = self.vault.ring.as_ref().and_then(|ring| ring.since());
-        if since.is_some() && now.is_some() && since != now {
+        if since.is_some() && now.is_some() && since != now && (ask || asked != now) {
             lock(&self.vault.held).with = at_of(&file);
             return Some(Ok(()));
         }
@@ -385,7 +441,7 @@ impl Store {
         // It was not said before what it has to outlast: from now on it is.
         if since.is_none()
             && let Some(now) = now
-            && let Ok(all) = serde_json::from_str::<serde_json::Value>(&text)
+            && let Some(all) = all()
             && let Err(e) = self.write_trial(&now, all.get("trial").unwrap_or(&all))
         {
             log::warn!("no key on trial: {e}");
@@ -403,6 +459,15 @@ impl Store {
     pub fn seal_all(&self, ask: bool) -> Result<(), Why> {
         if !self.vault.seals {
             return Err(Why::None);
+        }
+        if self.off() {
+            if !ask {
+                return Ok(());
+            }
+            if let Err(e) = self.choose(Some(Choice::Offered)) {
+                log::warn!("still switched off: {e}");
+                return Err(Why::Wrong);
+            }
         }
         lock(&self.vault.held).unwritten = false;
         let known = self.key_to_seal_with(ask);
@@ -517,6 +582,108 @@ impl Store {
         }
     }
 
+    fn choice(&self) -> Option<Choice> {
+        let text = read(&self.dir.join(CHOICE)).ok()??;
+        let all: serde_json::Value = serde_json::from_str(&text).ok()?;
+        match all.get("choice")?.as_str()? {
+            "off" => Some(Choice::Off),
+            "offered" => Some(Choice::Offered),
+            _ => None,
+        }
+    }
+
+    fn choose(&self, choice: Option<Choice>) -> Result<(), String> {
+        let word = match choice {
+            Some(Choice::Off) => "off",
+            Some(Choice::Offered) => "offered",
+            None => "",
+        };
+        let text = serde_json::json!({ "choice": word }).to_string();
+        write_checked(&self.dir.join(CHOICE), &text, |back| back == text)
+    }
+
+    fn off(&self) -> bool {
+        self.choice() == Some(Choice::Off)
+    }
+
+    /// Whether to offer to switch the sealing off: the person had to open
+    /// the keyring for it, and was never offered that. Once.
+    pub fn offers_off(&self) -> bool {
+        let asked = self.vault.ring.as_ref().is_some_and(|ring| ring.asked());
+        asked
+            && self.keeping() == Some(Keeping::Sealed)
+            && self.choice().is_none()
+            && self.choose(Some(Choice::Offered)).is_ok()
+    }
+
+    /// Keeps every identity here as it is from now on, and leaves the
+    /// keyring alone. The choice is written first: a start that finds a
+    /// sealed file then goes on with this. An error only while nothing
+    /// was changed.
+    pub fn seal_off(&self) -> Result<(), String> {
+        let before = self.choice();
+        self.choose(Some(Choice::Off))?;
+        self.lay_open().inspect_err(|_| {
+            if let Err(e) = self.choose(before) {
+                log::warn!("{e}");
+            }
+        })
+    }
+
+    /// Writes as it is what is sealed and opens without a question. Each
+    /// file takes the place of the sealed one only once it was read back.
+    /// An error where the first one could not be written.
+    fn lay_open(&self) -> Result<(), String> {
+        let first = self.dir.join("identity.json");
+        let mut others = self.slots();
+        others.extend(self.previous());
+        others.extend(self.left_behind());
+        // Asked before the files are held: it may take long.
+        for file in others.iter().filter_map(|path| sealed(&read(path).ok()??)) {
+            if self
+                .find_key(&file, false)
+                .is_err_and(|why| why != Why::Wrong)
+            {
+                break;
+            }
+        }
+        let _files = self.identity_files();
+        let open = |path: &Path| {
+            let Ok(Some(text)) = read(path) else {
+                return Ok(());
+            };
+            if sealed(&text).is_none() {
+                return Ok(());
+            }
+            let identity = self.open_text(&text).map_err(|e| e.to_string())?;
+            self.write_identity(path, &identity)
+        };
+        open(&first)?;
+        for path in others {
+            if let Err(e) = open(&path) {
+                log::warn!("still sealed: {e}");
+            }
+        }
+        let mut held = lock(&self.vault.held);
+        (held.with, held.on_trial, held.unwritten, held.why) = (None, false, false, None);
+        Ok(())
+    }
+
+    /// With the first identity open: what is still open is sealed, for
+    /// which the system may not ask the person, or what is still sealed
+    /// laid open, where that was chosen.
+    pub fn once_open(&self) {
+        if self.off() {
+            if let Err(e) = self.lay_open() {
+                log::warn!("still sealed: {e}");
+            }
+        } else if self.vault.seals
+            && let Err(why) = self.seal_all(false)
+        {
+            log::info!("the identities are not sealed: {}", why.name());
+        }
+    }
+
     /// What is done with the keyring at the start, beside the window's
     /// thread: the identities here are opened, for which the system may ask
     /// the person for the keyring's password, and what is still open is
@@ -530,11 +697,8 @@ impl Store {
             .spawn(move || {
                 let opened = store.open_ring(ask);
                 store.sweep();
-                if opened.is_ok()
-                    && store.vault.seals
-                    && let Err(why) = store.seal_all(false)
-                {
-                    log::info!("the identities are not sealed: {}", why.name());
+                if opened.is_ok() {
+                    store.once_open();
                 }
                 let _ = tx.send(opened);
             });
@@ -1072,6 +1236,135 @@ mod tests {
         assert_eq!(store.seal_all(true), Ok(()));
         assert_eq!(store.keeping(), Some(Keeping::Sealed));
         assert_eq!(bus.count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// By itself nobody is sealed with a key the keyring wants a password
+    /// for: not while it is locked, nor once the person has opened it for
+    /// something else. Their word does it, or a start with it open.
+    #[test]
+    fn by_itself_only_a_keyring_that_asks_for_nothing_seals() {
+        let (dir, bus) = (scratch("quiet"), Bus::start());
+        let own = older(&dir);
+        let opened = |store: &Arc<Store>, keeping: Keeping| {
+            assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+            assert_eq!(store.keeping(), Some(keeping));
+            assert!(!store.offers_off());
+        };
+        opened(&start(&dir, &bus), Keeping::Boot);
+        bus.way(|w| w.locked = true);
+        opened(&start(&dir, &bus), Keeping::Open(Why::Locked));
+        bus.way(|w| w.locked = false);
+        opened(&again(&dir, &bus), Keeping::Boot);
+        assert!(own.iter().all(|i| readable(&dir, &i.secret_hex())));
+        assert_eq!(bus.way(|w| w.asked), 0, "nobody was asked");
+        let kept = files(&dir);
+        // On their word.
+        bus.way(|w| w.locked = true);
+        let store = again(&dir, &bus);
+        opened(&store, Keeping::Open(Why::Locked));
+        assert_eq!(store.seal_all(true), Ok(()));
+        assert_eq!(store.keeping(), Some(Keeping::Sealed));
+        assert_eq!(bus.way(|w| w.asked), 1);
+        // By itself, once the computer came up with it open.
+        for (path, data) in kept {
+            std::fs::write(path, data).unwrap();
+        }
+        opened(&start(&dir, &bus), Keeping::Sealed);
+        assert_eq!((bus.way(|w| w.asked), bus.count()), (1, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whoever had to enter a password is offered once to do without; then
+    /// every key lies open again and the keyring is left alone, until the
+    /// sealing is switched on again.
+    #[test]
+    fn switched_off_nobody_is_asked_again() {
+        let (dir, bus) = (scratch("off"), Bus::start());
+        let own = older(&dir);
+        settled(&dir, &bus);
+        let begun = |bus: &Bus| {
+            let store = start(&dir, bus);
+            let said = store.begin(true).recv().unwrap();
+            (store, said)
+        };
+        bus.way(|w| w.locked = true);
+        let (store, said) = begun(&bus);
+        assert_eq!((said, bus.way(|w| w.asked)), (Ok(()), 1));
+        assert!(store.offers_off() && !store.offers_off(), "once");
+        bus.way(|w| w.locked = true);
+        let (store, _) = begun(&bus);
+        assert!(!store.offers_off());
+        store.seal_off().unwrap();
+        assert_eq!(store.keeping(), Some(Keeping::Off));
+        assert_eq!(store.identity("x").unwrap().id(), own[0].id());
+        for identity in &own {
+            assert!(readable(&dir, &identity.secret_hex()));
+        }
+        // Nobody, whatever the keyring: locked, or none at all.
+        let asked = bus.way(|w| (w.locked = true, w.asked).1);
+        for bus in [&bus, &Bus::empty(), &bus] {
+            let (store, said) = begun(bus);
+            assert_eq!((said, store.seal_all(false)), (Ok(()), Ok(())));
+            assert_eq!(store.keeping(), Some(Keeping::Off));
+            assert_eq!(store.identity("x").unwrap().id(), own[0].id());
+            assert_eq!((store.unopened(), store.offers_off()), (0, false));
+        }
+        assert_eq!(bus.way(|w| w.asked), asked);
+        let (store, _) = begun(&bus);
+        let lu = Identity::generate("Lu").unwrap();
+        assert_eq!(store.add_identity(&lu), Ok(true));
+        assert!(readable(&dir, &lu.secret_hex()));
+        // On again: with the key the keyring has kept all along.
+        assert_eq!(store.seal_all(true), Ok(()));
+        assert_eq!(store.keeping(), Some(Keeping::Sealed));
+        for identity in own.iter().chain([&lu]) {
+            assert!(!readable(&dir, &identity.secret_hex()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ended anywhere on the way, everybody is there, and the next start
+    /// goes on with it. Where the first cannot be laid open nothing changes.
+    #[test]
+    fn switching_off_in_part_loses_nobody() {
+        let (dir, bus) = (scratch("half-off"), Bus::start());
+        let own = older(&dir);
+        settled(&dir, &bus);
+        let sealed: Vec<_> = files(&dir)
+            .into_iter()
+            .filter(|(path, _)| !path.ends_with(TRIAL))
+            .collect();
+        // Without the keyring that has the key it cannot be done.
+        let gone = Bus::empty();
+        let store = again(&dir, &gone);
+        assert!(store.seal_off().is_err());
+        assert!(!store.off());
+        for (path, data) in &sealed {
+            assert_eq!(&std::fs::read(path).unwrap(), data);
+        }
+        let store = again(&dir, &bus);
+        assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+        store.seal_off().unwrap();
+        let open = files(&dir);
+        // Each file sealed or open, in any mixture, and the choice made.
+        for mixture in 0..1u32 << sealed.len() {
+            for (n, (path, data)) in sealed.iter().enumerate() {
+                let data = if mixture & (1 << n) == 0 {
+                    data
+                } else {
+                    &open[path]
+                };
+                std::fs::write(path, data).unwrap();
+            }
+            let store = start(&dir, &bus);
+            assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+            assert_eq!(store.keeping(), Some(Keeping::Off), "{mixture:b}");
+            assert_eq!(store.identity("x").unwrap().id(), own[0].id());
+            for identity in &own {
+                assert!(readable(&dir, &identity.secret_hex()), "{mixture:b}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

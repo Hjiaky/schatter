@@ -84,6 +84,10 @@ the server and gets the same changes as soon as the server is updated.
   Windows at the second start of Schatter. Under Profile you see whether it
   did. If the keyring is locked or gone nothing is lost: Schatter says so,
   tries again, and takes an exported file. So keep one.
+- Nobody has to enter a password for that. Schatter seals by itself only
+  where your keyring opens without one. If it wants one later, Schatter
+  offers to switch the sealing off, and so do the settings under Profile.
+  Your key then lies on the disk as it is.
 - Moving from the app to the Rust client now takes that exported file, since
   only the app can open the key it sealed. Your servers come along.
 

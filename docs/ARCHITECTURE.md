@@ -935,8 +935,20 @@ storage ([Desktop shell](#desktop-shell)). Android seals with its Keystore as be
 What that protects is a disk, a backup, a folder that is synced or copied. It does not protect
 from a program that runs as the same person: that one can ask the keyring as Schatter does.
 And it makes the keyring part of who one is, so the rule before all others is that nobody loses
-their identity to it:
+their identity to it. The second is that nobody has to enter a password to use Schatter, that of
+the keyring included:
 
+- By itself a program seals only with a keyring that asks for nothing. The plain key goes when what
+  was sealed opened without a question to the person, and the keyring was not found locked at a
+  start since the computer was started: opened for something else meanwhile, it does not count.
+  "Seal it now" does it on the person's word, and only then may the system ask them.
+- A keyring may be locked later all the same (a login without a password, or one that was
+  changed), and then the sealed key is not to be had without it. Whoever had to open the keyring
+  at a start is offered once to switch the sealing off, and the settings offer it always. The choice
+  is stored first. Then every identity here is stored as it is, and each seal goes only once the plain key
+  was read back; a start that ends in between goes on with it. Off, nothing is sealed and the
+  keyring is not asked for, until "Seal it now". The settings say what that means: whoever gets at
+  the disk can be that person.
 - The plain key goes only once what was sealed was opened again after everything a keyring may
   have had in its memory only was gone. On Linux that is a start of the program after the
   computer's own: the kernel's `boot_id` is written down beside what is sealed, and has to be
@@ -4492,7 +4504,12 @@ numbers:
     keyring still has its key. On Linux the plain key stays on the disk
     until the computer was started anew, however long that takes; with a
     keyring that forgets at every login what it was given, it stays for
-    good, and the settings say each time that it waits for a restart. KWallet,
+    good, and the settings say each time that it waits for a restart. That a
+    keyring was opened with a password before Schatter's first start since
+    the computer's is not seen: it counts as one that asks for nothing, and
+    the next time it is locked the person is asked, and offered to switch
+    the sealing off. One put aside that no longer opens stays sealed when it
+    is switched off. KWallet,
     KeePassXC and Windows itself were
     not tried (DPAPI ran under Wine), nor was a Mac, where nothing seals.
     A password's work in a phone's browser was not measured; the

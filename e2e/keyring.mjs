@@ -181,6 +181,12 @@ try {
   page = await start('gus');
   await settings(page);
   await picture(page, 'settings-sealed-de-light');
+  // Asked first, and left alone.
+  await page.getByTestId('keyring-unseal').click();
+  await page.getByTestId('keyring-unseal-go').scrollIntoViewIfNeeded();
+  await picture(page, 'settings-unseal-de-light');
+  await page.locator('[aria-labelledby="unseal-ask"]').getByRole('button', { name: 'Abbrechen' }).click();
+  must((await stored(page)).sealed, 'switched off without a word');
   await quit();
   step('a new key is sealed, and the plain one goes from the disk once the computer was started anew');
 
@@ -217,6 +223,12 @@ try {
   await answer('a login password');
   await page.getByTestId('add-server').waitFor();
   must((await stored(page)).pub === gus.pub, 'someone else came in');
+  // Whoever had to enter it is offered to do without, and may leave it.
+  await page.getByTestId('confirm-action').waitFor();
+  await picture(page, 'offer-de-light');
+  await page.keyboard.press('Escape');
+  await page.getByTestId('confirm-action').waitFor({ state: 'detached' });
+  must((await stored(page)).sealed, 'switched off without a word');
   await quit();
   step('a locked keyring is waited for, and its password lets the person in');
 
@@ -301,6 +313,41 @@ try {
   await quit();
   must(!found('mia', mia.secret).length, `the key can still be read in ${found('mia', mia.secret)}`);
   step('a keyring that is locked at every start is opened by hand, and what was sealed before counts');
+
+  // ---- sealed, and locked at every start from then on: offered to do without, nobody is asked again
+  await logIn('open');
+  page = await start('lea');
+  await page.getByTestId('name-input').fill('Lea');
+  await page.getByTestId('name-submit').click();
+  await waitFor('the key to be sealed', async () => (await stored(page)).sealed);
+  const lea = await stored(page);
+  await reboot(page);
+  await quit();
+  page = await start('lea', { language: 'en', theme: 'moss-dark' });
+  must((await settings(page)) === 'sealed', 'not sealed');
+  await quit();
+  await logIn('shut');
+  page = await start('lea');
+  await answer('a login password');
+  await page.getByTestId('confirm-action').waitFor();
+  await picture(page, 'offer-en-dark');
+  await page.getByTestId('confirm-action').click();
+  await waitFor('the plain key', async () => (await stored(page)).secret === lea.secret && !(await stored(page)).sealed);
+  await quit();
+  await logIn('shut');
+  page = await start('lea');
+  must((await settings(page)) === 'off', 'the settings do not say that it is off');
+  await picture(page, 'settings-off-en-dark');
+  await sleep(4000);
+  must(!spawnSync('xdotool', ['search', '--onlyvisible', '--class', 'gcr-prompter'], { encoding: 'utf8' }).stdout.trim(), 'the system asks all the same');
+  must((await stored(page)).pub === lea.pub && !(await stored(page)).sealed, 'sealed again by itself');
+  // On again, on the person's word.
+  await page.getByTestId('keyring-seal').click();
+  await answer('a login password');
+  await waitFor('the key to be sealed', async () => (await stored(page)).sealed);
+  must((await settings(page)) === 'boot', 'not on its way again');
+  await quit();
+  step('whoever had to enter a password is offered to do without, and is not asked again');
 
   // ---- one that keeps things only as long as somebody is logged in, and an app started twice in that
   await logIn('open');

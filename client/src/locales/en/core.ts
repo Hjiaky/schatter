@@ -77,6 +77,8 @@ export default {
   'core.keyring.freshAsk':
     'To every server the new identity is another person: you are no member there, and some want an invite. The sealed identity is put aside, not deleted.',
   'core.keyring.notKept': 'That could not be stored here, so nothing was changed.',
+  'core.keyring.offerTitle': 'Start without this password from now on?',
+  'core.keyring.offer': 'This system’s keyring wanted a password before Schatter could open your identity. You can do without it.',
   'core.keyring.freshGo': 'Start as someone new',
   'core.view.failed': 'This part could not be shown: the server sent something it cannot be drawn from.',
   'core.view.again': 'Try again',

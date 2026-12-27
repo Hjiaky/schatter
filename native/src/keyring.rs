@@ -70,6 +70,11 @@ pub trait Ring: Send + Sync {
     /// (`boot:…`), on Windows this run of the program (`run:…`). `None`
     /// where the system does not say.
     fn since(&self) -> Option<String>;
+    /// Whether the system had to ask the person before a key was found, in
+    /// this run of the program.
+    fn asked(&self) -> bool {
+        false
+    }
     /// Lets go of an entry that turned out to be of no use.
     fn forget(&self, _entry: &str) {}
 }

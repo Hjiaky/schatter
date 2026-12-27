@@ -151,6 +151,7 @@ impl Bus {
         SecretService {
             bus: Some(self.address.clone()),
             boot: Some(self.dir.join("boot_id")),
+            ..SecretService::default()
         }
     }
 

@@ -70,7 +70,7 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   out and comes in at the first start, in the settings and dropped on the window, the page not
   standing still meanwhile; what asks too much or is of a later version is refused; without room to store another identity
   nobody is replaced; a keyring that does not answer is waited for once);
-  `node e2e/keyring.mjs` (8 steps: the desktop app with GNOME's real keyring, open, locked,
+  `node e2e/keyring.mjs` (9 steps: the desktop app with GNOME's real keyring, open, locked,
   gone, set up anew and forgetting with the login; that the computer was started anew is made
   believe, by the number stored beside the sealed key; it needs an X display, `dbus-daemon`, `gnome-keyring-daemon`,
   `gcr-prompter` and `xdotool`); `node e2e/guests.mjs` (15 steps, against a server in guest mode, which the others
@@ -391,7 +391,9 @@ off a phone. What it could not:
   open its wizard by itself; "Seal it now" may. KeePassXC as the Secret Service: locked, both say
   so and wait.
 - [ ] **Logged in without a password** (automatic login): the keyring is locked at the start. The
-  system asks once; with "Cancel" the window says what is wrong, and "Try again" asks again.
+  system is not asked, and the settings say that it is locked. After "Seal it now" it asks once at
+  each start; with "Cancel" the window says what is wrong, and "Try again" asks again. With the
+  password you are offered to switch the sealing off: then no start asks any more.
 - [ ] **Windows 10 and 11**, both programs: the key is sealed, a restart of the computer and a
   changed password of one's own leave it so. Copy the program's folder to another user: it says
   that the key does not open, and changes nothing.

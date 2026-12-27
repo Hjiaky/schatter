@@ -90,7 +90,10 @@ program): the first start gives the keyring a key and seals nothing but an
 identity that is nobody's with it (`identity.keyring.json`), and only when that
 opens again after everything the keyring had in its memory is gone is it known
 to keep what it is given. Until then
-the settings say that your key lies there as it is. A folder named by
+the settings say that your key lies there as it is. A keyring that wants a
+password for it does not count: nobody has to enter one. If yours is locked
+later, you are offered to switch the sealing off, as Settings → Profile does
+(`keyring.json` keeps that), and your keys lie there as they are. A folder named by
 `SCHATTER_NATIVE_DIR` is not sealed, since it may go to another computer
 (`SCHATTER_KEYRING=on` seals there too). Keep an exported file with a
 password somewhere else: it is the only way back if this computer or its

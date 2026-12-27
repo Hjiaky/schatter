@@ -78,6 +78,8 @@ const de: Record<keyof typeof en, string> = {
   'core.keyring.freshAsk':
     'Für jeden Server ist die neue Identität eine andere Person: Du bist dort kein Mitglied, und manche verlangen eine Einladung. Die versiegelte Identität wird beiseitegelegt, nicht gelöscht.',
   'core.keyring.notKept': 'Das ließ sich hier nicht speichern, deshalb wurde nichts verändert.',
+  'core.keyring.offerTitle': 'Künftig ohne dieses Passwort starten?',
+  'core.keyring.offer': 'Der Schlüsselbund dieses Systems wollte ein Passwort, bevor Schatter deine Identität öffnen konnte. Das muss nicht sein.',
   'core.keyring.freshGo': 'Als jemand Neues beginnen',
   'core.view.failed': 'Dieser Teil konnte nicht angezeigt werden: Der Server hat etwas geschickt, aus dem er sich nicht zeichnen lässt.',
   'core.view.again': 'Erneut versuchen',

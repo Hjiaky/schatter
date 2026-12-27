@@ -554,7 +554,7 @@ impl Client {
             move || {
                 let said = store.open_ring(true);
                 if said.is_ok() {
-                    let _ = store.seal_all(false);
+                    store.once_open();
                 }
                 said
             },
@@ -622,6 +622,46 @@ impl Client {
                 s.sealing = false;
                 s.look_at_keys();
                 s.trace(|| format!("sealed {}", said.map_or_else(Why::name, |()| "all")));
+            },
+        );
+    }
+
+    /// Asks whether to switch the sealing off: over the settings, or at the
+    /// start (`offered`), where a password had to be entered for it.
+    pub(super) fn ask_seal_off(&mut self, offered: bool, tx: &mut Tx) {
+        let what = t("settings.keyring.unsealBody");
+        let (title, body) = if offered {
+            let why = t("core.keyring.offer");
+            (t("core.keyring.offerTitle"), format!("{why} {what}"))
+        } else {
+            (t("settings.keyring.unsealTitle"), what)
+        };
+        let confirm = super::dialogs::Confirm {
+            title,
+            body,
+            action: t("settings.keyring.unseal"),
+            danger: true,
+            then: super::dialogs::Then::SealOff,
+        };
+        self.open_over(Dialog::Confirm(confirm), tx);
+    }
+
+    pub(super) fn seal_off(&mut self) {
+        if self.sealing {
+            return;
+        }
+        let store = self.store.clone();
+        self.sealing = beside(
+            self,
+            move || store.seal_off(),
+            |s, said, _| {
+                s.sealing = false;
+                s.look_at_keys();
+                s.trace(|| format!("sealing off {}", said.is_ok()));
+                if let Err(e) = said {
+                    let why = format!("{} {e}", t("core.keyring.notKept"));
+                    s.profile_say(NoteAbout::Identity, true, why);
+                }
             },
         );
     }
@@ -737,6 +777,7 @@ impl Client {
             Keeping::Next => t("settings.keyring.next"),
             Keeping::Boot => t("settings.keyring.boot"),
             Keeping::Unsure => t("settings.keyring.unsure"),
+            Keeping::Off => t("settings.keyring.off"),
             Keeping::Unwritten => t("native.keyring.unwritten"),
             Keeping::Folder => t("native.keyring.folder"),
             Keeping::Open(why) => t(&format!("settings.keyring.{}", why.name())),
@@ -765,12 +806,33 @@ impl Client {
                 parts::error_text(tn("native.keyring.beside", count, &[]), th).key("set-id-beside"),
             );
         }
-        if beside > 0 || matches!(keeping, Keeping::Open(_) | Keeping::Unwritten) {
+        let to_seal = beside > 0
+            || matches!(
+                keeping,
+                Keeping::Open(_) | Keeping::Unwritten | Keeping::Off
+            );
+        if to_seal {
             let seal = parts::btn("set-id-seal", t("settings.keyring.seal"), Kind::Plain, th);
             section = section.child(row().child(if self.sealing {
                 super::dialogs::faded(seal, th)
             } else {
                 seal.on_press(|s: &mut Client| s.seal_now(true))
+            }));
+        }
+        if matches!(
+            keeping,
+            Keeping::Sealed | Keeping::Next | Keeping::Boot | Keeping::Unsure
+        ) {
+            let stop = parts::btn(
+                "set-id-unseal",
+                t("settings.keyring.unseal"),
+                Kind::Quiet,
+                th,
+            );
+            section = section.child(row().child(if self.sealing {
+                super::dialogs::faded(stop, th)
+            } else {
+                stop.on_press_tx(|s: &mut Client, tx| s.ask_seal_off(false, tx))
             }));
         }
         Some(section)

@@ -460,6 +460,82 @@ const cases = {
     assert.equal(JSON.parse(life.data[KEY]).pub, id.pub);
     await turns(24);
   },
+  async 'by itself the plain key goes only where no password was wanted since the computer was started'() {
+    const life = new Life();
+    const [a, p] = [person('A'), person('P')];
+    const plain = () => [KEY, 'schatter.identity.previous.p'].map((k) => !!JSON.parse(life.data[k]).secret);
+    life.data = { [KEY]: JSON.stringify(a), 'schatter.identity.previous.p': JSON.stringify(p) };
+    await life.start({}, Infinity, false);
+    await life.k.settle({ ...life.me });
+    // Started anew, and locked. The person opens the keyring for something else, and starts the app again.
+    await life.start({ sealWhy: 'locked', unsealWhy: 'locked', ask: true }, Infinity, false);
+    assert.equal(life.k.how, 'locked');
+    await life.start({}, Infinity, true);
+    assert.deepEqual([life.k.how, plain(), life.questions], ['boot', [true, true], 0]);
+    // On their word it goes all the same.
+    const before = structuredClone(life.data);
+    await life.start({ sealWhy: 'locked', unsealWhy: 'locked', ask: true }, Infinity, true);
+    await life.k.seal({ ...a }, true);
+    assert.deepEqual([life.k.how, plain(), life.questions], ['next', [false, false], 1]);
+    // And by itself once the computer came up with the keyring open.
+    life.data = before;
+    await life.start({}, Infinity, false);
+    assert.deepEqual([life.k.how, plain(), life.questions], ['sealed', [false, false], 1]);
+  },
+  async 'who had to enter a password is offered once to do without, and then is never asked again'() {
+    const life = new Life();
+    const [a, p] = [person('A'), person('P')];
+    life.data = { [KEY]: JSON.stringify(a), 'schatter.identity.previous.p': JSON.stringify(p) };
+    for (let i = 0; i < 2; i++) {
+      await life.start({}, Infinity, false);
+      await life.k.settle({ ...life.me });
+    }
+    assert.deepEqual([life.k.how, life.k.offer], ['sealed', false]);
+    const locked = () => ({ sealWhy: 'locked', unsealWhy: 'locked', ask: true });
+    const sealed = structuredClone(life.data);
+    await life.start(locked(), Infinity, false);
+    assert.deepEqual([life.k.offer, life.questions, life.me.pub], [true, 1, a.pub]);
+    life.k.offered();
+    await life.start(locked(), Infinity, false);
+    assert.deepEqual([life.k.offer, life.questions], [false, 2], 'once');
+    assert.equal(await life.k.switchOff({ ...a }), true);
+    assert.equal(life.k.how, 'off');
+    for (let i = 0; i < 3; i++) {
+      await life.start(i ? locked() : {}, Infinity, false);
+      await life.k.settle({ ...life.me });
+      await life.k.seal({ ...a });
+      assert.deepEqual([life.k.how, life.k.offer, life.questions, life.me.pub], ['off', false, 2, a.pub]);
+      const all = [KEY, 'schatter.identity.previous.p'].map((k) => JSON.parse(life.data[k]));
+      assert.deepEqual(all, [a, p].map(({ secret, pub, name }) => ({ secret, pub, name })));
+    }
+    // Whoever comes now lies open as well, until it is switched on again.
+    const b = person('B');
+    assert.ok(life.k.keepPrevious(a) && life.k.keep(b));
+    await turns(24);
+    assert.deepEqual([life.k.how, JSON.parse(life.data[KEY]).sealed], ['off', undefined]);
+    await life.start({}, Infinity, false);
+    await life.k.seal({ ...b }, true);
+    assert.equal(life.k.how, 'boot');
+    await life.start({}, Infinity, false);
+    assert.deepEqual([life.k.how, life.me.pub, life.readable(a) || life.readable(b) || life.readable(p)], ['sealed', b.pub, false]);
+
+    // Ended at any write, or without room for it: everybody is there, and the next start goes on.
+    const room = 90;
+    for (let left = 0; left < 12; left++)
+      for (const as of [{}, { room: 0 }, { room }]) {
+        life.data = structuredClone(sealed);
+        life.copy = null;
+        await life.start(as, Infinity, false);
+        life.ends(left);
+        const done = await Promise.race([life.k.switchOff({ ...a }).catch(() => null), turns(40)]);
+        assert.ok(life.has(a) && life.has(p), `${left} ${JSON.stringify(as)}`);
+        if (done === false && !life.run.dead) assert.deepEqual([life.k.how, JSON.parse(life.data[KEY]).sealed], ['sealed', JSON.parse(sealed[KEY]).sealed]);
+        const chosen = life.data['schatter.keyring'] === 'off';
+        await life.start({}, Infinity, false);
+        assert.deepEqual([life.me?.pub, life.k.how], [a.pub, chosen ? 'off' : 'sealed'], `${left} ${JSON.stringify(as)}`);
+        assert.equal(!!JSON.parse(life.data[KEY]).sealed, !chosen);
+      }
+  },
   async 'whatever happens in whatever order, nobody is lost and nothing said that is not so'() {
     // It says so in the console each time it ends while it writes the storage back.
     const { error } = console;
@@ -483,7 +559,8 @@ const cases = {
 
 // ---- at random, from a fixed beginning: starts with and without the computer's, keyrings that are
 // locked, late, gone or forget, storage that is full or cannot be made anew, a computer that does not
-// say when it was started, renames, imports and going back, and an end at any write (`left`). It
+// say when it was started, renames, imports and going back, the sealing
+// switched off and on, and an end at any write (`left`). It
 // begins with what any version of this left behind.
 
 const LIVES = Number(process.env.LIVES ?? 400);
@@ -509,6 +586,8 @@ class Life {
   n = 0;
   boot = 0;
   told = [];
+  /** How often the person was asked to open the keyring. */
+  questions = 0;
 
   /** All the page and the main process can write; after `left` of it the program is no more. */
   async start(as, left, same) {
@@ -522,6 +601,8 @@ class Life {
     const size = (all) => Object.entries(all).reduce((n, [k, v]) => n + k.length + v.length, 0);
     // `room` is what is left beside what is there, or was when the storage was being made anew.
     this.cap = 'room' in as ? Math.max(size(this.data), size(this.copy ?? {})) + as.room : Infinity;
+    /** From now on it can only write so much more. */
+    this.ends = (n) => (left = n);
     const step = (what) => {
       if (!run.dead && left-- <= 0) {
         run.dead = true;
@@ -572,10 +653,12 @@ class Life {
         }),
         unseal: main((sealed, how) => {
           // The person answers the system's question, where one is put to them.
+          const shut = as.unsealWhy === 'locked' && how?.quiet !== true;
+          if (shut) life.questions++;
           if (as.ask && how?.quiet !== true && !as.dismissed) as.sealWhy = as.unsealWhy = null;
           if (as.unsealWhy) return { why: as.unsealWhy };
           const text = life.keeps.get(sealed) ?? life.memory.get(sealed);
-          return text ? { text, again: !!as.again } : { why: 'wrong' };
+          return text ? { text, again: !!as.again, ...(shut ? { asked: true } : {}) } : { why: 'wrong' };
         }),
         renewStorage: main((all) => {
           if (as.full) return (life.copy = null), false;
@@ -654,7 +737,7 @@ async function round(i) {
     if (!life.run.dead && life.k.how === 'sealed') for (const id of all) is(!life.readable(id), `says sealed, and ${id.name} can be read`);
   };
   const days = 3 + Math.floor(rnd() * 5);
-  for (let day = 0; day < days + 4; day++) {
+  for (let day = 0; day < days + 5; day++) {
     const well = day >= days;
     const as = well ? {} : { ...pick(DAYS), ...(rnd() < 0.3 ? { room: Math.floor(rnd() * 400) } : {}) };
     const lives = await life.start(as, well || rnd() < 0.4 ? Infinity : Math.floor(rnd() * 25), !well && rnd() < 0.4);
@@ -681,10 +764,15 @@ async function round(i) {
     if (maybe?.pub === now.pub) me = maybe;
     maybe = null;
     is(now.secret === me.secret, `${now.name} instead of ${me.name}`);
+    // Switched off, nobody is asked: not at the start either, once the key lies open.
+    if (well && life.data['schatter.keyring'] === 'off' && day > days) {
+      is(life.k.how === 'off' && now.secret && !JSON.parse(life.data[KEY]).sealed, 'switched off, and still sealed');
+      if (day === days + 1) await life.k.seal({ ...me }, true);
+    }
     const settling = life.k.settle(now).catch((e) => is(e.message === 'dead', e));
     if (rnd() < 0.7) await turns();
     for (let j = 0; j < (well ? 0 : 3) && !life.run.dead; j++) {
-      const what = pick(['import', 'back', 'rename', 'ask', 'wait', 'nothing']);
+      const what = pick(['import', 'back', 'rename', 'ask', 'wait', 'nothing', 'off', 'offered']);
       life.told.push(`  ${what}`);
       if (what === 'wait') {
         await turns();
@@ -694,6 +782,14 @@ async function round(i) {
         life.k.keep({ ...me });
       } else if (what === 'ask' && !['sealed', 'next', 'boot', 'unsure', null].includes(life.k.how)) {
         life.k.seal({ ...me }, true).catch(() => {});
+      } else if (what === 'off') {
+        if (rnd() < 0.5) life.k.switchOff({ ...me }).catch(() => {});
+      } else if (what === 'offered') {
+        try {
+          life.k.offered();
+        } catch {
+          /* no more */
+        }
       } else if (what === 'import' || what === 'back') {
         const next = what === 'back' ? pick(all) : someone('B');
         if (next === me) continue;
@@ -709,8 +805,8 @@ async function round(i) {
     if (!life.run.dead) await settling;
     whole();
   }
-  is(life.k.how === 'sealed', `${life.k.how} after four good days`);
-  for (const id of all) is(!life.readable(id), `${id.name} can be read after four good days`);
+  is(life.k.how === 'sealed', `${life.k.how} after so many good days`);
+  for (const id of all) is(!life.readable(id), `${id.name} can be read after so many good days`);
 }
 
 let failed = 0;

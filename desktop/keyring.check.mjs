@@ -85,7 +85,7 @@ for (const why of ['none', 'late']) {
 const locked = ring({}, 'locked');
 assert.deepEqual([await locked.seal(KEY), await locked.unseal(sealed, { quiet: true }), locked.c.calls], [{ why: 'locked' }, { why: 'locked' }, 0]);
 assert.deepEqual(await locked.seal(KEY, true), { sealed });
-assert.equal((await locked.unseal(sealed)).text, KEY);
+assert.deepEqual(await locked.unseal(sealed), { text: KEY, again: false, asked: true });
 
 // One that waits for the person: said within the time given, asked once, and picked up later.
 let answer;
