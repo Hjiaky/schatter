@@ -427,6 +427,8 @@ async fn join(url: &str, name: &str, hue: usize, app: &str) -> Other {
                             });
                         }
                     }
+                    // The channel deleted at the end of a test.
+                    Some(VoiceEvent::Closed(why)) if why == "channel_deleted" => return,
                     Some(VoiceEvent::Closed(why)) => panic!("{why}"),
                     Some(_) => {}
                     None => return,
@@ -526,6 +528,8 @@ async fn scene(name: &str, settings: &str) -> (App, String, String, std::path::P
         }
     };
     drop(session);
+    // For a test in which the server's owner does something later.
+    std::fs::write(scratch.join("host"), host.export()).unwrap();
     let url = format!("{url} {invite}");
     (app, url, me, scratch)
 }
@@ -644,6 +648,31 @@ async fn a_camera_is_looked_at_shown_and_watched() {
         !app.says(Duration::from_secs(1), |l| l.starts_with("TRACE camera "))
             .await,
         "the next call began with the camera"
+    );
+
+    // The question is open, and the channel is deleted: it closes with the
+    // call, and the camera that was looked at goes off.
+    button();
+    app.expect("the question", |l| l == "TRACE dialog camera")
+        .await;
+    app.expect("a look at it", |l| l == "TRACE camera looked at")
+        .await;
+    let host = Identity::import(&std::fs::read_to_string(scratch.join("host")).unwrap()).unwrap();
+    let (session, ready) = Session::connect(&host, &Options::new(url.split_once(' ').unwrap().0))
+        .await
+        .unwrap();
+    let lounge = ready.channels.iter().find(|c| c.kind == ChannelKind::Voice);
+    let id = lounge.unwrap().id.clone();
+    session.act(&Action::ChannelDelete { id }).await.unwrap();
+    app.expect("the question to close", |l| l == "TRACE dialog closed")
+        .await;
+    app.expect("the camera let go of", |l| l == "TRACE camera off")
+        .await;
+    xdotool(&["key", "Return"]);
+    assert!(
+        !app.says(Duration::from_secs(1), |l| l.starts_with("TRACE camera "))
+            .await,
+        "the camera came on after the call"
     );
     drop(app);
     let _ = std::fs::remove_dir_all(&scratch);

@@ -76,6 +76,11 @@ const STILL_EVERY: Duration = Duration::from_secs(30);
 /// A new still of one person is read this often at most, whatever comes.
 const STILL_READ_EVERY: Duration = Duration::from_secs(1);
 
+/// How long a camera that is wanted on waits for a slot: for a server that
+/// was asked for one, or for a call that is being made anew. As long as the
+/// web client gives such a call.
+const WAITS_FOR: Duration = Duration::from_secs(20);
+
 /// The camera while it runs, whether others see it or not.
 pub(super) struct Lens {
     share: Share,
@@ -229,13 +234,47 @@ impl Worker {
         });
     }
 
-    fn camera_off(&mut self) {
-        if self.camera.take().is_some() {
-            self.trace(|| "camera off".into());
+    /// Whether the camera may run, and for what: every change of what is
+    /// wanted, and every end of a call however it came about, goes through
+    /// here, and nothing else turns the camera off.
+    ///
+    /// It runs while its owner looks at it, and while it is on in a call:
+    /// the one this client is in, or means to be back in (`want_voice`).
+    /// Without a slot it is on for so long only ([`WAITS_FOR`]).
+    pub(super) fn camera_settles(&mut self) {
+        self.want_camera &= self.want_voice.is_some();
+        let slot = self.call.as_ref().is_some_and(|c| c.camera);
+        if !self.want_camera || slot {
+            self.camera_waits = None;
+        } else if self.camera_waits.is_none() {
+            self.camera_waits = Some(tokio::time::Instant::now() + WAITS_FOR);
         }
-        self.stage.remove(OWN_CAMERA);
-        self.camera_waits = None;
-        self.want_room();
+        if let Some(lens) = self.camera.as_mut().filter(|l| l.on_air)
+            && !(self.want_camera && slot)
+        {
+            // Nobody else sees it now.
+            lens.on_air = false;
+            if let Some(running) = &lens.share.running {
+                running.unseen();
+            }
+            self.want_room();
+        }
+        if !self.want_camera && !self.looking {
+            if self.camera.take().is_some() {
+                self.trace(|| "camera off".into());
+            }
+            self.stage.remove(OWN_CAMERA);
+        }
+    }
+
+    /// The way to the server is gone, and nobody knows for how long: the
+    /// camera does not run meanwhile, and is not turned on by the way coming
+    /// back. Who had it on is told.
+    pub(super) fn camera_loses_its_server(&mut self) {
+        if std::mem::take(&mut self.want_camera) {
+            self.camera_settles();
+            self.tell(Update::Notice(crate::ui::i18n::t("voice.camera.away")));
+        }
     }
 
     pub(super) fn camera_command(&mut self, cmd: CameraCmd) {
@@ -254,32 +293,30 @@ impl Worker {
                 self.looking = on;
                 if on {
                     self.look();
-                } else if !self.want_camera {
-                    self.camera_off();
                 }
+                self.camera_settles();
             }
             CameraCmd::Options(options) => self.film_with(options),
             CameraCmd::Show(on) => {
-                self.want_camera = on;
-                if on {
+                // A question that was still open when the call ended, or a
+                // press on its way: there is nobody to show it to.
+                self.want_camera = on && self.call.as_ref().is_some_and(|c| c.connected);
+                if self.want_camera {
                     self.look();
                     self.ask_camera();
-                } else {
+                } else if !on {
                     let asked = self.call.as_mut().filter(|c| c.connected);
                     if let Some(call) = asked {
                         // Asked for here, so the end that follows is not
                         // the server's doing.
-                        self.camera_stopping = call.camera;
+                        self.camera_stopping = std::mem::take(&mut call.camera);
                         let server = call.server.clone();
                         self.send_to(&server, |handle| async move {
                             let _ = handle.request(Request::CameraStop).await;
                         });
                     }
-                    self.camera_off();
-                    if self.looking {
-                        self.look();
-                    }
                 }
+                self.camera_settles();
                 self.voice_status();
             }
             CameraCmd::Watch { user, on } => self.watch_camera(user, on),
@@ -342,7 +379,6 @@ impl Worker {
             *lens.share.behind.lock().unwrap_or_else(|e| e.into_inner()) = behind;
             lens.share.encode_in(codec);
             lens.share.beside(&call.camera_wanted);
-            lens.share.pause(false);
             if let Some(running) = &lens.share.running {
                 running.seen();
             }
@@ -350,31 +386,21 @@ impl Worker {
             // The next second that it runs makes a still.
             lens.snapped = None;
         }
-        self.camera_waits = None;
+        self.camera_settles();
         self.want_room();
         self.voice_status();
     }
 
-    /// The call ended under a camera that is still wanted: it waits for the
-    /// next one, and is not looked at meanwhile.
-    pub(super) fn camera_waits_for_a_call(&mut self) {
-        if !self.want_camera {
-            if !self.looking {
-                self.camera_off();
-            }
-            return;
-        }
-        if let Some(lens) = &mut self.camera {
-            lens.on_air = false;
-            lens.share.pause(true);
-            self.camera_waits = Some(tokio::time::Instant::now() + PARK_FOR);
-        }
-    }
-
-    /// No call came for it in time.
+    /// No slot came for it in time.
     pub(super) fn camera_waited(&mut self) {
+        let here = self.call.as_ref().is_some_and(|c| c.connected);
         self.want_camera = false;
-        self.camera_off();
+        self.camera_settles();
+        self.tell(Update::Notice(crate::ui::i18n::t(if here {
+            "voice.camera.failed"
+        } else {
+            "voice.camera.away"
+        })));
         self.voice_status();
     }
 
@@ -399,9 +425,8 @@ impl Worker {
             }
             VoiceEvent::CameraEnded => {
                 call.camera = false;
-                if taken_away(&mut self.want_camera, &mut self.camera_stopping) {
-                    self.camera_off();
-                }
+                taken_away(&mut self.want_camera, &mut self.camera_stopping);
+                self.camera_settles();
                 self.trace(|| "camera ended".into());
                 self.voice_status();
             }
@@ -417,7 +442,7 @@ impl Worker {
     /// The server refused our camera: said in its words.
     pub(super) fn camera_refused(&mut self, message: &str) {
         self.want_camera = false;
-        self.camera_off();
+        self.camera_settles();
         if !message.trim().is_empty() {
             self.tell(Update::Notice(message.to_owned()));
         }
@@ -449,12 +474,12 @@ impl Worker {
     pub(super) fn camera_failed(&mut self, why: &str) {
         self.trace(|| format!("camera failed: {why}"));
         let was_wanted = std::mem::take(&mut self.want_camera);
-        self.camera_off();
         // Until it is asked for again: it is not tried in a loop.
         self.looking = false;
+        self.camera_settles();
         self.tell(Update::CameraTrouble(in_words(why)));
         if was_wanted && let Some(call) = self.call.as_mut().filter(|c| c.connected) {
-            self.camera_stopping = call.camera;
+            self.camera_stopping = std::mem::take(&mut call.camera);
             let server = call.server.clone();
             self.send_to(&server, |handle| async move {
                 let _ = handle.request(Request::CameraStop).await;
@@ -641,5 +666,335 @@ mod tests {
         let camera = on_stage(&Source::Camera(user.clone())).unwrap();
         assert_ne!(screen, camera);
         assert_eq!(on_stage(&Source::Voice(user)), None);
+    }
+
+    // ------------------------------------- whether it may run, and until when
+
+    /// This client, and a session of its identity on a server of its own,
+    /// which calls are made on.
+    struct Room {
+        worker: Worker,
+        updates: mpsc::Receiver<Update>,
+        session: Session,
+        key: Key,
+        channel: String,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Room {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Room {
+        async fn open(name: &str) -> Self {
+            // SAFETY: every test of this binary that sets it sets it to this.
+            unsafe { std::env::set_var("SCHATTER_CAMERA", "test") };
+            let dir = super::super::fix_08::scratch(name);
+            let (addr, claim) = super::super::fix_08::server(&dir.join("server")).await;
+            let key = format!("http://{addr}");
+            let (tx, updates) = mpsc::channel(10_000);
+            let worker = super::super::fix_08::worker_alone(&dir.join("me"), tx);
+            let mut options = schatter_core::Options::new(&key);
+            options.claim = claim;
+            let me = schatter_core::Identity::generate("Mo").unwrap();
+            let (session, ready) = Session::connect(&me, &options).await.unwrap();
+            let voice = |c: &&schatter_core::wire::Channel| {
+                c.kind == schatter_core::wire::ChannelKind::Voice
+            };
+            let channel = ready.channels.iter().find(voice).unwrap().id.clone();
+            Self {
+                worker,
+                updates,
+                session,
+                key,
+                channel,
+                dir,
+            }
+        }
+
+        /// In a call that is up, as after `Connected`.
+        async fn call(&mut self) {
+            let handle = self.session.handle();
+            let call = Call::join(&handle, &self.channel).await.unwrap();
+            let mut conn = Conn::new(None, None, None);
+            conn.handle = Some(handle);
+            self.worker.conns.insert(self.key.clone(), conn);
+            self.worker.want_voice = Some((self.key.clone(), self.channel.clone()));
+            self.worker.call = Some(InCall {
+                accepts: Codecs::ALL,
+                offered: None,
+                server: self.key.clone(),
+                call,
+                channel: self.channel.clone(),
+                connected: true,
+                connected_at: Some(Instant::now()),
+                tracks: HashMap::new(),
+                share: None,
+                camera: false,
+                camera_accepts: Codecs::ALL,
+                camera_offered: None,
+                screen_wanted: vec![Layer::High],
+                camera_wanted: vec![Layer::High],
+                estimate: None,
+                devices: None,
+            });
+        }
+
+        /// Looked at, said yes to, and in the slot the server gave.
+        async fn on(&mut self) {
+            for cmd in [
+                CameraCmd::Look(true),
+                CameraCmd::Show(true),
+                CameraCmd::Look(false),
+            ] {
+                self.worker.command(Cmd::Camera(cmd)).await;
+            }
+            self.event(VoiceEvent::CameraReady { first: None }).await;
+            assert!(self.worker.camera.as_ref().unwrap().on_air);
+            assert!(self.worker.camera_waits.is_none());
+        }
+
+        async fn event(&mut self, event: VoiceEvent) {
+            self.worker.voice_event(Some(event)).await;
+        }
+
+        /// It runs for nobody, and nothing would start it.
+        fn is_off(&self, why: &str) {
+            let w = &self.worker;
+            assert!(w.camera.is_none(), "the camera runs on: {why}");
+            assert!(!w.want_camera && w.camera_waits.is_none(), "{why}");
+            assert!(w.stage.newest(OWN_CAMERA).is_none(), "{why}");
+        }
+
+        /// What the window was told: the last of the call, and every notice.
+        fn told(&mut self) -> (Option<VoiceStatus>, Vec<String>) {
+            let (mut status, mut notices) = (None, Vec::new());
+            while let Ok(update) = self.updates.try_recv() {
+                match update {
+                    Update::Voice(now) => status = Some(now),
+                    Update::Notice(said) => notices.push(said),
+                    _ => {}
+                }
+            }
+            (status, notices)
+        }
+    }
+
+    fn says(key: &str) -> String {
+        crate::ui::i18n::t(key)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_end_of_a_call_is_the_end_of_the_camera() {
+        let mut room = Room::open("camera-ends").await;
+        // As the server says it ended, and as the core says that it broke
+        // and was never up long enough, or is of no known kind.
+        for why in [
+            "kicked",
+            "timed_out",
+            "moved",
+            "channel_deleted",
+            "no_access",
+            "banned",
+            "left",
+            "timeout",
+            "something new",
+        ] {
+            room.call().await;
+            room.on().await;
+            room.event(VoiceEvent::Closed(why.into())).await;
+            room.is_off(why);
+            assert!(room.worker.want_voice.is_none(), "{why}");
+            assert!(!room.told().0.unwrap().camera, "{why}");
+        }
+        room.call().await;
+        room.on().await;
+        room.worker.voice_event(None).await;
+        room.is_off("the call ended without a word");
+
+        for (what, cmd) in [
+            ("left", Cmd::LeaveVoice),
+            (
+                "to another channel",
+                Cmd::JoinVoice {
+                    server: room.key.clone(),
+                    channel: "another".into(),
+                },
+            ),
+            (
+                "the server taken off the list",
+                Cmd::Remove {
+                    server: room.key.clone(),
+                },
+            ),
+        ] {
+            room.call().await;
+            room.on().await;
+            room.worker.command(cmd).await;
+            room.is_off(what);
+        }
+        room.call().await;
+        room.on().await;
+        room.worker
+            .voice_ends_on(std::slice::from_ref(&room.key))
+            .await;
+        room.is_off("someone else goes to the server");
+        room.call().await;
+        room.on().await;
+        room.worker.gave_up(&room.key.clone());
+        room.is_off("given up on");
+        // A right taken away, and a moderator's mute: the server ends it.
+        room.call().await;
+        room.on().await;
+        room.event(VoiceEvent::CameraEnded).await;
+        room.is_off("the server ended it");
+        room.on().await;
+        room.worker.camera_refused("no");
+        room.is_off("refused");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_camera_that_is_only_looked_at_outlives_the_call_and_nothing_else() {
+        let mut room = Room::open("camera-looked").await;
+        room.call().await;
+        room.on().await;
+        let look = |on| Cmd::Camera(CameraCmd::Look(on));
+        // The settings show it, while it is on; then the person is thrown
+        // out. It goes on for their eyes alone.
+        room.worker.command(look(true)).await;
+        room.event(VoiceEvent::Closed("kicked".into())).await;
+        assert!(!room.worker.camera.as_ref().expect("still shown").on_air);
+        assert!(!room.worker.want_camera);
+        room.worker.command(look(false)).await;
+        room.is_off("no longer looked at");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_yes_that_comes_after_the_call_turns_nothing_on() {
+        let mut room = Room::open("camera-late").await;
+        let send = |cmd| Cmd::Camera(cmd);
+        room.call().await;
+        room.worker.command(send(CameraCmd::Look(true))).await;
+        room.event(VoiceEvent::Closed("channel_deleted".into()))
+            .await;
+        room.worker.command(send(CameraCmd::Show(true))).await;
+        room.worker.command(send(CameraCmd::Look(false))).await;
+        room.is_off("there is no call");
+        // A call that is up, and a server that gives it no slot: for so long.
+        room.call().await;
+        room.worker.command(send(CameraCmd::Show(true))).await;
+        let until = room.worker.camera_waits.expect("no end to the waiting");
+        assert!(until <= tokio::time::Instant::now() + WAITS_FOR);
+        room.told();
+        room.worker.camera_waited();
+        room.is_off("no slot came");
+        assert_eq!(room.told().1, [says("voice.camera.failed")]);
+        // One that comes later finds nobody who wants it.
+        room.event(VoiceEvent::CameraReady { first: None }).await;
+        room.is_off("a slot that came late");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_made_anew_keeps_the_camera_which_says_so_and_can_be_turned_off() {
+        let mut room = Room::open("camera-anew").await;
+        for ends in ["pressed", "waited", "elsewhere", "goes on"] {
+            room.call().await;
+            room.on().await;
+            room.told();
+            room.event(VoiceEvent::Closed("connection_lost".into()))
+                .await;
+            assert!(room.worker.rejoin_at.is_some(), "the call is made again");
+            let (status, _) = room.told();
+            let status = status.unwrap();
+            assert!(status.camera && !status.connected, "it runs, and says so");
+            let until = room.worker.camera_waits.expect("no end to the waiting");
+            assert!(until <= tokio::time::Instant::now() + WAITS_FOR);
+            match ends {
+                "pressed" => {
+                    let off = Cmd::Camera(CameraCmd::Show(false));
+                    room.worker.command(off).await;
+                }
+                "waited" => {
+                    room.worker.camera_waited();
+                    assert_eq!(room.told().1, [says("voice.camera.away")]);
+                }
+                // The person goes to another channel meanwhile: it is not
+                // on there, whatever the server offers.
+                "elsewhere" => {
+                    let (server, channel) = (room.key.clone(), "another".to_owned());
+                    room.worker
+                        .command(Cmd::JoinVoice { server, channel })
+                        .await;
+                    room.is_off(ends);
+                    room.call().await;
+                    room.event(VoiceEvent::CameraReady { first: None }).await;
+                }
+                _ => {
+                    room.call().await;
+                    room.event(VoiceEvent::CameraReady { first: None }).await;
+                    let lens = room.worker.camera.as_ref().expect("it goes on");
+                    assert!(lens.on_air);
+                    room.worker.command(Cmd::LeaveVoice).await;
+                }
+            }
+            room.is_off(ends);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_that_is_lost_ends_the_camera_with_a_word() {
+        let mut room = Room::open("camera-away").await;
+        room.call().await;
+        room.on().await;
+        room.told();
+        room.worker.lost(room.key.clone(), Closed::Silent).await;
+        room.is_off("the server is away");
+        assert!(room.worker.want_voice.is_some(), "the call is joined again");
+        assert_eq!(room.told().1, [says("voice.camera.away")]);
+        // Back in the call: not by itself.
+        room.call().await;
+        room.event(VoiceEvent::Connected).await;
+        room.event(VoiceEvent::CameraReady { first: None }).await;
+        room.is_off("back in the call");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_screen_is_not_looked_at_long_after_its_call_was_lost() {
+        let mut room = Room::open("screen-away").await;
+        let ready = || VoiceEvent::ScreenReady {
+            audio: false,
+            first: None,
+        };
+        room.call().await;
+        room.worker.want_share = true;
+        room.worker.lost(room.key.clone(), Closed::Silent).await;
+        assert!(room.worker.share_waits.is_some(), "no end to the waiting");
+        room.told();
+        room.worker.share_waited();
+        assert_eq!(room.told().1, [says("voice.share.away")]);
+        room.call().await;
+        room.event(VoiceEvent::Connected).await;
+        room.event(ready()).await;
+        assert!(room.worker.call.as_ref().unwrap().share.is_none());
+        // Nor in another channel, or without any call at all.
+        room.worker.want_share = true;
+        room.event(VoiceEvent::Closed("connection_lost".into()))
+            .await;
+        assert!(room.worker.want_share && room.worker.share_waits.is_some());
+        let (server, channel) = (room.key.clone(), "another".to_owned());
+        room.worker
+            .command(Cmd::JoinVoice { server, channel })
+            .await;
+        assert!(!room.worker.want_share && room.worker.share_waits.is_none());
+        room.worker.command(Cmd::LeaveVoice).await;
+        room.worker.command(Cmd::Share(true)).await;
+        assert!(!room.worker.want_share, "there is no call to share it in");
+        // Left the server: nothing is parked for a call that never comes.
+        room.call().await;
+        room.worker.want_share = true;
+        room.event(VoiceEvent::Closed("left".into())).await;
+        assert!(!room.worker.want_share && room.worker.share_waits.is_none());
     }
 }

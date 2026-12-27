@@ -1999,7 +1999,7 @@ impl Client {
             Ask::Toggle => {
                 let shown = self.app.is_visible();
                 if shown {
-                    self.app.hide();
+                    self.hide(tx);
                 } else {
                     self.app.open();
                 }
@@ -2388,6 +2388,11 @@ impl Client {
                 }
                 if !voice.sharing {
                     self.share_stats = None;
+                }
+                // The question whether the camera goes on is about this call:
+                // it closes with it, and nothing is there to say yes to.
+                if !voice.connected && matches!(self.dialog, Some(Dialog::Camera(_))) {
+                    self.close(tx);
                 }
                 if voice.channel.is_none() {
                     self.want_share = false;
@@ -5214,12 +5219,23 @@ impl Client {
         false
     }
 
+    /// Hides the window. Nobody looks at their camera in one that is not
+    /// there: a picture that only its owner sees ends with it.
+    fn hide(&mut self, tx: &mut Tx) {
+        if matches!(self.dialog, Some(Dialog::Camera(_))) {
+            self.close(tx);
+        }
+        self.camera_shown = false;
+        self.camera_look_follows();
+        self.app.hide();
+    }
+
     /// The window is asked to close: to the tray, where there is one and
     /// the setting says so. It is hidden, as the desktop app hides its
     /// own, and the first time in a run it is said where the program went.
-    pub fn close_asked(&mut self, _tx: &mut Tx) -> CloseResponse {
+    pub fn close_asked(&mut self, tx: &mut Tx) -> CloseResponse {
         if self.keep_in_tray.load(std::sync::atomic::Ordering::Relaxed) {
-            self.app.hide();
+            self.hide(tx);
             if !self.told_tray {
                 self.told_tray = true;
                 // Its number is no message's: a click on it shows the window.

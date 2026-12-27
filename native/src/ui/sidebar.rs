@@ -983,11 +983,15 @@ impl Client {
         let th = &self.th;
         // Whether the server passes on nothing of this person, and why.
         let silenced = self.silenced();
-        let (status, live) = if self.voice.sharing && self.voice.camera {
+        // What waits for the call to be back reaches nobody meanwhile: its
+        // button says that it is on, and this that the call is away.
+        let sharing = self.voice.connected && self.voice.sharing;
+        let filming = self.voice.connected && self.voice.camera;
+        let (status, live) = if sharing && filming {
             (t("sidebar.voice.both"), true)
-        } else if self.voice.sharing {
+        } else if sharing {
             (t("sidebar.voice.sharing"), true)
-        } else if self.voice.camera {
+        } else if filming {
             (t("sidebar.voice.cameraOn"), true)
         } else if self.voice.connected
             && let Some(why) = silenced.clone()

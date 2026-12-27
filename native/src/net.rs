@@ -1526,9 +1526,13 @@ struct Worker {
     /// front; `None` once it is let go.
     talk_elsewhere: Option<Instant>,
     want_share: bool,
+    /// Until when a screen that is wanted waits for its slots: a server that
+    /// has none for it now, or a call that comes back later, does not have
+    /// the screen looked at out of the blue.
+    share_waits: Option<tokio::time::Instant>,
     /// The camera, while it runs; whether others are to see it, whether
     /// its owner looks at it, whether its end was asked for here, and until
-    /// when it waits for a call.
+    /// when it waits for a slot. Who turns it off is `camera_settles`.
     camera: Option<camera::Lens>,
     camera_options: CameraOptions,
     want_camera: bool,
@@ -1546,9 +1550,9 @@ struct Worker {
     /// tried in a row.
     rejoin_at: Option<tokio::time::Instant>,
     /// A share whose call ended while it was still wanted, kept for the
-    /// call that follows, and until when: a call made again goes on with
+    /// call that follows (`share_waits`): a call made again goes on with
     /// what was shared, and under Wayland nobody is asked a second time.
-    parked: Option<(Share, tokio::time::Instant)>,
+    parked: Option<Share>,
     voice_tries: u32,
     unread: u32,
     mixer: Mixer,
@@ -1736,6 +1740,7 @@ impl Worker {
             talk_held: false,
             talk_elsewhere: None,
             want_share: false,
+            share_waits: None,
             camera: None,
             camera_options: CameraOptions::default(),
             want_camera: false,
@@ -2045,10 +2050,7 @@ impl Worker {
                         self.connect(&server);
                     }
                 }
-                _ = until(self.parked.as_ref().map(|p| p.1)) => {
-                    self.parked = None;
-                    self.trace(|| "share let go".into());
-                }
+                _ = until(self.share_waits) => self.share_waited(),
                 _ = until(self.camera_waits) => self.camera_waited(),
                 _ = until(self.rejoin_at) => {
                     self.rejoin_at = None;
@@ -2566,6 +2568,8 @@ impl Worker {
                             && self.call.as_ref().is_some_and(|c| c.server == server) =>
                     {
                         self.want_share = false;
+                        self.share_waits = None;
+                        self.parked = None;
                         self.voice_status();
                     }
                     // Another size of what is watched: not now. Whether it
@@ -2730,6 +2734,7 @@ impl Worker {
         if self.call.as_ref().is_some_and(|c| c.server == server) {
             // What was asked for stays asked for: voice, and the share in it.
             self.rejoin_at = None;
+            self.camera_loses_its_server();
             self.end_call().await;
         }
         self.voice_status();
@@ -3252,7 +3257,10 @@ impl Worker {
                 }
             }
             Cmd::Share(on) => {
-                self.want_share = on;
+                self.want_share = on && self.want_voice.is_some();
+                let runs = self.call.as_ref().is_some_and(|c| c.share.is_some());
+                self.share_waits =
+                    (self.want_share && !runs).then(|| tokio::time::Instant::now() + PARK_FOR);
                 if !on {
                     self.parked = None;
                 }
@@ -4877,7 +4885,7 @@ impl Worker {
                     server: Some(call.server.clone()),
                     channel: Some(call.channel.clone()),
                     connected: call.connected,
-                    sharing: call.share.is_some(),
+                    sharing: call.share.is_some() || self.parked.is_some(),
                     camera: self.want_camera,
                     no_input: call.devices.as_ref().and_then(|d| missing(d.input())),
                     no_output: call.devices.as_ref().and_then(|d| missing(d.output())),
@@ -4888,6 +4896,9 @@ impl Worker {
             None => VoiceStatus {
                 server: self.want_voice.as_ref().map(|(s, _)| s.clone()),
                 channel: self.want_voice.as_ref().map(|(_, c)| c.clone()),
+                // What waits for it is on, and can be turned off.
+                sharing: self.parked.is_some(),
+                camera: self.want_camera,
                 ..Default::default()
             },
         };
@@ -4899,12 +4910,14 @@ impl Worker {
         self.tell(Update::VoiceError { text, failed });
     }
 
-    /// Voice is no longer wanted: not now, and not again by itself.
+    /// Voice is no longer wanted: not now, and not again by itself. So
+    /// nothing of this person is shown either.
     fn forget_voice(&mut self) {
         self.want_voice = None;
         self.want_share = false;
-        self.want_camera = false;
+        self.share_waits = None;
         self.parked = None;
+        self.camera_settles();
         self.rejoin_at = None;
         self.voice_tries = 0;
     }
@@ -4976,7 +4989,7 @@ impl Worker {
             .get(&call.server)
             .is_some_and(|c| c.has("codecs"));
         let codec = share_codec(ranked, call.accepts, call.offered);
-        let kept = self.parked.take().map(|(share, _)| share);
+        let kept = self.parked.take();
         call.share = Some(match kept.filter(|share| share.fits(&options)) {
             Some(mut share) => {
                 *share.behind.lock().unwrap_or_else(|e| e.into_inner()) = call.call.screen_behind();
@@ -5023,7 +5036,7 @@ impl Worker {
         // program starts anew, and the sharer is told again.
         self.card_left_told &= options.gpu;
         self.share_options = options.clone();
-        if self.parked.as_ref().is_some_and(|(s, _)| !s.fits(&options)) {
+        if self.parked.as_ref().is_some_and(|s| !s.fits(&options)) {
             self.parked = None;
         }
         let Some(call) = &mut self.call else { return };
@@ -5110,7 +5123,10 @@ impl Worker {
                 && self.want_share
             {
                 share.pause(true);
-                self.parked = Some((share, tokio::time::Instant::now() + PARK_FOR));
+                self.parked = Some(share);
+            }
+            if self.want_share {
+                self.share_waits = Some(tokio::time::Instant::now() + PARK_FOR);
             }
             // Now that no share puts it up again.
             self.stage.remove(OWN_SCREEN);
@@ -5123,7 +5139,7 @@ impl Worker {
             self.trace(|| "voice left".into());
         }
         self.camera_stopping = false;
-        self.camera_waits_for_a_call();
+        self.camera_settles();
     }
 
     async fn voice_event(&mut self, event: Option<VoiceEvent>) {
@@ -5293,6 +5309,7 @@ impl Worker {
             Some(VoiceEvent::ScreenReady { .. }) if call.share.is_some() => {}
             Some(VoiceEvent::ScreenReady { first, .. }) => {
                 call.offered = first;
+                self.share_waits = None;
                 self.begin_share();
                 self.pictures_sent = 0;
                 self.trace(|| "sharing on".into());
@@ -5306,6 +5323,9 @@ impl Worker {
                 if taken_away(&mut self.want_share, &mut self.share_stopping) {
                     self.tell(Update::Notice(crate::ui::i18n::t("voice.share.failed")));
                 }
+                self.share_waits = self
+                    .want_share
+                    .then(|| tokio::time::Instant::now() + PARK_FOR);
                 self.trace(|| "sharing off".into());
                 self.voice_status();
             }
@@ -5350,6 +5370,7 @@ impl Worker {
                     .is_some_and(|at| at.elapsed() > Duration::from_secs(30));
                 self.end_call().await;
                 if why == "left" {
+                    self.forget_voice();
                     self.voice_status();
                     return;
                 }
@@ -5408,11 +5429,32 @@ impl Worker {
                 }
                 self.voice_status();
             }
+            // It never ends without a word; whatever it was, nothing would
+            // make it again.
             None => {
+                self.forget_voice();
                 self.end_call().await;
+                self.voice_error(crate::ui::i18n::t("voice.err.ended"), true);
                 self.voice_status();
             }
         }
+    }
+
+    /// No slots came for a screen that is wanted: not in this call, or no
+    /// call to be back in. It is not looked at any more, and not when they
+    /// come after all: that is the person's to press.
+    fn share_waited(&mut self) {
+        let here = self.call.as_ref().is_some_and(|c| c.connected);
+        self.share_waits = None;
+        self.want_share = false;
+        self.parked = None;
+        self.trace(|| "share let go".into());
+        self.tell(Update::Notice(crate::ui::i18n::t(if here {
+            "voice.share.failed"
+        } else {
+            "voice.share.away"
+        })));
+        self.voice_status();
     }
 
     async fn side(&mut self, side: Side) {
@@ -5519,7 +5561,7 @@ impl Worker {
                 if self
                     .parked
                     .as_ref()
-                    .is_some_and(|(s, _)| Arc::ptr_eq(&s.token, &of)) =>
+                    .is_some_and(|s| Arc::ptr_eq(&s.token, &of)) =>
             {
                 self.parked = None;
                 return;
@@ -7583,7 +7625,7 @@ mod fix_08 {
     use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::AtomicUsize;
 
-    fn scratch(what: &str) -> std::path::PathBuf {
+    pub(super) fn scratch(what: &str) -> std::path::PathBuf {
         let dir =
             std::env::temp_dir().join(format!("schatter-fix08-{what}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -7591,7 +7633,7 @@ mod fix_08 {
         dir
     }
 
-    async fn server(dir: &std::path::Path) -> (std::net::SocketAddr, Option<String>) {
+    pub(super) async fn server(dir: &std::path::Path) -> (std::net::SocketAddr, Option<String>) {
         let args = [
             "schatter".to_owned(),
             "--listen=127.0.0.1:0".to_owned(),
@@ -7610,7 +7652,7 @@ mod fix_08 {
         (addr, claim)
     }
 
-    fn worker_alone(dir: &std::path::Path, updates: mpsc::Sender<Update>) -> Worker {
+    pub(super) fn worker_alone(dir: &std::path::Path, updates: mpsc::Sender<Update>) -> Worker {
         let store = Arc::new(Store::at(dir).unwrap());
         let identity = store.identity("Mo").unwrap();
         // SAFETY: every test of this binary that sets it sets it to this.
