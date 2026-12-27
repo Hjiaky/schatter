@@ -1242,7 +1242,7 @@ same in every client:
   stand still while a computer sleeps, so a laptop closed in a call would
   otherwise go on talking the next morning. Awake again, the old connection
   still looks up for a moment: a client that has not looked at the clock for
-  two minutes does not take that for a sign of life (`core/src/lifeline.rs`,
+  longer than 75 seconds does not take that for a sign of life (`core/src/lifeline.rs`,
   `client/src/lib/lifeline.ts`).
 - Where `ready` says that the member is in a call on another device, that one
   keeps it: `call` is none of the names this client gave. Its own old call,
@@ -4681,7 +4681,7 @@ numbers:
       one came back, within the two minutes, is joined again here.
     - The two minutes are by the computer's clock. One that is set forward by
       more than that ends a call whose connection breaks in the two minutes
-      after; one that is set back while the connection is away begins them
+      after it; one that is set back while the connection is away begins them
       anew.
 
 ## Encryption

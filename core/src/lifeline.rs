@@ -13,15 +13,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// same.
 pub const AWAY: Duration = Duration::from_secs(120);
 
-/// Told every now and then (at least twice in [`AWAY`]) whether the call is
+/// Nobody looked for longer than this: the machine slept. (A page in the
+/// background is let look once a minute at times.)
+const SLEPT: Duration = Duration::from_secs(75);
+
+/// Told every now and then (well within [`SLEPT`]) whether the call is
 /// up. All times are milliseconds since 1970 ([`now`]).
 #[derive(Debug, Clone)]
 pub struct Lifeline {
     alive: u64,
     seen: u64,
-    /// Since when what looks like a call that is up is not believed: nobody
-    /// looked for longer than [`AWAY`], so the machine slept, and the
-    /// connection only has not noticed yet that it is gone.
+    /// Since when what looks like a call that is up is not believed: the
+    /// machine slept ([`SLEPT`]), and the connection may only not have
+    /// noticed yet that it is gone.
     doubted: Option<u64>,
 }
 
@@ -31,8 +35,8 @@ pub fn now() -> u64 {
     since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn longer(from: u64, to: u64) -> bool {
-    u128::from(to.saturating_sub(from)) > AWAY.as_millis()
+fn longer(from: u64, to: u64, than: Duration) -> bool {
+    u128::from(to.saturating_sub(from)) > than.as_millis()
 }
 
 impl Lifeline {
@@ -47,7 +51,7 @@ impl Lifeline {
 
     /// `up`: the call and the connection to its server are there.
     pub fn tick(&mut self, now: u64, up: bool) {
-        if longer(self.seen, now) {
+        if longer(self.seen, now, SLEPT) {
             self.doubted = Some(now);
         } else if now < self.seen {
             // The clock was set back: nothing is known of before.
@@ -57,7 +61,7 @@ impl Lifeline {
         self.seen = now;
         // A connection still up that long after is one: then it was the
         // clock that jumped, not the machine that slept.
-        if up && self.doubted.is_none_or(|since| longer(since, now)) {
+        if up && self.doubted.is_none_or(|since| longer(since, now, AWAY)) {
             self.alive = now;
             self.doubted = None;
         }
@@ -66,7 +70,7 @@ impl Lifeline {
     /// Whether the call has been away for too long to be joined again
     /// without asking.
     pub fn gone(&self, now: u64) -> bool {
-        longer(self.alive, now)
+        longer(self.alive, now, AWAY)
     }
 }
 
@@ -120,8 +124,15 @@ mod tests {
     #[test]
     fn a_short_nap_is_a_short_break() {
         let mut life = Lifeline::new(DAY);
-        life.tick(DAY + 100 * SECOND, true);
-        life.tick(DAY + 101 * SECOND, false);
-        assert!(!life.gone(DAY + 200 * SECOND));
+        life.tick(DAY + 70 * SECOND, true);
+        life.tick(DAY + 71 * SECOND, false);
+        assert!(!life.gone(DAY + 190 * SECOND));
+        assert!(life.gone(DAY + 191 * SECOND));
+        // One nearly as long as a call may be away: what looks up after it
+        // does not begin the two minutes anew.
+        let mut life = Lifeline::new(DAY);
+        life.tick(DAY + 110 * SECOND, true);
+        assert!(!life.gone(DAY + 120 * SECOND));
+        assert!(life.gone(DAY + 121 * SECOND));
     }
 }

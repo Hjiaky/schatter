@@ -11,8 +11,8 @@ import { Uplink } from './uplink';
 import { accepted, h264Rank, narrowed, pickCodec, preferCodec, preferPayloads, setEncodings, sizesOf, type VideoName, videoOrder } from './codecs';
 import { cameBack, playOn, type Device } from './devices';
 import { isWriting } from './keys';
-// The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
 import { randomHex } from './util';
+// The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
 import rnnoiseUrl from '@jitsi/rnnoise-wasm/dist/rnnoise.wasm?url';
 
 export type VoiceStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'failed';

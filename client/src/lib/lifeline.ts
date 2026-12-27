@@ -6,16 +6,18 @@
 
 /** How long after the last sign of life a call is still joined again without anybody asking for it. */
 export const AWAY_MS = 120_000;
-/** How often it is looked at: at least twice in `AWAY_MS`, also where a page in the background is slowed down. */
+/** How often it is looked at. */
 export const LIFE_EVERY_MS = 5000;
+/** Nobody looked for longer than this: the machine slept. (A page in the background is let look once a minute at times.) */
+const SLEPT_MS = 75_000;
 
 /** Told every now and then whether the call is up. All times are those of `Date.now()`. */
 export class Lifeline {
   private alive: number;
   private seen: number;
   /**
-   * Since when what looks like a call that is up is not believed: nobody looked for longer than
-   * `AWAY_MS`, so the machine slept, and the connection only has not noticed yet that it is gone.
+   * Since when what looks like a call that is up is not believed: the machine slept, and the
+   * connection may only not have noticed yet that it is gone.
    */
   private doubted: number | null = null;
 
@@ -26,7 +28,7 @@ export class Lifeline {
 
   /** `up`: the call and the connection to its server are there. */
   tick(now: number, up: boolean): void {
-    if (now - this.seen > AWAY_MS) this.doubted = now;
+    if (now - this.seen > SLEPT_MS) this.doubted = now;
     else if (now < this.seen) {
       // The clock was set back: nothing is known of before.
       this.alive = Math.min(this.alive, now);
