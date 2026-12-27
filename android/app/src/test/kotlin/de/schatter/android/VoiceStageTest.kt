@@ -7,6 +7,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -358,6 +360,19 @@ class VoiceStageTest {
         compose.onNode(watch).performClick()
         compose.runOnIdle { assertEquals(listOf<Place>(Place.Screen("camera:${Water.mei}")), app.nav.pages) }
         assertEquals(json("""{"t":"watch","user":"camera:${Water.mei}","on":true}"""), sent().last())
+    }
+
+    /** The people, a screen and the cameras are more than the stage has room for: the cameras are not what is cut. */
+    @Test
+    fun theCamerasAreWholeUnderAScreen() {
+        val showing = listOf(Water.mei, Water.olivia, Water.jonas, Water.tide).mapIndexed { i, user -> Voices.one(user, more = ""","camera":true""" + if (i == 0) ""","screen":true""" else "") }
+        start(Voices.state(listOf(Voices.one(Water.gus)) + showing), Voices.call())
+        compose.runOnUiThread { app.open(Water.URL, Water.LOUNGE) }
+        val tile = compose.onNode(hasContentDescription("Watch the camera of Mei"))
+        val (seen, whole) = tile.getBoundsInRoot() to tile.getUnclippedBoundsInRoot()
+        assertEquals(whole.bottom, seen.bottom)
+        assertEquals(whole.top, seen.top)
+        assertTrue(seen.bottom > seen.top)
     }
 
     @Test

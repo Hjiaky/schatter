@@ -89,6 +89,9 @@ class VoiceScreenshots {
     @Test fun camerasCall() = shot("cameras-call-de", filming(4), Voices.call(), *stills(4), theme = "moss-light", settings = german, before = ::page)
     @Test fun camerasAndScreen() = shot("cameras-and-screen", filming(4, screen = true), Voices.call(), *stills(4), theme = "moss-light", before = ::lounge)
 
+    @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    @Test fun camerasAndScreenSmall() = shot("cameras-and-screen-small", filming(4, screen = true), Voices.call(), *stills(4), theme = "moss-dark", settings = german, before = ::lounge)
+
     /** Many people, long names, German. */
     private val names = listOf("Maximiliane von und zu Hohenschwangau", "Bartholomäus-Friedrich", "Åse", "李小龍", "xX_Dunkler_Ritter_Xx", "Wolf", "Frau Dr. Schmidt-Rottluff", "Ida", "Enno", "Fritzi", "Lasse", "Ole", "Ragna", "Tjark")
     private val folk = names.mapIndexed { i, n -> (i + 10).toString().padStart(64, '7') to n }

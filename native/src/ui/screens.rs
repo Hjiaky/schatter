@@ -41,11 +41,8 @@ impl Client {
             let mut stage = col().w_full().gap(S2);
             stage = if self.stage_full {
                 stage.key("stage-full").h_full().fill(self.th.media)
-            } else if large.is_empty() {
-                stage.key("stage-small").px(S5).pb(S2)
             } else {
-                let under = if small.is_empty() { 0.0 } else { 90.0 + S2 };
-                stage.key("stage-cameras").h(STAGE + under).px(S5).pb(S2)
+                stage.key("stage-cameras").px(S5).pb(S2)
             };
             return Some(
                 stage
