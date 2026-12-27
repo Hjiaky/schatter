@@ -99,7 +99,7 @@ try {
 
   /** A connection let in by a server that proved its key; the hooks are recorded. */
   async function connect({ ready = {}, base = `https://s${sockets.length}.example`, viewing = () => false } = {}) {
-    const calls = { unseen: [], reacted: [], gone: [], pokes: [], disconnected: 0 };
+    const calls = { unseen: [], reacted: [], gone: [], pokes: [], stills: [], offers: [], disconnected: 0 };
     const hooks = new Proxy(
       {
         identity: () => ME,
@@ -108,6 +108,8 @@ try {
         onReactionToMine: (_c, r) => calls.reacted.push(r),
         onMessageGone: (_c, ch, id) => calls.gone.push(id),
         onPoke: (_c, p) => calls.pokes.push(p),
+        onCameraStill: (_c, user, data) => calls.stills.push({ user, data }),
+        onVoiceOffer: (_c, sdp, screen, camera) => calls.offers.push({ screen, camera }),
         onDisconnected: () => calls.disconnected++,
         stripLocation: () => false,
       },
@@ -449,6 +451,28 @@ try {
     // A share that ended has no title, whatever the frame says.
     c.ws.deliver({ t: 'voice_state', state: state(OLIVIA, 'Hidden', { screen: false }) });
     assert.equal(c.conn.voice[OLIVIA.pub].title, undefined);
+    assert.equal(c.conn.status, 'ready');
+  });
+
+  // --- cameras: who has one on, its slot, and its stills ------------------------------------------
+  await check('a camera is of someone in a channel, its slot a word and its still a short text', async () => {
+    const state = (more) => ({ user: OLIVIA.pub, channel: GENERAL, muted: false, deafened: false, screen: false, ...more });
+    const c = await connect();
+    const told = (more) => {
+      c.ws.deliver({ t: 'voice_state', state: state(more) });
+      const st = c.conn.voice[OLIVIA.pub];
+      return st && [st.camera, st.camera_viewers?.length];
+    };
+    assert.deepEqual(told({ camera: true, camera_viewers: [ME.pub, 'x', 5, MALLORY.pub] }), [true, 2]);
+    for (const camera of ['yes', 1, {}, null, undefined]) assert.deepEqual(told({ camera, camera_viewers: [ME.pub] }), [undefined, undefined]);
+    c.ws.deliver({ t: 'camera_snap', user: OLIVIA.pub, data: 'AAAA' });
+    for (const bad of [{ user: 'x', data: 'AAAA' }, { user: OLIVIA.pub }, { user: OLIVIA.pub, data: 5 }, { user: OLIVIA.pub, data: 'A'.repeat(50_000) }]) {
+      c.ws.deliver({ t: 'camera_snap', ...bad });
+    }
+    assert.deepEqual(c.calls.stills, [{ user: OLIVIA.pub, data: 'AAAA' }]);
+    c.ws.deliver({ t: 'voice_offer', sdp: 'v=0', camera: { video: 'abc' } });
+    for (const camera of [5, 'abc', {}, { video: 5 }, { video: 'x'.repeat(65) }, []]) c.ws.deliver({ t: 'voice_offer', sdp: 'v=0', camera });
+    assert.deepEqual(c.calls.offers, [{ screen: undefined, camera: { video: 'abc' } }]);
     assert.equal(c.conn.status, 'ready');
   });
 

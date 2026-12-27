@@ -5,6 +5,7 @@ const de: Record<keyof typeof en, string> = {
 
   'settings.tab.profile': 'Profil',
   'settings.tab.voice': 'Sprachchat',
+  'settings.tab.camera': 'Kamera',
   'settings.tab.screen': 'Bildschirm',
   'settings.tab.messages': 'Nachrichten',
   'settings.tab.look': 'Aussehen',
@@ -127,6 +128,19 @@ const de: Record<keyof typeof en, string> = {
   'settings.shortcuts.ctrl': 'Strg',
   'settings.shortcuts.shift': 'Umschalt',
   'settings.shortcuts.pageDown': 'Bild ab',
+
+  // Einstellungen → Kamera.
+  'settings.camera.device': 'Kamera',
+  'settings.camera.deviceN': 'Kamera {n}',
+  'settings.camera.res': 'Auflösung',
+  'settings.camera.resTip': 'Wie viele Punkte das Bild hat. Für ein Gesicht reichen 720p gut; mehr braucht eine schnellere Verbindung.',
+  'settings.camera.fps': 'Bildrate',
+  'settings.camera.fpsTip': 'Bilder pro Sekunde. 30 sind flüssig; 15 brauchen weniger.',
+  'settings.camera.upTo': 'Mit dieser Wahl: bis zu {mbit} Mbit/s für alle, die dir live zusehen.',
+  'settings.camera.look': 'Bild zeigen',
+  'settings.camera.lookAway': 'Bild verbergen',
+  'settings.camera.ask': 'Mir das Bild zeigen, bevor meine Kamera angeht',
+  'settings.camera.askHint': 'Ausgeschaltet sendet der Kamera-Knopf dein Bild sofort.',
 
   'settings.screen.what': 'Was du teilst',
   'settings.screen.detail': 'Text und Code',

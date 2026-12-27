@@ -73,5 +73,27 @@ export default {
   'voice.share.limitCpu': 'The processor cannot keep up with more.',
   'voice.share.limitBandwidth': 'The connection does not carry more.',
 
+  // Cameras. `still`: the small picture everyone in the call sees while they do not watch.
+  'voice.camera.label': 'Cameras',
+  'voice.camera.you': 'You',
+  'voice.camera.live': 'Live',
+  'voice.camera.watch': 'Watch the camera of {name}',
+  'voice.camera.watchTip': 'A still picture, renewed every half minute. Click to watch live.',
+  'voice.camera.stop': 'Stop watching the camera of {name}',
+  'voice.camera.stopTip': 'Click to go back to the still picture',
+  'voice.camera.off': 'Turn your camera off',
+  'voice.camera.turn': 'Switch to the other camera',
+  'voice.camera.waiting': 'Waiting for the camera',
+  'voice.camera.title': 'Your camera',
+  'voice.camera.stills': 'While your camera is on, everyone in the voice channel sees a still picture of it, renewed every half minute, whether they watch or not. Whoever clicks it sees you live.',
+  'voice.camera.notYet': 'Nobody sees this yet.',
+  'voice.camera.go': 'Turn camera on',
+  'voice.camera.lost': 'The camera went away and is off.',
+  'voice.camera.denied': 'Camera access was denied. Allow it in your browser or system to be seen.',
+  'voice.camera.none': 'No camera was found.',
+  'voice.camera.inUse': 'The camera is in use by another application.',
+  'voice.camera.failed': 'The camera could not be started.',
+  'voice.camera.most': 'You can watch {n} screens and cameras at once.',
+
   'voice.soundboard.failed': 'This sound could not be played.',
 } as const;

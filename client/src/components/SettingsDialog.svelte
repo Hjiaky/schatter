@@ -1,5 +1,5 @@
 <script module lang="ts">
-  type Tab = 'profile' | 'voice' | 'screen' | 'messages' | 'look' | 'keys' | 'about';
+  type Tab = 'profile' | 'voice' | 'camera' | 'screen' | 'messages' | 'look' | 'keys' | 'about';
   // Opening the settings again lands where they were left, until the page is reloaded.
   let last: Tab = 'profile';
 </script>
@@ -17,6 +17,7 @@
   import { cleanName, copyText, formatBytes, fingerprint, nameError } from '../lib/util';
   import { cardLook } from '../lib/look';
   import { KEYS } from '../lib/keys';
+  import CameraSettings from './CameraSettings.svelte';
   import Avatar from './Avatar.svelte';
   import SkinBand from './SkinBand.svelte';
   import Changelog from './Changelog.svelte';
@@ -58,6 +59,7 @@
       [
         ['profile', 'settings.tab.profile'],
         ['voice', 'settings.tab.voice'],
+        ['camera', 'settings.tab.camera'],
         ['screen', 'settings.tab.screen'],
         ['messages', 'settings.tab.messages'],
         ['look', 'settings.tab.look'],
@@ -65,7 +67,7 @@
         ['about', 'settings.tab.about'],
       ] as const
     )
-      .filter(([id]) => id !== 'screen' || voice.canShare)
+      .filter(([id]) => (id !== 'screen' || voice.canShare) && (id !== 'camera' || voice.supported))
       .map(([id, label]) => ({ id, label })),
   );
   // svelte-ignore state_referenced_locally
@@ -755,6 +757,10 @@
             </p>
           </section>
         {/if}
+      {:else if tab === 'camera'}
+        <section>
+          <CameraSettings />
+        </section>
       {:else if tab === 'screen'}
         <section>
           <div class="field">

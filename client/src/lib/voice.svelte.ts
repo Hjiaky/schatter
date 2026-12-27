@@ -1,8 +1,10 @@
-import { cleanScreenTitle, type ClientMsg, type ScreenSlots, type VoiceState } from './protocol';
+import { cleanScreenTitle, type CameraSlots, type ClientMsg, type ScreenSlots, type VoiceState } from './protocol';
 import type { ServerConn } from './server.svelte';
 import { MAX_VOLUME, type ScreenHint, type ScreenProfile, type Settings } from './settings.svelte';
 import { formatNumber, t, type Key } from './i18n.svelte';
 import { FLOOR_FPS, FLOOR_SCALE, nextFloor, noFloor } from './floor';
+import { Camera } from './camera.svelte';
+import { accepted, h264Rank, narrowed, pickCodec, preferCodec, preferPayloads, type VideoName, videoOrder } from './codecs';
 import { cameBack, playOn, type Device } from './devices';
 import { isWriting } from './keys';
 // The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
@@ -176,58 +178,6 @@ export function shareDetail(s: ShareStats): string {
   return limit ? `${base} ${limit}` : base;
 }
 
-/** How a video codec is told apart when asking who can show it: `VP8`, or `H264 4d00 1` (profile, packetization mode). */
-function codecKey(name: string, fmtp = ''): string {
-  if (name.toUpperCase() !== 'H264') return name.toUpperCase();
-  const profile = /profile-level-id=([0-9a-f]{4})/i.exec(fmtp)?.[1].toLowerCase() ?? '4200';
-  const mode = /packetization-mode=(\d)/i.exec(fmtp)?.[1] ?? '0';
-  return `H264 ${profile} ${mode}`;
-}
-
-/**
- * Put the payload types of the codecs `keys` (best first) at the front of the m-line `mid`.
- * A browser sends the first codec of the other side's list that it can encode; what it says
- * in its own answer does not change that. (Chromium 157: an answer listing H.264 alone was
- * followed by VP8, the first in the offer.)
- */
-function preferPayloads(sdp: string, mid: string, keys: string[]): string {
-  const parts = splitSdp(sdp);
-  const at = parts.findIndex((part, i) => i > 0 && midOf(part) === mid);
-  const line = at < 0 ? null : /^m=video \S+ \S+ ([^\r\n]+)/.exec(parts[at]);
-  if (!line || !keys.length) return sdp;
-  const section = parts[at];
-  const all = line[1].trim().split(/\s+/);
-  const place = (pt: string) => {
-    const name = new RegExp(`^a=rtpmap:${pt} ([^/\\s]+)/`, 'm').exec(section)?.[1] ?? '';
-    const fmtp = new RegExp(`^a=fmtp:${pt} ([^\\r\\n]*)`, 'm').exec(section)?.[1] ?? '';
-    const i = keys.indexOf(codecKey(name, fmtp));
-    return i < 0 ? keys.length : i;
-  };
-  // The sort keeps the order of everything that is not asked for.
-  const sorted = [...all].sort((a, b) => place(a) - place(b));
-  parts[at] = section.replace(line[0], line[0].slice(0, line[0].length - line[1].length) + sorted.join(' '));
-  return parts.join('\r\n');
-}
-
-/** H.264 profiles by how much picture they get out of a bitrate: High, Main, the baselines, anything else last. */
-function h264Rank(fmtp = ''): number {
-  const profile = /profile-level-id=([0-9a-f]{2})/i.exec(fmtp)?.[1].toLowerCase() ?? '42';
-  return profile === '64' ? 3 : profile === '4d' ? 2 : profile === '42' ? 1 : 0;
-}
-
-/** Split an SDP into its session part and m-sections (joined again with CRLF). */
-function splitSdp(sdp: string): string[] {
-  return sdp.split(/\r?\n(?=m=)/);
-}
-
-const midOf = (section: string) => /^a=mid:([^\r\n]+)/m.exec(section)?.[1].trim();
-
-/** Whether the m-section with `mid` offers the given video codec. */
-function offersCodec(sdp: string, mid: string, codec: string): boolean {
-  const section = splitSdp(sdp).find((part, i) => i > 0 && midOf(part) === mid);
-  return !!section && new RegExp(`^a=rtpmap:\\d+ ${codec}/90000`, 'im').test(section);
-}
-
 const isCancel = (err: unknown) => {
   const name = (err as { name?: string })?.name;
   return name === 'NotAllowedError' || name === 'AbortError';
@@ -304,7 +254,10 @@ export class Voice {
    */
   shareTitle = $state('');
 
-  private settings: Settings;
+  /** The cameras of this call: ours and those of the others. */
+  readonly camera: Camera = new Camera(this);
+
+  readonly settings: Settings;
   private pc: RTCPeerConnection | null = null;
   private stream: MediaStream | null = null;
   private mic: Mic | null = null;
@@ -343,7 +296,7 @@ export class Voice {
   capture = $state.raw<MediaStream | null>(null);
   private screenVideo: RTCRtpTransceiver | null = null;
   private screenAudio: RTCRtpTransceiver | null = null;
-  private screenCodec: 'VP8' | 'H264' = 'VP8';
+  private screenCodec: VideoName = 'VP8';
   /**
    * Video codecs (`codecKey`) that every viewer who could not show our share so far can show;
    * null while nobody has had that trouble. Kept for the length of the call.
@@ -361,8 +314,8 @@ export class Voice {
   private shareConfirmed = false;
   /** A capture kept through an automatic rejoin, to be shared again once back in. */
   private parked: MediaStream | null = null;
-  /** Screens to ask for again after an automatic rejoin. */
-  private rewatch: string[] = [];
+  /** Asks again, after an automatic rejoin, for the screens and cameras that were watched. */
+  private rewatch: (() => void)[] = [];
   /** Every screen stream the connection has delivered, watched or not. */
   private knownScreens = new Map<string, MediaStream>();
   /** Watched screens turned up past 100 %, by user: the tile's element is silent and this plays instead. */
@@ -399,6 +352,25 @@ export class Voice {
 
   get active(): boolean {
     return this.status !== 'idle';
+  }
+
+  get joined(): boolean {
+    return !!this.pc;
+  }
+
+  get connected(): boolean {
+    return this.joined && this.status === 'connected';
+  }
+
+  /**
+   * Whether one more screen or camera can be watched, and says so where not. A server refuses what
+   * is past its bound; one from before that has none.
+   */
+  mayWatch(): boolean {
+    const most = this.conn?.info?.limits?.watched ?? 0;
+    if (!most || Object.keys(this.watching).length + Object.keys(this.camera.watching).length < most) return true;
+    this.notice = t('voice.camera.most', { n: most });
+    return false;
   }
 
   /** Screen capture exists in this browser (it does not on most phones). */
@@ -538,7 +510,7 @@ export class Voice {
     try {
       // The capture prompt has to be opened synchronously inside the click.
       const capturing = this.captureDisplay().then((s) => (stream = s));
-      const [, codec] = await Promise.all([capturing, this.pickScreenCodec()]);
+      const [, codec] = await Promise.all([capturing, this.screenPick()]);
       const title = await this.windowTitle(conn);
       const video = stream!.getVideoTracks()[0];
       if (gen !== this.gen || !this.pc || this.status !== 'connected' || !video) return;
@@ -687,7 +659,7 @@ export class Voice {
     if (on) {
       const st = conn.voice[user];
       if (user === conn.me?.id || !st?.screen || st.channel !== this.channelId) return;
-      if (this.watching[user]) return;
+      if (this.watching[user] || !this.mayWatch()) return;
       this.watching[user] = true;
       // If its tracks are still flowing from a moment ago, show them at once.
       this.showScreen(user);
@@ -1067,30 +1039,43 @@ export class Voice {
       this.staleCloses = 0;
       if (this.muted || this.deafened) this.sendState();
       this.resumeShare(conn);
-      // After an automatic rejoin, pick up the screens we were watching.
+      this.camera.resume();
+      // After an automatic rejoin, pick up what we were watching.
       const again = this.rewatch;
       this.rewatch = [];
-      for (const user of again) this.watch(user, true);
+      for (const what of again) what();
     });
   }
 
-  onOffer(conn: ServerConn, sdp: string, screen?: ScreenSlots): void {
-    if (conn !== this.conn || !this.pc || !isSdp(sdp) || !isSlots(screen)) return;
+  onOffer(conn: ServerConn, sdp: string, screen?: ScreenSlots, camera?: CameraSlots): void {
+    if (conn !== this.conn || !this.pc || !isSdp(sdp) || !isSlots(screen) || !isSlots(camera)) return;
     const pc = this.pc;
     this.enqueue(async () => {
       // The slots only matter while we hold a capture to put into them.
       const slots = screen && this.capture ? screen : null;
       let remote = tuneOpus(sdp);
       // On every offer while we share, or the next one would change the codec back.
-      if (slots && conn.has('codecs')) remote = preferPayloads(remote, slots.video, this.screenOrder());
+      if (slots && conn.has('codecs')) remote = preferPayloads(remote, slots.video, videoOrder(this.screenCodec, this.screenAccepts));
+      const lens = camera && this.camera.on ? camera : null;
+      if (lens) remote = this.camera.prefer(remote, lens, conn.has('codecs'));
       await pc.setRemoteDescription({ type: 'offer', sdp: remote });
       if (slots) await this.attachCapture(pc, slots, sdp);
+      if (lens) await this.camera.attach(pc, lens, sdp, conn.has('codecs'));
       const answer = await pc.createAnswer();
       await setLocal(pc, answer);
       const local = pc.localDescription?.sdp ?? answer.sdp ?? '';
       conn.send({ t: 'voice_sdp', sdp: tuneOpus(local) });
       if (slots) await this.applyScreenEncoding();
+      if (lens) await this.camera.encode();
     });
+  }
+
+  onCameraCodecs(conn: ServerConn, accepts: string[]): void {
+    if (conn === this.conn && this.pc) this.camera.onCodecs(accepts);
+  }
+
+  onCameraStill(conn: ServerConn, user: string, data: string): void {
+    if (conn === this.conn) this.camera.onStill(user, data);
   }
 
   /**
@@ -1100,17 +1085,8 @@ export class Voice {
   onScreenCodecs(conn: ServerConn, accepts: string[]): void {
     const capture = this.capture;
     if (conn !== this.conn || !this.pc || !this.sharing || !capture) return;
-    const theirs = new Set(
-      accepts.map((a) => {
-        const [name, id = '', mode = '0'] = a.split(' ');
-        return codecKey(name, `profile-level-id=${id};packetization-mode=${mode}`);
-      }),
-    );
-    const before = this.screenAccepts;
-    const now = before ? new Set([...before].filter((key) => theirs.has(key))) : theirs;
-    // Nothing new: starting again would send the same as before. Nothing left that this
-    // browser can send: that viewer cannot be helped, and the others keep their picture.
-    if ((before && now.size === before.size) || this.screenOrder(now).length === 0) return;
+    const now = narrowed(this.screenCodec, this.screenAccepts, accepted(accepts));
+    if (!now) return;
     this.screenAccepts = now;
     conn.send(this.screenStart(conn, capture));
   }
@@ -1140,8 +1116,9 @@ export class Voice {
    * too often) or to sharing (not allowed here, too often). Said at once
    * and in the server's words.
    */
-  onRefused(conn: ServerConn, what: 'join' | 'share' | 'title', message: string): void {
+  onRefused(conn: ServerConn, what: 'join' | 'share' | 'title' | 'camera', message: string): void {
     if (conn !== this.conn) return;
+    if (what === 'camera') return this.camera.onRefused(message);
     if (what === 'title') {
       // The others still read what the server last told them: so do we.
       const st = conn.voice[conn.me?.id ?? ''];
@@ -1164,8 +1141,17 @@ export class Voice {
     this.error = message;
   }
 
+  /** The server would not let us watch the camera of `user`: whether that was asked for here. */
+  onWatchRefused(conn: ServerConn, user: string, message: string): boolean {
+    if (conn !== this.conn || !this.camera.watching[user]) return false;
+    this.camera.unwatch(user);
+    this.notice = message;
+    return true;
+  }
+
   onState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void {
     if (conn !== this.conn || !this.channelId) return;
+    this.camera.onState(state);
     const me = conn.me?.id;
     const here = state.channel === this.channelId;
     if (state.user === me) {
@@ -1212,7 +1198,7 @@ export class Voice {
       this.error = t('voice.closed.gaveUp', { server: conn.name });
       return;
     }
-    this.rewatch = Object.keys(this.watching);
+    this.rewatch = this.watched();
     this.release(false);
     this.status = 'reconnecting';
   }
@@ -1244,7 +1230,7 @@ export class Voice {
         : t('voice.unsupported.secure');
       return;
     }
-    this.release(true, this.parked !== null);
+    this.release(true, this.parked !== null || this.camera.waits);
     this.staleCloses = staleCloses;
     const gen = this.gen;
     this.conn = conn;
@@ -1331,12 +1317,20 @@ export class Voice {
     return navigator.mediaDevices.getUserMedia({ audio: base });
   }
 
+  /** What asks again for all that is watched now. */
+  private watched(): (() => void)[] {
+    return [
+      ...Object.keys(this.watching).map((user) => () => this.watch(user, true)),
+      ...Object.keys(this.camera.watching).map((user) => () => this.camera.watch(user, true)),
+    ];
+  }
+
   /** Recover from a dead media connection, at most once per successful connect. */
   private async recover(sendLeave: boolean, why: string): Promise<void> {
     const conn = this.conn;
     const channel = this.channelId;
     if (!conn || !channel) return;
-    const watched = Object.keys(this.watching);
+    const watched = this.watched();
     if (watched.length > 0) this.rewatch = watched;
     if (this.rejoinUsed || !conn.connected) {
       this.release(sendLeave);
@@ -1373,6 +1367,7 @@ export class Voice {
       // Also of a share that was only set aside.
       this.shareTitle = '';
     }
+    this.camera.release(keepShare);
     this.sharePending = false;
     this.watching = {};
     this.screens = {};
@@ -1457,7 +1452,12 @@ export class Voice {
     // The server names each stream after its member. Only a member of the server it is (not
     // anything it makes up), and no more of them than a call can hold: what the server sends
     // decides how many players and meters are built.
-    const owner = screenOwner(stream.id);
+    const lens = streamOwner('cam-', stream.id);
+    if (lens) {
+      if (this.mayHold(this.camera.held, lens)) this.camera.onStream(lens, stream);
+      return;
+    }
+    const owner = streamOwner('screen-', stream.id);
     if (owner) {
       // A screen: shown by the stage, never treated as a voice.
       if (!this.mayHold(this.knownScreens, owner)) return;
@@ -1484,7 +1484,7 @@ export class Voice {
   }
 
   /** Whether a stream of `user` may be kept in `held`: a member of this server, within the bound. */
-  private mayHold(held: Map<string, unknown>, user: string): boolean {
+  private mayHold(held: ReadonlyMap<string, unknown>, user: string): boolean {
     if (!/^[0-9a-f]{64}$/.test(user) || !this.conn?.members[user]) return false;
     return held.has(user) || held.size < MAX_REMOTES;
   }
@@ -1588,26 +1588,9 @@ export class Voice {
     void desktop.shareAudio(false);
   }
 
-  /** H.264 only when a hardware encoder does the work, otherwise VP8. */
-  private async pickScreenCodec(): Promise<'VP8' | 'H264'> {
-    try {
-      const p = this.screenProfile;
-      const mc = navigator.mediaCapabilities;
-      if (!mc?.encodingInfo) return 'VP8';
-      const info = await mc.encodingInfo({
-        type: 'webrtc',
-        video: {
-          contentType: 'video/H264',
-          width: p.size?.width ?? 1920,
-          height: p.size?.height ?? 1080,
-          bitrate: p.maxBitrate,
-          framerate: p.fps,
-        },
-      } as MediaEncodingConfiguration);
-      return info.supported && info.powerEfficient ? 'H264' : 'VP8';
-    } catch {
-      return 'VP8';
-    }
+  private screenPick(): Promise<VideoName> {
+    const p = this.screenProfile;
+    return pickCodec(p.size?.width ?? 1920, p.size?.height ?? 1080, p.maxBitrate, p.fps);
   }
 
   /** Put our capture into the m-lines the server reserved for it. Idempotent. */
@@ -1624,77 +1607,11 @@ export class Voice {
     const video = await attach(find(slots.video), capture.getVideoTracks()[0]);
     if (video) {
       this.screenVideo = video;
-      this.preferCodec(video, offerSdp, slots.video);
+      preferCodec(video, offerSdp, slots.video, this.screenCodec, this.screenAccepts, this.conn?.has('codecs') ?? false);
     }
     if (slots.audio) {
       const audio = await attach(find(slots.audio), capture.getAudioTracks()[0]);
       if (audio) this.screenAudio = audio;
-    }
-  }
-
-  /**
-   * The video codecs our share may be sent in, best first, as `codecKey`s:
-   * the one picked for this share in every form this browser encodes and
-   * every viewer so far can show, then the other one.
-   *
-   * H.264 comes in profiles. The better ones (High, then Main) get more
-   * picture out of the same bitrate, but not every viewer can show them:
-   * a browser that decodes without the graphics card takes Main at most,
-   * some take only the baseline. So the best one is tried, and a server that
-   * knows how (`codecs`) says when a viewer cannot show it (`onScreenCodecs`).
-   */
-  private screenOrder(accepts = this.screenAccepts): string[] {
-    const caps = RTCRtpSender.getCapabilities?.('video')?.codecs ?? [];
-    const keys: string[] = [];
-    for (const name of this.screenCodec === 'H264' ? ['H264', 'VP8'] : ['VP8', 'H264']) {
-      const mine = caps.filter((c) => c.mimeType.toLowerCase() === `video/${name}`.toLowerCase());
-      // The sort keeps the browser's order among equals.
-      if (name === 'H264') mine.sort((a, b) => h264Rank(b.sdpFmtpLine) - h264Rank(a.sdpFmtpLine));
-      for (const c of mine) {
-        const key = codecKey(name, c.sdpFmtpLine);
-        if ((!accepts || accepts.has(key)) && !keys.includes(key)) keys.push(key);
-      }
-    }
-    return keys;
-  }
-
-  /**
-   * Answer with exactly one video codec, the one picked for this share, or
-   * the other if the server or a viewer cannot take it. Which one is sent is
-   * decided by the order of the server's list (`preferPayloads`); this keeps
-   * the answer in line with it. Falls back to the browser's default order if
-   * anything is unusual.
-   */
-  private preferCodec(tr: RTCRtpTransceiver, offerSdp: string, mid: string): void {
-    if (typeof tr.setCodecPreferences !== 'function') return;
-    const accepts = this.screenAccepts;
-    const ranked = this.conn?.has('codecs') ?? false;
-    const helpers = new Set(['video/rtx', 'video/red', 'video/ulpfec', 'video/flexfec-03']);
-    const order = (caps: RTCRtpCapabilities | null) => {
-      const all = caps?.codecs ?? [];
-      for (const name of this.screenCodec === 'H264' ? ['H264', 'VP8'] : ['VP8', 'H264']) {
-        if (!offersCodec(offerSdp, mid, name)) continue;
-        const main = all.filter(
-          (c) =>
-            c.mimeType.toLowerCase() === `video/${name}`.toLowerCase() &&
-            (!accepts || accepts.has(codecKey(name, c.sdpFmtpLine))),
-        );
-        if (!main.length) continue;
-        // The sort keeps the browser's order among equals.
-        if (name === 'H264' && ranked) main.sort((a, b) => h264Rank(b.sdpFmtpLine) - h264Rank(a.sdpFmtpLine));
-        return [...main, ...all.filter((c) => helpers.has(c.mimeType.toLowerCase()))];
-      }
-      return null;
-    };
-    for (const caps of [RTCRtpReceiver.getCapabilities?.('video'), RTCRtpSender.getCapabilities?.('video')]) {
-      const list = order(caps ?? null);
-      if (!list) continue;
-      try {
-        tr.setCodecPreferences(list);
-        return;
-      } catch {
-        /* try the other capability set, then leave the default */
-      }
     }
   }
 
@@ -2058,8 +1975,8 @@ export class Voice {
 const CUE_PEAK = 0.5;
 
 /**
- * Whose screen a stream is, or null if it is a voice. Screen streams are
- * labelled `screen-` plus the user id as unpadded base64url (a stream id is
+ * Whose screen (or camera) a stream is, or null if it is not one. Such streams are
+ * labelled `screen-` or `cam-` plus the user id as unpadded base64url (a stream id is
  * limited to 64 characters, which rules out a prefix plus the hex id).
  */
 /** The most voices (and screens) of others a call keeps: the server's MAX_VOICE_MEMBERS (50), and room. */
@@ -2081,10 +1998,10 @@ function isSlots(screen: unknown): screen is ScreenSlots | undefined {
   return mid(video) && (audio === undefined || audio === null || mid(audio));
 }
 
-function screenOwner(streamId: string): string | null {
-  if (!streamId.startsWith('screen-')) return null;
+function streamOwner(prefix: 'screen-' | 'cam-', streamId: string): string | null {
+  if (!streamId.startsWith(prefix)) return null;
   try {
-    const raw = atob(streamId.slice(7).replace(/-/g, '+').replace(/_/g, '/'));
+    const raw = atob(streamId.slice(prefix.length).replace(/-/g, '+').replace(/_/g, '/'));
     return Array.from(raw, (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
   } catch {
     return null;

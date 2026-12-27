@@ -1,0 +1,423 @@
+// Cameras: what the others see of one, when, and what it costs. A real server and Chromium with
+// the camera it makes up.
+//
+//   node e2e/camera.mjs
+//   node e2e/camera.mjs --shots <dir>   # pictures of the stage with 1, 2, 5 and 9 people instead
+//
+// Passes only if a camera is looked at before anything of it is sent and is let go of when the
+// person decides against it; if everyone in the call then sees a still, and nobody is sent the
+// picture itself before they ask; if a second press ends that; if a camera and a screen of the
+// same person run side by side; if a watcher in another codec is sent one they can show; if the
+// camera goes off with the call, with a moderator's mute, and never comes on by itself; and if the
+// bound on how many are watched is told and kept.
+//
+// Needs the same as e2e/smoke.mjs: `pnpm --dir client build` and `cargo build`.
+
+import { mkdirSync, rmSync } from 'node:fs';
+import { sentence } from '../client/scripts/sounds.mjs';
+import { chromium, connected, enter, microphone, soundDir, startServer, step, steps, waitFor } from './common.mjs';
+
+const shots = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : null;
+const speech = microphone('speech.wav', sentence(-26, 1, 0.2).samples);
+// Nine are more than join an open server from one address in an hour: they come with an invite.
+const server = startServer(['--name', 'Cameras', ...(shots ? [] : ['--open'])]);
+let browser;
+
+// Every camera track the page was handed, to ask later which still run.
+const trackCameras = (context) =>
+  context.addInitScript(() => {
+    window.__cameras = [];
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (c) => {
+      const s = await real(c);
+      window.__cameras.push(...s.getVideoTracks());
+      return s;
+    };
+  });
+const running = (page) => page.evaluate(() => window.__cameras.filter((t) => t.readyState === 'live').length);
+const idOf = (page) => page.evaluate(() => window.__schatter.identity.pub);
+const join = async (page) => {
+  await page.getByTestId('channel-Lounge').dblclick();
+  await connected(page);
+};
+const sentOf = (page, t) => page.sent.filter((f) => f.includes(`"t":"${t}"`)).map((f) => JSON.parse(f));
+const camera = (page) => page.getByTestId('camera-button');
+const turnOn = async (page) => {
+  await camera(page).click();
+  await page.getByTestId('camera-go').click();
+};
+/** Bytes of video this page was sent, counted by the browser. */
+const videoBytes = (page) =>
+  page.evaluate(async () => {
+    let bytes = 0;
+    for (const s of (await window.__schatter.voice.pc.getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video') bytes += s.bytesReceived;
+    return bytes;
+  });
+/** Whether the live picture of `id` moves: the video element has a size and its clock runs. */
+const moves = async (page, id) => {
+  const read = () =>
+    page.getByTestId(`camera-tile-${id}`).evaluate((tile) => {
+      const v = tile.querySelector('video');
+      return v ? { width: v.videoWidth, frames: v.getVideoPlaybackQuality().totalVideoFrames } : null;
+    });
+  const before = await read();
+  await page.waitForTimeout(400);
+  const after = await read();
+  return !!before && !!after && after.width > 0 && after.frames > before.frames;
+};
+
+async function checks(base, claim) {
+  const contexts = [];
+  const someone = async (name, url = base) => {
+    const context = await browser.newContext();
+    contexts.push(context);
+    await trackCameras(context);
+    return enter(context, name, url);
+  };
+  const olivia = await someone('Olivia', claim);
+  const mo = await someone('Mo');
+  const ada = await someone('Ada');
+  const [o, m] = [await idOf(olivia), await idOf(mo)];
+  for (const page of [olivia, mo]) await join(page);
+
+  // Looked at, and decided against: nothing was sent, nothing runs.
+  await camera(mo).click();
+  await mo.getByTestId('camera-stills-hint').waitFor();
+  await waitFor('the picture to look at', () => mo.getByTestId('camera-own-picture').evaluate((v) => v.videoWidth > 0).catch(() => false));
+  if ((await running(mo)) !== 1) throw new Error('no camera runs while it is looked at');
+  if (sentOf(mo, 'camera_start').length) throw new Error('the camera went on while it was only looked at');
+  await mo.keyboard.press('Escape');
+  await waitFor('the camera to be let go of', async () => (await running(mo)) === 0);
+  if (sentOf(mo, 'camera_start').length) throw new Error('the camera went on after a no');
+  step('a camera is looked at before anything is sent, and let go of after a no');
+
+  // On: a still for everyone in the call and nobody else, no video for anyone.
+  await turnOn(mo);
+  await mo.locator('[data-testid="camera-button"][aria-pressed="true"]').waitFor();
+  await olivia.getByTestId(`camera-still-${m}`).waitFor();
+  const size = await olivia.getByTestId(`camera-still-${m}`).evaluate((i) => i.decode().then(() => [i.naturalWidth, i.naturalHeight]));
+  if (Math.max(...size) > 320) throw new Error(`a still of ${size}`);
+  const mirrored = await mo.getByTestId(`camera-tile-${m}`).locator('video').evaluate((v) => getComputedStyle(v).transform);
+  if (!mirrored.startsWith('matrix(-1')) throw new Error(`one's own picture is no mirror: ${mirrored}`);
+  await olivia.waitForTimeout(1000);
+  if ((await videoBytes(olivia)) !== 0) throw new Error('video was sent to someone who did not ask');
+  await ada.getByTestId(`camera-on-${m}`).waitFor();
+  if (ada.received.some((f) => f.includes('"t":"camera_snap"'))) throw new Error('a still reached someone who is not in the call');
+  step('everyone in the call sees a still, nobody is sent the picture unasked');
+
+  // Whoever joins later is shown the still at once, not after half a minute.
+  await join(ada);
+  await ada.getByTestId(`camera-still-${m}`).waitFor({ timeout: 5000 });
+  step('who joins later sees the still that is there');
+
+  // Live on a press, a still again on the next; the track stays, so the second time asks for no new offer.
+  await olivia.getByTestId(`camera-watch-${m}`).click();
+  await waitFor('the picture to move', () => moves(olivia, m));
+  await mo.getByTestId(`camera-viewers-${m}`).waitFor();
+  await olivia.getByTestId(`camera-watch-${m}`).click();
+  await olivia.getByTestId(`camera-still-${m}`).waitFor();
+  await waitFor('nobody to watch', async () => (await mo.getByTestId(`camera-viewers-${m}`).count()) === 0);
+  await olivia.waitForTimeout(500);
+  const after = await videoBytes(olivia);
+  await olivia.waitForTimeout(1000);
+  if ((await videoBytes(olivia)) !== after) throw new Error('video still comes after it was closed');
+  const offers = olivia.received.filter((f) => f.includes('"t":"voice_offer"')).length;
+  await olivia.getByTestId(`camera-toggle-${m}`).click();
+  await waitFor('the picture to move again', () => moves(olivia, m));
+  if (olivia.received.filter((f) => f.includes('"t":"voice_offer"')).length !== offers) throw new Error('watching again took a new offer');
+  step('a press shows it live, the next goes back to the still, and again');
+
+  // A screen next to it, and a watcher of both.
+  await mo.getByTestId('screen-share').click();
+  await mo.getByTestId('screen-share-motion').click();
+  await olivia.getByTestId(`screen-watch-${m}`).click();
+  // Off the list, where a card would open under it.
+  await olivia.mouse.move(900, 600);
+  await waitFor('the screen', () => olivia.getByTestId(`screen-tile-${m}`).locator('video').evaluate((v) => v.videoWidth > 0));
+  if (!(await moves(olivia, m))) throw new Error('the camera stopped when the screen came');
+  await mo.getByTestId('screen-share').click();
+  await olivia.getByTestId(`screen-tile-${m}`).waitFor({ state: 'detached' });
+  if (!(await moves(olivia, m))) throw new Error('the camera stopped with the screen');
+  step('a camera and a screen of one person run side by side');
+
+  // Another size while it runs: one camera at a time, and the watcher sees it go on.
+  await mo.evaluate(() => {
+    const v = window.__schatter.voice;
+    v.settings.data.cameraRes = '360';
+    return v.camera.refresh();
+  });
+  await waitFor('the smaller picture', () => olivia.getByTestId(`camera-tile-${m}`).locator('video').evaluate((v) => v.videoHeight > 0 && v.videoHeight <= 360));
+  if ((await running(mo)) !== 1) throw new Error(`${await running(mo)} cameras run after a change of its size`);
+  step('a change of its size reaches who watches, and leaves one camera running');
+
+  // A viewer who cannot show the codec: the camera starts again in one they can.
+  await mo.evaluate(() => {
+    const c = window.__schatter.voice.camera;
+    c.onCodecs(['VP8']);
+  });
+  await waitFor('the camera to be started again', () => sentOf(mo, 'camera_start').length === 2);
+  await waitFor('the picture after that', () => moves(olivia, m));
+  if (await olivia.evaluate((m) => !window.__schatter.voice.camera.watching[m], m)) throw new Error('the watcher was lost');
+  step('a camera started again in another codec keeps who watches');
+
+  // No more than the server lets one watch.
+  await olivia.evaluate(() => (window.__schatter.voice.conn.info.limits.watched = 1));
+  await turnOn(ada);
+  const a = await idOf(ada);
+  await olivia.getByTestId(`camera-watch-${a}`).click();
+  await waitFor('the bound to be said', () => olivia.evaluate(() => window.__schatter.voice.notice?.includes('1')));
+  if (sentOf(olivia, 'watch').some((f) => f.user === a)) throw new Error('more was asked for than can be watched');
+  step('how many can be watched is told and kept');
+
+  // Muted by a moderator: off, and no camera runs for nobody.
+  await olivia.evaluate((m) => window.__schatter.voice.conn.voiceMute(m, true), m);
+  await waitFor('the camera to go off', async () => (await running(mo)) === 0);
+  await olivia.getByTestId(`camera-tile-${m}`).waitFor({ state: 'detached' });
+  if (!(await camera(mo).isDisabled())) throw new Error('the button is one for somebody muted by a moderator');
+  await olivia.evaluate((m) => window.__schatter.voice.conn.voiceMute(m, false), m);
+  await waitFor('the button to be back', async () => !(await camera(mo).isDisabled()));
+  if ((await running(mo)) !== 0) throw new Error('the camera came on by itself');
+  step('a moderator ends it, and it does not come back by itself');
+
+  // The call ends, and the next begins without one.
+  await ada.getByTestId('voice-leave').click();
+  await waitFor('the camera to go off with the call', async () => (await running(ada)) === 0);
+  await join(ada);
+  await ada.waitForTimeout(500);
+  if ((await running(ada)) !== 0 || (await ada.evaluate(() => window.__schatter.voice.camera.on))) throw new Error('the next call began with the camera on');
+  step('leaving turns it off, and joining does not turn it on');
+
+  // The connection is made anew under a camera that runs: it goes on, and so does watching it.
+  await turnOn(mo);
+  await olivia.evaluate(() => (window.__schatter.voice.conn.info.limits.watched = 9));
+  await olivia.getByTestId(`camera-watch-${m}`).click();
+  await waitFor('the picture', () => moves(olivia, m));
+  const starts = sentOf(mo, 'camera_start').length;
+  const anew = async (page) => {
+    await page.evaluate(() => void window.__schatter.voice.recover(true, 'test'));
+    await connected(page);
+  };
+  await anew(olivia);
+  await waitFor('the picture after a new connection', () => moves(olivia, m), 20000);
+  // Of the one who shows it: to the others it is another camera, and asked for again, as a screen is.
+  await anew(mo);
+  await waitFor('the camera to go on', () => sentOf(mo, 'camera_start').length === starts + 1);
+  if ((await running(mo)) !== 1) throw new Error(`${await running(mo)} cameras run after a new connection`);
+  await olivia.locator(`[data-testid="camera-tile-${m}"][data-live="false"]`).waitFor();
+  await olivia.getByTestId(`camera-watch-${m}`).click();
+  await waitFor('the picture of the camera that went on', () => moves(olivia, m), 20000);
+  step('a connection that is made anew carries on with the camera and who watches it');
+
+  // The settings: looked at there, and gone with them.
+  await ada.getByTestId('open-settings').click();
+  await ada.getByRole('tab', { name: 'Camera' }).click();
+  await ada.getByTestId('camera-look-toggle').click();
+  await waitFor('the picture in the settings', async () => (await running(ada)) === 1);
+  await ada.keyboard.press('Escape');
+  await waitFor('it to be let go of', async () => (await running(ada)) === 0);
+  step('the settings show the picture, and let go of it when they close');
+  for (const context of contexts) await context.close();
+  void o;
+}
+
+// ------------------------------------------------------------------------------------ pictures
+
+// Someone in front of a camera, drawn: each with a room and clothes of their own, and a word on
+// the wall that says which way round the picture is.
+const person = (context, hue) =>
+  context.addInitScript(
+    ([hue]) => {
+      const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async (c) => {
+        if (!c.video) return real(c);
+        const height = c.video.height?.ideal ?? 720;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round((height * 16) / 9);
+        canvas.height = height;
+        const g = canvas.getContext('2d');
+        let n = 0;
+        const draw = () => {
+          n++;
+          const s = height / 720;
+          g.setTransform(s, 0, 0, s, 0, 0);
+          const wall = g.createLinearGradient(0, 0, 1280, 720);
+          wall.addColorStop(0, `hsl(${hue} 28% 62%)`);
+          wall.addColorStop(1, `hsl(${hue + 30} 24% 34%)`);
+          g.fillStyle = wall;
+          g.fillRect(0, 0, 1280, 720);
+          g.fillStyle = `hsl(${hue + 180} 30% 78%)`;
+          g.fillRect(90, 90, 230, 170);
+          g.fillStyle = `hsl(${hue + 180} 30% 25%)`;
+          g.font = '600 64px system-ui, sans-serif';
+          g.fillText('ABC', 130, 198);
+          const sway = 14 * Math.sin(n / 18);
+          g.fillStyle = `hsl(${hue + 150} 38% 32%)`;
+          g.beginPath();
+          g.ellipse(660 + sway, 800, 330, 330, 0, 0, 7);
+          g.fill();
+          g.fillStyle = `hsl(${20 + (hue % 25)} 42% ${45 + (hue % 30)}%)`;
+          g.fillRect(605 + sway, 420, 110, 110);
+          g.beginPath();
+          g.ellipse(660 + sway * 1.4, 330, 118, 150, 0, 0, 7);
+          g.fill();
+          g.fillStyle = `hsl(${25 + (hue % 20)} 45% ${14 + (hue % 22)}%)`;
+          g.beginPath();
+          g.ellipse(660 + sway * 1.4, 245, 134, 100, 0, Math.PI, 0);
+          g.fill();
+          g.fillStyle = '#1b1b1b';
+          for (const x of [618, 702]) {
+            g.beginPath();
+            g.arc(x + sway * 1.6, 325, 9, 0, 7);
+            g.fill();
+          }
+          g.lineWidth = 7;
+          g.strokeStyle = '#5a2a22';
+          g.beginPath();
+          g.arc(660 + sway * 1.6, 375, 42, 0.35, 2.8);
+          g.stroke();
+        };
+        draw();
+        const timer = setInterval(draw, 66);
+        const stream = canvas.captureStream(15);
+        const track = stream.getVideoTracks()[0];
+        const stop = track.stop.bind(track);
+        track.stop = () => (clearInterval(timer), stop());
+        return stream;
+      };
+    },
+    [hue],
+  );
+
+async function pictures(claim) {
+  mkdirSync(shots, { recursive: true });
+  const names = ['Olivia', 'Mo', 'Ada', 'Ben', 'Carla', 'Dilan', 'Esra', 'Finn', 'Greta'];
+  const people = [];
+  let invite = '';
+  const invited = async (page) => {
+    await page.getByTestId('server-menu').click();
+    await page.getByTestId('menu-invite').click();
+    await page.getByTestId('invite-create').click();
+    const link = await waitFor('an invite link', async () => {
+      const value = await page.getByTestId('invite-link').inputValue();
+      return value.includes('#invite=') ? value : null;
+    });
+    await page.keyboard.press('Escape');
+    return link;
+  };
+  for (const [i, name] of names.entries()) {
+    const first = i === 0;
+    const context = await browser.newContext({ viewport: first ? { width: 1360, height: 860 } : { width: 1000, height: 640 }, colorScheme: 'dark' });
+    await person(context, i * 41);
+    const page = await enter(context, name, first ? claim : invite);
+    people.push({ name, page, id: await idOf(page) });
+    if (first) invite = await invited(page);
+  }
+  const [me, ...others] = people;
+  const shot = (name) => me.page.screenshot({ path: `${shots}/${name}.png` });
+  const settings = (page, change) =>
+    page.evaluate((change) => {
+      const s = window.__schatter.settings;
+      Object.assign(s.data, change);
+      s.save();
+    }, change);
+  await me.page.getByTestId('composer').fill('Good evening, everyone.');
+  await me.page.getByTestId('composer').press('Enter');
+
+  await join(me.page);
+  // The question before it goes on, in either language, light and dark, wide and narrow.
+  for (const [language, theme] of [['en', 'moss-dark'], ['de', 'moss-light']]) {
+    await settings(me.page, { language, theme });
+    await camera(me.page).click();
+    await waitFor('the picture', () => me.page.getByTestId('camera-own-picture').evaluate((v) => v.videoWidth > 0).catch(() => false));
+    await me.page.waitForTimeout(300);
+    await shot(`web-ask-${language}`);
+    await me.page.keyboard.press('Escape');
+  }
+  await settings(me.page, { language: 'de', theme: 'moss-dark' });
+  await me.page.getByTestId('open-settings').click();
+  await me.page.getByRole('tab', { name: 'Kamera' }).click();
+  await me.page.getByTestId('camera-look-toggle').click();
+  await me.page.waitForTimeout(600);
+  await shot('web-settings-de');
+  await me.page.keyboard.press('Escape');
+  await settings(me.page, { language: 'en' });
+
+  await turnOn(me.page);
+  await me.page.waitForTimeout(500);
+  await shot('web-1-own');
+  const on = async (n) => {
+    for (const p of others.slice(0, n)) {
+      if (await p.page.evaluate(() => window.__schatter.voice.camera.on)) continue;
+      await settings(p.page, { cameraRes: '360', cameraFps: 15 });
+      await join(p.page);
+      await turnOn(p.page);
+      await me.page.getByTestId(`camera-still-${p.id}`).waitFor();
+    }
+  };
+  const live = async (n) => {
+    for (const p of others.slice(0, n)) {
+      if ((await me.page.getByTestId(`camera-tile-${p.id}`).getAttribute('data-live')) === 'true') continue;
+      await me.page.getByTestId(`camera-watch-${p.id}`).click();
+    }
+    for (const p of others.slice(0, n)) await waitFor(`${p.name}'s picture`, () => moves(me.page, p.id), 30000);
+    await me.page.mouse.move(5, 5);
+    await me.page.waitForTimeout(400);
+  };
+  const looks = async (name) => {
+    await settings(me.page, { theme: 'moss-dark' });
+    await me.page.setViewportSize({ width: 1360, height: 860 });
+    await me.page.waitForTimeout(300);
+    await shot(`${name}-dark`);
+    await settings(me.page, { theme: 'moss-light' });
+    await me.page.setViewportSize({ width: 820, height: 760 });
+    await me.page.waitForTimeout(300);
+    await shot(`${name}-narrow-light`);
+    await me.page.setViewportSize({ width: 390, height: 844 });
+    await me.page.waitForTimeout(300);
+    await shot(`${name}-phone-light`);
+    await settings(me.page, { theme: 'moss-dark' });
+    await me.page.setViewportSize({ width: 1360, height: 860 });
+  };
+  await on(1);
+  await looks('web-2-still');
+  await live(1);
+  await looks('web-2-live');
+  await on(4);
+  await looks('web-5-one-live');
+  await live(4);
+  await looks('web-5-live');
+  await on(8);
+  await looks('web-9-five-live');
+  await live(8);
+  await looks('web-9-live');
+  // A screen on top: it gets the room, the people stand under it.
+  await others[0].page.getByTestId('screen-share').click();
+  await others[0].page.getByTestId('screen-share-detail').click();
+  await me.page.getByTestId(`screen-watch-${others[0].id}`).click();
+  await waitFor('the screen', () => me.page.getByTestId(`screen-tile-${others[0].id}`).locator('video').evaluate((v) => v.videoWidth > 0));
+  for (const p of others) await waitFor(`${p.name}'s picture beside the screen`, () => moves(me.page, p.id), 30000);
+  await looks('web-9-and-a-screen');
+  for (const p of others) await me.page.evaluate((id) => window.__schatter.voice.camera.watch(id, false), p.id);
+  await looks('web-9-stills-and-a-screen');
+  await me.page.getByTestId(`screen-close-${others[0].id}`).click();
+  await me.page.getByTestId('channel-Lounge').click();
+  await me.page.waitForTimeout(400);
+  await shot('web-9-stills-voice-channel');
+  console.log(`pictures in ${shots}`);
+}
+
+try {
+  const claim = await waitFor('the claim link', () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0]);
+  browser = await chromium.launch({ args: speech });
+  await (shots ? pictures(claim) : checks(claim.split('#')[0], claim));
+  if (!shots) console.log(`\n${steps.length} steps passed.`);
+} catch (err) {
+  console.error(`\nFailed after ${steps.length} steps.`);
+  console.error(err);
+  console.error(server.log.split('\n').slice(-20).join('\n'));
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+  server.stop();
+  rmSync(soundDir, { recursive: true, force: true });
+}

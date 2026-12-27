@@ -49,6 +49,7 @@ import {
   type Message,
   type MetaFile,
   type Role,
+  type CameraSlots,
   type ScreenSlots,
   type ServerInfo,
   type ServerMsg,
@@ -269,6 +270,8 @@ export interface ChannelLog {
 
 export type ConnStatus = 'connecting' | 'ready' | 'offline' | 'needs_invite' | 'error';
 
+const REFUSED_IN_VOICE = { voice_join: 'join', screen_start: 'share', screen_title: 'title', camera_start: 'camera' } as const;
+
 export interface ConnHooks {
   identity(): Identity;
   isViewing(conn: ServerConn, channelId: string): boolean;
@@ -288,11 +291,15 @@ export interface ConnHooks {
   /** We left the server: it is to be forgotten, not reconnected to. */
   onLeft(conn: ServerConn): void;
   onVoiceAnswer(conn: ServerConn, sdp: string): void;
-  onVoiceOffer(conn: ServerConn, sdp: string, screen: ScreenSlots | undefined): void;
+  onVoiceOffer(conn: ServerConn, sdp: string, screen: ScreenSlots | undefined, camera: CameraSlots | undefined): void;
   onScreenCodecs(conn: ServerConn, accepts: string[]): void;
+  onCameraCodecs(conn: ServerConn, accepts: string[]): void;
+  onCameraStill(conn: ServerConn, user: string, data: string): void;
   onVoiceClosed(conn: ServerConn, reason: string): void;
-  /** The server would not let us into voice (`join`) or share a screen. */
-  onVoiceRefused(conn: ServerConn, what: 'join' | 'share' | 'title', message: string): void;
+  /** The server would not let us into voice (`join`), share a screen or turn the camera on. */
+  onVoiceRefused(conn: ServerConn, what: 'join' | 'share' | 'title' | 'camera', message: string): void;
+  /** It would not let us watch the camera of `user`. */
+  onWatchRefused(conn: ServerConn, user: string, message: string): boolean;
   onVoiceState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void;
   /** Someone asks for our attention. */
   onPoke(conn: ServerConn, poke: Poke): void;
@@ -1490,10 +1497,16 @@ export class ServerConn {
         this.hooks.onVoiceAnswer(this, msg.sdp);
         break;
       case 'voice_offer':
-        this.hooks.onVoiceOffer(this, msg.sdp, msg.screen);
+        this.hooks.onVoiceOffer(this, msg.sdp, msg.screen, msg.camera);
         break;
       case 'screen_codecs':
         if (Array.isArray(msg.accepts)) this.hooks.onScreenCodecs(this, msg.accepts.map(String));
+        break;
+      case 'camera_codecs':
+        this.hooks.onCameraCodecs(this, msg.accepts);
+        break;
+      case 'camera_snap':
+        this.hooks.onCameraStill(this, msg.user, msg.data);
         break;
       case 'voice_closed':
         this.hooks.onVoiceClosed(this, msg.reason);
@@ -1570,11 +1583,13 @@ export class ServerConn {
         }
         // Voice has to know at once, not after waiting for a connection
         // that was never going to come.
-        if (msg.ref === 'voice_join' || msg.ref === 'screen_start' || msg.ref === 'screen_title') {
-          const what = msg.ref === 'voice_join' ? 'join' : msg.ref === 'screen_start' ? 'share' : 'title';
-          this.hooks.onVoiceRefused(this, what, msg.message || msg.code);
+        if (msg.ref && Object.hasOwn(REFUSED_IN_VOICE, msg.ref)) {
+          this.hooks.onVoiceRefused(this, REFUSED_IN_VOICE[msg.ref as keyof typeof REFUSED_IN_VOICE], msg.message || msg.code);
           break;
         }
+        // A still that came too soon is followed by the next one: nothing to tell anybody.
+        if (msg.ref === 'camera_snap') break;
+        if (msg.ref && this.hooks.onWatchRefused(this, msg.ref, msg.message || msg.code)) break;
         this.notice = msg.message || msg.code;
         break;
       case 'table':

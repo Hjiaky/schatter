@@ -8,6 +8,7 @@
 // Frames whose fields the connection already reads strictly where it uses them (`eph`,
 // `eph_piece`, `poke`, `table`, `table_data`, `cases`, `case_opened`, `reactions`) are only held
 // to their outer form here.
+import { MAX_STILL_TEXT } from './still';
 import {
   HISTORY_PAGE,
   MAX_CHANNEL_NAME_LEN,
@@ -264,6 +265,11 @@ export function readVoiceState(v: unknown): VoiceState | undefined {
   // text, too long, more than a line, turned around), or of someone who shares nothing, is left
   // out: they are then shown as sharing without one.
   if (st.screen && channel !== null && screenTitleOk(v.title)) st.title = v.title;
+  if (v.camera === true && channel !== null) {
+    st.camera = true;
+    const watch = list(v.camera_viewers, userId, 1000);
+    if (watch) st.camera_viewers = watch;
+  }
   return st;
 }
 
@@ -659,17 +665,29 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
     case 'voice_offer': {
       const sdp = str(f.sdp, MAX_SDP);
       if (sdp === undefined) return null;
-      if (f.screen === undefined || f.screen === null) return { t: 'voice_offer', sdp };
-      if (!isObj(f.screen)) return null;
-      const video = line(f.screen.video, 64);
-      const audio = opt(f.screen.audio, (x) => line(x, 64));
-      if (video === undefined || !audio.ok) return null;
-      return { t: 'voice_offer', sdp, screen: audio.value === undefined ? { video } : { video, audio: audio.value } };
+      const out: Extract<ServerMsg, { t: 'voice_offer' }> = { t: 'voice_offer', sdp };
+      if (f.screen !== undefined && f.screen !== null) {
+        if (!isObj(f.screen)) return null;
+        const video = line(f.screen.video, 64);
+        const audio = opt(f.screen.audio, (x) => line(x, 64));
+        if (video === undefined || !audio.ok) return null;
+        out.screen = audio.value === undefined ? { video } : { video, audio: audio.value };
+      }
+      if (f.camera !== undefined && f.camera !== null) {
+        const video = isObj(f.camera) ? line(f.camera.video, 64) : undefined;
+        if (video === undefined) return null;
+        out.camera = { video };
+      }
+      return out;
     }
-    case 'screen_codecs': {
+    case 'screen_codecs':
+    case 'camera_codecs': {
       const accepts = list(f.accepts, (c) => line(c, 64), 64);
-      return accepts ? { t: 'screen_codecs', accepts } : null;
+      return accepts ? { t: f.t, accepts } : null;
     }
+    // What the picture is, is looked at where it is taken (`still.ts`).
+    case 'camera_snap':
+      return need({ t: 'camera_snap' as const, user: userId(f.user)!, data: str(f.data, MAX_STILL_TEXT)! });
     case 'voice_closed':
       return { t: 'voice_closed', reason: line(f.reason, 64) ?? '' };
     case 'cases':

@@ -230,11 +230,24 @@ const ipc = {
 };
 
 const allowed = new Set(['media', 'display-capture', 'notifications', 'fullscreen', 'clipboard-sanitized-write']);
-// `media` is the microphone (and, with no device named, a screen the display handler picks):
-// never a camera, which the client never asks for (review R18-5). A request lists what it wants
-// in `mediaTypes`, a check names one `mediaType`.
+// `media` is the microphone (and, with no device named, a screen the display handler picks). A
+// camera only where the page said beforehand that it is going to open one, which it can only
+// while its user presses something (`allowCamera` in preload.js): a press opens it once, within
+// ten seconds, and never together with the microphone, which the client asks for apart (review
+// R18-5). A request lists what it wants in `mediaTypes`, a check names one `mediaType`: that one
+// only tells the page whether it may know the names of the cameras, and it may once one was opened.
+const LENS_MS = 10_000;
+const lens = { until: 0, opened: false };
 const camera = (details) => details?.mediaType === 'video' || (Array.isArray(details?.mediaTypes) && details.mediaTypes.includes('video'));
-const permit = (permission, url, details) => allowed.has(permission) && isOurs(url) && !(permission === 'media' && camera(details));
+function permitCamera(details) {
+  if (!Array.isArray(details?.mediaTypes)) return lens.opened;
+  if (details.mediaTypes.length !== 1 || Date.now() >= lens.until) return false;
+  lens.until = 0;
+  lens.opened = true;
+  return true;
+}
+const permit = (permission, url, details) =>
+  allowed.has(permission) && isOurs(url) && (permission !== 'media' || !camera(details) || permitCamera(details));
 // A watched screen's window (`isScreenWindow`) is an empty page, whose address says nothing of
 // whose it is: which window asks does, and full screen is all one of them may have.
 const screenWindows = new WeakSet();
@@ -562,6 +575,10 @@ function start() {
       }
     });
     ipc.sync('share-title-can', () => !wayland);
+    ipc.handle('allow-camera', () => {
+      lens.until = Date.now() + LENS_MS;
+      return true;
+    });
     // Asked by the page once its share has a stream; what is not taken is gone with the next pick.
     ipc.handle('share-title', () => {
       const title = shareTitle;
@@ -831,10 +848,31 @@ async function runChecks(win) {
     const ours = ORIGIN + '/';
     const mic = permit('media', ours, { mediaTypes: ['audio'] }) && permit('media', ours, { mediaType: 'audio' });
     const screen = permit('media', ours, { mediaTypes: [] });
-    const cam = [{ mediaTypes: ['video'] }, { mediaTypes: ['audio', 'video'] }, { mediaType: 'video' }].filter((d) => permit('media', ours, d));
-    const asked = await run(`navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'granted', (e) => e.name)`);
-    const ok = mic && screen && !cam.length && asked !== 'granted';
-    return ok ? '' : `microphone ${mic}, screen ${screen}, camera granted for ${JSON.stringify(cam)}, asked: ${asked}`;
+    // Nobody pressed anything: no camera, however it is asked for, and the page cannot say so.
+    const forms = [{ mediaTypes: ['video'] }, { mediaTypes: ['audio', 'video'] }, { mediaType: 'video' }];
+    const cam = forms.filter((d) => permit('media', ours, d));
+    const open = `navigator.mediaDevices.getUserMedia({ video: true }).then((s) => (s.getTracks().forEach((t) => t.stop()), 'granted'), (e) => e.name)`;
+    const asked = await run(open);
+    const unpressed = await run(`new Promise((r) => setTimeout(r, 6000)).then(() => schatterDesktop.allowCamera())`);
+    if (!mic || !screen || cam.length || asked === 'granted' || unpressed !== false || lens.until) {
+      return `microphone ${mic}, screen ${screen}, camera granted for ${JSON.stringify(cam)}, asked: ${asked}, without a press: ${unpressed}`;
+    }
+    // A press opens it once: not with the microphone, not for another page, not a second time, not late.
+    const pressed = await wc.executeJavaScript(`schatterDesktop.allowCamera()`, true);
+    const left = lens.until - Date.now();
+    const both = permit('media', ours, forms[1]);
+    const foreign = permit('media', 'https://example.org/', forms[0]);
+    const once = permit('media', ours, forms[0]);
+    const twice = permit('media', ours, forms[0]);
+    lens.until = Date.now() - 1;
+    const late = permit('media', ours, forms[0]);
+    const named = permit('media', ours, forms[2]);
+    lens.until = 0;
+    // And asked for as the page does it: a machine without a camera has none to open, and says so.
+    const real = await wc.executeJavaScript(`schatterDesktop.allowCamera().then(() => ${open})`, true);
+    const again = await run(open);
+    const ok = pressed === true && left > 0 && left <= LENS_MS && !both && !foreign && once && !twice && !late && named && real !== 'NotAllowedError' && again !== 'granted';
+    return ok ? '' : `pressed ${pressed}, opened ${real}, then ${again}, ${left} ms, with the microphone ${both}, foreign ${foreign}, once ${once}, twice ${twice}, late ${late}, names ${named}`;
   });
   await check('notify-kept', () => {
     const shown = new Map();

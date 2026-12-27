@@ -73,6 +73,28 @@ const de: Record<keyof typeof en, string> = {
   'voice.share.limitCpu': 'Mehr schafft der Prozessor nicht.',
   'voice.share.limitBandwidth': 'Mehr gibt die Verbindung nicht her.',
 
+  // Kameras. `still`: das kleine Bild, das alle im Gespräch sehen, solange sie nicht zusehen.
+  'voice.camera.label': 'Kameras',
+  'voice.camera.you': 'Du',
+  'voice.camera.live': 'Live',
+  'voice.camera.watch': 'Kamera von {name} ansehen',
+  'voice.camera.watchTip': 'Ein Standbild, jede halbe Minute neu. Klicken, um live zuzusehen.',
+  'voice.camera.stop': 'Kamera von {name} nicht mehr ansehen',
+  'voice.camera.stopTip': 'Klicken, um zum Standbild zurückzukehren',
+  'voice.camera.off': 'Deine Kamera ausschalten',
+  'voice.camera.turn': 'Zur anderen Kamera wechseln',
+  'voice.camera.waiting': 'Wartet auf die Kamera',
+  'voice.camera.title': 'Deine Kamera',
+  'voice.camera.stills': 'Solange deine Kamera an ist, sehen alle im Sprachkanal ein Standbild von ihr, jede halbe Minute neu, auch wer nicht zusieht. Wer darauf klickt, sieht dich live.',
+  'voice.camera.notYet': 'Das sieht noch niemand.',
+  'voice.camera.go': 'Kamera einschalten',
+  'voice.camera.lost': 'Die Kamera ist weg und jetzt aus.',
+  'voice.camera.denied': 'Der Zugriff auf die Kamera wurde verweigert. Erlaube ihn im Browser oder im System, um gesehen zu werden.',
+  'voice.camera.none': 'Keine Kamera gefunden.',
+  'voice.camera.inUse': 'Die Kamera wird von einem anderen Programm benutzt.',
+  'voice.camera.failed': 'Die Kamera konnte nicht gestartet werden.',
+  'voice.camera.most': 'Du kannst {n} Bildschirme und Kameras gleichzeitig ansehen.',
+
   'voice.soundboard.failed': 'Dieser Sound konnte nicht abgespielt werden.',
 };
 

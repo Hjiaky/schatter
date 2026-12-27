@@ -221,7 +221,7 @@ try {
     await hears(gus, oliviaId);
     // And by the browsers' own count of what they receive.
     await waitFor('sound to arrive both ways', async () => (await loudness(olivia, gusId)) > 0.05 && (await loudness(gus, oliviaId)) > 0.05);
-    await offersOnly(gus, 'the voice panel', ['voice-mute', 'voice-deafen', 'screen-share', 'voice-leave'], [/soundboard/, /^sound-/]);
+    await offersOnly(gus, 'the voice panel', ['voice-mute', 'voice-deafen', 'screen-share', 'voice-leave'], [/soundboard/, /^sound-/, /^camera/]);
     step('two people in a voice channel hear each other, and are offered no soundboard');
 
     // Without `codecs` the client leaves the order of the video codecs to the browser.
@@ -376,6 +376,7 @@ try {
       card: ['set_card'],
       cases: ['case_open', 'case_wear', 'case_drop'],
       screen_title: ['screen_title'],
+      camera: ['camera_start', 'camera_stop', 'camera_snap', 'watch'],
     };
     // Every test id on the page that one of the patterns picks.
     const shown = (page) =>

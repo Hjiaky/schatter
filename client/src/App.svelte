@@ -7,6 +7,7 @@
   import { applyTheme, followTheme } from './lib/themes';
   import Chat from './components/Chat.svelte';
   import ConnState from './components/ConnState.svelte';
+  import CameraDialog from './components/CameraDialog.svelte';
   import Dialogs from './components/Dialogs.svelte';
   import Members from './components/Members.svelte';
   import PersonCard from './components/PersonCard.svelte';
@@ -198,6 +199,7 @@
 <PersonCard />
 
 <Dialogs />
+{#if app.voice.camera.asking}<CameraDialog />{/if}
 
 <style>
   .update {

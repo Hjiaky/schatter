@@ -184,6 +184,40 @@ try {
   if (players.includes(MADE_UP)) throw new Error(`a player was built for a stream named after no member: ${players}`);
   step('a stream the server names after no member gets no player (R18-4)');
 
+  // Cameras: the server says ours is on, and that slots wait for it; nothing is opened. A still
+  // is shown only of someone in the call whose camera is on, and only if it is a small JPEG.
+  const opened = await olivia.evaluate(() => {
+    window.__opened = 0;
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = (c) => (c.video && window.__opened++, real(c));
+    return { me: window.__schatter.identity.pub, channel: window.__schatter.voice.channelId };
+  });
+  const cameraOn = (user) => ({ t: 'voice_state', state: { user, channel: opened.channel, muted: false, deafened: false, screen: false, camera: true } });
+  const still = await olivia.evaluate(() => {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 180 });
+    canvas.getContext('2d').fillRect(0, 0, 50, 50);
+    const large = Object.assign(document.createElement('canvas'), { width: 900, height: 20 });
+    large.getContext('2d').fillRect(0, 0, 50, 50);
+    const data = (c, type) => c.toDataURL(type).split(',')[1];
+    return { good: data(canvas, 'image/jpeg'), png: data(canvas, 'image/png'), wide: data(large, 'image/jpeg') };
+  });
+  const snap = (user, data) => toPage({ t: 'camera_snap', user, data });
+  toPage(cameraOn(opened.me));
+  snap(opened.me, still.good);
+  snap(renameGus, still.good);
+  await olivia.waitForTimeout(300);
+  if (await olivia.getByTestId(/^camera-tile-/).count()) throw new Error('a tile for a camera that is not on');
+  toPage(cameraOn(renameGus));
+  for (const bad of [still.png, still.wide, 'AAAA', '']) snap(renameGus, bad);
+  await olivia.getByTestId(`camera-tile-${renameGus}`).waitFor();
+  await olivia.waitForTimeout(300);
+  if (await olivia.getByTestId(`camera-still-${renameGus}`).count()) throw new Error('something that is no still was shown as one');
+  snap(renameGus, still.good);
+  await olivia.getByTestId(`camera-still-${renameGus}`).waitFor();
+  // Our own camera is ours to turn on, whatever the server says of it.
+  if (await olivia.evaluate(() => window.__opened || window.__schatter.voice.camera.on)) throw new Error('the server turned our camera on');
+  step('the server opens no camera, and a still is a small JPEG of someone whose camera is on');
+
   // The key to talk is one that writes, as it is at first: in a message it writes and does not
   // open the microphone; one that writes nothing talks from there as well.
   const held = () => olivia.evaluate(() => window.__schatter.voice.pttDown);

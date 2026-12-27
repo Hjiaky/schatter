@@ -73,7 +73,7 @@ export default {
   'native.game.noGame': 'No game to join in this channel.',
   'native.guests.mode': 'Guest mode',
   'native.guests.modeNote': 'Whoever only has an invite is a guest until a moderator makes them a member. Guests see only channels that are open to guests.',
-  'native.guests.about': 'Guests can write and speak in channels that are open to them, and see what was said there since they joined. They see no other channels and no older messages, and cannot upload files, share their screen, invite people or start direct messages.',
+  'native.guests.about': 'Guests can write and speak in channels that are open to them, and see what was said there since they joined. They see no other channels and no older messages, and cannot upload files, share their screen or camera, invite people or start direct messages.',
   'native.guests.promote_one': 'Make the {count} guest there is now a member',
   'native.guests.promote_other': 'Make all {count} guests there are now members',
   'native.guests.lobby': 'Make a lobby: a voice channel with a chat, open to guests',

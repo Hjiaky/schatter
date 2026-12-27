@@ -94,8 +94,10 @@
   const height = $derived(2 * size.dy + size.disc + 24);
   const middle = $derived(size.dy + size.disc / 2);
 
-  // A watched screen needs the room, and the channel list still says who is there.
-  const watching = $derived(here && Object.keys(voice.watching).some((user) => !apart.has(user)));
+  // A watched screen or camera needs the room, and the channel list still says who is there.
+  const watching = $derived(
+    here && (Object.keys(voice.watching).some((user) => !apart.has(user)) || Object.keys(voice.camera.watching).length > 0),
+  );
 </script>
 
 {#snippet person(o: VoiceState, disc: number)}
@@ -114,6 +116,8 @@
       <span class="state" title={t('sidebar.occupant.muted')}><Icon name="mic-off" size={14} /></span>
     {:else if o.screen}
       <span class="state" title={t('sidebar.occupant.sharing')}><Icon name="screen" size={14} /></span>
+    {:else if o.camera}
+      <span class="state" title={t('sidebar.occupant.camera')}><Icon name="camera" size={14} /></span>
     {/if}
   </span>
   </button>
