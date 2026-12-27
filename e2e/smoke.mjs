@@ -2069,7 +2069,8 @@ try {
       page.evaluate(() => {
         const voice = window.__schatter.voice;
         const video = voice.screenVideo?.sender;
-        const { maxBitrate, maxFramerate } = video?.getParameters().encodings[0] ?? {};
+        // The last one is the large one, where it is sent in several sizes.
+        const { maxBitrate, maxFramerate } = video?.getParameters().encodings.at(-1) ?? {};
         if (!video?.track || !maxBitrate) return null;
         return {
           hint: video.track.contentHint,
@@ -2106,7 +2107,7 @@ try {
   const encoding = (page) =>
     page.evaluate(() => {
       const params = window.__schatter.voice.screenVideo?.sender.getParameters();
-      const e = params?.encodings[0];
+      const e = params?.encodings.at(-1);
       return e ? { scale: e.scaleResolutionDownBy ?? 1, fps: e.maxFramerate, keeps: params.degradationPreference } : null;
     });
   const heightSeen = (page, id) =>

@@ -15,6 +15,8 @@ use super::theme::*;
 use super::{Client, Dialog, MAX_WATCHED, cut};
 use crate::net::{CameraCmd, CameraOptions, Cmd, OWN_CAMERA, camera_key};
 
+/// Width over height of a tile, as of the pictures cameras give.
+const WIDE: f32 = 16.0 / 9.0;
 /// A small tile, 16:9.
 const SMALL: (f32, f32) = (160.0, 90.0);
 /// Tiles that are drawn at most: a server lists no more people in a call.
@@ -31,6 +33,18 @@ pub struct CameraAsk {
 /// 3×2, 3×3 (`ScreenStage.svelte`).
 pub(super) fn columns(n: usize) -> usize {
     (1..).find(|c| c * c >= n).unwrap_or(1)
+}
+
+/// A picture as large as its tile has room for. One of the tile's own shape
+/// fills it: a tile lies between the window's pixels, and what is fitted
+/// into it would leave a line of black at one side.
+fn in_tile(place: El, pixels: &rune::Pixels, w: u32, h: u32) -> El {
+    let ratio = w.max(1) as f32 / h.max(1) as f32;
+    if (ratio / WIDE - 1.0).abs() < 0.02 {
+        place.w_full().h_full().pixels_fit(pixels, SurfaceFit::Fill)
+    } else {
+        place.aspect_fit(ratio).pixels_fit(pixels, SurfaceFit::Fit)
+    }
 }
 
 impl Client {
@@ -162,9 +176,26 @@ impl Client {
         false
     }
 
-    /// The server would not let us watch the camera of `user`.
-    pub(super) fn camera_watch_refused(&mut self, user: &str) {
-        self.cameras.retain(|c| c != user);
+    /// The server would not let us watch the camera or the screen of
+    /// `user`. Where it lists us as watching all the same, it was another
+    /// size that it would not hear of just now.
+    pub(super) fn watch_refused(&mut self, user: &str) {
+        let (mut camera, mut screen) = (false, false);
+        if let Some(state) = self.voice_server_state()
+            && let Some(v) = state.voice.get(user)
+        {
+            camera = v.camera_viewers.contains(&state.me.id);
+            screen = v.viewers.contains(&state.me.id);
+        }
+        if !camera {
+            self.cameras.retain(|c| c != user);
+        }
+        let sizes = self
+            .voice_server_state()
+            .is_some_and(|s| s.server.has("simulcast"));
+        if !screen && sizes && self.watching.iter().any(|w| w == user) {
+            self.toggle_watch(Some(user.to_owned()));
+        }
     }
 
     /// Whose cameras are on in the call, oneself first.
@@ -206,18 +237,39 @@ impl Client {
         (large, small)
     }
 
-    /// The large ones, in rows.
+    /// The large ones, in rows of tiles that are 16:9 like the pictures in
+    /// them. Together they are no higher than a screen would be
+    /// (`--tile-max`), and as high as their width asks for where that is
+    /// less; filling the window, each has its share of it.
     pub(super) fn cameras_large(&self, users: &[String]) -> El {
-        let mut rows = col().w_full().grow(1.0).min_h(0.0).gap(S2);
+        let full = self.stage_full;
         let across = columns(users.len()).max(1);
+        let down = users.len().div_ceil(across).max(1) as f32;
+        let most = (STAGE - S2 * (down - 1.0)) / down * WIDE;
+        let mut rows = col().w_full().gap(S2);
+        if full {
+            rows = rows.grow(1.0).min_h(0.0);
+        }
         for users in users.chunks(across) {
-            let mut tiles = row().grow(1.0).min_h(0.0).w_full().gap(S2);
+            let mut tiles = row().w_full().gap(S2);
+            if full {
+                tiles = tiles.grow(1.0).min_h(0.0);
+            }
+            let place = |place: El| {
+                let place = place.grow(1.0).min_w(0.0);
+                if full { place } else { place.max_w(most) }
+            };
             for user in users {
-                tiles = tiles.child(self.camera_tile(user, true));
+                let tile = self.camera_tile(user, true);
+                tiles = tiles.child(if full {
+                    place(tile)
+                } else {
+                    place(col().child(tile.w_full().aspect_ratio(WIDE)))
+                });
             }
             // A row that is not full has tiles as wide as the others.
             for _ in users.len()..across {
-                tiles = tiles.child(el().grow(1.0).min_w(0.0));
+                tiles = tiles.child(place(el()));
             }
             rows = rows.child(tiles);
         }
@@ -262,9 +314,8 @@ impl Client {
                 let of = user.to_owned();
                 // Another element than the still in its place, so that it is
                 // told where it lies, as large as that may be.
-                el().key(format!("camera-live-{user}"))
-                    .aspect_fit(w.max(1) as f32 / h.max(1) as f32)
-                    .pixels_fit(&pixels, SurfaceFit::Fit)
+                let live = el().key(format!("camera-live-{user}"));
+                in_tile(live, &pixels, w, h)
                     .image_filter(filter)
                     .on_layout_tx(move |s: &mut Client, rect: [f32; 4], tx| {
                         let scale = tx.scale();
@@ -283,9 +334,7 @@ impl Client {
             }
             (None, Some((pixels, w, h))) => {
                 let of = user.to_owned();
-                el().key(format!("camera-still-{user}"))
-                    .aspect_fit(w.max(1) as f32 / h.max(1) as f32)
-                    .pixels_fit(&pixels, SurfaceFit::Fit)
+                in_tile(el().key(format!("camera-still-{user}")), &pixels, w, h)
                     .image_filter(ImageFilter::Linear)
                     .on_layout(move |s: &mut Client, rect: [f32; 4]| {
                         s.trace(|| {
@@ -346,11 +395,9 @@ impl Client {
             .hover_group()
             .child(picture)
             .child(label);
-        tile = if large {
-            tile.grow(1.0).min_w(0.0)
-        } else {
-            tile.size(SMALL.0, SMALL.1)
-        };
+        if !large {
+            tile = tile.size(SMALL.0, SMALL.1);
+        }
         if me {
             // Who watches is for the one who is watched.
             let watchers = self.camera_viewers(user);
@@ -404,6 +451,17 @@ impl Client {
             if large {
                 let focus = camera_key(user);
                 let full = self.stage_full;
+                let size = self.size_button(&focus, &name).map(|button| {
+                    button
+                        .pin(Some(S1 * 2.0 + H_SMALL), Some(S1), None, None)
+                        .size(H_SMALL, H_SMALL)
+                        .group_opacity(0.0, 1.0)
+                });
+                let note = super::sizes::note(self.size_seen(&focus), &focus, &name, th);
+                let note = note.filter(|_| live);
+                tile = tile.children(size).children(
+                    note.map(|note| el().pin(None, Some(S1), Some(S1), None).child(note)),
+                );
                 tile = tile.child(
                     parts::icon_btn_c(format!("camera-full-{user}"), "expand", th.on_media, th)
                         .pin(Some(S1), Some(S1), None, None)

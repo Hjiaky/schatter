@@ -99,7 +99,7 @@ try {
 
   /** A connection let in by a server that proved its key; the hooks are recorded. */
   async function connect({ ready = {}, base = `https://s${sockets.length}.example`, viewing = () => false } = {}) {
-    const calls = { unseen: [], reacted: [], gone: [], pokes: [], stills: [], offers: [], disconnected: 0 };
+    const calls = { unseen: [], reacted: [], gone: [], pokes: [], stills: [], layers: [], offers: [], disconnected: 0 };
     const hooks = new Proxy(
       {
         identity: () => ME,
@@ -108,6 +108,8 @@ try {
         onReactionToMine: (_c, r) => calls.reacted.push(r),
         onMessageGone: (_c, ch, id) => calls.gone.push(id),
         onPoke: (_c, p) => calls.pokes.push(p),
+        onLayersWanted: (_c, kind, layers) => calls.layers.push([kind, layers]),
+        onLayerShown: (_c, kind, user, layer, layers) => calls.layers.push([kind, user, layer, layers]),
         onCameraStill: (_c, user, data) => calls.stills.push({ user, data }),
         onVoiceOffer: (_c, sdp, screen, camera) => calls.offers.push({ screen, camera }),
         onDisconnected: () => calls.disconnected++,
@@ -479,6 +481,20 @@ try {
       c.ws.deliver({ t: 'camera_snap', ...bad });
     }
     assert.deepEqual(c.calls.stills, [{ user: OLIVIA.pub, data: 'AAAA' }]);
+    // Sizes of a picture: three words, and the one we are sent among those there are.
+    c.ws.deliver({ t: 'layers_wanted', kind: 'screen', layers: ['l', 'h'] });
+    c.ws.deliver({ t: 'layer_shown', user: OLIVIA.pub, kind: 'camera', layer: 'm', layers: ['l', 'm', 'h'] });
+    for (const bad of [{ kind: 'x', layers: ['h'] }, { kind: 'screen' }, { kind: 'screen', layers: [] }, { kind: 'screen', layers: ['xl', 5] }]) {
+      c.ws.deliver({ t: 'layers_wanted', ...bad });
+    }
+    c.ws.deliver({ t: 'layers_wanted', kind: 'camera', layers: Array(5000).fill('h') });
+    const shown = { user: OLIVIA.pub, kind: 'camera', layer: 'm', layers: ['m', 'h'] };
+    for (const bad of [{ user: 'x' }, { kind: 5 }, { layer: 'l' }, { layer: 'auto' }, { layers: 'mh' }]) c.ws.deliver({ t: 'layer_shown', ...shown, ...bad });
+    assert.deepEqual(c.calls.layers, [
+      ['screen', ['l', 'h']],
+      ['camera', OLIVIA.pub, 'm', ['l', 'm', 'h']],
+      ['camera', ['h', 'h', 'h']],
+    ]);
     c.ws.deliver({ t: 'voice_offer', sdp: 'v=0', camera: { video: 'abc' } });
     for (const camera of [5, 'abc', {}, { video: 5 }, { video: 'x'.repeat(65) }, []]) c.ws.deliver({ t: 'voice_offer', sdp: 'v=0', camera });
     assert.deepEqual(c.calls.offers, [{ screen: undefined, camera: { video: 'abc' } }]);

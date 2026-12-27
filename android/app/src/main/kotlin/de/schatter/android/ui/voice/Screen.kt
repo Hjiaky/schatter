@@ -203,6 +203,12 @@ fun ScreenPage(what: String) {
     val view = LocalView.current
     DisposableEffect(shown.picture) { view.keepScreenOn = shown.picture; onDispose { view.keepScreenOn = false } }
 
+    val sizes by app.core.sizes.collectAsStateWithLifecycle()
+    val size = sizes[watched]
+    // As large as it is drawn, small in the small window beside other apps.
+    var drawn by remember { mutableIntStateOf(0) }
+    LaunchedEffect(watched, there, drawn) { if (there && drawn > 0) voice.placed(watched, drawn.toFloat()) }
+
     val name = server?.nameOf(whose) ?: whose.take(8)
     val state = server?.voice?.get(whose)
     // The title is apart from the sentence around it, whichever way it is written.
@@ -212,16 +218,17 @@ fun ScreenPage(what: String) {
 
     var controls by remember { mutableStateOf(true) }
     var who by remember { mutableStateOf(false) }
+    var choosing by remember { mutableStateOf(false) }
     var held by remember { mutableStateOf(false) }
     var touched by remember { mutableIntStateOf(0) }
-    val stay = who || held || !shown.picture || readAloud()
+    val stay = who || choosing || held || !shown.picture || readAloud()
     LaunchedEffect(controls, touched, stay) { if (controls && !stay) { delay(REST_MS); controls = false } }
 
     var lens by remember(watched) { mutableStateOf(Lens()) }
     Box(Modifier.fillMaxSize().background(Media).clipToBounds()) {
         Picture(
             decoder, shape, if (small) Lens() else lens, { lens = it }, caption,
-            onTap = { controls = !controls || stay; who = false; touched++ },
+            onTap = { controls = !controls || stay; who = false; choosing = false; touched++ }, onDrawn = { drawn = it },
         )
         // What a surface showed last stays on it: it is not what is there now.
         if (!shown.picture) Box(Modifier.matchParentSize().background(Media))
@@ -238,6 +245,7 @@ fun ScreenPage(what: String) {
             )
             !shown.picture -> Waiting(Modifier.align(Alignment.Center))
         }
+        size?.why?.let { SizeNote(it, name) }
         val calm = LocalCalm.current
         val seenBy by animateFloatAsState(if (controls || stay) 1f else 0f, tween(if (calm) 0 else DUR), label = "controls")
         if (seenBy > 0f) Box(Modifier.matchParentSize().alpha(seenBy)) {
@@ -247,6 +255,11 @@ fun ScreenPage(what: String) {
             }
             if (who && names.isNotEmpty()) Names(names)
             Foot {
+                if (choosing && size?.several == true) SizeChoice(size.choice, t("voice.size.label", "name" to name)) { choice ->
+                    choosing = false
+                    touched++
+                    voice.size(watched, choice)
+                }
                 if (shares.size > 1) Shares(shares, server, watched, settings.faces) { next ->
                     touched++
                     watched = next
@@ -268,6 +281,7 @@ fun ScreenPage(what: String) {
                         }
                         Say(t("voice.tile.percent", "percent" to percent), Modifier.widthIn(min = 56.dp).padding(start = S2), Small, OnMedia, lines = 1)
                     }
+                    if (size?.several == true) Over("sliders", t("voice.size.label", "name" to name)) { choosing = !choosing; touched++ }
                     Box(
                         Modifier.press({ lens = Lens(fill = !lens.fill); touched++ }, pressed = OnMedia.copy(alpha = 0.2f))
                             .heightIn(min = Touch).padding(horizontal = S3),
@@ -320,7 +334,7 @@ internal data class Lens(val fill: Boolean = false, val zoom: Float = 1f, val x:
 }
 
 @Composable
-private fun BoxScope.Picture(decoder: ScreenDecoder, shape: Size, lens: Lens, onLens: (Lens) -> Unit, says: String, onTap: () -> Unit) {
+private fun BoxScope.Picture(decoder: ScreenDecoder, shape: Size, lens: Lens, onLens: (Lens) -> Unit, says: String, onTap: () -> Unit, onDrawn: (Int) -> Unit) {
     var box by remember { mutableStateOf(Size.Zero) }
     val now by rememberUpdatedState(lens)
     val form by rememberUpdatedState(shape)
@@ -344,6 +358,7 @@ private fun BoxScope.Picture(decoder: ScreenDecoder, shape: Size, lens: Lens, on
     ) {
         if (box.isEmpty()) return@Box
         val fitted = Lens.fitted(box, shape)
+        LaunchedEffect(fitted.height) { onDrawn(fitted.height.roundToInt()) }
         val at = lens.held(box, fitted)
         val scale = at.scale(box, fitted)
         with(LocalDensity.current) {
@@ -424,6 +439,32 @@ private fun BoxScope.Names(names: List<String>) = LazyColumn(
     Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = Touch + S1, end = S2)
         .widthIn(max = 280.dp).heightIn(max = 240.dp).clip(RoundedCornerShape(RadiusS)).background(MediaScrim).padding(horizontal = S3, vertical = S2),
 ) { items(names) { Say(it, style = Small, color = OnMedia) } }
+
+/** In which size it is to come (client/src/components/SizeChoice.svelte): one of three. */
+@Composable
+private fun SizeChoice(now: String, label: String, onPick: (String) -> Unit) = Column(
+    Modifier.fillMaxWidth().padding(horizontal = S2).clip(RoundedCornerShape(RadiusS)).background(MediaScrim).semantics { contentDescription = label },
+) {
+    for ((choice, words) in listOf("auto" to "voice.size.auto", "large" to "voice.size.large", "small" to "voice.size.small")) Row(
+        Modifier.fillMaxWidth().press({ onPick(choice) }, pressed = OnMedia.copy(alpha = 0.2f)).semantics { selected = choice == now }.heightIn(min = Touch).padding(horizontal = S3),
+        Arrangement.spacedBy(S2), Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(18.dp)) { if (choice == now) Icon("check", size = 18.dp, color = OnMedia) }
+        Say(t(words), style = Small, color = OnMedia)
+    }
+}
+
+/** That it is the small picture although there is room for more, and whose doing that is. */
+@Composable
+private fun BoxScope.SizeNote(why: String, name: String) {
+    val tip = if (why == "line") t("voice.size.lineTip") else t("voice.size.senderTip", "name" to name)
+    Say(
+        t(if (why == "line") "voice.size.line" else "voice.size.sender"),
+        Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = Touch + S1)
+            .clip(RoundedCornerShape(RadiusS)).background(MediaScrim).semantics { contentDescription = tip }.padding(horizontal = S3, vertical = S1),
+        Small, OnMedia, lines = 1,
+    )
+}
 
 /** The other screens and cameras in the channel: one tap away. */
 @Composable

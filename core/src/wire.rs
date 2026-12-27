@@ -329,11 +329,15 @@ pub enum Request {
         deafened: bool,
     },
     /// `title`: what the share shows, on a server that lists
-    /// `screen_title` ([`schatter_proto::screen_title_ok`]).
+    /// `screen_title` ([`schatter_proto::screen_title_ok`]). `layers`: the
+    /// sizes this client can send it in, the high one among them, on a
+    /// server that lists `simulcast`.
     ScreenStart {
         audio: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<Layer>,
     },
     ScreenStop,
     /// What the running share shows (feature `screen_title`); empty for
@@ -347,15 +351,22 @@ pub enum Request {
     },
     /// Watches a camera, or a screen, of someone in the same voice channel
     /// (feature `camera`). A screen is asked for with
-    /// [`Request::ScreenWatch`], which every server takes.
+    /// [`Request::ScreenWatch`], which every server takes, but where a
+    /// `layer` goes with it: the largest size there is use for, on a server
+    /// that lists `simulcast`.
     Watch {
         user: String,
         kind: Video,
         on: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layer: Option<Layer>,
     },
     /// Turns the camera on (feature `camera`): a `camera` slot follows in a
-    /// `voice_offer`.
-    CameraStart,
+    /// `voice_offer`. `layers` as for a screen.
+    CameraStart {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<Layer>,
+    },
     CameraStop,
     /// A still of the camera that is on, for everyone in the call: base64
     /// of a JPEG ([`schatter_proto::still_ok`]).
@@ -1254,6 +1265,34 @@ pub enum Video {
     Camera,
 }
 
+/// A size a picture is sent in (feature `simulcast`), from the smallest to
+/// the largest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Layer {
+    #[serde(rename = "l")]
+    Low,
+    #[serde(rename = "m")]
+    Mid,
+    #[serde(rename = "h")]
+    High,
+}
+
+impl Layer {
+    /// What it is called in a session description.
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::Low => "l",
+            Layer::Mid => "m",
+            Layer::High => "h",
+        }
+    }
+}
+
+/// There are three, and a list of them names each once.
+fn layers_fit(layers: &[Layer]) -> bool {
+    layers.len() <= 3 && !layers.is_empty()
+}
+
 /// The bytes of a camera's still, if what a server passed on is one: a
 /// small JPEG that does not unpack into a large picture
 /// ([`schatter_proto::still_ok`]).
@@ -1641,6 +1680,20 @@ pub enum Frame {
     CameraCodecs {
         accepts: Vec<String>,
     },
+    /// Which sizes of this client's screen or camera anyone looks at: the
+    /// others need not be made.
+    LayersWanted {
+        kind: Video,
+        layers: Vec<Layer>,
+    },
+    /// This client is now sent this size of `user`'s screen or camera, of
+    /// the sizes it comes in.
+    LayerShown {
+        user: String,
+        kind: Video,
+        layer: Layer,
+        layers: Vec<Layer>,
+    },
     /// The latest still of someone's camera, in the call this client is
     /// in: always one [`read_still`] reads.
     CameraSnap {
@@ -1804,6 +1857,13 @@ impl Frame {
             }
             Frame::Presence { presence } => id_fits(&presence.user),
             Frame::CameraSnap { user, .. } => id_fits(user),
+            Frame::LayersWanted { layers, .. } => layers_fit(layers),
+            Frame::LayerShown {
+                user,
+                layer,
+                layers,
+                ..
+            } => id_fits(user) && layers_fit(layers) && layers.contains(layer),
             Frame::ScreenCodecs { accepts } | Frame::CameraCodecs { accepts } => {
                 list_fits(accepts, MAX_LIST, MAX_NAME)
             }

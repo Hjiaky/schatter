@@ -878,6 +878,7 @@ try {
   }
   await check('5g. the program turns its camera on, after a look at it; the browser shows the still, then the camera', async () => {
     const from = trace.mark();
+    nativeShot('5f-before');
     // Its button in the voice panel; the question's last control says yes.
     await pressAt(206, 772);
     await trace.wait('the question', /^dialog camera$/, { from });

@@ -34,6 +34,7 @@ pub mod screens;
 pub mod settings;
 pub mod sheen;
 pub mod sidebar;
+mod sizes;
 pub mod soundboard;
 pub mod theme;
 pub mod time;
@@ -1224,6 +1225,9 @@ pub enum MenuKind {
         server: Key,
         channel: String,
     },
+    /// In which size a watched picture comes, under the button on it; what
+    /// the stage calls the picture.
+    Size(String),
     /// Selected text outside the messages (a topic, a name): Copy, and
     /// Select all of `all`.
     Selection {
@@ -1373,6 +1377,8 @@ pub struct Client {
     watching: Vec<String>,
     /// The cameras being watched live, of the same number.
     cameras: Vec<String>,
+    /// In which size each of them comes, by what the stage calls it.
+    sizes: HashMap<String, crate::net::SizeSeen>,
     /// The cameras this machine has, as far as it was asked, and why the
     /// one chosen shows nothing.
     camera_list: Vec<schatter_share::Found>,
@@ -1755,6 +1761,7 @@ impl Client {
             heard: HashSet::new(),
             watching: Vec::new(),
             cameras: Vec::new(),
+            sizes: HashMap::new(),
             camera_list: Vec::new(),
             camera_trouble: None,
             camera_shown: false,
@@ -2438,6 +2445,18 @@ impl Client {
                 if same {
                     return false;
                 }
+            }
+            Update::Size { key, seen } => {
+                self.trace(|| format!("size {} {seen:?}", cut_id(&key)));
+                // As many as are watched, and a few that just were.
+                if self.sizes.len() >= 4 * MAX_WATCHED {
+                    let (watching, cameras) = (&self.watching, &self.cameras);
+                    self.sizes.retain(|key, _| {
+                        watching.contains(key)
+                            || cameras.iter().any(|c| crate::net::camera_key(c) == *key)
+                    });
+                }
+                self.sizes.insert(key, seen);
             }
             Update::ScreenSound { user, on } => {
                 self.trace(|| format!("screen-sound {} {on}", cut_id(&user)));
@@ -3335,7 +3354,7 @@ impl Client {
                 if self.voice.server.as_deref() == Some(key.as_str())
                     && let Some(user) = reference.as_deref()
                 {
-                    self.camera_watch_refused(user);
+                    self.watch_refused(user);
                 }
                 // The refusal of a fetch of who reacted names nothing. One
                 // for a message that was deleted meanwhile is quiet, as on
@@ -6031,6 +6050,7 @@ pub(crate) fn share_detail(stats: &crate::net::ShareStats) -> String {
         ],
     );
     match stats.limit {
+        _ if stats.small => format!("{base} {}", t("voice.share.small")),
         Some(ShareLimit::Processor) => format!("{base} {}", t("voice.share.limitCpu")),
         Some(ShareLimit::Connection) => format!("{base} {}", t("voice.share.limitBandwidth")),
         None => base,

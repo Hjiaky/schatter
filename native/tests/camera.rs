@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use clap::Parser as _;
 use schatter_core::voice::{Call, Source, TrackId, VideoCodec, VoiceEvent};
-use schatter_core::wire::{Action, ChannelKind, Frame};
+use schatter_core::wire::{Action, ChannelKind, Frame, Layer, Video};
 use schatter_core::{Event, Identity, Options, Session};
 use schatter_server::Server;
 use schatter_server::config::Config;
@@ -98,10 +98,15 @@ impl App {
         lines.iter().any(|l| fits(l))
     }
 
-    /// Presses the middle of the tile of `id`, wherever it was drawn last:
-    /// a tile says its place as it is laid out, and whether it is a `still`
-    /// or `live`.
+    /// Presses the middle of the tile of `id`, wherever it was drawn last.
     async fn press_tile(&self, id: &str, how: &str) {
+        let [x, y, w, h] = self.tile(id, how).await;
+        press(x + w / 2.0, y + h / 2.0);
+    }
+
+    /// Where the tile of `id` was drawn last: it says its place as it is
+    /// laid out, and whether it is a `still` or `live`.
+    async fn tile(&self, id: &str, how: &str) -> [f32; 4] {
         let start = format!("TRACE camera-tile {id}");
         let deadline = Instant::now() + Duration::from_secs(20);
         let line = loop {
@@ -127,7 +132,7 @@ impl App {
         let &[w, h, x, y] = &place[..] else {
             panic!("{line}")
         };
-        press(x + w / 2.0, y + h / 2.0);
+        [x, y, w, h]
     }
 }
 
@@ -268,6 +273,10 @@ struct Wish {
     camera: bool,
     screen: bool,
     watch: Option<String>,
+    /// In which size it is watched, where that is said.
+    layer: Option<Layer>,
+    /// Its line carries the small size of what it sends and no more.
+    short: bool,
 }
 
 /// What someone has seen of the program's camera.
@@ -282,6 +291,9 @@ struct Seen {
     corner: [u8; 3],
     on: bool,
     watchers: usize,
+    /// Which sizes of its own camera are looked at, and the program was
+    /// sent last.
+    wanted: Vec<Layer>,
 }
 
 struct Other {
@@ -318,10 +330,12 @@ async fn join(url: &str, name: &str, hue: usize, app: &str) -> Other {
     let (wish_tx, mut wishes) = watch::channel(Wish::default());
     let (seen_tx, seen_rx) = watch::channel(Seen::default());
     let app = app.to_owned();
-    let (face, desk) = tokio::task::spawn_blocking(move || {
+    let (face, small, desk) = tokio::task::spawn_blocking(move || {
         let faces = (0..20).map(|n| person(hue, 640, 360, n * 3));
+        let small = (0..20).map(|n| person(hue, 320, 180, n * 3));
         (
             film(10.0, 300_000, faces),
+            film(10.0, 100_000, small),
             film(10.0, 1_000_000, (0..3).map(|_| page())),
         )
     })
@@ -341,14 +355,20 @@ async fn join(url: &str, name: &str, hue: usize, app: &str) -> Other {
                     if changed.is_err() { return; }
                     let next = wishes.borrow_and_update().clone();
                     if next.camera != now.camera {
-                        if next.camera { call.start_camera().await } else { call.stop_camera().await }.unwrap();
+                        if next.camera { call.start_camera_in(&[Layer::Low, Layer::High]).await } else { call.stop_camera().await }.unwrap();
                     }
                     if next.screen != now.screen {
-                        if next.screen { call.start_screen(false).await } else { call.stop_screen().await }.unwrap();
+                        if next.screen { call.start_screen_in(false, &[Layer::Low, Layer::High]).await } else { call.stop_screen().await }.unwrap();
                     }
-                    if next.watch != now.watch {
-                        if let Some(user) = &now.watch { call.watch_camera(user, false).await.unwrap(); }
-                        if let Some(user) = &next.watch { call.watch_camera(user, true).await.unwrap(); }
+                    if (&next.watch, next.layer) != (&now.watch, now.layer) {
+                        if let Some(user) = &now.watch && next.watch != now.watch {
+                            call.watch_camera(user, false).await.unwrap();
+                        }
+                        match (&next.watch, next.layer) {
+                            (Some(user), Some(layer)) => call.watch_in(user, Video::Camera, layer).await.unwrap(),
+                            (Some(user), None) => call.watch_camera(user, true).await.unwrap(),
+                            _ => {}
+                        }
                     }
                     now = next;
                 }
@@ -359,6 +379,12 @@ async fn join(url: &str, name: &str, hue: usize, app: &str) -> Other {
                             Frame::CameraSnap { user, data } if user == app => {
                                 assert!(schatter_core::wire::read_still(&data).is_some());
                                 seen_tx.send_modify(|s| s.stills += 1);
+                            }
+                            Frame::LayersWanted { kind: Video::Camera, layers } => {
+                                // A size that begins to be looked at begins
+                                // with a whole picture.
+                                filming = filming.map(|_| 0);
+                                seen_tx.send_modify(|s| s.wanted = layers);
                             }
                             Frame::VoiceState { state } if state.user == app => {
                                 seen_tx.send_modify(|s| {
@@ -378,7 +404,9 @@ async fn join(url: &str, name: &str, hue: usize, app: &str) -> Other {
                         call.send_still(&jpeg(&person(hue, 320, 180, 0))).await.unwrap();
                     }
                     Some(VoiceEvent::CameraEnded) => filming = None,
-                    Some(VoiceEvent::CameraKeyframeWanted) => filming = filming.map(|_| 0),
+                    Some(VoiceEvent::CameraKeyframeWanted | VoiceEvent::SmallKeyframeWanted { .. }) => {
+                        filming = filming.map(|_| 0);
+                    }
                     Some(VoiceEvent::ScreenReady { .. }) => sharing = Some(0),
                     Some(VoiceEvent::ScreenEnded) => sharing = None,
                     Some(VoiceEvent::KeyframeWanted) => sharing = sharing.map(|_| 0),
@@ -405,11 +433,20 @@ async fn join(url: &str, name: &str, hue: usize, app: &str) -> Other {
                 },
                 _ = tick.tick() => {
                     if let Some(at) = &mut filming {
-                        call.send_camera(VideoCodec::H264, &face[*at % face.len()]);
+                        let wanted = seen_tx.borrow().wanted.clone();
+                        for (layer, film) in [(Layer::Low, &small), (Layer::High, &face)] {
+                            if now.short && layer == Layer::High {
+                                continue;
+                            }
+                            if (now.short && layer == Layer::Low) || wanted.contains(&layer) || (wanted.is_empty() && layer == Layer::High) {
+                                call.send_layer(Video::Camera, layer, VideoCodec::H264, &film[*at % film.len()]);
+                            }
+                        }
                         *at += 1;
                     }
                     if let Some(at) = &mut sharing {
-                        call.send_screen_video(VideoCodec::H264, &desk[*at % desk.len()]);
+                        let layer = if now.short { Layer::Low } else { Layer::High };
+                        call.send_layer(Video::Screen, layer, VideoCodec::H264, &desk[*at % desk.len()]);
                         *at += 1;
                     }
                 }
@@ -612,6 +649,90 @@ async fn a_camera_is_looked_at_shown_and_watched() {
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
+/// The program's camera in two sizes, each made while someone looks at it;
+/// and of someone else's the size its tile has use for, or the one chosen at
+/// the tile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn a_picture_comes_in_the_size_there_is_use_for() {
+    let settings = r#"{"theme":"moss-dark","language":"en","camera_preview":false}"#;
+    let (app, url, owner, scratch) = scene("sizes", settings).await;
+    let mut mo = join(&url, "Mo", 0, &owner).await;
+    let mut ada = join(&url, "Ada", 1, &owner).await;
+    press(CAMERA.0, CAMERA.1);
+    app.expect("the camera on", |l| l == "TRACE camera on")
+        .await;
+    mo.wish(|w| (w.watch, w.layer) = (Some(owner.clone()), Some(Layer::High)));
+    // As large as it was asked for, or as a machine that is short of time
+    // has it: two thirds of that.
+    let large = |s: &Seen| s.size == (1280, 720) || s.size == (852, 478);
+    mo.until("the large picture", |s| s.pictures >= 5 && large(s))
+        .await;
+    ada.wish(|w| (w.watch, w.layer) = (Some(owner.clone()), Some(Layer::Low)));
+    app.expect("that both are looked at", |l| {
+        l == "TRACE wanted of the Camera: [Low, High]"
+    })
+    .await;
+    ada.until("the small picture", |s| {
+        s.pictures >= 5 && s.size == (320, 180)
+    })
+    .await;
+    let near = |c: [u8; 3]| {
+        let mark = c.iter().zip([60u8, 200, 240]);
+        mark.into_iter().all(|(a, b)| a.abs_diff(b) < 40)
+    };
+    assert!(
+        near(ada.seen.borrow().corner),
+        "{:?}",
+        ada.seen.borrow().corner
+    );
+    // Mo wants the small one too: some seconds later the large one is no
+    // longer made, and both go on seeing the small one.
+    mo.wish(|w| w.layer = Some(Layer::Low));
+    mo.until("the small picture as well", |s| s.size == (320, 180))
+        .await;
+    app.expect("that only the small one is looked at", |l| {
+        l == "TRACE wanted of the Camera: [Low]"
+    })
+    .await;
+    let before = mo.seen.borrow().pictures;
+    mo.until("it to go on", |s| s.pictures >= before + 20).await;
+    assert_eq!(mo.seen.borrow().size, (320, 180));
+    // Large again: the other encoder begins with a whole picture.
+    mo.wish(|w| w.layer = Some(Layer::High));
+    mo.until("the large picture again", large).await;
+    mo.wish(|w| (w.watch, w.layer) = (None, None));
+    ada.wish(|w| (w.watch, w.layer) = (None, None));
+
+    // Mo's camera on the program's stage, alone and so large.
+    mo.wish(|w| w.camera = true);
+    app.expect("Mo's still", |l| l.starts_with("TRACE still from"))
+        .await;
+    let short: String = mo.id.chars().take(8).collect();
+    app.press_tile(&short, "still").await;
+    let large = |l: &str| l.starts_with("TRACE screen camera:") && l.contains(" 640x360 ");
+    let little = |l: &str| l.starts_with("TRACE screen camera:") && l.contains(" 320x180 ");
+    app.expect("that there is a choice", |l| {
+        l.starts_with("TRACE size camera:") && l.contains("several: true")
+    })
+    .await;
+    app.expect("the large one on the stage", large).await;
+    // The button beside the one for the full screen, and its menu.
+    let at = app.tile(&short, "live").await;
+    let button = (at[0] + 50.0, at[1] + 18.0);
+    press(button.0, button.1);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    screenshot("size-menu-dark-en");
+    xdotool(&["key", "Down"]);
+    xdotool(&["key", "Down"]);
+    xdotool(&["key", "Return"]);
+    app.expect("the small one that was chosen", little).await;
+    mo.until("only that to be looked at", |s| s.wanted == [Layer::Low])
+        .await;
+    drop(app);
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
 /// Pictures only, for eyes: the stage with more and more people.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 #[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
@@ -694,6 +815,78 @@ async fn the_stage_with_many() {
         screenshot(&format!("9-and-a-screen-{look}"));
         drop(app);
         drop(others);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+}
+
+/// Pictures only: the choice of a size, and the words over a picture that
+/// comes small because its sender's line carries no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn what_a_size_looks_like() {
+    if std::env::var_os("E2E_SHOTS").is_none() {
+        return;
+    }
+    for (look, settings, size) in [
+        (
+            "dark-en",
+            r#"{"theme":"moss-dark","language":"en"}"#,
+            (1360, 880),
+        ),
+        (
+            "light-de-narrow",
+            r#"{"theme":"moss-light","language":"de"}"#,
+            (820, 780),
+        ),
+    ] {
+        let (app, url, owner, scratch) = scene(&format!("size-{look}"), settings).await;
+        let (w, h) = (size.0.to_string(), size.1.to_string());
+        xdotool(&["windowsize", "--sync", &window_id(), &w, &h]);
+        let mo = join(&url, "Mo", 0, &owner).await;
+        mo.wish(|w| (w.camera, w.short) = (true, true));
+        app.expect("a still", |l| l.starts_with("TRACE still from"))
+            .await;
+        let short: String = mo.id.chars().take(8).collect();
+        app.press_tile(&short, "still").await;
+        app.expect("why it is small", |l| {
+            l.starts_with("TRACE size camera:") && l.contains("Sender")
+        })
+        .await;
+        let at = app.tile(&short, "live").await;
+        press(at[0] + 50.0, at[1] + 18.0);
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        screenshot(&format!("size-camera-{look}"));
+        xdotool(&["key", "Escape"]);
+        app.press_tile(&short, "live").await;
+        mo.wish(|w| (w.camera, w.screen) = (false, true));
+        app.expect("a screen", |l| l.contains("screen=true")).await;
+        press_watch_key();
+        app.expect("its tile", |l| l.starts_with("TRACE tile "))
+            .await;
+        // In the narrow window its place has no use for more than is sent.
+        let why = |l: &str| l.starts_with("TRACE size ") && l.contains("Sender");
+        assert_eq!(
+            app.says(Duration::from_secs(9), why).await,
+            look == "dark-en"
+        );
+        // The pointer on it, for its buttons.
+        let line = {
+            let said = app.said.borrow();
+            let tile = said.iter().rev().find(|l| l.starts_with("TRACE tile "));
+            tile.expect("its tile").clone()
+        };
+        let place = line.split(' ').rev().skip(1).take(2);
+        let place = place.flat_map(|two| two.split([',', 'x']));
+        let place: Vec<f32> = place.map(|n| n.parse().unwrap()).collect();
+        let (x, y) = (place[2] + place[0] / 2.0, place[3] + place[1] / 2.0);
+        for step in [0.0, 6.0] {
+            let to = ((x + step).to_string(), y.to_string());
+            xdotool(&["mousemove", "--window", &window_id(), &to.0, &to.1]);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        screenshot(&format!("size-screen-{look}"));
+        drop(app);
+        drop(mo);
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }

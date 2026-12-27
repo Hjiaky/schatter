@@ -13,7 +13,7 @@ use std::time::Duration;
 use common::{Client, channel, join, wait, with_owner};
 use schatter_core::Event;
 use schatter_core::voice::{Call, Link, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
-use schatter_core::wire::{Action, ChannelKind, Frame, Request};
+use schatter_core::wire::{Action, ChannelKind, Frame, Layer, Request, Video};
 
 const RATE: u32 = 48_000;
 const FRAME: usize = 960;
@@ -44,6 +44,10 @@ struct Party {
     keyframes_wanted: usize,
     camera: Option<bool>,
     camera_whole: usize,
+    /// The sizes its camera is sent in, while it is sent in several, and
+    /// whole pictures asked for of each.
+    sizes: Vec<Layer>,
+    whole_of: Vec<Layer>,
     estimates: Vec<u64>,
     links: Vec<Link>,
     /// Bytes each picture of the screen is padded to.
@@ -75,6 +79,8 @@ impl Party {
             keyframes_wanted: 0,
             camera: None,
             camera_whole: 0,
+            sizes: Vec::new(),
+            whole_of: Vec::new(),
             estimates: Vec::new(),
             links: Vec::new(),
             picture: 3000,
@@ -120,7 +126,14 @@ impl Party {
                         self.camera = Some(true);
                     }
                     Some(VoiceEvent::CameraEnded) => self.camera = Some(false),
-                    Some(VoiceEvent::CameraKeyframeWanted) => self.camera_whole += 1,
+                    Some(VoiceEvent::CameraKeyframeWanted) => {
+                        self.camera_whole += 1;
+                        self.whole_of.push(Layer::High);
+                    }
+                    Some(VoiceEvent::SmallKeyframeWanted { video, layer }) => {
+                        assert_eq!(video, Video::Camera);
+                        self.whole_of.push(layer);
+                    }
                     Some(VoiceEvent::Estimate(bits)) => {
                         self.estimates.push(bits);
                         if self.follow {
@@ -172,7 +185,16 @@ impl Party {
 
     /// A picture of the camera beside each 20 ms, while it is on.
     fn film(&self) {
-        if self.camera == Some(true) {
+        if !self.sizes.is_empty() && self.camera == Some(true) {
+            let n = self.n;
+            for layer in &self.sizes {
+                let mut frame = vec![u8::from(!n.is_multiple_of(25)) | 0x10, 0x02, 0x00];
+                frame.extend(format!("{} {n} ", layer.name()).as_bytes());
+                frame.resize(200 << (*layer as usize * 2), 0x5a);
+                self.call
+                    .send_layer(Video::Camera, *layer, VideoCodec::Vp8, &frame);
+            }
+        } else if self.camera == Some(true) {
             let n = self.n;
             let mut frame = vec![if n.is_multiple_of(25) { 0x10 } else { 0x11 }, 0x02, 0x00];
             frame.extend(format!("camera {n} ").as_bytes());
@@ -350,6 +372,92 @@ async fn a_camera_is_shown_as_stills_and_live_to_who_asks() {
     })
     .await;
     assert!(mo.track(TrackKind::Video, &screen).is_some());
+    assert!(olivia.closed.is_none() && mo.closed.is_none());
+}
+
+/// A camera in three sizes: its owner is told which are looked at, the
+/// viewer is sent the one they ask for, and over a change of size every
+/// picture goes on to arrive whole, one after the other.
+#[tokio::test]
+async fn a_camera_in_several_sizes_is_sent_in_the_one_asked_for() {
+    let (server, olivia_id, mut owner, ready) = with_owner().await;
+    let lounge = channel(&ready, ChannelKind::Voice);
+    let (_, mo_client, _) = join(&server, &mut owner, "Mo").await;
+    let o = olivia_id.id().to_owned();
+    let camera = Source::Camera(o.clone());
+    let mut olivia = Party::new(owner, &lounge, 400.0).await;
+    let mut mo = Party::new(mo_client, &lounge, 1300.0).await;
+    until(&mut olivia, &mut mo, "the call", |o, m| {
+        o.connected && m.connected
+    })
+    .await;
+    let all = [Layer::Low, Layer::Mid, Layer::High];
+    olivia.call.start_camera_in(&all).await.unwrap();
+    olivia.sizes = all.to_vec();
+    until(&mut olivia, &mut mo, "the slot", |o, _| {
+        o.camera == Some(true)
+    })
+    .await;
+
+    // How many of the last pictures are of `layer`, and all of them in turn.
+    let last = |m: &Party, layer: Layer, n: usize| {
+        let frames = m.frames(TrackKind::Video, &camera);
+        let of = |f: &Arc<[u8]>| f[3..].starts_with(format!("{} ", layer.name()).as_bytes());
+        frames.len() >= n && frames[frames.len() - n..].iter().all(of)
+    };
+    for (n, layer) in [Layer::Low, Layer::High, Layer::Mid]
+        .into_iter()
+        .enumerate()
+    {
+        olivia.whole_of.clear();
+        mo.call.watch_in(&o, Video::Camera, layer).await.unwrap();
+        until(&mut olivia, &mut mo, "the size asked for", |_, m| {
+            last(m, layer, 20)
+        })
+        .await;
+        // One that begins a whole picture came along by itself, or was
+        // asked for by its name.
+        assert!(
+            n == 0 || olivia.whole_of.contains(&layer),
+            "{:?}",
+            olivia.whole_of
+        );
+        // A viewer is moved once a second at most.
+        let while_ = Duration::from_millis(1100);
+        tokio::join!(olivia.run(while_), mo.run(while_));
+    }
+    let shown: Vec<Vec<Layer>> = {
+        let seen = |f: &Frame| match f {
+            Frame::LayerShown { layer, layers, .. } => {
+                assert_eq!(layers[..], all);
+                Some(vec![*layer])
+            }
+            _ => None,
+        };
+        mo.client.kept().iter().filter_map(seen).collect()
+    };
+    assert_eq!(shown, [[Layer::Low], [Layer::High], [Layer::Mid]]);
+    let wanted = olivia.client.kept().iter().filter_map(|f| match f {
+        Frame::LayersWanted { kind, layers } => Some((*kind, layers.clone())),
+        _ => None,
+    });
+    let wanted: Vec<_> = wanted.collect();
+    assert_eq!(wanted[0], (Video::Camera, vec![Layer::High]));
+    assert!(
+        wanted.contains(&(Video::Camera, vec![Layer::Low])),
+        "{wanted:?}"
+    );
+
+    // Every picture is whole, and each later than the last.
+    let frames = mo.frames(TrackKind::Video, &camera);
+    let number = |f: &Arc<[u8]>| -> u32 {
+        let text = String::from_utf8_lossy(&f[3..20]).into_owned();
+        text.split(' ').nth(1).unwrap().parse().unwrap()
+    };
+    let numbers: Vec<u32> = frames.iter().map(number).collect();
+    assert!(numbers.windows(2).all(|w| w[0] <= w[1]), "{numbers:?}");
+    let gaps = numbers.windows(2).filter(|w| w[1] - w[0] > 1).count();
+    assert!(gaps <= 1, "{gaps} gaps: {numbers:?}");
     assert!(olivia.closed.is_none() && mo.closed.is_none());
 }
 
@@ -873,6 +981,7 @@ async fn what_the_way_does_not_carry_is_left_out_and_not_shown_late() {
     olivia.line = Some(2_000_000);
     olivia.stubborn = Some(20_000); // fifty a second: 8 Mbit/s
     let start = Request::ScreenStart {
+        layers: Vec::new(),
         audio: false,
         title: None,
     };
@@ -933,6 +1042,7 @@ async fn the_estimate_follows_a_narrow_way_and_a_wider_one() {
 
     olivia.line = Some(2_000_000);
     let start = Request::ScreenStart {
+        layers: Vec::new(),
         audio: false,
         title: None,
     };

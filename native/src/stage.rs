@@ -230,6 +230,15 @@ impl Stage {
         }
     }
 
+    /// How many of the screen's pixels high `user`'s picture is drawn;
+    /// `None` before it was.
+    pub fn drawn(&self, user: &str) -> Option<u32> {
+        self.lock()
+            .get(user)
+            .map(|shown| shown.drawn.1)
+            .filter(|height| *height > 0)
+    }
+
     /// Whether `user`'s picture is made as large as the window draws it,
     /// so that it is drawn pixel for pixel.
     pub fn at_drawn_size(&self, user: &str) -> bool {

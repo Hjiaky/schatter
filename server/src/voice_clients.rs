@@ -4,11 +4,16 @@
 use super::*;
 use std::net::UdpSocket as Std;
 
+#[path = "voice_layers.rs"]
+mod several;
+
 /// An engine and clients that answer it, all in one thread.
 struct Bench {
     engine: Engine,
     seen: mpsc::UnboundedReceiver<Event>,
     clients: Vec<Client>,
+    /// What the engine said of layers: to whom, and what.
+    said: Vec<Event>,
 }
 struct Client {
     session: SessionId,
@@ -21,8 +26,11 @@ struct Client {
     camera: Option<String>,
     /// Leaves offers unanswered, in here.
     holds: Option<Vec<String>>,
-    /// RTP by mid.
+    /// RTP by mid, and every picture's packet as it came.
     got: HashMap<Mid, usize>,
+    pictures: Vec<RtpPacket>,
+    /// Whole pictures asked of it, by layer.
+    asked: Vec<Option<Rid>>,
     stun: Vec<u8>,
     mic: Mid,
     seq: u64,
@@ -50,11 +58,13 @@ impl Bench {
                 camera: 312_500.0,
             },
             joins: 0,
+            looked: Instant::now(),
         };
         let mut b = Bench {
             engine,
             seen,
             clients: Vec::new(),
+            said: Vec::new(),
         };
         for i in 0..users {
             b.join(i as u64 + 1);
@@ -97,6 +107,8 @@ impl Bench {
             camera: None,
             holds: None,
             got: HashMap::new(),
+            pictures: Vec::new(),
+            asked: Vec::new(),
             stun: vec![],
             mic,
             seq: 1,
@@ -166,7 +178,7 @@ impl Bench {
                 Event::Closed {
                     session, reason, ..
                 } => panic!("closed {session} {reason}"),
-                _ => {}
+                said => self.said.push(said),
             }
         }
         let mut buf = [0u8; 2000];
@@ -200,7 +212,12 @@ impl Bench {
                     if let Some(mid) = mid {
                         *c.got.entry(mid).or_default() += 1;
                     }
+                    let kind = mid.and_then(|mid| c.rtc.media(mid)).map(|m| m.kind());
+                    if kind == Some(MediaKind::Video) {
+                        c.pictures.push(p);
+                    }
                 }
+                Output::Event(RtcEvent::KeyframeRequest(request)) => c.asked.push(request.rid),
                 Output::Event(_) => {}
             }
         }
@@ -330,6 +347,7 @@ async fn stop_then_start_opens_the_share_once() {
         video: Video::Screen,
         session: 1,
         audio: false,
+        layers: None,
     });
     b.run(200).await;
     b.clients[0].offers.clear();
@@ -343,6 +361,7 @@ async fn stop_then_start_opens_the_share_once() {
         video: Video::Screen,
         session: 1,
         audio: false,
+        layers: None,
     });
     b.run(400).await;
     let grew = b.peer(1).lines - lines;
@@ -358,6 +377,7 @@ async fn who_stopped_watching_is_sent_nothing() {
         video: Video::Screen,
         session: 1,
         audio: false,
+        layers: None,
     });
     b.run(200).await;
     b.engine.handle_cmd(Cmd::Watch {
@@ -365,6 +385,7 @@ async fn who_stopped_watching_is_sent_nothing() {
         origin: 1,
         video: Video::Screen,
         watch: true,
+        layer: Layer::High,
     });
     b.run(200).await;
     let slot = |b: &mut Bench| match b.peer(1).screen.state {
@@ -397,6 +418,7 @@ async fn who_stopped_watching_is_sent_nothing() {
         origin: 1,
         video: Video::Screen,
         watch: false,
+        layer: Layer::High,
     });
     b.run(50).await;
     let before = got(&b);
@@ -416,6 +438,7 @@ impl Bench {
                 session,
                 video,
                 audio: false,
+                layers: None,
             }
         } else {
             Cmd::VideoStop { session, video }
@@ -427,6 +450,7 @@ impl Bench {
             origin,
             video: Video::Camera,
             watch,
+            layer: Layer::High,
         });
     }
     /// Packets client `from` sends on `mid`, and how many of them client
@@ -459,6 +483,7 @@ async fn a_camera_and_a_screen_are_watched_apart() {
         session: 1,
         video: Video::Screen,
         audio: true,
+        layers: None,
     });
     b.run(300).await;
     let (camera, screen) = (b.slot(1, Video::Camera), b.slot(1, Video::Screen));
@@ -473,6 +498,7 @@ async fn a_camera_and_a_screen_are_watched_apart() {
         origin: 1,
         video: Video::Screen,
         watch: true,
+        layer: Layer::High,
     });
     b.run(300).await;
     assert_eq!(b.passed(0, camera, 1).await, 20);

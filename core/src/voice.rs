@@ -26,7 +26,7 @@ use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::crypto::CryptoProvider;
 use str0m::format::{Codec, PayloadParams};
-use str0m::media::{Direction, Frequency, MediaKind, MediaTime, Mid};
+use str0m::media::{Direction, Frequency, MediaKind, MediaTime, Mid, Rid, Rids};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input, Output as RtcOutput, Rtc};
 use tokio::net::UdpSocket;
@@ -34,7 +34,7 @@ use tokio::sync::mpsc;
 
 use crate::error::{Error, Result, brief};
 use crate::session::Handle;
-use crate::wire::{CameraSlots, Frame, Request, ScreenSlots, Video};
+use crate::wire::{CameraSlots, Frame, Layer, Request, ScreenSlots, Video};
 
 /// The largest session description taken from a server. The server ends a
 /// connection before its descriptions come near this.
@@ -50,6 +50,9 @@ const MAX_TRACKS: usize = 512;
 /// address it listens on.
 const MAX_SDP_CANDIDATES: usize = 16;
 const MAX_REMOTE_CANDIDATES: usize = 64;
+/// Layers one m-line may ask this client for: for each one named the engine
+/// sets a stream up, whether or not anything is ever sent on it.
+const MAX_SDP_LAYERS: usize = 4;
 /// fix-07: offers taken at once, and how soon another may follow. A
 /// server has one offer out at a time and makes the next when something
 /// changes; one that offers faster for long ends the connection. An offer
@@ -165,6 +168,12 @@ pub enum VoiceEvent {
     },
     CameraEnded,
     CameraKeyframeWanted,
+    /// The same of a smaller size of either: only where this client said
+    /// that it sends one ([`Call::start_screen_in`]).
+    SmallKeyframeWanted {
+        video: Video,
+        layer: Layer,
+    },
     /// What the way to the server is now thought to carry, in bits a
     /// second, all that is sent taken together. Measured from what the
     /// server says arrived and when; it is the server's word, so it can
@@ -218,6 +227,7 @@ struct Slots {
 #[derive(Debug)]
 struct Sending {
     video: Video,
+    layer: Layer,
     began: Option<Instant>,
     /// Pictures are left out until the ones that wait have gone and a
     /// whole one comes ([`SCREEN_LATE`]); and when one was last asked for.
@@ -226,9 +236,10 @@ struct Sending {
 }
 
 impl Sending {
-    fn new(video: Video) -> Self {
+    fn new(video: Video, layer: Layer) -> Self {
         Self {
             video,
+            layer,
             began: None,
             cut: false,
             whole_asked: None,
@@ -236,10 +247,20 @@ impl Sending {
     }
 
     fn keyframe_wanted(&self) -> VoiceEvent {
-        match self.video {
-            Video::Screen => VoiceEvent::KeyframeWanted,
-            Video::Camera => VoiceEvent::CameraKeyframeWanted,
-        }
+        whole_wanted(self.video, self.layer)
+    }
+}
+
+fn sizes(video: Video) -> [Sending; 3] {
+    [Layer::Low, Layer::Mid, Layer::High].map(|layer| Sending::new(video, layer))
+}
+
+/// The event that asks for a whole picture of this size of a video.
+fn whole_wanted(video: Video, layer: Layer) -> VoiceEvent {
+    match (video, layer) {
+        (Video::Screen, Layer::High) => VoiceEvent::KeyframeWanted,
+        (Video::Camera, Layer::High) => VoiceEvent::CameraKeyframeWanted,
+        (video, layer) => VoiceEvent::SmallKeyframeWanted { video, layer },
     }
 }
 
@@ -256,8 +277,9 @@ pub struct Voice {
     voice_samples: u64,
     sound_samples: u64,
     sound_began: Option<Instant>,
-    screen_out: Sending,
-    camera_out: Sending,
+    /// By size, the smallest first.
+    screen_out: [Sending; 3],
+    camera_out: [Sending; 3],
     queued: VecDeque<VoiceEvent>,
     dead: Option<String>,
     /// The server's addresses, from its candidates, and the m-lines it has
@@ -329,8 +351,8 @@ impl Voice {
             voice_samples: 0,
             sound_samples: 0,
             sound_began: None,
-            screen_out: Sending::new(Video::Screen),
-            camera_out: Sending::new(Video::Camera),
+            screen_out: sizes(Video::Screen),
+            camera_out: sizes(Video::Camera),
             queued: VecDeque::new(),
             dead: None,
             remote: HashSet::new(),
@@ -441,7 +463,7 @@ impl Voice {
             match (v.screen.is_some(), slots) {
                 (false, Some(slots)) => {
                     v.sound_samples = 0;
-                    v.screen_out = Sending::new(Video::Screen);
+                    v.screen_out = sizes(Video::Screen);
                     v.queued.push_back(VoiceEvent::ScreenReady {
                         audio: slots.audio.is_some(),
                         first,
@@ -454,7 +476,7 @@ impl Voice {
             let slot = camera.map(|c| Mid::from(c.video.as_str()));
             match (v.camera.is_some(), slot) {
                 (false, Some(_)) => {
-                    v.camera_out = Sending::new(Video::Camera);
+                    v.camera_out = sizes(Video::Camera);
                     let first = camera.and_then(|c| first_video(sdp, &c.video));
                     v.queued.push_back(VoiceEvent::CameraReady { first });
                 }
@@ -489,6 +511,11 @@ impl Voice {
                     if self.remote.len() > MAX_REMOTE_CANDIDATES {
                         return Err(self.fail("too many candidates"));
                     }
+                }
+            } else if let Some(layers) = line.strip_prefix("a=simulcast:") {
+                // `recv l;m;h`: every word and every name in it.
+                if layers.split([' ', ';', ',']).count() > MAX_SDP_LAYERS + 1 {
+                    return Err(self.fail("too many layers"));
                 }
             } else if line.starts_with("m=") {
                 lines += 1;
@@ -568,6 +595,22 @@ impl Voice {
         }
     }
 
+    /// A whole picture is asked for, of the size called `rid`; of one
+    /// without a name where there is only one.
+    fn whole_wanted(&mut self, video: Video, rid: Option<Rid>) {
+        let named = |layer: &Layer| rid.is_some_and(|rid| *rid == *layer.name());
+        let layer = if rid.is_none() {
+            Some(Layer::High)
+        } else {
+            [Layer::Low, Layer::Mid, Layer::High]
+                .into_iter()
+                .find(named)
+        };
+        if let Some(layer) = layer {
+            self.queued.push_back(whole_wanted(video, layer));
+        }
+    }
+
     fn took(&mut self, event: RtcEvent) {
         match event {
             RtcEvent::Connected => self.queued.push_back(VoiceEvent::Connected),
@@ -641,10 +684,10 @@ impl Voice {
             RtcEvent::KeyframeRequest(request)
                 if self.screen.is_some_and(|s| s.video == request.mid) =>
             {
-                self.queued.push_back(VoiceEvent::KeyframeWanted);
+                self.whole_wanted(Video::Screen, request.rid);
             }
             RtcEvent::KeyframeRequest(request) if self.camera == Some(request.mid) => {
-                self.queued.push_back(VoiceEvent::CameraKeyframeWanted);
+                self.whole_wanted(Video::Camera, request.rid);
             }
             RtcEvent::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
                 let bits = bits_of(estimate);
@@ -711,7 +754,14 @@ impl Voice {
             let start = at.max(v.voice_samples);
             let time = MediaTime::new(start, Frequency::FORTY_EIGHT_KHZ);
             v.voice_samples = start.saturating_add(u64::from(samples));
-            v.write(mid, |p| p.spec().codec == Codec::Opus, now, time, frame)
+            v.write(
+                mid,
+                None,
+                |p| p.spec().codec == Codec::Opus,
+                now,
+                time,
+                frame,
+            )
         })
     }
 
@@ -721,29 +771,53 @@ impl Voice {
     /// it is more than a few of them take; past [`SCREEN_LATE`] they are
     /// left out here.
     pub fn screen_behind(&mut self, now: Instant) -> Duration {
-        self.screen
-            .map_or(Duration::ZERO, |slots| self.behind(slots.video, now))
+        self.screen.map_or(Duration::ZERO, |slots| {
+            self.behind(slots.video, Layer::High, now)
+        })
     }
 
     /// The same of this client's camera.
     pub fn camera_behind(&mut self, now: Instant) -> Duration {
         self.camera
-            .map_or(Duration::ZERO, |mid| self.behind(mid, now))
+            .map_or(Duration::ZERO, |mid| self.behind(mid, Layer::High, now))
     }
 
-    fn behind(&mut self, mid: Mid, now: Instant) -> Duration {
+    /// What the engine calls this size on the m-line `mid`: nothing where
+    /// the server asks for a picture as it is, which is then the high one.
+    /// `Err` where there is no such size.
+    fn rid(&self, mid: Mid, layer: Layer) -> Result<Option<Rid>> {
+        let none = Error::Invalid("the server does not ask for this size");
+        match self.rtc.media(mid).map(|media| media.rids_tx()) {
+            Some(Rids::Specific(rids)) => {
+                let rid = rids.iter().find(|rid| ***rid == *layer.name());
+                rid.copied().map(Some).ok_or(none)
+            }
+            _ if layer == Layer::High => Ok(None),
+            _ => Err(none),
+        }
+    }
+
+    fn behind(&mut self, mid: Mid, layer: Layer, now: Instant) -> Duration {
+        let Ok(rid) = self.rid(mid, layer) else {
+            return Duration::ZERO;
+        };
         let mut api = self.rtc.direct_api();
-        api.stream_tx_by_mid(mid, None)
+        api.stream_tx_by_mid(mid, rid)
             .and_then(|stream| stream.queue_info())
             .filter(|queue| queue.packet_count() > 0)
             .and_then(|queue| queue.first_unsent())
             .map_or(Duration::ZERO, |since| now.saturating_duration_since(since))
     }
 
-    fn out(&mut self, video: Video) -> &mut Sending {
-        match video {
+    fn out(&mut self, video: Video, layer: Layer) -> &mut Sending {
+        let [low, mid, high] = match video {
             Video::Screen => &mut self.screen_out,
             Video::Camera => &mut self.camera_out,
+        };
+        match layer {
+            Layer::Low => low,
+            Layer::Mid => mid,
+            Layer::High => high,
         }
     }
 
@@ -753,14 +827,14 @@ impl Voice {
     /// out builds on it, so a whole one is asked for and waited for.
     fn leaves_out(
         &mut self,
-        video: Video,
+        (video, layer): (Video, Layer),
         mid: Mid,
         now: Instant,
         codec: VideoCodec,
         frame: &[u8],
     ) -> bool {
-        let behind = self.behind(mid, now);
-        let out = self.out(video);
+        let behind = self.behind(mid, layer, now);
+        let out = self.out(video, layer);
         out.cut |= behind > SCREEN_LATE;
         if !out.cut {
             return false;
@@ -784,18 +858,41 @@ impl Voice {
 
     fn send_video(
         &mut self,
-        video: Video,
+        (video, layer): (Video, Layer),
         mid: Mid,
         now: Instant,
         codec: VideoCodec,
         frame: &[u8],
     ) -> Result<()> {
-        if self.leaves_out(video, mid, now, codec, frame) {
+        let rid = self.rid(mid, layer)?;
+        if self.leaves_out((video, layer), mid, now, codec, frame) {
             return Ok(());
         }
-        let began = *self.out(video).began.get_or_insert(now);
+        // One start for all sizes: they are of one picture.
+        let began = *self.out(video, Layer::High).began.get_or_insert(now);
         let time: MediaTime = now.saturating_duration_since(began).into();
-        self.write(mid, |p| fits(p, codec), now, time, frame)
+        self.write(mid, rid, |p| fits(p, codec), now, time, frame)
+    }
+
+    /// Sends one frame of a size of this client's screen or camera, on a
+    /// slot whose offer asked for several ([`Call::start_screen_in`]). A
+    /// size the server did not ask for is an error and nothing else.
+    pub fn send_layer(
+        &mut self,
+        now: Instant,
+        video: Video,
+        layer: Layer,
+        codec: VideoCodec,
+        frame: &[u8],
+    ) -> Result<()> {
+        self.guarded(|v| {
+            let mid = match video {
+                Video::Screen => v.screen.map(|slots| slots.video),
+                Video::Camera => v.camera,
+            };
+            let mid = mid.ok_or(Error::Invalid("nothing is set up to send it"))?;
+            v.send_video((video, layer), mid, now, codec, frame)
+        })
     }
 
     /// Sends one frame of this client's screen (H.264 with start codes).
@@ -812,7 +909,7 @@ impl Voice {
             let slots = v
                 .screen
                 .ok_or(Error::Invalid("no screen share is set up"))?;
-            v.send_video(Video::Screen, slots.video, now, codec, frame)
+            v.send_video((Video::Screen, Layer::High), slots.video, now, codec, frame)
         })
     }
 
@@ -821,7 +918,7 @@ impl Voice {
     pub fn send_camera(&mut self, now: Instant, codec: VideoCodec, frame: &[u8]) -> Result<()> {
         self.guarded(|v| {
             let mid = v.camera.ok_or(Error::Invalid("no camera is set up"))?;
-            v.send_video(Video::Camera, mid, now, codec, frame)
+            v.send_video((Video::Camera, Layer::High), mid, now, codec, frame)
         })
     }
 
@@ -844,7 +941,14 @@ impl Voice {
             }
             let time = MediaTime::new(v.sound_samples, Frequency::FORTY_EIGHT_KHZ);
             v.sound_samples = v.sound_samples.saturating_add(u64::from(samples));
-            v.write(mid, |p| p.spec().codec == Codec::Opus, now, time, frame)
+            v.write(
+                mid,
+                None,
+                |p| p.spec().codec == Codec::Opus,
+                now,
+                time,
+                frame,
+            )
         })
     }
 
@@ -891,6 +995,7 @@ impl Voice {
     fn write(
         &mut self,
         mid: Mid,
+        rid: Option<Rid>,
         wanted: impl Fn(&PayloadParams) -> bool,
         now: Instant,
         time: MediaTime,
@@ -904,6 +1009,10 @@ impl Voice {
         };
         let Some(pt) = writer.payload_params().find(|p| wanted(p)).map(|p| p.pt()) else {
             return Err(Error::Invalid("the server does not take this codec here"));
+        };
+        let writer = match rid {
+            Some(rid) => writer.rid(rid),
+            None => writer,
         };
         writer
             .write(pt, now, time, frame.to_vec())
@@ -1073,8 +1182,7 @@ enum Cmd {
     Answer(String),
     Offer(String, Option<ScreenSlots>, Option<CameraSlots>),
     Voice(Vec<u8>, u32, Option<u64>),
-    ScreenVideo(VideoCodec, Vec<u8>),
-    Camera(VideoCodec, Vec<u8>),
+    Picture(Video, Layer, VideoCodec, Vec<u8>),
     ScreenAudio(Vec<u8>, u32),
     Keyframe(TrackId),
     Want(u64),
@@ -1261,11 +1369,17 @@ impl Call {
 
     /// One frame of this client's camera.
     pub fn send_camera(&self, codec: VideoCodec, frame: &[u8]) {
-        let _ = self.cmds.try_send(Cmd::Camera(codec, frame.to_vec()));
+        self.send_layer(Video::Camera, Layer::High, codec, frame);
     }
 
     pub fn send_screen_video(&self, codec: VideoCodec, frame: &[u8]) {
-        let _ = self.cmds.try_send(Cmd::ScreenVideo(codec, frame.to_vec()));
+        self.send_layer(Video::Screen, Layer::High, codec, frame);
+    }
+
+    /// One frame of a size of either ([`Voice::send_layer`]).
+    pub fn send_layer(&self, video: Video, layer: Layer, codec: VideoCodec, frame: &[u8]) {
+        let picture = Cmd::Picture(video, layer, codec, frame.to_vec());
+        let _ = self.cmds.try_send(picture);
     }
 
     pub fn send_screen_audio(&self, frame: &[u8], samples: u32) {
@@ -1294,8 +1408,19 @@ impl Call {
 
     /// Asks to share the screen; [`VoiceEvent::ScreenReady`] follows.
     pub async fn start_screen(&self, audio: bool) -> Result<()> {
+        self.start_screen_in(audio, &[]).await
+    }
+
+    /// The same, saying in which sizes this client can send it, on a server
+    /// that lists `simulcast`. Until [`Frame::LayersWanted`] says otherwise
+    /// the high one is looked at.
+    pub async fn start_screen_in(&self, audio: bool, layers: &[Layer]) -> Result<()> {
         self.handle
-            .request(Request::ScreenStart { audio, title: None })
+            .request(Request::ScreenStart {
+                audio,
+                title: None,
+                layers: layers.to_vec(),
+            })
             .await
     }
 
@@ -1334,7 +1459,13 @@ impl Call {
     /// Asks to turn the camera on; [`VoiceEvent::CameraReady`] follows. For
     /// a server that lists `camera`, as all that follows here.
     pub async fn start_camera(&self) -> Result<()> {
-        self.handle.request(Request::CameraStart).await
+        self.start_camera_in(&[]).await
+    }
+
+    /// The same, saying in which sizes ([`Call::start_screen_in`]).
+    pub async fn start_camera_in(&self, layers: &[Layer]) -> Result<()> {
+        let layers = layers.to_vec();
+        self.handle.request(Request::CameraStart { layers }).await
     }
 
     pub async fn stop_camera(&self) -> Result<()> {
@@ -1355,6 +1486,21 @@ impl Call {
                 user: user.to_owned(),
                 kind: Video::Camera,
                 on,
+                layer: None,
+            })
+            .await
+    }
+
+    /// Watches either of `user` in the size there is use for
+    /// ([`crate::layers`]), or, watching already, asks for another; for a
+    /// server that lists `simulcast`.
+    pub async fn watch_in(&self, user: &str, kind: Video, layer: Layer) -> Result<()> {
+        self.handle
+            .request(Request::Watch {
+                user: user.to_owned(),
+                kind,
+                on: true,
+                layer: Some(layer),
             })
             .await
     }
@@ -1495,11 +1641,8 @@ async fn run(
                         None => voice.send_voice(Instant::now(), &frame, samples),
                     };
                 }
-                Some(Cmd::ScreenVideo(codec, frame)) => {
-                    let _ = voice.send_screen_video(Instant::now(), codec, &frame);
-                }
-                Some(Cmd::Camera(codec, frame)) => {
-                    let _ = voice.send_camera(Instant::now(), codec, &frame);
+                Some(Cmd::Picture(video, layer, codec, frame)) => {
+                    let _ = voice.send_layer(Instant::now(), video, layer, codec, &frame);
                 }
                 Some(Cmd::ScreenAudio(frame, samples)) => {
                     let _ = voice.send_screen_audio(Instant::now(), &frame, samples);

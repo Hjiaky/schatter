@@ -1,6 +1,8 @@
 // Which video codec a picture of ours is sent in (a shared screen, a camera): what the browser
 // encodes, what the server offers and what everyone watching can show, brought together.
 
+import { type Encoding, isLayer, type Layer } from './layers';
+
 /** How a video codec is told apart when asking who can show it: `VP8`, or `H264 4d00 1` (profile, packetization mode). */
 export function codecKey(name: string, fmtp = ''): string {
   if (name.toUpperCase() !== 'H264') return name.toUpperCase();
@@ -159,5 +161,45 @@ export async function pickCodec(width: number, height: number, bitrate: number, 
     return info.supported && info.powerEfficient ? 'H264' : 'VP8';
   } catch {
     return 'VP8';
+  }
+}
+
+/**
+ * A browser may never answer a change of parameters whose slot the server takes away under it
+ * (Chromium 159, of several sizes): what waits for its turn after it is not to wait for good.
+ */
+const answered = (change: Promise<void>) => Promise.race([change, new Promise<void>((done) => setTimeout(done, 3000))]);
+
+/**
+ * Sets how a picture of ours is sent: `how` says it for each size the slot asks for, or for the one
+ * there is, which is the high one. `more` changes what holds for all of them.
+ */
+export async function setEncodings(sender: RTCRtpSender, how: (layer: Layer) => Encoding, more?: (params: RTCRtpSendParameters) => void): Promise<void> {
+  const set = async (plain: boolean) => {
+    const params = sender.getParameters();
+    if (!params.encodings?.length) return;
+    const several = params.encodings.length > 1;
+    for (const encoding of params.encodings as (RTCRtpEncodingParameters & { scalabilityMode?: string })[]) {
+      const want = how(several && isLayer(encoding.rid) ? encoding.rid : 'h');
+      encoding.maxBitrate = want.maxBitrate;
+      encoding.maxFramerate = want.maxFramerate;
+      if (several) encoding.active = want.active;
+      // Left alone where it was never set: a browser that knows nothing of it is told nothing.
+      if (several || want.scaleResolutionDownBy !== 1 || encoding.scaleResolutionDownBy !== undefined) {
+        encoding.scaleResolutionDownBy = want.scaleResolutionDownBy;
+      }
+      // Of several, Chromium makes each in three rates one could be thinned out by. Nobody thins
+      // them out here, and it costs sharpness: a picture is as it is when there is only one.
+      if (several && !plain) encoding.scalabilityMode = 'L1T1';
+    }
+    more?.(params);
+    await answered(sender.setParameters(params));
+  };
+  try {
+    await set(false);
+  } catch (err) {
+    // A browser that does not know that word refuses all of it.
+    if (sender.getParameters().encodings.length < 2) throw err;
+    await set(true);
   }
 }

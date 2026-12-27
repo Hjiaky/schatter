@@ -286,6 +286,16 @@ export class Settings {
     return { height: Number(res), fps, maxBitrate: Math.round(Math.min(CAMERA_MBIT[res][fps] * 1_000_000, ceiling)) };
   }
 
+  /** What the server passes on of all sizes of one camera together, in bits a second. */
+  cameraRoom(serverKbit = CAMERA_KBIT_SERVER): number {
+    return Math.round((serverKbit > 0 ? serverKbit : CAMERA_KBIT_SERVER) * SERVER_HEADROOM * 1000);
+  }
+
+  /** The same of one share. */
+  screenRoom(serverMbit = SCREEN_MBIT_SERVER): number {
+    return Math.round((serverMbit > 0 ? serverMbit : SCREEN_MBIT_SERVER) * SERVER_HEADROOM * 1_000_000);
+  }
+
   /**
    * How a screen is captured and sent. `serverMbit` is what the server passes on of one share;
    * the bitrate stays below it whatever was picked.

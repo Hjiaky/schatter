@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
+use crate::layers::{Layer, Layers};
 
 pub use schatter_proto::{
     DM_ENC, MAX_COMMAND_LEN, MAX_COMMANDS, MAX_SCREEN_TITLE, MAX_TIME_MS, PROTOCOL_VERSION,
@@ -81,6 +82,7 @@ pub const FEATURES: &[&str] = &[
     "files_ttl",
     "camera",
     "dm_enc",
+    "simulcast",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -115,7 +117,7 @@ pub const MAX_WATCHED: usize = 9;
 
 /// A picture that moves, of someone in a voice channel. (Their voice is
 /// always there, a video only for who asks to watch it.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Video {
     Screen,
@@ -1107,12 +1109,17 @@ pub enum ClientMsg {
     /// answers with a `voice_offer` carrying `screen` slots. `audio` says
     /// whether the capture has an audio track. `title` says what is shown
     /// (feature `screen_title`); it is taken when a share starts, and a
-    /// share started again while it runs keeps the title it has.
+    /// share started again while it runs keeps the title it has. `layers`
+    /// (feature `simulcast`) says that this client can send the picture in
+    /// several sizes at once, and in which: `h` and with it `l`. The slot
+    /// then asks for them; `layers_wanted` says which are looked at.
     ScreenStart {
         #[serde(default)]
         audio: bool,
         #[serde(default)]
         title: Option<String>,
+        #[serde(default)]
+        layers: Option<Layers>,
     },
     ScreenStop,
     /// What this connection's running share shows (feature `screen_title`):
@@ -1128,15 +1135,24 @@ pub enum ClientMsg {
         user: String,
         watch: bool,
     },
-    /// The same for either video of `user` (feature `camera`).
+    /// The same for either video of `user` (feature `camera`). `layer`
+    /// (feature `simulcast`) is the largest size this viewer has use for;
+    /// without it that is the high one. Watching again in another changes
+    /// that and nothing else, and tells nobody.
     Watch {
         user: String,
         kind: Video,
         on: bool,
+        #[serde(default)]
+        layer: Option<Layer>,
     },
     /// Turn the camera on in the current voice channel (feature `camera`).
     /// The server answers with a `voice_offer` carrying a `camera` slot.
-    CameraStart,
+    /// `layers` as for a screen, with `m` between the two.
+    CameraStart {
+        #[serde(default)]
+        layers: Option<Layers>,
+    },
     CameraStop,
     /// A still picture of the camera that is on, for everyone in the call,
     /// whether they watch or not: base64 of a JPEG
@@ -1592,6 +1608,22 @@ pub enum ServerMsg {
     /// The same of this session's camera.
     CameraCodecs {
         accepts: Vec<String>,
+    },
+    /// Which sizes of this session's screen or camera anyone looks at
+    /// (feature `simulcast`): the others need not be sent. Told to who
+    /// sends several, as that begins and when it changes.
+    LayersWanted {
+        kind: Video,
+        layers: Vec<Layer>,
+    },
+    /// This session is now sent `user`'s screen or camera in the size
+    /// `layer`, of the sizes `layers` it comes in (feature `simulcast`).
+    /// Never told of a video that comes in one.
+    LayerShown {
+        user: String,
+        kind: Video,
+        layer: Layer,
+        layers: Vec<Layer>,
     },
     /// The latest still of `user`'s camera, to everyone else in their
     /// call, and to whoever joins it. It is over when their `voice_state`

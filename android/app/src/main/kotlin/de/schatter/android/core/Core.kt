@@ -70,6 +70,10 @@ class Core(private val door: Door = NativeDoor) {
     private val _stills = MutableStateFlow<Map<String, String>>(emptyMap())
     val stills: StateFlow<Map<String, String>> = _stills.asStateFlow()
 
+    /** In which size what is watched comes, by what it is watched by. */
+    private val _sizes = MutableStateFlow<Map<String, SizeState>>(emptyMap())
+    val sizes: StateFlow<Map<String, SizeState>> = _sizes.asStateFlow()
+
     private val _link = MutableStateFlow(LinkState())
     val link: StateFlow<LinkState> = _link.asStateFlow()
 
@@ -232,11 +236,17 @@ class Core(private val door: Door = NativeDoor) {
                 val call: CallState = WireJson.decodeFromJsonElement(u)
                 _call.value = call
                 if (!call.on || call.server != before.server || call.channel != before.channel) _stills.value = emptyMap()
+                _sizes.update { it.filterKeys(call.watching::contains) }
             }
             "voice.still" -> {
                 val user = u.text("user") ?: return
                 val data = u.text("data") ?: return
                 _stills.update { if (it.size < STILLS || user in it) it + (user to data) else it }
+            }
+            "voice.size" -> {
+                val user = u.text("user") ?: return
+                val size: SizeState = WireJson.decodeFromJsonElement(u)
+                _sizes.update { if (it.size < STILLS || user in it) it + (user to size) else it }
             }
             "voice.speaking" -> _speaking.value = u.read<List<String>>("users").orEmpty().toSet()
             "voice.link" -> _link.value = WireJson.decodeFromJsonElement(u)
@@ -568,6 +578,12 @@ class Voice internal constructor(private val core: Core) {
 
     fun talk(on: Boolean) = core.send("voice", "talk") { put("on", on) }
     fun keyframe(user: String) = core.send("voice", "keyframe") { put("user", user) }
+
+    /** In which size what is watched is to come: `auto`, `large` or `small`. */
+    fun size(user: String, choice: String) = core.send("voice", "size") { put("user", user); put("choice", choice) }
+
+    /** How many of the phone's pixels high it is drawn. */
+    fun placed(user: String, height: Float) = core.send("voice", "placed") { put("user", user); put("height", height) }
 }
 
 /** Pictures and files (android/rust/src/media.rs); what comes of it is told in [Core.mediaNews]. */

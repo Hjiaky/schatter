@@ -137,6 +137,10 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"camera_snap","user":"{user}","data":"/9j/4AAEAAD/wAALCAC0AUABAREA"}}"##
         ),
+        r##"{"t":"layers_wanted","kind":"screen","layers":["l","h"]}"##.into(),
+        format!(
+            r##"{{"t":"layer_shown","user":"{user}","kind":"camera","layer":"m","layers":["l","m","h"]}}"##
+        ),
         r##"{"t":"voice_closed","reason":"renegotiate"}"##.into(),
         format!(r##"{{"t":"table","id":"table000000000001","channel":"c1","users":["{user}"]}}"##),
         format!(
@@ -473,6 +477,8 @@ fn every_kind_of_frame_is_read() {
         "screen_codecs",
         "camera_codecs",
         "camera_snap",
+        "layers_wanted",
+        "layer_shown",
     ] {
         assert!(kinds.iter().any(|k| k == kind), "no line for {kind}");
     }

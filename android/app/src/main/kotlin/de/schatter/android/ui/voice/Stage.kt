@@ -222,17 +222,22 @@ fun Screens(server: Server, shown: List<Shown>, here: Boolean, speaking: Set<Str
     }
 }
 
+/** Everyone else whose camera is on. */
+fun filmed(server: Server, folk: List<VoiceState>): List<VoiceState> = folk.filter { it.camera && it.user != server.me?.id }
+
+/** How wide a camera's tile is in a row of this width; [alone]: there is nothing else to see. */
+fun cameraWidth(row: Dp, alone: Boolean): Dp = if (alone) minOf(row, 240.dp) else minOf(row * 0.45f, 200.dp)
+
 /**
- * Everyone else whose camera is on, beside one another: their newest still, and live on a page of
- * its own ([ScreenPage]) for who taps it. Only someone in the call is sent a still.
+ * The cameras of the others ([filmed]), beside one another: their newest still, and live on a page
+ * of its own ([ScreenPage]) for who taps it. Only someone in the call is sent a still.
  */
 @Composable
-fun Cameras(server: Server, folk: List<VoiceState>, speaking: Set<String>, modifier: Modifier = Modifier) {
-    val on = folk.filter { it.camera && it.user != server.me?.id }
+fun Cameras(server: Server, on: List<VoiceState>, speaking: Set<String>, alone: Boolean, modifier: Modifier = Modifier) {
     if (on.isEmpty()) return
     val stills by app.core.stills.collectAsStateWithLifecycle()
     BoxWithConstraints(modifier.fillMaxWidth(), Alignment.Center) {
-        val width = if (on.size == 1) minOf(maxWidth, 240.dp) else minOf(maxWidth * 0.45f, 200.dp)
+        val width = cameraWidth(maxWidth, alone)
         Row(Modifier.horizontalScroll(rememberScrollState()).semantics { contentDescription = t("voice.camera.label") }, Arrangement.spacedBy(S2)) {
             for (v in on) Camera(server, v, stills[v.user], v.user in speaking, Modifier.width(width))
         }

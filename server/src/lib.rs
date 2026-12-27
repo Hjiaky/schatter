@@ -10,6 +10,7 @@ pub mod db;
 pub mod desktop;
 pub mod ephemeral;
 pub mod files;
+pub mod layers;
 pub mod limits;
 pub mod media;
 pub mod proto;

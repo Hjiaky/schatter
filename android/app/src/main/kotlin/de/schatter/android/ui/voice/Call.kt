@@ -121,7 +121,8 @@ private fun Folk(server: Server, folk: List<VoiceState>, call: CallState, held: 
             }
         }
         if (screens.isNotEmpty()) item("screens") { Screens(server, screens, here = true, speaking, Modifier.padding(bottom = S3)) }
-        if (others.any { it.camera }) item("cameras") { Cameras(server, folk, speaking, Modifier.padding(bottom = S3)) }
+        val filmed = filmed(server, folk)
+        if (filmed.isNotEmpty()) item("cameras") { Cameras(server, filmed, speaking, alone = filmed.size == 1, Modifier.padding(bottom = S3)) }
         folk.firstOrNull { it.user == me }?.let { item(it.user) { Someone(server, it, it.user in speaking, self = true) } }
         items(others, key = { it.user }) { Someone(server, it, it.user in speaking, self = false) }
         if (others.isEmpty()) item("alone") {

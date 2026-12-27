@@ -78,6 +78,12 @@ and live on the page a watched screen has too (`ScreenPage`), one at a time.
 A camera goes through the same door as a screen, under `camera:` and the id
 (`voice::camera`, `VoiceState.cameraKey`).
 
+Where a screen or a camera comes in several sizes, the app asks for the one
+it draws, smaller in the small window beside other apps and where the phone's
+line needs it, by the rules of the core (`schatter_core::layers`, which the
+native client goes by too). The button beside the volume chooses otherwise.
+The app sends no picture, so there is none it could send in several sizes.
+
 The phone's own camera is not sent. The app encodes no video at all yet, not
 its screen either, so it would be the first: Camera2, an encoder of the
 phone's (`MediaCodec`, which differs from maker to maker in the H.264 it

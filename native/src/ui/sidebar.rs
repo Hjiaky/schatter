@@ -807,8 +807,10 @@ impl Client {
                     };
                     row = row.child(
                         el().key(format!("sharing-{user}"))
+                            .size(24.0, 24.0)
+                            .center()
                             .help(label)
-                            .child(icon("screen", 14.0, th.live)),
+                            .child(icon("screen", 18.0, th.live)),
                     );
                 }
             }
@@ -837,10 +839,14 @@ impl Client {
                         .on_press(move |s: &mut Client| s.toggle_camera_watch(&u)),
                     );
                 } else {
+                    // As large and in the same place as the button of the
+                    // others.
                     row = row.child(
                         el().key(format!("filming-{user}"))
+                            .size(24.0, 24.0)
+                            .center()
                             .help(t("sidebar.occupant.camera"))
-                            .child(icon("camera", 14.0, th.live)),
+                            .child(icon("camera", 18.0, th.live)),
                     );
                 }
             }

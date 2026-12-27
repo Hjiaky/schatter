@@ -87,6 +87,16 @@ pub(super) struct Lens {
     on_air: bool,
 }
 
+impl Lens {
+    pub(super) fn share(&self) -> &Share {
+        &self.share
+    }
+
+    pub(super) fn share_mut(&mut self) -> &mut Share {
+        &mut self.share
+    }
+}
+
 /// What a camera's taker hands on beside its pictures.
 pub(super) struct LensTaker {
     pub(super) snap: Arc<AtomicBool>,
@@ -282,8 +292,9 @@ impl Worker {
             return;
         };
         let server = call.server.clone();
+        let start = self.ask_camera_as();
         self.send_to(&server, |handle| async move {
-            let _ = handle.request(Request::CameraStart).await;
+            let _ = handle.request(start).await;
         });
     }
 
@@ -330,6 +341,7 @@ impl Worker {
         if let Some(lens) = &mut self.camera {
             *lens.share.behind.lock().unwrap_or_else(|e| e.into_inner()) = behind;
             lens.share.encode_in(codec);
+            lens.share.beside(&call.camera_wanted);
             lens.share.pause(false);
             if let Some(running) = &lens.share.running {
                 running.seen();
@@ -500,6 +512,7 @@ impl Worker {
 
     fn watch_camera(&mut self, user: String, on: bool) {
         let source = Source::Camera(user.clone());
+        let watch = self.ask_watch(Video::Camera, &user, on);
         if let Some(call) = &mut self.call {
             let server = call.server.clone();
             // The server keeps the track while the camera is on: what comes
@@ -513,10 +526,8 @@ impl Worker {
                     track.asked_keyframe = None;
                 }
             }
-            let user = user.clone();
             self.send_to(&server, |handle| async move {
-                let kind = schatter_core::wire::Video::Camera;
-                let _ = handle.request(Request::Watch { user, kind, on }).await;
+                let _ = handle.request(watch).await;
             });
         }
         if !on {

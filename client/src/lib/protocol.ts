@@ -1,5 +1,7 @@
 // Wire protocol v1 — mirrors server/src/proto.rs.
 
+import type { Layer } from './layers';
+
 export type ChannelKind = 'text' | 'voice' | 'dm';
 export type Role = 'member' | 'regular' | 'mod' | 'admin' | 'owner';
 
@@ -582,14 +584,18 @@ export type ClientMsg =
   | { t: 'voice_leave' }
   | { t: 'voice_state'; muted: boolean; deafened: boolean }
   /** `title` (feature `screen_title`): what the share shows, taken when a share starts. */
-  | { t: 'screen_start'; audio: boolean; title?: string }
+  /** `layers` (feature `simulcast`): the sizes we can send it in, the high one among them. */
+  | { t: 'screen_start'; audio: boolean; title?: string; layers?: Layer[] }
   | { t: 'screen_stop' }
   /** What the running share shows (feature `screen_title`); empty for nothing any more. */
   | { t: 'screen_title'; title: string }
   | { t: 'screen_watch'; user: string; watch: boolean }
-  /** Feature `camera`. `watch` takes a screen too; for one `screen_watch` works with every server. */
-  | { t: 'watch'; user: string; kind: 'camera' | 'screen'; on: boolean }
-  | { t: 'camera_start' }
+  /**
+   * Feature `camera`. `watch` takes a screen too; for one `screen_watch` works with every server.
+   * `layer` (feature `simulcast`): the largest size there is use for.
+   */
+  | { t: 'watch'; user: string; kind: 'camera' | 'screen'; on: boolean; layer?: Layer }
+  | { t: 'camera_start'; layers?: Layer[] }
   | { t: 'camera_stop' }
   /** A still of our camera for everyone in the call: base64 of a JPEG (`still.ts`). */
   | { t: 'camera_snap'; data: string }
@@ -663,6 +669,10 @@ export type ServerMsg =
   | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots; camera?: CameraSlots }
   | { t: 'screen_codecs'; accepts: string[] }
   | { t: 'camera_codecs'; accepts: string[] }
+  /** Which sizes of our screen or camera anyone looks at (feature `simulcast`). */
+  | { t: 'layers_wanted'; kind: 'camera' | 'screen'; layers: Layer[] }
+  /** We are now sent this size of the picture of `user`, of those it comes in. */
+  | { t: 'layer_shown'; user: string; kind: 'camera' | 'screen'; layer: Layer; layers: Layer[] }
   /** The latest still of the camera of `user`, who is in our call. */
   | { t: 'camera_snap'; user: string; data: string }
   | { t: 'voice_closed'; reason: string }

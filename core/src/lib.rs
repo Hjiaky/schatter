@@ -25,6 +25,7 @@ mod error;
 pub mod http;
 mod identity;
 pub mod idfile;
+pub mod layers;
 mod session;
 pub mod state;
 mod tls;

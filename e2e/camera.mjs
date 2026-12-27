@@ -146,16 +146,18 @@ async function checks(base, claim) {
     v.settings.data.cameraRes = '360';
     return v.camera.refresh();
   });
+  const before = sentOf(mo, 'camera_start').length;
   await waitFor('the smaller picture', () => olivia.getByTestId(`camera-tile-${m}`).locator('video').evaluate((v) => v.videoHeight > 0 && v.videoHeight <= 360));
   if ((await running(mo)) !== 1) throw new Error(`${await running(mo)} cameras run after a change of its size`);
   step('a change of its size reaches who watches, and leaves one camera running');
 
   // A viewer who cannot show the codec: the camera starts again in one they can.
+  if (before !== 2) throw new Error(`${before} starts: a picture worth other sizes is started again, once`);
   await mo.evaluate(() => {
     const c = window.__schatter.voice.camera;
     c.onCodecs(['VP8']);
   });
-  await waitFor('the camera to be started again', () => sentOf(mo, 'camera_start').length === 2);
+  await waitFor('the camera to be started again', () => sentOf(mo, 'camera_start').length === before + 1);
   await waitFor('the picture after that', () => moves(olivia, m));
   if (await olivia.evaluate((m) => !window.__schatter.voice.camera.watching[m], m)) throw new Error('the watcher was lost');
   step('a camera started again in another codec keeps who watches');

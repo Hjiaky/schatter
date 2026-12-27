@@ -72,6 +72,7 @@ export default {
   'voice.share.detailCpu': '{width} × {height} at {fps} fps, {mbit} Mbit/s, {codec}, encoded by the processor.',
   'voice.share.limitCpu': 'The processor cannot keep up with more.',
   'voice.share.limitBandwidth': 'The connection does not carry more.',
+  'voice.share.small': 'Everyone who watches has it small right now, so the small picture is all that is sent.',
 
   // Cameras. `still`: the small picture everyone in the call sees while they do not watch.
   'voice.camera.label': 'Cameras',
@@ -94,6 +95,17 @@ export default {
   'voice.camera.inUse': 'The camera is in use by another application.',
   'voice.camera.failed': 'The camera could not be started.',
   'voice.camera.most': 'You can watch {n} screens and cameras at once.',
+
+  // The size a watched picture comes in, where there are several.
+  'voice.size.label': 'Size of the picture of {name}',
+  'voice.size.tip': 'Size of the picture',
+  'voice.size.auto': 'Automatic',
+  'voice.size.large': 'Always large',
+  'voice.size.small': 'Always small, takes less data',
+  'voice.size.line': 'Smaller picture: your connection is slow',
+  'voice.size.lineTip': 'Your connection does not carry the large picture right now. It comes back by itself. To have it all the same, choose “Always large”.',
+  'voice.size.sender': 'Smaller picture for now',
+  'voice.size.senderTip': 'The large picture of {name} is not getting through right now.',
 
   'voice.soundboard.failed': 'This sound could not be played.',
 } as const;

@@ -14,6 +14,7 @@ use crate::auth::ServerKey;
 use crate::budget::Budgets;
 use crate::config::Config;
 use crate::db::{self, Db};
+use crate::layers::{Layer, Layers};
 use crate::limits::Limits;
 use crate::proto::{
     self, CameraSlots, Channel, MAX_WATCHED, Member, Presence, Role, ScreenSlots, ServerInfo,
@@ -1329,7 +1330,7 @@ impl App {
             };
             if !self.allowed(&member, Perm::Share, &channel) {
                 for video in [Video::Screen, Video::Camera] {
-                    self.show(session, video, false, false, None);
+                    self.show(session, video, false, false, None, None);
                 }
             }
             let listen_only = !self.allowed(&member, Perm::Speak, &channel);
@@ -1641,6 +1642,7 @@ impl App {
         on: bool,
         audio: bool,
         title: Option<String>,
+        layers: Option<Layers>,
     ) -> Asked {
         let state = {
             let mut hub = self.hub();
@@ -1687,6 +1689,7 @@ impl App {
                 session,
                 video,
                 audio,
+                layers,
             }
         } else {
             voice::Cmd::VideoStop { session, video }
@@ -1753,8 +1756,16 @@ impl App {
         true
     }
 
-    /// Subscribes this session to `video` of `user` (or unsubscribes it).
-    pub fn watch(&self, session: SessionId, user: &str, video: Video, watch: bool) -> Asked {
+    /// Subscribes this session to `video` of `user` (or unsubscribes it),
+    /// in the size it has use for.
+    pub fn watch(
+        &self,
+        session: SessionId,
+        user: &str,
+        video: Video,
+        watch: bool,
+        layer: Layer,
+    ) -> Asked {
         let (origin, state) = match self.hub().watch(session, user, video, watch) {
             Ok(done) => done,
             Err(refused) => return refused,
@@ -1764,6 +1775,7 @@ impl App {
             origin,
             video,
             watch,
+            layer,
         });
         self.broadcast_states(state.into_iter().collect());
         Asked::Done
@@ -1813,6 +1825,8 @@ impl App {
             voice::Event::Answer { session, tag, .. }
             | voice::Event::Offer { session, tag, .. }
             | voice::Event::Codecs { session, tag, .. }
+            | voice::Event::Wanted { session, tag, .. }
+            | voice::Event::Shown { session, tag, .. }
             | voice::Event::Closed { session, tag, .. } => (*session, *tag),
         };
         // About a stay in voice that is over: the session has left, or has
@@ -1860,6 +1874,34 @@ impl App {
                     Video::Camera => ServerMsg::CameraCodecs { accepts },
                 };
                 self.send_to(session, &codecs);
+            }
+            voice::Event::Wanted {
+                session,
+                video,
+                layers,
+                ..
+            } => {
+                let wanted = ServerMsg::LayersWanted {
+                    kind: video,
+                    layers: layers.list(),
+                };
+                self.send_to(session, &wanted);
+            }
+            voice::Event::Shown {
+                session,
+                of,
+                video,
+                layer,
+                layers,
+                ..
+            } => {
+                let shown = ServerMsg::LayerShown {
+                    user: of,
+                    kind: video,
+                    layer,
+                    layers: layers.list(),
+                };
+                self.send_to(session, &shown);
             }
             voice::Event::Closed {
                 session, reason, ..

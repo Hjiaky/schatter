@@ -1,14 +1,25 @@
-import type { CameraSlots, VoiceState } from './protocol';
+import type { CameraSlots, ClientMsg, VoiceState } from './protocol';
 import type { ServerConn } from './server.svelte';
 import type { CameraProfile, Settings } from './settings.svelte';
-import { accepted, narrowed, pickCodec, preferCodec, preferPayloads, type VideoName, videoOrder } from './codecs';
+import { accepted, narrowed, pickCodec, preferCodec, preferPayloads, setEncodings, type VideoName, videoOrder } from './codecs';
 import { t } from './i18n.svelte';
+import { encodingOf, type Layer, layersOf, sentLayers } from './layers';
+import type { Sizes } from './sizes.svelte';
 import { readStill, takeStill } from './still';
+import { Uplink } from './uplink';
 
 /** How often everyone in the call is shown a new still of a camera that is on. */
 const STILL_EVERY_MS = 30_000;
 /** The first one waits for the camera to have got used to the light. */
 const FIRST_STILL_MS = 1200;
+
+/**
+ * For how long a camera sent in several sizes holds its size as it begins. A browser starts on a
+ * guess of what the line carries, makes the picture smaller for it, and with several sizes at hand
+ * is slow to undo that. (Chromium 159: 268 of 720 lines, still so after half a minute; held for this
+ * long it stays at 720.)
+ */
+const SETTLE_MS = 6000;
 
 /** What the camera needs of the call it is in (`Voice`). */
 export interface CameraCall {
@@ -20,6 +31,8 @@ export interface CameraCall {
   /** The channel lets us show something, and what we send is passed on. */
   readonly mayShare: boolean;
   readonly settings: Settings;
+  /** In which size the cameras of the others are sent to us. */
+  readonly sizes: Sizes;
   /** A passing remark in the voice panel. */
   notice: string | null;
   /** Whether one more screen or camera can be watched; says so where not. */
@@ -57,12 +70,20 @@ export class Camera {
   private sender: RTCRtpTransceiver | null = null;
   private codec: VideoName = 'VP8';
   private accepts: Set<string> | null = null;
+  /** The sizes it is sent in (feature `simulcast`), none for as it is; and those anyone looks at. */
+  private layers: Layer[] = [];
+  private wanted: Layer[] = ['h'];
   /** The server has announced our camera (so a later state without it means it ended). */
   private confirmed = false;
   /** Every camera the connection has delivered, watched or not. */
   private known = new Map<string, MediaStream>();
   /** A capture kept through an automatic rejoin. */
   private parked: MediaStream | null = null;
+  /** The sender whose large picture is new, and until when it holds its size; whether one is sent. */
+  private settling: { sender: RTCRtpSender; until: number; large: boolean } | null = null;
+  /** Whether our line carries small sizes beside the large one. */
+  private uplink = new Uplink('camera', () => ((this.settling = null), void this.encode()));
+  private encoding: Promise<void> = Promise.resolve();
   private timers: ReturnType<typeof setTimeout>[] = [];
   /** Counts the times the camera was fetched or let go of: of several under way, the last is taken. */
   private turn = 0;
@@ -154,7 +175,7 @@ export class Camera {
       this.codec = codec;
       this.confirmed = false;
       this.take(stream);
-      if (!conn.send({ t: 'camera_start' })) this.stop(false);
+      if (!conn.send(this.starts())) this.stop(false);
     } catch (err) {
       if (turn === this.turn) this.call.notice = describe(err);
     } finally {
@@ -169,6 +190,8 @@ export class Camera {
     this.capture = null;
     this.confirmed = false;
     this.accepts = null;
+    this.settling = null;
+    this.uplink.stop();
     this.clearTimers();
     const tr = this.sender;
     this.sender = null;
@@ -198,9 +221,15 @@ export class Camera {
       stream = await this.acquire();
       if (turn !== this.turn || !this.capture) return;
       this.take(stream);
+      this.stillSoon();
+      // Another resolution may be worth other sizes: those are in what the server offers, so it is
+      // started again and goes into the slot that comes with that.
+      if (this.layers.join() !== this.sizesOf(stream).join()) {
+        this.call.conn?.send(this.starts());
+        return;
+      }
       await this.sender?.sender.replaceTrack(stream.getVideoTracks()[0]);
       await this.encode();
-      this.stillSoon();
     } catch (err) {
       if (turn !== this.turn) return;
       this.stop();
@@ -234,7 +263,31 @@ export class Camera {
       if (!this.watching[user]) return;
       this.unwatch(user);
     }
-    conn.send({ t: 'watch', user, kind: 'camera', on });
+    const layer = on ? this.call.sizes.first('camera', user) : undefined;
+    conn.send(layer ? { t: 'watch', user, kind: 'camera', on, layer } : { t: 'watch', user, kind: 'camera', on });
+  }
+
+  /** The request that turns our camera on, or starts it again, in the sizes it is worth now. */
+  private starts(): ClientMsg {
+    this.layers = this.capture ? this.sizesOf(this.capture) : [];
+    this.wanted = ['h'];
+    return this.layers.length ? { t: 'camera_start', layers: this.layers } : { t: 'camera_start' };
+  }
+
+  private sizesOf(stream: MediaStream): Layer[] {
+    return this.call.conn?.has('simulcast') ? layersOf('camera', this.side(stream)) : [];
+  }
+
+  /** How many lines our picture has, whichever way the camera is held. */
+  private side(stream: MediaStream | null): number {
+    const { width, height } = stream?.getVideoTracks()[0]?.getSettings() ?? {};
+    return width && height ? Math.min(width, height) : this.profile.height;
+  }
+
+  /** Which sizes of our camera anyone looks at: the others are not made. */
+  onWanted(layers: Layer[]): void {
+    this.wanted = layers;
+    void this.encode();
   }
 
   // What the call hears of the server and of its connection, passed on by `Voice`.
@@ -255,16 +308,34 @@ export class Camera {
     preferCodec(tr, sdp, slots.video, this.codec, this.accepts, ranked);
   }
 
-  /** Bitrate and frame rate of what is sent. */
-  async encode(): Promise<void> {
+  /** Bitrate and frame rate of what is sent, and which sizes. One at a time, as for a screen. */
+  encode(): Promise<void> {
+    this.encoding = this.encoding.then(() => this.setEncoding()).catch(() => {});
+    return this.encoding;
+  }
+
+  private async setEncoding(): Promise<void> {
     const sender = this.sender?.sender;
     if (!sender?.track) return;
+    const { maxBitrate, fps } = this.profile;
+    const of = { side: this.side(this.capture), most: maxBitrate, fps, room: this.call.settings.cameraRoom(this.call.conn?.info?.limits?.camera_kbit) };
+    const wanted = await this.uplink.carried(sender, { layers: this.layers, wanted: this.wanted, of });
+    if (sender !== this.sender?.sender) return;
+    // The large one begins, or begins again after only smaller ones were looked at.
+    const large = sentLayers(this.layers, this.wanted).includes('h');
+    if (this.layers.length && large && (this.settling?.sender !== sender || !this.settling.large)) {
+      this.settling = { sender, until: Date.now() + SETTLE_MS, large };
+      setTimeout(() => this.settling?.sender === sender && void this.encode(), SETTLE_MS + 50);
+    } else if (this.settling) this.settling.large = large;
+    const settled = Date.now() >= (this.settling?.until ?? 0);
     try {
-      const params = sender.getParameters();
-      if (!params.encodings?.length) return;
-      params.encodings[0].maxBitrate = this.profile.maxBitrate;
-      params.encodings[0].maxFramerate = this.profile.fps;
-      await sender.setParameters(params);
+      await setEncodings(
+        sender,
+        (rid) => encodingOf('camera', rid, this.layers, wanted, of),
+        (params) => {
+          if (this.layers.length) params.degradationPreference = settled ? 'balanced' : 'maintain-resolution';
+        },
+      );
     } catch (err) {
       console.warn('[schatter] could not set camera encoding', err);
     }
@@ -276,7 +347,7 @@ export class Camera {
     const now = narrowed(this.codec, this.accepts, accepted(accepts));
     if (!now) return;
     this.accepts = now;
-    this.call.conn?.send({ t: 'camera_start' });
+    this.call.conn?.send(this.starts());
   }
 
   onRefused(message: string): void {
@@ -335,6 +406,7 @@ export class Camera {
         this.confirmed = false;
         this.accepts = null;
         this.turn++;
+        this.uplink.stop();
         this.clearTimers();
       }
     } else {
@@ -356,7 +428,7 @@ export class Camera {
     if (!stream) return;
     if (stream.getVideoTracks()[0]?.readyState !== 'live') return this.drop(stream);
     this.take(stream);
-    if (!this.call.conn?.send({ t: 'camera_start' })) this.stop(false);
+    if (!this.call.conn?.send(this.starts())) this.stop(false);
   }
 
   // ------------------------------------------------------------------------------------------
@@ -410,6 +482,7 @@ export class Camera {
   /** Not watched any more, whoever said so. */
   unwatch(user: string): void {
     delete this.watching[user];
+    this.call.sizes.forget('camera', user);
     if (user in this.streams) {
       const { [user]: _gone, ...rest } = this.streams;
       this.streams = rest;
