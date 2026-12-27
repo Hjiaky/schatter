@@ -211,6 +211,12 @@ pub struct SizeSeen {
 /// For how long a size that was asked for may be on its way before it is
 /// said that it does not come.
 const COMES_WITHIN: Duration = Duration::from_secs(5);
+/// How long after a refusal another size is asked for again: twice as long
+/// each time that is refused too, up to the longest, and after a time without
+/// one as at first.
+const AGAIN: Duration = Duration::from_secs(2);
+const AGAIN_MOST: Duration = Duration::from_secs(30);
+const FORGIVEN: Duration = Duration::from_secs(60);
 /// Choices kept: more people than one watches in an evening.
 const MAX_CHOICES: usize = 256;
 
@@ -227,6 +233,12 @@ struct One {
     /// size yet: perhaps it would not have this client watch at all. Nothing
     /// is asked for then, since asking for a size is asking to watch.
     refused: bool,
+    /// Another size was refused: when one is asked for again. Until then it
+    /// is not known which one the server holds to, as it does not say which
+    /// of several requests it refused.
+    again: Option<Instant>,
+    /// When the last refusal came, and how long was waited after it.
+    waited: Option<(Instant, Duration)>,
     told: SizeSeen,
 }
 
@@ -281,6 +293,8 @@ impl Sizes {
             asked_at: now,
             shown: None,
             refused: false,
+            again: None,
+            waited: None,
             told: SizeSeen::default(),
         };
         self.of.insert(key.to_owned(), one);
@@ -315,14 +329,24 @@ impl Sizes {
     }
 
     /// The server would not hear of another size of a picture of `user`
-    /// just now, or of our watching it. It is asked for again where it is
-    /// known that we do.
-    pub fn refused(&mut self, user: &str) {
+    /// just now, or of our watching it. It is asked for again a little later,
+    /// where it is known that we do watch: whether it was refused before or
+    /// after the first word on what is sent.
+    pub fn refused(&mut self, user: &str, now: Instant) {
         for one in self.of.values_mut().filter(|one| one.user == user) {
-            match one.shown {
-                Some((layer, _)) => one.asked = layer,
-                None => one.refused = true,
+            one.refused |= one.shown.is_none();
+            // Asked for before the last refusal came, and refused with it.
+            if one.again.is_some() {
+                continue;
             }
+            let wait = match one.waited {
+                Some((at, wait)) if now.saturating_duration_since(at) < FORGIVEN => {
+                    (wait * 2).min(AGAIN_MOST)
+                }
+                _ => AGAIN,
+            };
+            one.waited = Some((now, wait));
+            one.again = now.checked_add(wait);
         }
     }
 
@@ -338,9 +362,10 @@ impl Sizes {
         let most = self.line.most();
         let one = self.of.get_mut(key)?;
         let layer = ask(one.kind, choice, one.fits, most);
-        if layer == one.asked || one.refused {
+        if one.refused || one.again.map_or(layer == one.asked, |at| now < at) {
             return None;
         }
+        one.again = None;
         (one.asked, one.asked_at) = (layer, now);
         Some((one.user.clone(), one.kind, layer))
     }
@@ -364,7 +389,8 @@ impl Sizes {
 impl One {
     fn why(&self, choice: Choice, now: Instant) -> Option<Why> {
         let (layer, all) = self.shown.as_ref()?;
-        if all.len() < 2 {
+        // Of what the server would not hear of nobody's line is to blame.
+        if all.len() < 2 || self.again.is_some() {
             return None;
         }
         let late = now.saturating_duration_since(self.asked_at) >= COMES_WITHIN;
@@ -632,18 +658,82 @@ mod tests {
         let now = Instant::now();
         let mut sizes = Sizes::default();
         sizes.begin("camera:a", Video::Camera, "a", now);
-        sizes.refused("a");
+        sizes.refused("a", now);
         sizes.place("camera:a", 90.0);
-        assert_eq!(sizes.asks("camera:a", now), None);
+        assert_eq!(sizes.asks("camera:a", now + AGAIN_MOST), None);
         // Another size of what does come is asked for again.
         sizes.shown("camera:a", High, &[Low, High]);
-        assert!(sizes.asks("camera:a", now).is_some());
-        sizes.refused("a");
-        assert!(sizes.asks("camera:a", now).is_some());
+        assert!(sizes.asks("camera:a", now + AGAIN).is_some());
         // As is what is watched anew.
         sizes.end("camera:a");
         sizes.begin("camera:a", Video::Camera, "a", now);
         sizes.place("camera:a", 90.0);
         assert!(sizes.asks("camera:a", now).is_some());
+    }
+
+    /// Another size is refused before the first word on what is sent: it is
+    /// asked for again all the same, or the picture would stay small for good
+    /// and its sender be blamed for that.
+    #[test]
+    fn a_size_that_was_refused_is_asked_for_again() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let key = "camera:a";
+        for shown_first in [true, false] {
+            let mut sizes = Sizes::default();
+            sizes.choose(key, Choice::Small);
+            assert_eq!(sizes.begin(key, Video::Camera, "a", start), Low);
+            if shown_first {
+                sizes.shown(key, Low, &[Low, High]);
+            }
+            sizes.choose(key, Choice::Auto);
+            assert_eq!(sizes.asks(key, at(100)).unwrap().2, High);
+            sizes.refused("a", at(200));
+            sizes.shown(key, Low, &[Low, High]);
+            // Not at once, and it is nobody's fault meanwhile.
+            assert_eq!(sizes.asks(key, at(2_100)), None);
+            assert_eq!(sizes.news(key, at(2_100)).unwrap().why, None);
+            assert_eq!(sizes.asks(key, at(2_200)).unwrap().2, High);
+            assert_eq!(sizes.asks(key, at(2_300)), None, "once");
+            // The next wait is twice as long, however many are refused at once.
+            sizes.refused("a", at(2_300));
+            sizes.refused("a", at(2_301));
+            assert_eq!(sizes.asks(key, at(6_200)), None);
+            assert_eq!(sizes.news(key, at(20_000)), None);
+            assert_eq!(sizes.asks(key, at(6_300)).unwrap().2, High);
+            // Taken, and it does not come: now that is said.
+            assert_eq!(sizes.news(key, at(11_300)).unwrap().why, Some(Why::Sender));
+            sizes.shown(key, High, &[Low, High]);
+            assert_eq!(sizes.news(key, at(11_400)).unwrap().why, None);
+            assert_eq!(sizes.asks(key, at(60_000)), None);
+        }
+        // Refused without end, it is asked for every half a minute.
+        let mut sizes = Sizes::default();
+        sizes.begin(key, Video::Camera, "a", start);
+        sizes.shown(key, High, &[Low, High]);
+        sizes.place(key, 90.0);
+        let mut asked = 0;
+        for s in 0..600 {
+            if sizes.asks(key, at(s * 1_000)).is_some() {
+                asked += 1;
+                sizes.refused("a", at(s * 1_000));
+            }
+        }
+        assert!((20..30).contains(&asked), "{asked}");
+    }
+
+    /// Bad every other second is neither short nor fine. The web client is
+    /// told of what was lost when that changes, and reads it the same.
+    #[test]
+    fn a_line_that_is_bad_every_other_second_stays_as_it_is() {
+        let start = Instant::now();
+        let mut line = Line::default();
+        assert_eq!(over(&mut line, start, 0..10, 200, 30).len(), 2);
+        for s in 10..100 {
+            let lost = if s % 2 == 0 { 200 } else { 0 };
+            assert!(!line.read(start + Duration::from_secs(s), Some(lost), Some(30)));
+        }
+        assert_eq!(line.most(), Low);
+        assert_eq!(over(&mut line, start, 100..130, 0, 30).len(), 2);
     }
 }

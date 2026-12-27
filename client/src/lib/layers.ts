@@ -81,9 +81,11 @@ const real = (n: unknown): n is number => typeof n === 'number' && Number.isFini
 
 /**
  * The line after one more measurement at `now` (ms): which part of the packets sent to us was missed,
- * and how long the way there and back takes; null for what was not measured.
+ * and how long the way there and back takes; null for what was not measured. Whoever heard more than
+ * one word on what was missed since the last measurement gives the least and the most (`lostMost`) of
+ * them: the line was short only if all of it was bad, and fine only if all of it was.
  */
-export function readLine(line: Line, now: number, lost: number | null, rtt: number | null): Line {
+export function readLine(line: Line, now: number, lost: number | null, rtt: number | null, lostMost = lost): Line {
   if (!Number.isFinite(now)) return line;
   let { best, bestBefore } = line;
   let late = 0;
@@ -95,9 +97,9 @@ export function readLine(line: Line, now: number, lost: number | null, rtt: numb
     }
     late = rtt - Math.min(best.rtt, bestBefore ?? Infinity);
   }
-  const missed = real(lost) ? lost : 0;
-  const bad = missed >= LOST_BAD || late >= LATE_BAD;
-  const fine = missed < LOST_FINE && late < LATE_FINE;
+  const missed = (part: number | null) => (real(part) ? part : 0);
+  const bad = missed(lost) >= LOST_BAD || late >= LATE_BAD;
+  const fine = missed(lostMost) < LOST_FINE && late < LATE_FINE;
   const badSince = bad ? (line.badSince ?? now) : null;
   const fineSince = fine ? (line.fineSince ?? now) : null;
   const since = line.changed ? now - line.changed.at : Infinity;
@@ -118,6 +120,24 @@ export type Why = 'line' | 'sender' | 'large';
 
 /** For how long a size that was asked for may be on its way before we say that it does not come. */
 const COMES_WITHIN = 5000;
+
+/**
+ * How long after a refusal another size is asked for again: twice as long each time that is refused
+ * too, up to the longest, and after a time without one as at first.
+ */
+const AGAIN = 2000;
+const AGAIN_MOST = 30_000;
+const FORGIVEN = 60_000;
+
+/** That another size was refused `at` that moment (ms), and how long is waited after it. */
+export interface Refused {
+  at: number;
+  wait: number;
+}
+export const nextRefused = (last: Refused | undefined, now: number): Refused => ({
+  at: now,
+  wait: last && now - last.at < FORGIVEN ? Math.min(last.wait * 2, AGAIN_MOST) : AGAIN,
+});
 
 /**
  * What to say of a picture that is `shown`, one of `layers`, where its place has use for `fits` and

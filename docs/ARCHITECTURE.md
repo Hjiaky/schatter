@@ -1648,6 +1648,8 @@ measured over the whole connection: 8 % of the packets lost, or 400 ms more
 there and back than at best in the last minute or two, for a second and a
 half, takes one step down; ten seconds with less than 2 % and 150 ms take one
 up, and twice as long each time that was too early, up to four minutes.
+Either has to hold for all of that time: a line that loses packets every other
+second stays where it is.
 Between two steps down lie four seconds. Which packets were lost the core
 knows from the numbers every packet of a connection has; a browser keeps
 those to itself and says only what is missing of each stream, which is also
@@ -1656,6 +1658,9 @@ browser acknowledges. A picture that is small because of the line says so,
 and so does one whose large size does not arrive from its sender, and one
 that comes large although the small one was chosen or is all the line
 carries.
+A size the server refuses for the moment (`rate_limited`) is asked for again
+after two seconds, and twice as long after each further refusal, up to thirty;
+until then nobody is said to be at fault.
 At the tile one can choose "always large", which the line has no say in, or
 "always small". The choice is kept until the program or the page is closed.
 
