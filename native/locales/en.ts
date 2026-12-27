@@ -8,7 +8,7 @@ export default {
     'From the next start of Schatter on, what is behind the window shows through it, where the desktop lets a window be seen through; blurred where the desktop can blur (Windows 11, some Wayland desktops). Until then the glass keeps its own light.',
   'native.theme.metal': 'Liquid metal',
   'native.identity.file':
-    'Your identities are kept in {path}. Their files are the ones the web client exports and imports, so you can be the same person in both.',
+    'Your identities are kept in {path}. To be the same person elsewhere, export one: the files there open only on this computer, where its keyring seals them.',
   'native.device.output': 'Speakers or headphones',
   'native.device.micLost': 'The microphone is gone. Now in use: {name}.',
   'native.device.micLostNone': 'The microphone is gone, and there is no other one.',
@@ -157,6 +157,7 @@ export default {
   'native.identity.exportFirst': 'Export first',
   'native.identity.exported':
     'Exported to {path}. Anyone who has this file can be you on every server: keep it where only you can reach it.',
+  'native.identity.exportedLocked': 'Exported to {path}, protected with your password.',
   'native.identity.exportFailed': 'Could not export your identity: {why}',
   'native.identity.previousKept': 'Your previous identity is kept as “{file}” in this program’s folder.',
   'native.about.version':
@@ -189,6 +190,14 @@ export default {
   'native.viewer.openHint':
     'Opens a copy this program fetched and checked, kept in its own folder: no address with your file key leaves it.',
   'native.identity.fileKind': 'Schatter identity',
+  'native.identity.unopened_one':
+    '{count} more of your identities is kept here and does not open: its key is sealed with a keyring that does not have it. Its file stays as it is.',
+  'native.identity.unopened_other':
+    '{count} more of your identities are kept here and do not open: their keys are sealed with a keyring that does not have them. Their files stay as they are.',
+  'native.keyring.folder':
+    'This program keeps its things in a folder you chose, which may move to another computer. So your key lies there as it is, and no keyring seals it.',
+  'native.moved.sealed':
+    'On this computer the desktop app is “{name}”, key {key}. The system’s keyring seals that key for the desktop app alone. To be the same person here, export your identity there (Settings → Profile → Export to a file) and choose that file here: your servers come along.',
   'native.identity.already': '“{name}” is one of your identities already.',
   'native.identity.importTitle': 'Keep the identity “{name}”?',
   'native.identity.importBody':

@@ -48,7 +48,7 @@ elsewhere):
 
 | | |
 |---|---|
-| `identity.json` | the first identity: the key, in the file the web client exports and imports, so the same person can be used from both; it goes to every server no other identity was chosen for; a file that cannot be read is moved to `identity.unreadable.<ms>.json` and a new identity is made; one replaced by a file at the first start is kept as `identity.previous-<first 8 of its key>.json` |
+| `identity.json` | the first identity: the key, sealed with the system's keyring where there is one (the Secret Service on Linux, DPAPI on Windows), else in the file the web client exports and imports, readable by you only; to be the same person elsewhere, export it in Settings → Profile; it goes to every server no other identity was chosen for; one whose key the keyring does not give stays as it is, and the window says so; a file that cannot be read is moved to `identity.unreadable.<ms>.json` and a new identity is made; one replaced by a file at the first start is kept as `identity.previous-<first 8 of its key>.json` |
 | `identities/<first 16 of its key>/` | the other identities (16 at most), each with its `identity.json`, its picture and its card's: made new or imported in Settings → Profile, or made for a server when it is added; one is chosen per server (`server.json`'s `who`) |
 | `opened/` | the last picture opened from the picture viewer in the system's own viewer: fetched again and checked, never an address with the file key; emptied before the next one is kept |
 | `server.json` | the servers in the rail, in their order, each with the key it had on the first visit, and which identity goes to each where it is not the first (`who`) |
@@ -73,7 +73,21 @@ app goes on working as before. What was taken (also one's own sounds of
 the soundboard, from its IndexedDB), and what was not, is said at the top
 of the window. Where the folder does not read, the window says why; the
 identity then moves by hand: Settings → Profile → Export to a file in the
-desktop app, Settings → Profile → Replace with a file… here.
+desktop app, Settings → Profile → Replace with a file… here. The same goes
+for a desktop app that sealed its key with the system's keyring, which only
+that app can open: the first start says whose identity it is, and once its
+exported file is chosen there, the servers and the picture come along.
+
+**The keyring.** One random key is kept by the system's keyring, and the
+files of your identities are sealed with it. What lies on the disk, or in a
+backup of it, is then of no use without your login; any program you run
+yourself can still ask the keyring as this one does. Files from before are
+sealed at the first start after the update, once the keyring has given the key
+back and the sealed file was read again. A folder named by
+`SCHATTER_NATIVE_DIR` is not sealed, since it may go to another computer
+(`SCHATTER_KEYRING=on` seals there too). Keep an exported file with a
+password somewhere else: it is the only way back if this computer or its
+keyring is lost.
 
 **Updates.** When a server one is on offers a newer release of this
 program, a line at the top of the window says so, as in the desktop app.
@@ -474,8 +488,11 @@ guest mode, and a film in a message (`tests/films/look.mp4`): played, its
 pictures counted as they move on, paused and played on, shown large and
 over by itself. A click on a notification is tested against a stand-in notification
 daemon on a bus of its own. It needs `xvfb openbox xdotool xclip xterm
-x11-xkb-utils imagemagick mesa-vulkan-drivers dbus` (xclip puts a picture on the
-clipboard, to be pasted into a message). Last, `bots` (`tests/bots.rs`): the
+x11-xkb-utils gnome-keyring imagemagick mesa-vulkan-drivers dbus` (xclip puts a picture on the
+clipboard, to be pasted into a message). `keyring` (`tests/keyring.rs`) runs the
+program with GNOME's real keyring on a bus and in a home of its own: open,
+locked (the password is typed into the system's own question), gone and set up
+anew. Last, `bots` (`tests/bots.rs`): the
 program marks a member as a bot from its menu, presses and types its
 commands, and what arrives is read at the bot.
 

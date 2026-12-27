@@ -7,7 +7,7 @@ export default {
   'native.theme.metal': 'Flüssiges Metall',
   'native.saved': '{name} ist gespeichert.',
   'native.identity.file':
-    'Deine Identitäten liegen in {path}. Ihre Dateien sind die, die der Web-Client exportiert und importiert, so kannst du in beiden dieselbe Person sein.',
+    'Deine Identitäten liegen in {path}. Um woanders dieselbe Person zu sein, exportiere eine: Die Dateien dort lassen sich nur auf diesem Computer öffnen, wo sein Schlüsselbund sie versiegelt.',
   'native.device.output': 'Lautsprecher oder Kopfhörer',
   'native.device.micLost': 'Das Mikrofon ist weg. Jetzt in Gebrauch: {name}.',
   'native.device.micLostNone': 'Das Mikrofon ist weg, und es gibt kein anderes.',
@@ -156,6 +156,7 @@ export default {
   'native.identity.exportFirst': 'Zuerst exportieren',
   'native.identity.exported':
     'Exportiert nach {path}. Wer diese Datei hat, kann auf jedem Server du sein: bewahre sie dort auf, wo nur du hinkommst.',
+  'native.identity.exportedLocked': 'Nach {path} exportiert, mit deinem Passwort geschützt.',
   'native.identity.exportFailed': 'Deine Identität konnte nicht exportiert werden: {why}',
   'native.identity.previousKept': 'Deine bisherige Identität ist als „{file}“ im Ordner dieses Programms aufbewahrt.',
   'native.about.version':
@@ -188,6 +189,14 @@ export default {
   'native.viewer.openHint':
     'Öffnet eine Kopie, die dieses Programm geholt und geprüft hat, aus seinem eigenen Ordner: Keine Adresse mit deinem Dateischlüssel verlässt es.',
   'native.identity.fileKind': 'Schatter-Identität',
+  'native.identity.unopened_one':
+    '{count} weitere deiner Identitäten liegt hier und lässt sich nicht öffnen: Ihr Schlüssel ist mit einem Schlüsselbund versiegelt, der ihn nicht hat. Ihre Datei bleibt, wie sie ist.',
+  'native.identity.unopened_other':
+    '{count} weitere deiner Identitäten liegen hier und lassen sich nicht öffnen: Ihre Schlüssel sind mit einem Schlüsselbund versiegelt, der sie nicht hat. Ihre Dateien bleiben, wie sie sind.',
+  'native.keyring.folder':
+    'Dieses Programm legt alles in einen Ordner, den du gewählt hast und der auf einen anderen Computer wandern kann. Deshalb liegt dein Schlüssel dort offen, und kein Schlüsselbund versiegelt ihn.',
+  'native.moved.sealed':
+    'Auf diesem Computer bist du in der Desktop-App „{name}“, Schlüssel {key}. Der Schlüsselbund des Systems versiegelt diesen Schlüssel nur für die Desktop-App. Um hier dieselbe Person zu sein, exportiere deine Identität dort (Einstellungen → Profil → In eine Datei exportieren) und wähle die Datei hier aus: Deine Server kommen mit.',
   'native.identity.already': '„{name}“ ist schon eine deiner Identitäten.',
   'native.identity.importTitle': 'Die Identität „{name}“ behalten?',
   'native.identity.importBody':

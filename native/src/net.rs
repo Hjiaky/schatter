@@ -955,6 +955,26 @@ struct EphOut {
     piece: usize,
 }
 
+/// The network's ends of what goes between it and the window. They are
+/// there before it is: it starts once it is known who one is ([`start`]).
+pub struct Ends {
+    cmds: mpsc::UnboundedReceiver<Cmd>,
+    updates: mpsc::Sender<Update>,
+}
+
+pub fn ends() -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<Update>, Ends) {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    // What the window has not taken yet. When it is full, frames wait
+    // here, the core stops reading, and a server that floods finds that
+    // nobody is listening: the flood stays on its side.
+    let (update_tx, update_rx) = mpsc::channel(UPDATES);
+    let ends = Ends {
+        cmds: cmd_rx,
+        updates: update_tx,
+    };
+    (cmd_tx, update_rx, ends)
+}
+
 pub fn start(
     identity: Identity,
     store: Arc<Store>,
@@ -962,12 +982,12 @@ pub fn start(
     player: crate::film::Players,
     gate: Settings,
     trace: bool,
-) -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<Update>) {
-    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    // What the window has not taken yet. When it is full, frames wait
-    // here, the core stops reading, and a server that floods finds that
-    // nobody is listening: the flood stays on its side.
-    let (update_tx, update_rx) = mpsc::channel(UPDATES);
+    ends: Ends,
+) {
+    let Ends {
+        cmds: cmd_rx,
+        updates: update_tx,
+    } = ends;
     let spawned = std::thread::Builder::new()
         .name("net".into())
         .spawn(move || {
@@ -988,7 +1008,21 @@ pub fn start(
     if let Err(e) = spawned {
         log::error!("no thread for the network: {e}");
     }
-    (cmd_tx, update_rx)
+}
+
+/// [`ends`] and [`start`] in one, for the tests here.
+#[cfg(test)]
+pub(crate) fn started(
+    identity: Identity,
+    store: Arc<Store>,
+    stage: Stage,
+    player: crate::film::Players,
+    gate: Settings,
+    trace: bool,
+) -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<Update>) {
+    let (cmds, updates, ends) = ends();
+    start(identity, store, stage, player, gate, trace, ends);
+    (cmds, updates)
 }
 
 /// One server's connection.
@@ -6676,7 +6710,7 @@ mod tests {
         store.save_avatar(None, Some(&photo())).unwrap();
         // SAFETY: tests of this module set it to the same value.
         unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
-        let (cmds, mut updates) = start(
+        let (cmds, mut updates) = started(
             identity,
             store.clone(),
             Stage::default(),
@@ -6760,7 +6794,7 @@ mod tests {
         let pia = other.id().to_owned();
         // SAFETY: tests of this module set it to the same value.
         unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
-        let (cmds, mut updates) = start(
+        let (cmds, mut updates) = started(
             first,
             store.clone(),
             Stage::default(),
@@ -6887,7 +6921,7 @@ mod tests {
         let me = identity.id().to_owned();
         // SAFETY: tests of this module set it to the same value.
         unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
-        let (cmds, mut updates) = start(
+        let (cmds, mut updates) = started(
             identity,
             store.clone(),
             Stage::default(),
@@ -7055,7 +7089,7 @@ mod tests {
         // No sound card: none is needed for files.
         // SAFETY: tests of this module set it to the same value.
         unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
-        let (cmds, mut updates) = start(
+        let (cmds, mut updates) = started(
             identity,
             store,
             Stage::default(),
@@ -7300,7 +7334,7 @@ mod fix_08 {
         let identity = store.identity("Mo").unwrap();
         // SAFETY: as above.
         unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
-        start(
+        started(
             identity,
             store,
             Stage::default(),
@@ -7815,7 +7849,7 @@ mod fix_08 {
         let pia = other.id().to_owned();
         // SAFETY: tests of this module set it to the same value.
         unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
-        let (cmds, mut updates) = start(
+        let (cmds, mut updates) = started(
             first,
             store,
             Stage::default(),
@@ -8707,7 +8741,7 @@ mod verify_08 {
         let identity = store.identity("Mo").unwrap();
         // SAFETY: tests of this module set it to the same value.
         unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
-        let (cmds, mut updates) = start(
+        let (cmds, mut updates) = started(
             identity,
             store,
             Stage::default(),

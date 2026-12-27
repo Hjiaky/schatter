@@ -10,6 +10,9 @@ use schatter_core::Identity;
 use schatter_gate::{Mode, Settings};
 use serde::{Deserialize, Serialize};
 
+mod seal;
+pub use seal::{Keeping, Shut};
+
 /// A server this client has been to, and the key it had there: a server
 /// is its key, and one that answers at this address with another is
 /// refused.
@@ -501,6 +504,8 @@ pub struct Store {
     /// One's own sounds as they were last read or written: they are asked
     /// for with every picture of the soundboard.
     own_sounds: std::sync::Mutex<Option<Vec<OwnSound>>>,
+    /// The keys identities are sealed with (`store/seal.rs`).
+    vault: seal::Vault,
 }
 
 /// Largest file read back: they are a few kilobytes.
@@ -561,9 +566,16 @@ pub fn instance_id(dir: &Path) -> String {
 impl Store {
     /// `$SCHATTER_NATIVE_DIR`, or `schatter-native` in the user's
     /// configuration directory.
+    ///
+    /// Identities there are sealed with the system's keyring, except in a
+    /// folder chosen by hand: that one may be on a stick, and opens on
+    /// another computer only if it is not. (`SCHATTER_KEYRING=on` seals
+    /// there too; tests ask for it.)
     pub fn open() -> Result<Self, String> {
-        let dir = std::env::var_os("SCHATTER_NATIVE_DIR")
-            .filter(|d| !d.is_empty())
+        let by_hand = std::env::var_os("SCHATTER_NATIVE_DIR").filter(|d| !d.is_empty());
+        let seals =
+            by_hand.is_none() || std::env::var_os("SCHATTER_KEYRING").is_some_and(|v| v == "on");
+        let dir = by_hand
             .map(PathBuf::from)
             .or_else(|| {
                 std::env::var_os("XDG_CONFIG_HOME")
@@ -582,7 +594,7 @@ impl Store {
                     .map(|d| PathBuf::from(d).join(".config").join("schatter-native"))
             })
             .ok_or("no home directory to keep the identity in")?;
-        Self::at(&dir)
+        Ok(Self::at(&dir)?.with_ring(crate::keyring::system(), seals))
     }
 
     pub fn at(dir: &Path) -> Result<Self, String> {
@@ -592,6 +604,7 @@ impl Store {
             dir: dir.to_owned(),
             servers_lock: Default::default(),
             own_sounds: Default::default(),
+            vault: Default::default(),
         })
     }
 
@@ -606,10 +619,12 @@ impl Store {
     pub fn identity(&self, name: &str) -> Result<Identity, String> {
         let path = self.dir.join("identity.json");
         match read(&path).map_err(|e| format!("{}: {e}", path.display()))? {
-            Some(text) => Identity::import(&text).map_err(|e| format!("{}: {e}", path.display())),
+            Some(text) => self
+                .open_text(&text)
+                .map_err(|e| format!("{}: {e}", path.display())),
             None => {
                 let identity = Identity::generate(name).map_err(|e| e.to_string())?;
-                write(&path, &identity.export())?;
+                self.write_identity(&path, &identity)?;
                 Ok(identity)
             }
         }
@@ -627,6 +642,10 @@ impl Store {
             Ok(identity) => return Ok((identity, None)),
             Err(why) => why,
         };
+        // Sealed, and not opened: it is whole, and stays where it is.
+        if self.shut().is_some() {
+            return Err(why);
+        }
         log::warn!("{why}");
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -665,11 +684,12 @@ impl Store {
     /// Keeps `identity` where it is kept: in `identities/` if it is one of
     /// those, else as the first.
     pub fn save_identity(&self, identity: &Identity) -> Result<(), String> {
+        let _held = self.identity_files();
         match self.slot(identity.id()) {
             Some(slot) if slot.join("identity.json").is_file() => {
-                write(&slot.join("identity.json"), &identity.export())
+                self.write_identity(&slot.join("identity.json"), identity)
             }
-            _ => write(&self.dir.join("identity.json"), &identity.export()),
+            _ => self.write_identity(&self.dir.join("identity.json"), identity),
         }
     }
 
@@ -679,7 +699,7 @@ impl Store {
         let first = read(&self.dir.join("identity.json"))
             .ok()
             .flatten()
-            .and_then(|text| Identity::import(&text).ok())
+            .and_then(|text| self.open_text(&text).ok())
             .filter(|first| first.id() == id);
         first.or_else(|| self.identities().into_iter().find(|o| o.id() == id))
     }
@@ -687,7 +707,8 @@ impl Store {
     /// Keeps `identity` as the first (`identity.json`), whatever else it
     /// was kept as: beside the first it is no longer.
     pub fn save_identity_first(&self, identity: &Identity) -> Result<(), String> {
-        write(&self.dir.join("identity.json"), &identity.export())?;
+        let _held = self.identity_files();
+        self.write_identity(&self.dir.join("identity.json"), identity)?;
         if let Some(slot) = self.slot(identity.id())
             && slot.join("identity.json").is_file()
         {
@@ -731,7 +752,7 @@ impl Store {
             .filter_map(|n| {
                 let path = self.dir.join(IDENTITIES).join(&n).join("identity.json");
                 let text = read(&path).ok()??;
-                let identity = Identity::import(&text).ok()?;
+                let identity = self.open_text(&text).ok()?;
                 identity.id().starts_with(&n).then_some(identity)
             })
             .take(MAX_IDENTITIES)
@@ -745,7 +766,7 @@ impl Store {
         let first = read(&self.dir.join("identity.json"))
             .ok()
             .flatten()
-            .and_then(|text| Identity::import(&text).ok());
+            .and_then(|text| self.open_text(&text).ok());
         let kept = self.identities();
         if first.is_some_and(|f| f.id() == identity.id())
             || kept.iter().any(|k| k.id() == identity.id())
@@ -761,7 +782,8 @@ impl Store {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             private(dir, 0o700);
         }
-        write(&slot.join("identity.json"), &identity.export())?;
+        let _held = self.identity_files();
+        self.write_identity(&slot.join("identity.json"), identity)?;
         Ok(true)
     }
 
@@ -786,30 +808,30 @@ impl Store {
     /// key is not lost; nothing is replaced if that cannot be written.
     /// The name of the file kept, where one was.
     pub fn replace_identity(&self, identity: &Identity) -> Result<Option<String>, String> {
+        let _held = self.identity_files();
         let path = self.dir.join("identity.json");
-        let text = identity.export();
         let old = match read(&path) {
             Ok(old) => old,
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         let kept = match old {
-            Some(old) if old != text => {
-                let short = match Identity::import(&old) {
+            Some(old) => {
+                let short = match self.open_text(&old) {
                     // The same key, written otherwise (another name):
                     // nothing of it is lost.
                     Ok(was) if was.id() == identity.id() => None,
                     Ok(was) => Some(was.id().chars().take(8).collect::<String>()),
                     // Not a key that reads: kept all the same, as it is.
-                    Err(_) => Some("unreadable".to_owned()),
+                    Err(_) => Some(Self::short_of(&old).unwrap_or("unreadable".to_owned())),
                 };
                 match short {
                     Some(short) => Some(self.keep_previous(&short, &old)?),
                     None => None,
                 }
             }
-            _ => None,
+            None => None,
         };
-        write(&path, &text)?;
+        self.write_identity(&path, identity)?;
         Ok(kept)
     }
 
@@ -1553,10 +1575,24 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     write_bytes(path, text.as_bytes())
 }
 
+fn write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
+    write_over(path, data, |_| true)
+}
+
+/// [`write`], for what must not be lost: the file there before goes only
+/// once the new one was read back and `good` says yes to it.
+fn write_checked(path: &Path, text: &str, good: impl Fn(&str) -> bool) -> Result<(), String> {
+    write_over(
+        path,
+        text.as_bytes(),
+        |tmp| matches!(read(tmp), Ok(Some(back)) if back == text && good(&back)),
+    )
+}
+
 /// Writes beside the file and renames over it, so a crash leaves the old
 /// file or the new one, never half of one. Each write has a temporary
 /// file of its own: two at once do not write into one.
-fn write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
+fn write_over(path: &Path, data: &[u8], good: impl Fn(&Path) -> bool) -> Result<(), String> {
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path
@@ -1567,6 +1603,10 @@ fn write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
     if let Err(e) = write_private(&tmp, data) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
+    }
+    if !good(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: not written as it was to be", path.display()));
     }
     if let Err(e) = rename_over(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);

@@ -9,6 +9,7 @@ use rune::{
 
 use super::dialogs::Then;
 use super::i18n::{LOCALES, t, tn, tp};
+use super::identity::Taken;
 use super::parts::{self, Kind, Named, Reach};
 use super::theme::*;
 use super::{Client, Dialog, cut};
@@ -384,7 +385,7 @@ impl Client {
     /// Says what came of something done in the profile under what it is
     /// about, where the settings are open (also under a question asked
     /// over them); `None` takes it away. Whether it was said there.
-    fn profile_note(&mut self, about: NoteAbout, said: Option<(bool, String)>) -> bool {
+    pub(super) fn profile_note(&mut self, about: NoteAbout, said: Option<(bool, String)>) -> bool {
         if let Some((_, text)) = &said {
             self.trace(|| format!("profile {text}"));
         }
@@ -394,66 +395,10 @@ impl Client {
 
     /// [`Self::profile_note`], or a notice where the settings are not
     /// open.
-    fn profile_say(&mut self, about: NoteAbout, error: bool, text: String) {
+    pub(super) fn profile_say(&mut self, about: NoteAbout, error: bool, text: String) {
         if !self.profile_note(about, Some((error, text.clone()))) {
             // Of the program, not of a server: shown on every one.
             self.say_on(None, &text, error);
-        }
-    }
-
-    /// Writes an identity (`who`, its key) to a file the web client can
-    /// import, and this one again (`.schatter-identity`).
-    pub(super) fn export_identity(&mut self, who: String, tx: &mut Tx) {
-        let Some(identity) = self.store.identity_by(&who) else {
-            return;
-        };
-        let name = format!("schatter-{}.{IDENTITY_EXT}", &identity.id()[..8]);
-        let dir = crate::fetch::home().unwrap_or_else(std::env::temp_dir);
-        let text = identity.export();
-        tx.save_file(
-            FileDialogOptions {
-                directory: Some(dir),
-                file_name: Some(name),
-                ..FileDialogOptions::default()
-            },
-            move |this: &mut Client, picked, _tx| {
-                let Some(path) = this.picked_identity(picked) else {
-                    return;
-                };
-                match crate::store::write_private(&path, text.as_bytes()) {
-                    Ok(()) => {
-                        let said = tp(
-                            "native.identity.exported",
-                            &[("path", &path.display().to_string())],
-                        );
-                        // Asked before it is forgotten: said there too.
-                        if let Some(super::Dialog::Confirm(c)) = &mut this.dialog
-                            && let Then::RemoveIdentity { exported, .. } = &mut c.then
-                        {
-                            *exported = Some(said.clone());
-                        }
-                        this.profile_say(NoteAbout::Identity, false, said);
-                    }
-                    Err(e) => this.profile_say(
-                        NoteAbout::Identity,
-                        true,
-                        tp("native.identity.exportFailed", &[("why", &e)]),
-                    ),
-                }
-            },
-        );
-    }
-
-    /// The file picked for an identity, to read or to write: the word that
-    /// it is being chosen goes, and why no file window came is said there.
-    fn picked_identity(&mut self, picked: rune::FileDialogResult) -> Option<std::path::PathBuf> {
-        self.profile_note(NoteAbout::Identity, None);
-        match picked {
-            Ok(picked) => picked,
-            Err(e) => {
-                self.profile_say(NoteAbout::Identity, true, super::no_file_window(&e));
-                None
-            }
         }
     }
 
@@ -462,32 +407,12 @@ impl Client {
     fn import_identity(&mut self, tx: &mut Tx) {
         // Some desktops take many seconds to open it the first time.
         self.profile_note(NoteAbout::Identity, Some((false, t("native.file.window"))));
-        tx.open_file(
-            // What is in it decides, not its name: both kinds are offered.
-            FileDialogOptions::default()
-                .filter(t("native.identity.fileKind"), &[IDENTITY_EXT, "json"]),
-            move |this: &mut Client, picked, tx| {
-                let Some(path) = this.picked_identity(picked) else {
-                    return;
-                };
-                match read_identity_file(&path) {
-                    Ok(text) => this.offer_identity(&text, tx),
-                    Err(why) => this.profile_say(NoteAbout::Identity, true, why),
-                }
-            },
-        );
+        self.choose_identity(Taken::Offer, tx);
     }
 
-    /// An identity's file, read (picked, dropped, or opened with this
+    /// An identity out of a file (picked, dropped, or opened with this
     /// program): asked whether to keep it, or said why not.
-    pub(super) fn offer_identity(&mut self, text: &str, tx: &mut Tx) {
-        let identity = match schatter_core::Identity::import(text) {
-            Ok(identity) => identity,
-            Err(e) => {
-                self.profile_say(NoteAbout::Identity, true, import_failure(&e));
-                return;
-            }
-        };
+    pub(super) fn offer_identity(&mut self, identity: schatter_core::Identity, tx: &mut Tx) {
         if let Some(v) = self.selves.iter().find(|v| v.id == identity.id()) {
             let name = v.name.clone();
             self.profile_say(
@@ -583,6 +508,13 @@ impl Client {
             self.say_on(None, &e, true);
             return;
         }
+        self.is_now(&identity);
+        self.send(Cmd::SetIdentity(identity));
+    }
+
+    /// The first identity is `identity` from now on, as the window knows
+    /// it.
+    pub(super) fn is_now(&mut self, identity: &schatter_core::Identity) {
         self.me = identity.id().to_owned();
         self.inbox.set_user(&self.me.clone());
         self.my_name = identity.name.clone();
@@ -590,7 +522,6 @@ impl Client {
             first.id = identity.id().to_owned();
             first.name = identity.name.clone();
         }
-        self.send(Cmd::SetIdentity(identity));
     }
 
     /// Takes the identity files out of `paths` (by what is in them): none
@@ -613,10 +544,14 @@ impl Client {
     /// An identity's file, dropped or opened with this program: at the
     /// first start it is the identity; later it is offered to keep.
     pub(super) fn identity_file(&mut self, path: &std::path::Path, tx: &mut Tx) {
+        let then = if self.shutter.is_some() || self.my_name.trim().is_empty() {
+            Taken::First
+        } else {
+            Taken::Offer
+        };
         match read_identity_file(path) {
-            Ok(text) if self.my_name.trim().is_empty() => self.welcome_identity(&text, tx),
-            Ok(text) => self.offer_identity(&text, tx),
-            Err(why) => self.profile_say(NoteAbout::Identity, true, why),
+            Ok(text) => self.take_file(&text, then, tx),
+            Err(why) => self.not_taken(why, then),
         }
     }
 
@@ -633,51 +568,53 @@ impl Client {
         }
     }
 
-    /// At the first start, an identity's file: it is the first identity,
-    /// and with a name in it the welcome is over.
-    pub(super) fn welcome_identity(&mut self, text: &str, tx: &mut Tx) {
-        match schatter_core::Identity::import(text) {
-            Ok(identity) => {
-                let named = !identity.name.trim().is_empty();
-                let short = parts::fingerprint(identity.id());
-                self.take_first_identity(identity);
-                self.welcome_said = Some((false, tp("native.welcome.taken", &[("short", &short)])));
-                if named {
-                    self.welcome.clear();
-                    self.welcome.focused = false;
-                    if let Some((address, code)) = self.welcome_to.take() {
-                        self.go_in(&address, &code, tx);
-                    }
-                } else {
-                    self.welcome.focused = true;
-                }
+    /// At the first start, the identity out of a file: it is the first,
+    /// and with a name in it the welcome is over. Where it is the one the
+    /// desktop app on this computer keeps sealed, its servers come along.
+    pub(super) fn welcome_identity(&mut self, identity: schatter_core::Identity, tx: &mut Tx) {
+        let named = !identity.name.trim().is_empty();
+        let short = parts::fingerprint(identity.id());
+        let moved = self
+            .moved
+            .as_ref()
+            .filter(|r| r.sealed.as_ref().is_some_and(|s| s.id == identity.id()))
+            .map(|r| r.from.clone());
+        self.take_first_identity(identity);
+        self.welcome_said = Some((false, tp("native.welcome.taken", &[("short", &short)])));
+        if let Some(from) = moved {
+            let taken = crate::migrate::servers_after(&self.store, &from);
+            if let Some(report) = &mut self.moved {
+                report.sealed = None;
+                report.taken.extend(taken);
             }
-            Err(e) => self.welcome_said = Some((true, import_failure(&e))),
+            for (key, name) in self.store.list() {
+                self.add_server(key.clone(), name);
+                self.send(Cmd::Connect {
+                    address: key,
+                    invite: None,
+                    claim: None,
+                    who: None,
+                });
+            }
+            if let Some(active) = self.store.active() {
+                self.go_to(active, tx);
+            }
+        }
+        if named {
+            self.welcome.clear();
+            self.welcome.focused = false;
+            if let Some((address, code)) = self.welcome_to.take() {
+                self.go_in(&address, &code, tx);
+            }
+        } else {
+            self.welcome.focused = true;
         }
     }
 
     /// Asks for an identity's file at the first start.
     pub(super) fn welcome_file(&mut self, tx: &mut Tx) {
         self.welcome_said = Some((false, t("native.file.window")));
-        tx.open_file(
-            FileDialogOptions::default()
-                .filter(t("native.identity.fileKind"), &[IDENTITY_EXT, "json"]),
-            |this: &mut Client, picked, tx| {
-                this.welcome_said = None;
-                let path = match picked {
-                    Ok(Some(path)) => path,
-                    Ok(None) => return,
-                    Err(e) => {
-                        this.welcome_said = Some((true, super::no_file_window(&e)));
-                        return;
-                    }
-                };
-                match read_identity_file(&path) {
-                    Ok(text) => this.welcome_identity(&text, tx),
-                    Err(why) => this.welcome_said = Some((true, why)),
-                }
-            },
-        );
+        self.choose_identity(Taken::First, tx);
     }
 
     /// One's identities: each with its key, how many servers it goes to,
@@ -1117,7 +1054,8 @@ impl Client {
                                 .on_press_tx(|this: &mut Client, tx| this.import_identity(tx)),
                             ),
                     )
-                    .children(note(NoteAbout::Identity)),
+                    .children(note(NoteAbout::Identity))
+                    .children(self.keeping_view()),
             )
     }
 
@@ -3120,10 +3058,6 @@ fn theme_key(id: &str) -> &'static str {
     }
 }
 
-/// Why a file is not taken as an identity, in the web client's words
-/// (`importIdentity`): "not a Schatter identity file" for what is no such
-/// file (not JSON, another kind, no secret), "damaged" for one that is,
-/// whose secret is not 64 hex digits.
 /// What an identity's file is called by this program: what it writes, and
 /// what a desktop opens with it. Its content decides what it is.
 pub const IDENTITY_EXT: &str = "schatter-identity";
@@ -3144,31 +3078,8 @@ pub fn read_identity_file(path: &std::path::Path) -> Result<String, String> {
 /// it is called. One is never sent anywhere as a file: it holds the key.
 pub fn holds_identity(path: &std::path::Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= IDENTITY_MOST)
-        && read_identity_file(path).is_ok_and(|text| looks_like_identity(&text))
-}
-
-/// Whether `text` is, or means to be, an identity's file: what the web
-/// client and this program write (`"type": "schatter-identity"`), or any
-/// JSON that holds a secret key as one does.
-pub fn looks_like_identity(text: &str) -> bool {
-    if schatter_core::Identity::import(text).is_ok() {
-        return true;
-    }
-    let Ok(serde_json::Value::Object(o)) = serde_json::from_str::<serde_json::Value>(text) else {
-        return false;
-    };
-    o.get("type").and_then(|v| v.as_str()) == Some("schatter-identity")
-        || o.contains_key("secretKey")
-        || o.contains_key("secret")
-}
-
-fn import_failure(e: &schatter_core::Error) -> String {
-    match e {
-        schatter_core::Error::Identity("the secret is not 64 hex digits") => {
-            t("core.identity.damaged")
-        }
-        _ => t("core.identity.notFile"),
-    }
+        && read_identity_file(path)
+            .is_ok_and(|text| schatter_core::idfile::looks_like_identity(&text))
 }
 
 /// The file dialog for a picture (one's own, the card's, a server's) lists
@@ -3182,16 +3093,24 @@ pub(super) fn picture_files() -> FileDialogOptions {
 /// or under a question asked over them.
 fn note_in(
     dialog: &mut Option<super::Dialog>,
-    under: &mut Option<(Box<super::Dialog>, Option<String>)>,
+    under: &mut Option<super::Under>,
     about: NoteAbout,
     note: Option<Note>,
 ) -> bool {
     let open = match dialog {
         Some(super::Dialog::Settings(d)) => Some(d),
-        _ => match under.as_mut().map(|(d, _)| &mut **d) {
-            Some(super::Dialog::Settings(d)) => Some(d),
-            _ => None,
-        },
+        _ => {
+            let mut under = under.as_mut();
+            loop {
+                match under {
+                    None => break None,
+                    Some(u) => match &mut *u.dialog {
+                        super::Dialog::Settings(d) => break Some(d),
+                        _ => under = u.below.as_deref_mut(),
+                    },
+                }
+            }
+        }
     };
     let Some(d) = open else {
         return false;
@@ -3250,8 +3169,12 @@ mod tests {
         // One of another version, or broken, still holds a key.
         let later = identity.export().replace("\"v\": 1", "\"v\": 2");
         assert!(holds_identity(&file("later.json", later.as_bytes())));
-        assert!(looks_like_identity(r#"{"secretKey": "00"}"#));
-        assert!(looks_like_identity(r#"{"type": "schatter-identity"}"#));
+        assert!(schatter_core::idfile::looks_like_identity(
+            r#"{"secretKey": "00"}"#
+        ));
+        assert!(schatter_core::idfile::looks_like_identity(
+            r#"{"type": "schatter-identity"}"#
+        ));
         // Not one.
         assert!(!holds_identity(&file(
             "other.json",
@@ -3302,9 +3225,9 @@ mod tests {
             error,
             text: text.into(),
         };
-        let held = |d: &Option<Dialog>, u: &Option<(Box<Dialog>, Option<String>)>| match (
+        let held = |d: &Option<Dialog>, u: &Option<super::super::Under>| match (
             d,
-            u.as_ref().map(|(d, _)| &**d),
+            u.as_ref().map(|u| &*u.dialog),
         ) {
             (Some(Dialog::Settings(s)), _) | (_, Some(Dialog::Settings(s))) => s.note.clone(),
             _ => None,
@@ -3325,7 +3248,11 @@ mod tests {
         assert!(note_in(&mut dialog, &mut under, NoteAbout::Picture, None));
         assert_eq!(held(&dialog, &under), None);
         // Under a question asked over the settings.
-        let mut under = dialog.take().map(|d| (Box::new(d), None));
+        let mut under = dialog.take().map(|d| super::super::Under {
+            dialog: Box::new(d),
+            opener: None,
+            below: None,
+        });
         let mut dialog = Some(Dialog::Confirm(super::super::dialogs::Confirm {
             title: String::new(),
             body: String::new(),
@@ -3383,23 +3310,38 @@ mod tests {
         assert_eq!(error(&dialog), None);
     }
 
-    /// A file that is no identity says so; one that is, with a secret
-    /// that does not read, is damaged (the web client's two words).
+    /// Why a file or a password is not taken has words in every language
+    /// (`idfile::Problem::words`), and so has what a keyring says.
     #[test]
-    fn a_file_that_is_no_identity_says_so() {
+    fn every_problem_with_a_file_has_words() {
+        use crate::keyring::Why;
+        use schatter_core::idfile::Problem;
+        for language in ["en", "de"] {
+            super::super::i18n::use_language(language);
+            for key in [
+                Problem::NotFile,
+                Problem::Damaged,
+                Problem::Newer,
+                Problem::Password,
+                Problem::Keyring,
+                Problem::TooShort,
+                Problem::TooLong,
+                Problem::Memory,
+                Problem::Random,
+            ]
+            .map(|p| p.words().to_owned())
+            .into_iter()
+            .chain(
+                [Why::None, Why::Locked, Why::Late, Why::Wrong]
+                    .iter()
+                    .flat_map(|why| {
+                        ["core", "settings"].map(|area| format!("{area}.keyring.{}", why.name()))
+                    }),
+            ) {
+                assert_ne!(t(&key), key, "{language}");
+            }
+        }
         super::super::i18n::use_language("en");
-        let said = |text: &str| import_failure(&schatter_core::Identity::import(text).unwrap_err());
-        assert_eq!(said("hello"), t("core.identity.notFile"));
-        assert_eq!(said("{}"), t("core.identity.notFile"));
-        assert_eq!(
-            said(r#"{"type":"other","v":1,"secret":"00","name":""}"#),
-            t("core.identity.notFile")
-        );
-        assert_eq!(
-            said(r#"{"type":"schatter-identity","v":1,"secret":"zz","name":""}"#),
-            t("core.identity.damaged")
-        );
-        assert_ne!(t("core.identity.notFile"), t("core.identity.damaged"));
     }
 
     #[test]

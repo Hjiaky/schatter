@@ -40,7 +40,7 @@ fn name_problem(field: &TextEdit, limit: usize) -> Option<String> {
 }
 
 /// A button that cannot be pressed now: faded, with nothing to press.
-fn faded(button: El, th: &Theme) -> El {
+pub(super) fn faded(button: El, th: &Theme) -> El {
     button
         .disabled(true)
         .opacity(0.5)
@@ -2242,6 +2242,8 @@ impl Client {
             Dialog::Settings(d) => (self.settings_view(d, cx), 720.),
             Dialog::Emoji(p) => (self.emoji_view(p, cx), 0.),
             Dialog::NewDm(q) => (self.new_dm_view(q, cx), 416.),
+            Dialog::IdentityExport(d) => (self.export_view(d, cx), 416.),
+            Dialog::IdentityUnlock(d) => (self.unlock_view(d, cx), 416.),
             Dialog::Collection(d) => (self.collection_view(d, cx), 960.),
             Dialog::GiftCases(d) => (self.gift_cases_view(d, cx), 416.),
         };
