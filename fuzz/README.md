@@ -10,6 +10,7 @@ Everything the server parses from clients, fuzzed with libFuzzer through
 | `http` | HTTP requests built from parts (method, path, query, Range, X-Forwarded-For, any headers, body) against `web::router` of a real server, with a real uploaded and attached file and live upload tickets | `web::router` |
 | `client_frame` | raw bytes as a text frame: `serde_json::from_str::<ClientMsg>` and `::<Action>` (with a serialize/parse round trip) | `proto::ClientMsg`, `proto::Action` |
 | `media` | file heads: `media::{audio, probe, kind, inline}` | `media` |
+| `layers` | packets of a video in several sizes: where a whole picture begins, and the counts rewritten when a viewer is moved to another size | `layers::{begins_whole_picture, Vp8Counts}` |
 | `proto_strings` | the signed strings, `verify`, `screen_stream_{id,user}`, `dm_channel_id`, `base64url`, with properties | `schatter-proto` |
 | `sdp` | SDP offers and answers, raw and as line edits of `server/tests/fixtures/chrome_offer.sdp`, through an `str0m::Rtc` built as `voice.rs` builds it | `str0m` as used by `voice.rs` |
 

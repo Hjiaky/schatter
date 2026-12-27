@@ -19,6 +19,7 @@ use crate::budget::{Budgets, TokenBucket};
 use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
 use crate::ephemeral;
 use crate::files::Refused;
+use crate::layers::{self, Layer, Layers};
 use crate::proto::*;
 use crate::voice::SessionId;
 
@@ -833,9 +834,23 @@ impl Conn {
         }
     }
 
-    fn show(&self, me: &Member, video: Video, audio: bool, title: Option<String>) -> Reply {
+    fn show(
+        &self,
+        me: &Member,
+        video: Video,
+        audio: bool,
+        title: Option<String>,
+        layers: Option<Layers>,
+    ) -> Reply {
         self.may_show(me)?;
-        match self.app.show(self.session, video, true, audio, title) {
+        let possible = layers::possible(video);
+        if layers.is_some_and(|l| l.iter().any(|layer| !possible.has(layer))) {
+            return Err(Reject::bad("A screen has no such size."));
+        }
+        match self
+            .app
+            .show(self.session, video, true, audio, title, layers)
+        {
             Asked::Done => Ok(()),
             Asked::Nowhere => Err(Reject::bad("Join a voice channel first.")),
             Asked::Full => Err(Reject::new(
@@ -845,9 +860,10 @@ impl Conn {
         }
     }
 
-    fn watch(&self, user: &str, video: Video, on: bool) -> Reply {
+    fn watch(&self, user: &str, video: Video, on: bool, layer: Option<Layer>) -> Reply {
         self.limit(&self.budgets.voice_signal)?;
-        match self.app.watch(self.session, user, video, on) {
+        let layer = layer.unwrap_or(Layer::High);
+        match self.app.watch(self.session, user, video, on, layer) {
             Asked::Full => Err(Reject::new(
                 "full",
                 format!("You can watch {MAX_WATCHED} screens and cameras at once."),
@@ -1808,26 +1824,30 @@ impl Conn {
                 Ok(())
             }
 
-            ClientMsg::ScreenStart { audio, title } => (|| {
+            ClientMsg::ScreenStart {
+                audio,
+                title,
+                layers,
+            } => (|| {
                 self.limit(&self.budgets.voice)?;
                 let title = clean_screen_title(title.as_deref())?;
-                self.show(&me, Video::Screen, audio, title)
+                self.show(&me, Video::Screen, audio, title, layers)
             })()
             .map_err(|r: Reject| r.with_ref("screen_start")),
 
             ClientMsg::ScreenStop => {
-                app.show(self.session, Video::Screen, false, false, None);
+                app.show(self.session, Video::Screen, false, false, None, None);
                 Ok(())
             }
 
-            ClientMsg::CameraStart => (|| {
+            ClientMsg::CameraStart { layers } => (|| {
                 self.limit(&self.budgets.voice)?;
-                self.show(&me, Video::Camera, false, None)
+                self.show(&me, Video::Camera, false, None, layers)
             })()
             .map_err(|r: Reject| r.with_ref("camera_start")),
 
             ClientMsg::CameraStop => {
-                app.show(self.session, Video::Camera, false, false, None);
+                app.show(self.session, Video::Camera, false, false, None, None);
                 Ok(())
             }
 
@@ -1859,12 +1879,17 @@ impl Conn {
             })()
             .map_err(|r: Reject| r.with_ref("screen_title")),
 
-            ClientMsg::ScreenWatch { user, watch } => self.watch(&user, Video::Screen, watch),
+            ClientMsg::ScreenWatch { user, watch } => self.watch(&user, Video::Screen, watch, None),
 
             // The refusal says whose is not being watched.
-            ClientMsg::Watch { user, kind, on } => {
-                self.watch(&user, kind, on).map_err(|r| r.with_ref(&user))
-            }
+            ClientMsg::Watch {
+                user,
+                kind,
+                on,
+                layer,
+            } => self
+                .watch(&user, kind, on, layer)
+                .map_err(|r| r.with_ref(&user)),
 
             ClientMsg::TableJoin { id, channel } => self
                 .table_join(&me, &id, &channel)

@@ -5210,6 +5210,9 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
                         json!({"t": "camera_snap", "data": b64(&still(320, 180, 900))}),
                         json!({"t": "camera_stop"}),
                         json!({"t": "watch", "user": user, "kind": "camera", "on": true}),
+                        json!({"t": "camera_start", "layers": ["l", "m", "h"]}),
+                        json!({"t": "screen_start", "audio": true, "layers": ["l", "h"]}),
+                        json!({"t": "watch", "user": user, "kind": "screen", "on": true, "layer": "l"}),
                         json!({"t": "voice_sdp", "sdp": "v=0\r\n"}),
                     ])
                     .clone(),
@@ -11682,6 +11685,115 @@ async fn a_camera_s_stills_and_watchers_are_held_to_their_form() {
     // Closing what one does not watch is nothing.
     max.send(watch_camera(&mia.id, false)).await;
     max.expect_no("error").await;
+}
+
+/// A picture in several sizes (feature `simulcast`): offered only to who
+/// says that they can send them, which of them are looked at is told to
+/// them alone, and choosing one is news to nobody.
+#[tokio::test]
+async fn who_sends_several_sizes_is_told_which_are_looked_at() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    assert!(lists(&ready["server"], "simulcast"));
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    mia.in_voice(&lounge).await;
+    max.in_voice(&lounge).await;
+
+    // As a client asks that knows of none: nothing it could not read.
+    mia.send(json!({"t": "camera_start"})).await;
+    let offer = mia.recv_t("voice_offer").await;
+    assert!(!offer["sdp"].as_str().unwrap().contains("simulcast"));
+    mia.expect_no("layers_wanted").await;
+    mia.send(json!({"t": "camera_stop"})).await;
+    loop {
+        if owner.voice_state_of(&mia.id).await["camera"] == true {
+            break;
+        }
+    }
+    assert_eq!(owner.voice_state_of(&mia.id).await["camera"], Value::Null);
+
+    // Max offers what he can; without a viewer that is the high one alone.
+    let wanted = |of: &mut Value| (of["kind"].take(), of["layers"].take());
+    max.send(json!({"t": "screen_start", "audio": false, "layers": ["l", "h"]}))
+        .await;
+    let mut first = max.recv_t("layers_wanted").await;
+    assert_eq!(wanted(&mut first), (json!("screen"), json!(["h"])));
+    let offer = max.recv_t("voice_offer").await;
+    let sdp = offer["sdp"].as_str().unwrap();
+    assert!(sdp.contains("a=simulcast:recv l;h"), "{sdp}");
+
+    let sharer = max.id.clone();
+    let look = |layer: &str| json!({"t": "watch", "user": sharer, "kind": "screen", "on": true, "layer": layer});
+    mia.send(look("l")).await;
+    let mut now = max.recv_t("layers_wanted").await;
+    assert_eq!(wanted(&mut now), (json!("screen"), json!(["l"])));
+    loop {
+        let state = owner.voice_state_of(&max.id).await;
+        if state["viewers"] == json!([mia.id]) {
+            break;
+        }
+    }
+    // Another size is another wish of the same viewer: nobody hears of it
+    // but the one who sends it. A screen has no middle one, so who asks for
+    // that is sent the high one.
+    mia.send(look("m")).await;
+    let mut now = max.recv_t("layers_wanted").await;
+    assert_eq!(wanted(&mut now), (json!("screen"), json!(["l", "h"])));
+    mia.send(look("h")).await;
+    owner.expect_no("voice_state").await;
+    mia.expect_no("layers_wanted").await;
+    max.expect_no("layers_wanted").await;
+}
+
+/// Sizes there are not, twice the same, and none: refused before anything
+/// is started, and a watch of one that is none changes nothing.
+#[tokio::test]
+async fn sizes_that_are_none_are_refused() {
+    let (_server, _owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    mia.in_voice(&lounge).await;
+    max.in_voice(&lounge).await;
+    for layers in [
+        json!([]),
+        json!(["l"]),
+        json!(["h", "h"]),
+        json!(["h", "xl"]),
+        json!("h"),
+        json!([["h"]]),
+        json!(vec!["h"; 5000]),
+    ] {
+        let refused = mia
+            .refusal_of(json!({"t": "camera_start", "layers": layers}))
+            .await;
+        assert_eq!(refused["code"], "bad_request", "{refused}");
+    }
+    let refused = max
+        .refusal_of(json!({"t": "screen_start", "layers": ["l", "m", "h"]}))
+        .await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    assert_eq!(refused["ref"], "screen_start", "{refused}");
+    max.send(json!({"t": "camera_start", "layers": ["h"]}))
+        .await;
+    let offer = max.recv_t("voice_offer").await;
+    // One size is a picture like any other.
+    assert!(!offer["sdp"].as_str().unwrap().contains("simulcast"));
+    loop {
+        if mia.voice_state_of(&max.id).await["camera"] == true {
+            break;
+        }
+    }
+    for layer in [json!("auto"), json!("H"), json!(1), json!(["h"])] {
+        let refused = mia
+            .refusal_of(
+                json!({"t": "watch", "user": max.id, "kind": "camera", "on": true, "layer": layer}),
+            )
+            .await;
+        assert_eq!(refused["code"], "bad_request", "{refused}");
+    }
+    mia.expect_no("voice_state").await;
 }
 
 /// Silenced or without the `share` permission, nobody shows their camera;
