@@ -865,7 +865,9 @@ async fn a_conversation_too_many_is_said() {
         }
     })
     .await;
-    let mut app = hasty("Olivia");
+    // (Not hasty: ten thousand ids are worked out on both sides of the login,
+    // which takes a machine with other work longer than half a second.)
+    let mut app = App::start("Olivia");
     add(&app, &trap.url);
     app.wait("the login", |u| is_status(u, &trap.url, "ready"))
         .await;
