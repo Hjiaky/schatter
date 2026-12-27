@@ -1,10 +1,11 @@
-//! The share's thread: it looks at the screen as often as it is told and
+//! The share's thread: it looks at the screen, or the camera, as often as it is told and
 //! hands over each look that is due as an encoded picture.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use schatter_video::camera::{Camera, Want};
 use schatter_video::capture::Capturer;
 use schatter_video::{Content, Encode, I420, Picture, Vp8Encoder, encode_or_fall_back};
 
@@ -18,6 +19,7 @@ enum Screen {
     /// What the desktop's portal hands over (Wayland).
     #[cfg(target_os = "linux")]
     Portal(schatter_video::wayland::Portal),
+    Camera(Camera),
 }
 
 impl Screen {
@@ -27,6 +29,7 @@ impl Screen {
             Screen::Read(capturer) => capturer.look(),
             #[cfg(target_os = "linux")]
             Screen::Portal(portal) => portal.look(),
+            Screen::Camera(camera) => camera.look(),
         }
     }
 }
@@ -47,6 +50,8 @@ pub(crate) struct Told {
     pub whole: AtomicBool,
     /// Nobody takes pictures for now: nothing is looked at.
     pub paused: AtomicBool,
+    /// Nothing is encoded yet ([`Options::unseen`]).
+    pub unseen: AtomicBool,
     pub how: Mutex<How>,
 }
 
@@ -111,6 +116,15 @@ pub(crate) fn run(options: Options, told: Arc<Told>, mut taker: impl Taker) {
 /// Under Wayland (or when asked for) the desktop's portal lets the person
 /// choose; elsewhere the screen, a monitor or a window, as the options say.
 fn open(options: &Options, told: &Told, taker: &mut impl Taker) -> Result<Screen, String> {
+    if let Some(id) = options.target.strip_prefix(crate::CAMERA) {
+        let how = told.how().sane();
+        let want = Want {
+            width: how.max.0,
+            height: how.max.1,
+            fps: how.fps,
+        };
+        return Camera::open(id, want).map(Screen::Camera);
+    }
     #[cfg(target_os = "linux")]
     if options.target == "portal" || schatter_video::wayland::is_wayland() {
         // What the desktop gave the last time: asked with again, so that
@@ -165,10 +179,16 @@ fn share(options: &Options, told: &Told, taker: &mut impl Taker) -> Result<(), S
             follow = FOLLOWED_BY;
         }
         if let Some((w, h)) = options.preview
-            && previewed.is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+            && previewed.is_none_or(|at| at.elapsed() >= options.preview_every)
         {
             previewed = Some(Instant::now());
             taker.preview(schatter_video::fit(seen, w, h));
+        }
+        if told.unseen.load(Ordering::Relaxed) {
+            since = Instant::now();
+            due = next(due, Instant::now(), how.fps);
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            continue;
         }
         let wanted = MadeFor::of(&how, (seen.width, seen.height));
         let room = taker.room();

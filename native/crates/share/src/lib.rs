@@ -32,6 +32,11 @@
 //! taker for whoever would rather receive: queues with an end, pictures
 //! and sound that found theirs full counted and dropped.
 //!
+//! A camera is shared the same way ([`CAMERA`] and its id as the target): it
+//! is looked at, encoded and handed on by the same loop, without a sound. It
+//! can be looked at before anything of it is encoded
+//! ([`Options::unseen`], [`Share::seen`]).
+//!
 //! What can be shared is listed by `schatter_video`, where the capture
 //! is: [`targets`] and [`Target`] are handed on from there, and a
 //! target's key (`screen`, `monitor:<n>`, `window:<id>`; `portal` for the
@@ -55,8 +60,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 pub use schatter_video::Picture;
+pub use schatter_video::camera::{Found, Trouble, cameras};
 pub use schatter_video::capture::{Target, choose, targets};
 pub use sound::ShareSound;
 #[cfg(target_os = "linux")]
@@ -73,6 +80,10 @@ pub type Pick = Option<Vec<String>>;
 
 /// Samples per channel in a frame of the screen's sound: 20 ms at 48 kHz.
 pub const FRAME: usize = 960;
+
+/// What a target that is a camera begins with; its id follows
+/// ([`cameras`]), none for the first there is.
+pub const CAMERA: &str = "camera:";
 
 /// What is shared: a share with another of these is another share.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,8 +102,12 @@ pub struct Options {
     /// Whose sound that is; see [`Share::hear`].
     pub programs: Pick,
     /// The size a small picture of what is shared fits into, handed to
-    /// [`Taker::preview`] once a second; `None` for none.
+    /// [`Taker::preview`] every [`Options::preview_every`]; `None` for none.
     pub preview: Option<(u32, u32)>,
+    pub preview_every: Duration,
+    /// Only the small picture is made at first, and nothing encoded, until
+    /// [`Share::seen`]: a camera is looked at before others see it.
+    pub unseen: bool,
 }
 
 impl Default for Options {
@@ -104,6 +119,8 @@ impl Default for Options {
             sound: false,
             programs: None,
             preview: None,
+            preview_every: Duration::from_secs(1),
+            unseen: false,
         }
     }
 }
@@ -294,6 +311,7 @@ impl Share {
             // The first picture has to be a whole one.
             whole: AtomicBool::new(true),
             paused: AtomicBool::new(false),
+            unseen: AtomicBool::new(options.unseen),
             how: Mutex::new(how),
         });
         let thread = std::thread::Builder::new()
@@ -365,6 +383,13 @@ impl Share {
     /// goes on).
     pub fn pause(&self, paused: bool) {
         self.told.paused.store(paused, Ordering::Relaxed);
+    }
+
+    /// What was only looked at goes to the taker from the next picture on,
+    /// which is a whole one.
+    pub fn seen(&self) {
+        self.whole_picture();
+        self.told.unseen.store(false, Ordering::Relaxed);
     }
 
     /// Whose sound is heard from now on, where it can be told apart

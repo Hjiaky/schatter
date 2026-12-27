@@ -22,6 +22,7 @@
 //! in the stream (VUI); the decoder assumes it whatever a stream says.
 
 mod av1;
+pub mod camera;
 #[cfg(target_os = "linux")]
 pub mod capture;
 #[cfg(windows)]
