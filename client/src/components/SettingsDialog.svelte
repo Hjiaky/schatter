@@ -16,7 +16,7 @@
   import { LOCALES, formatNumber, t, type Key } from '../lib/i18n.svelte';
   import { cleanName, copyText, formatBytes, fingerprint, nameError } from '../lib/util';
   import { cardLook } from '../lib/look';
-  import { KEYS } from '../lib/keys';
+  import { KEYS, writes } from '../lib/keys';
   import Avatar from './Avatar.svelte';
   import SkinBand from './SkinBand.svelte';
   import Changelog from './Changelog.svelte';
@@ -107,6 +107,8 @@
   let devices = $state<MediaDeviceInfo[]>([]);
   let capturing = $state(false);
   const desktop = window.schatterDesktop;
+  /** The key to talk is heard in other programs too: switched on, and this desktop has a way. */
+  const elsewhere = $derived(s.pttElsewhere && !!app.talkWay && app.talkWay !== 'none');
   let capturingDesktop = $state<DesktopKey | null>(null);
   let taken = $state<DesktopKey | null>(null);
   let notUsable = $state<DesktopKey | null>(null);
@@ -591,12 +593,51 @@
           {#if s.mode === 'ptt'}
             <div class="line">
               <span class="grow hint" data-testid="mode-says">
-                {t('settings.voice.pttHint')}
+                {t(elsewhere ? 'settings.voice.pttHintAlso' : 'settings.voice.pttHint')}
               </span>
               <button class="btn" data-testid="ptt-key" onclick={() => (capturing = true)}>
                 {capturing ? t('settings.pressKey') : keyLabel(s.pttKey)}
               </button>
             </div>
+            {#if app.talkWay}
+              <!-- The desktop app only: a browser is told of no key pressed in another program. -->
+              <label class="check">
+                <input
+                  type="checkbox"
+                  data-testid="ptt-elsewhere"
+                  disabled={app.talkWay === 'none'}
+                  checked={elsewhere}
+                  onchange={(e) => {
+                    s.pttElsewhere = e.currentTarget.checked;
+                    changed(false);
+                  }}
+                />
+                <span>{t('settings.voice.elsewhere')}</span>
+              </label>
+              <p class="hint" data-testid="ptt-elsewhere-says">
+                {app.talkWay === 'none'
+                  ? t('settings.voice.elsewhereNone')
+                  : app.talkWay === 'portal'
+                    ? t('settings.voice.elsewherePortal')
+                    : t('settings.voice.elsewhereLook')}
+              </p>
+              {#if elsewhere}
+                {#if writes(s.pttKey) && voice.pttElsewhere.state !== 'refused'}
+                  <p class="hint" data-testid="ptt-elsewhere-writes">
+                    {app.talkWay === 'portal' ? t('settings.voice.elsewhereWritesPortal') : t('settings.voice.elsewhereWrites')}
+                  </p>
+                {/if}
+                {#if voice.pttElsewhere.state === 'asked'}
+                  <p class="hint" role="status">{t('settings.voice.elsewhereAsked')}</p>
+                {:else if voice.pttElsewhere.state === 'refused'}
+                  <p class="error-text" role="alert" data-testid="ptt-elsewhere-refused">
+                    {app.talkWay === 'portal' ? t('settings.voice.elsewhereRefusedPortal') : t('settings.voice.elsewhereRefused')}
+                  </p>
+                {:else if voice.pttElsewhere.key}
+                  <p class="hint" data-testid="ptt-elsewhere-key">{t('settings.voice.elsewhereKey', { key: voice.pttElsewhere.key })}</p>
+                {/if}
+              {/if}
+            {/if}
           {:else if s.mode === 'open'}
             <p class="hint" data-testid="mode-says">{t('settings.voice.openHint')}</p>
           {/if}

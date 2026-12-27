@@ -86,6 +86,9 @@ jobs:
       - run: node client/scripts/desktop.check.mjs
       - run: npm ci
         working-directory: desktop
+      # The key to talk in other programs, asked of Windows (desktop/talk.js).
+      - run: node talk.check.mjs
+        working-directory: desktop
       - run: npm run dist
         working-directory: desktop
       # The installer installs for this user, and the installed app starts.

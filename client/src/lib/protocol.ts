@@ -978,6 +978,16 @@ export const signedText = {
 /** The bridge the Electron shell (`desktop/preload.js`) puts on `window`; absent in a browser. */
 export type DesktopKey = 'mute' | 'deafen';
 export type DesktopWord = 'show' | 'mute' | 'deafen' | 'leave' | 'quit' | 'off' | 'live' | 'muted' | 'deaf' | 'tray';
+/** What the desktop app says of the key to talk while another program is in front. */
+export interface TalkKey {
+  /** Said again every quarter of a second while it is held. */
+  held: boolean;
+  /** `asked`: the desktop was asked for the key and has not answered. `refused`: it is not to be had. */
+  state: 'off' | 'asked' | 'on' | 'refused';
+  /** What the desktop calls the key it chose, where it is the desktop that chooses; else empty. */
+  key: string;
+}
+
 export interface DesktopBridge {
   version: string;
   setVoiceState(s: 'off' | 'live' | 'muted' | 'deaf'): void;
@@ -985,6 +995,18 @@ export interface DesktopBridge {
   /** Resolves to the names of the keys that could not be registered. */
   setKeys(keys: Record<DesktopKey, string | null>): Promise<DesktopKey[]>;
   notify(n: { title: string; body: string; tag: string; server: string; channel: string }): void;
+  /**
+   * How the key to talk can be heard while another program is in front: by looking whether it is
+   * down (`look`), from a Wayland desktop that says so (`portal`), or not at all (`none`). Null on
+   * a system the app has no way for. Absent in an app older than that, as are the next two.
+   */
+  talkWay?(): Promise<'look' | 'portal' | 'none' | null>;
+  /**
+   * The key to hear, null for none: its place, what it types there (for the desktop's own dialog,
+   * as are the `words`), and whether there is a call. It is only heard in one.
+   */
+  setTalkKey?(key: { code: string; types: string | null; call: boolean; words: string } | null): void;
+  onTalk?(fn: (t: TalkKey) => void): void;
   /**
    * Starts (true) or stops (false) the taskbar icon blinking. The app starts it only while the
    * window is not focused and stops it when it is. Absent in an app older than the blinking.

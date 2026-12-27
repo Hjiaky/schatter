@@ -60,7 +60,7 @@ jobs:
       - run: pnpm --dir e2e audit
         if: ${{ !cancelled() }}
       # The desktop app's locked packages are all build-time (electron-builder)
-      # but for Electron itself. minimatch (moderate, GHSA-g3hv-75wg-m249,
+      # but for Electron itself and koffi (desktop/talk.js). minimatch (moderate, GHSA-g3hv-75wg-m249,
       # GHSA-c859-jr93-m5j4) is fixed only in 11.0.8, which electron-builder
       # 26 does not accept; it matches the repository's own file patterns.
       # So moderate findings are listed, and high and critical ones fail.

@@ -57,6 +57,24 @@ export default {
   'settings.voice.ptt': 'Push to talk',
   'settings.voice.pttHint': 
     'Others hear you only while you hold this key. It works while this window has the focus. In a text field, a key that writes only writes; one like F8 works there too.',
+  'settings.voice.pttHintAlso':
+    'Others hear you only while you hold this key. In Schatter’s own text fields, a key that writes only writes; one like F8 works there too.',
+  'settings.voice.elsewhere': 'Also while another program is in front, a game for instance',
+  'settings.voice.elsewhereLook':
+    'Only in a call and only this one key: Schatter looks whether it is held down, and keeps nothing of it. The other program still gets the key.',
+  'settings.voice.elsewherePortal':
+    'In a call your desktop passes on this one key, and may ask you first. Other programs do not get the key meanwhile.',
+  'settings.voice.elsewhereNone':
+    'This desktop passes no key on to a program in the background (on Wayland it needs the GlobalShortcuts portal for that). The key works in this window only.',
+  'settings.voice.elsewhereWrites':
+    'This key writes: if you type it in another program during a call, the others hear you while it is down. A key like F8 avoids that.',
+  'settings.voice.elsewhereWritesPortal':
+    'This key writes: during a call you cannot type it in any program. A key like F8 avoids that.',
+  'settings.voice.elsewhereKey': 'The key your desktop uses for it: {key}',
+  'settings.voice.elsewhereAsked': 'Your desktop has been asked for the key and has not answered yet.',
+  'settings.voice.elsewhereRefused': 'This key cannot be recognised in other programs. Pick another one.',
+  'settings.voice.elsewhereRefusedPortal':
+    'Your desktop did not give Schatter the key. To ask again, switch this off and on, or look in the shortcuts of your desktop’s settings.',
   'settings.voice.openHint': 'The microphone stays open: others hear everything, also while you are quiet.',
   'settings.voice.gate': 'Open the microphone above',
   'settings.voice.gateTip':

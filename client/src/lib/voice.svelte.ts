@@ -1,4 +1,4 @@
-import { cleanScreenTitle, type ClientMsg, type ScreenSlots, type VoiceState } from './protocol';
+import { cleanScreenTitle, type ClientMsg, type ScreenSlots, type TalkKey, type VoiceState } from './protocol';
 import type { ServerConn } from './server.svelte';
 import { MAX_VOLUME, type ScreenHint, type ScreenProfile, type Settings } from './settings.svelte';
 import { formatNumber, t, type Key } from './i18n.svelte';
@@ -48,6 +48,8 @@ interface Mic {
 
 const SPEAK_THRESHOLD = 0.012;
 const SPEAK_HOLD_MS = 280;
+/** A key to talk that the desktop app last said to be held this long ago is held no more. */
+const ELSEWHERE_STALE_MS = 1000;
 /** Why the server ended voice on purpose; anything else is a fault and is retried once. */
 const CLOSED_ON_PURPOSE: Record<string, Key | null> = {
   left: null,
@@ -264,6 +266,9 @@ export class Voice {
   muted = $state(false);
   deafened = $state(false);
   pttDown = $state(false);
+  /** Desktop app: the key as it is heard while another program is in front. */
+  pttElsewhere = $state<TalkKey>({ held: false, state: 'off', key: '' });
+  private elsewhereTimer: ReturnType<typeof setTimeout> | null = null;
   /** Microphone level in dBFS, about twenty times a second; null without a gate. */
   micLevel = $state<number | null>(null);
   /** The gate hears speech right now. */
@@ -391,6 +396,24 @@ export class Voice {
         this.applyGate();
       }
     });
+  }
+
+  /**
+   * Desktop app: what the key to talk does while another program is in front. A key that is held
+   * is said to be held again and again; once it no longer is, whatever became of the app's main
+   * process, it is held no more.
+   */
+  heldElsewhere(t: TalkKey): void {
+    if (this.elsewhereTimer) clearTimeout(this.elsewhereTimer);
+    this.elsewhereTimer = t.held ? setTimeout(() => this.heldElsewhere({ ...this.pttElsewhere, held: false }), ELSEWHERE_STALE_MS) : null;
+    const turned = t.held !== this.pttElsewhere.held;
+    this.pttElsewhere = t;
+    if (turned) this.applyGate();
+  }
+
+  /** The key to talk is held, here or while another program is in front. */
+  private get pushed(): boolean {
+    return this.pttDown || this.pttElsewhere.held;
   }
 
   get supported(): boolean {
@@ -987,7 +1010,7 @@ export class Voice {
     const s = this.settings.data;
     // Mute and push-to-talk switch the track itself off: that holds whatever the gate does.
     // While the soundboard plays the track has to stay on, so then the gate is shut instead.
-    const talking = !this.muted && !this.silenced && (s.mode !== 'ptt' || this.pttDown);
+    const talking = !this.muted && !this.silenced && (s.mode !== 'ptt' || this.pushed);
     mic.out.enabled = talking || !!this.sound;
     mic.node?.port.postMessage({
       mode: !talking ? 'closed' : s.mode === 'vad' ? 'gate' : 'open',
@@ -1984,7 +2007,7 @@ export class Voice {
     this.meterTimer = setInterval(() => {
       const now = performance.now();
       const me = this.conn?.me?.id;
-      const talking = !this.muted && !this.silenced && (this.settings.data.mode !== 'ptt' || this.pttDown);
+      const talking = !this.muted && !this.silenced && (this.settings.data.mode !== 'ptt' || this.pushed);
       const sending = (talking || !!this.sound) && this.status === 'connected';
       if (me && this.mic?.node) {
         // The gate already knows, and it holds the gate open itself.

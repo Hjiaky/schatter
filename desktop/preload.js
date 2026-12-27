@@ -14,6 +14,12 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   setBackground: (colour) => ipcRenderer.send('background', colour),
   setWords: (words) => ipcRenderer.send('words', words),
   setKeys: (keys) => ipcRenderer.invoke('keys', keys),
+  // The key to talk while another program is in front: how it can be heard here, which one, and what it does.
+  talkWay: () => ipcRenderer.invoke('talk-way').catch(() => 'none'),
+  setTalkKey: (key) => ipcRenderer.send('talk-key', key),
+  onTalk: (fn) => {
+    ipcRenderer.on('talk', (_e, t) => fn(t));
+  },
   notify: (n) => ipcRenderer.send('notify', n),
   flash: (on) => ipcRenderer.send('flash', on === true),
   shareAudio: (on, pick) => ipcRenderer.invoke('share-audio', on, pick),

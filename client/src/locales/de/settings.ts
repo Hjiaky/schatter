@@ -59,6 +59,24 @@ const de: Record<keyof typeof en, string> = {
   'settings.voice.ptt': 'Push-to-Talk',
   'settings.voice.pttHint':
     'Andere hören dich nur, solange du diese Taste gedrückt hältst. Das funktioniert, solange dieses Fenster im Vordergrund ist. In einem Textfeld schreibt eine Taste, die schreibt, nur; eine wie F8 geht auch dort.',
+  'settings.voice.pttHintAlso':
+    'Andere hören dich nur, solange du diese Taste gedrückt hältst. In den Textfeldern von Schatter schreibt eine Taste, die schreibt, nur; eine wie F8 geht auch dort.',
+  'settings.voice.elsewhere': 'Auch, während ein anderes Programm im Vordergrund ist, etwa ein Spiel',
+  'settings.voice.elsewhereLook':
+    'Nur im Anruf und nur diese eine Taste: Schatter sieht nach, ob sie gedrückt ist, und merkt sich nichts davon. Das andere Programm bekommt die Taste weiterhin.',
+  'settings.voice.elsewherePortal':
+    'Im Anruf gibt dein Desktop diese eine Taste weiter und fragt dich vielleicht vorher. Andere Programme bekommen die Taste währenddessen nicht.',
+  'settings.voice.elsewhereNone':
+    'Dieser Desktop gibt keine Taste an ein Programm im Hintergrund weiter (unter Wayland braucht er dafür das GlobalShortcuts-Portal). Die Taste wirkt nur in diesem Fenster.',
+  'settings.voice.elsewhereWrites':
+    'Diese Taste schreibt: Tippst du sie im Anruf in einem anderen Programm, hören die anderen dich, solange sie gedrückt ist. Mit einer Taste wie F8 passiert das nicht.',
+  'settings.voice.elsewhereWritesPortal':
+    'Diese Taste schreibt: Im Anruf kannst du sie in keinem Programm mehr tippen. Mit einer Taste wie F8 passiert das nicht.',
+  'settings.voice.elsewhereKey': 'Die Taste, die dein Desktop dafür nimmt: {key}',
+  'settings.voice.elsewhereAsked': 'Dein Desktop wurde nach der Taste gefragt und hat noch nicht geantwortet.',
+  'settings.voice.elsewhereRefused': 'Diese Taste lässt sich in anderen Programmen nicht erkennen. Nimm eine andere.',
+  'settings.voice.elsewhereRefusedPortal':
+    'Dein Desktop hat Schatter die Taste nicht gegeben. Um noch einmal zu fragen, schalte es aus und wieder ein, oder sieh in den Tastenkürzeln deiner Desktop-Einstellungen nach.',
   'settings.voice.openHint': 'Das Mikrofon bleibt offen: Andere hören alles, auch wenn du still bist.',
   'settings.voice.gate': 'Mikrofon öffnen ab',
   'settings.voice.gateTip':

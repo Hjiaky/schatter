@@ -217,6 +217,24 @@ try {
   if (await held()) throw new Error('the microphone stayed open after F8');
   step('the key to talk writes in a text field, and one that writes nothing talks there too');
 
+  // The desktop app says that the key is held in another program, again and again while it is: once
+  // it says nothing more, whatever became of it, the microphone shuts by itself.
+  await joinVoice(olivia);
+  const elsewhere = (held) => olivia.evaluate((held) => window.__schatter.voice.heldElsewhere({ held, state: 'on', key: '' }), held);
+  const sent = () => olivia.evaluate(() => window.__schatter.voice.pc.getSenders().find((s) => s.track?.kind === 'audio').track.enabled);
+  if (await sent()) throw new Error('push to talk sends without the key');
+  for (let i = 0; i < 6; i++) {
+    await elsewhere(true);
+    await olivia.waitForTimeout(250);
+    if (!(await sent())) throw new Error('the key held in another program does not talk');
+  }
+  await elsewhere(false);
+  if (await sent()) throw new Error('let go of in another program, it talks on');
+  await elsewhere(true);
+  await waitFor('the microphone to shut without a word', async () => !(await sent()), 3000);
+  await leaveVoice(olivia);
+  step('a key the desktop app says is held talks, and stops when nothing more is said of it');
+
   console.log(`\nAll ${steps.length} steps passed.`);
 } catch (error) {
   console.error(`\nFAILED after "${steps.at(-1) ?? 'start'}":\n${error.stack ?? error}`);

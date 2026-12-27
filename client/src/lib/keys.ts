@@ -104,6 +104,24 @@ export function isWriting(e: Pick<Press, 'key'>, target: EventTarget | null): bo
   return field && ([...e.key].length === 1 || EDITS.has(e.key));
 }
 
+/**
+ * Whether a key, by its place, is one that is used in writing: heard while another program is in
+ * front, it sends while one writes there, which the settings say. F8, Ctrl or Caps Lock are not;
+ * Shift is, for its capitals, and AltGr.
+ */
+export function writes(code: string): boolean {
+  return (
+    /^(Key[A-Z]|Digit\d|Numpad.*|Arrow.*|Bracket.*|Intl.*|Shift.*)$/.test(code) ||
+    ['Backquote', 'Minus', 'Equal', 'Backslash', 'Semicolon', 'Quote', 'Comma', 'Period', 'Slash', 'Space', 'Enter', 'Tab', 'Backspace', 'Delete', 'Home', 'End', 'AltRight'].includes(code)
+  );
+}
+
+/** What the key at a place types on the layout in use, or null where the browser cannot say. */
+export async function keyTypes(code: string): Promise<string | null> {
+  const board = (navigator as unknown as { keyboard?: { getLayoutMap?(): Promise<Map<string, string>> } }).keyboard;
+  return (await board?.getLayoutMap?.().catch(() => null))?.get(code) ?? null;
+}
+
 /** The action of a key in the desktop app (`desktop`) or in a browser, if it has one. */
 export function keyAction(e: Press, desktop: boolean): KeyAction | null {
   for (const k of KEYS) {

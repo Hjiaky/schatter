@@ -1,10 +1,11 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, net, Notification, protocol, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, net, Notification, powerMonitor, protocol, session, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { keyOf, talkKey } from './talk.js';
 import { download, intact, newer, offerOk, placeAppImage, signedText } from './update.js';
 
 const ORIGIN = 'app://schatter';
@@ -620,6 +621,19 @@ function start() {
       return refused;
     });
     app.on('will-quit', () => globalShortcut.unregisterAll());
+    // The key to talk while another program is in front (talk.js). The page says which key and
+    // when it is needed; it is told what the key does.
+    const talk = talkKey({
+      front: () => win.isDestroyed() || win.isFocused(),
+      tell: (t) => win.isDestroyed() || win.webContents.send('talk', t),
+      appId: DESKTOP_FILE.replace('.desktop', ''),
+    });
+    ipc.handle('talk-way', () => talk.way());
+    ipc.on('talk-key', (_e, key) => void talk.set(keyOf(key)));
+    // Windows says it here; on Linux the desktop says it over D-Bus (talk.js).
+    powerMonitor.on('lock-screen', () => talk.lock(true));
+    powerMonitor.on('unlock-screen', () => talk.lock(false));
+    app.on('will-quit', () => talk.stop());
     // A pick that cannot be read is no reason to share every program: then no sound.
     ipc.handle('share-audio', (_e, on, pick = null) => (on === true && !pickOk(pick) ? null : shareAudio(on === true, pickOk(pick) ? pick : null)));
     // Null where sound cannot be picked by program: not Linux, or no PipeWire.
@@ -745,6 +759,11 @@ function start() {
       screen.once('closed', () => win.isDestroyed() || win.removeListener('closed', close));
     });
     win.on('focus', () => win.flashFrame(false));
+    for (const event of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore']) win.on(event, () => talk.turned());
+    win.on('closed', () => talk.stop());
+    // A page that is gone, or loaded anew, asked for nothing.
+    win.webContents.on('render-process-gone', () => talk.stop());
+    win.webContents.on('did-navigate', () => talk.stop());
     setupTray(win);
     win.loadURL(ORIGIN + '/');
     if (auto) win.webContents.once('did-finish-load', () => runChecks(win));
@@ -1094,6 +1113,25 @@ async function runChecks(win) {
         got.push((await run(`schatterDesktop.setKeys({ mute: '${k}', deafen: null })`)).join());
     });
     return got.every((g) => g === 'mute') && !tried.length ? '' : `got ${got}, tried to register ${tried}`;
+  });
+  await check('talk', async () => {
+    // How the key to talk can be heard here; that needs the system's library in this process. The
+    // rules are talk.check.mjs's, and the key held in another program is ../e2e/talk.mjs's.
+    const way = await run(`schatterDesktop.talkWay()`);
+    const here = process.platform === 'win32' || (process.platform === 'linux' && process.env.XDG_SESSION_TYPE !== 'wayland' && !process.env.WAYLAND_DISPLAY);
+    if (here ? way !== 'look' : !['portal', 'none', null].includes(way)) return `the way is ${way}`;
+    await run(`window.gotTalk = []; schatterDesktop.onTalk((t) => gotTalk.push(t.state)), 0`);
+    for (const bad of ['7', '"F8"', '{ code: "../x", call: true }', '[]']) await run(`schatterDesktop.setTalkKey(${bad})`);
+    await new Promise((r) => setTimeout(r, 200));
+    if (way !== 'look') return '';
+    // A key this keyboard does not have is said to be none; one it has is not looked at with no call.
+    await run(`schatterDesktop.setTalkKey({ code: 'Nonsense', types: null, call: false, words: '' })`);
+    await new Promise((r) => setTimeout(r, 200));
+    await run(`schatterDesktop.setTalkKey({ code: 'F8', types: null, call: false, words: '' })`);
+    await new Promise((r) => setTimeout(r, 200));
+    await run(`schatterDesktop.setTalkKey(null)`);
+    const got = await run('gotTalk');
+    return got.join() === 'refused,off' ? '' : `the page was told ${got}`;
   });
   await check('notify', async () => {
     await run(`window.gotOpen = []; schatterDesktop.onOpen((o) => gotOpen.push(o))`);

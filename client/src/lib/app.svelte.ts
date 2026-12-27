@@ -6,7 +6,7 @@ import { Inbox } from './inbox.svelte';
 import type { InboxEntry } from './inbox';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type AppPackage, type Channel, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
+import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type AppPackage, type Channel, type ChannelKind, type DesktopBridge, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
 import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Staged, type StagedFile } from './staged';
@@ -16,7 +16,7 @@ import { Voice } from './voice.svelte';
 import { createIdentity } from './identity';
 import { GameSession, loadModule } from './game/session.svelte';
 import { invitationIn, invitationTo, newTableId, playable, type Invitation } from './game/invitation';
-import { REPEATS, keyAction, type KeyAction } from './keys';
+import { REPEATS, keyAction, keyTypes, type KeyAction } from './keys';
 import { GAMES, type GameId, type GameInfo, type Hashes } from './game/games';
 
 const SERVERS_KEY = 'schatter.servers';
@@ -344,6 +344,32 @@ export class App {
     return refused;
   }
 
+  /** The app only: how the key to talk can be heard while another program is in front; undefined until it said. */
+  talkWay = $state<'look' | 'portal' | 'none' | null>();
+
+  /** The app only: tells it the key to talk, for as long as it is to be heard in other programs. */
+  private bridgeTalkKey(desktop: DesktopBridge): void {
+    if (!desktop.talkWay || !desktop.setTalkKey) return;
+    const s = this.settings.data;
+    /** What the key types where it is, for the desktop's own dialog; null where the browser cannot say. */
+    let typed = $state<{ code: string; types: string | null }>({ code: '', types: null });
+    $effect(() => {
+      if (s.mode === 'ptt' && this.talkWay === undefined) void desktop.talkWay?.().then((way) => (this.talkWay = way));
+    });
+    $effect(() => {
+      const code = s.pttKey;
+      if (s.mode !== 'ptt' || !s.pttElsewhere) return;
+      void keyTypes(code).then((types) => {
+        if (s.pttKey === code) typed = { code, types };
+      });
+    });
+    $effect(() => {
+      const on = s.mode === 'ptt' && s.pttElsewhere && typed.code === s.pttKey;
+      desktop.setTalkKey?.(on ? { ...$state.snapshot(typed), call: this.voice.active, words: t('settings.voice.ptt') } : null);
+    });
+    desktop.onTalk?.((k) => this.voice.heldElsewhere(k));
+  }
+
   /** In the desktop app: tell the tray the voice state and unread count, and take its keys. */
   private bridgeDesktop(): void {
     const desktop = typeof window !== 'undefined' ? window.schatterDesktop : undefined;
@@ -371,6 +397,7 @@ export class App {
           tray: word('tray'),
         });
       });
+      this.bridgeTalkKey(desktop);
     });
     void this.applyDesktopKeys(this.settings.data.desktopKeys);
     desktop.onUpdateProgress?.((part) => {

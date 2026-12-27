@@ -1,6 +1,6 @@
 // Self-check for src/lib/keys.ts: `node scripts/keys.check.mjs`.
 import assert from 'node:assert/strict';
-import { KEYS, REPEATS, isWriting, keyAction } from '../src/lib/keys.ts';
+import { KEYS, REPEATS, isWriting, keyAction, keyTypes, writes } from '../src/lib/keys.ts';
 
 /** A key press as a browser reports it: `mods` like "ctrl+shift", `key` what it types. */
 const press = (mods, key, code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key) => ({
@@ -116,4 +116,18 @@ for (const at of [field('TEXTAREA'), field('INPUT', { type: 'text' }), field('IN
 }
 for (const at of [null, field('BODY'), field('BUTTON'), field('INPUT', { type: 'range' }), field('INPUT', { type: 'checkbox' })])
   assert.equal(isWriting({ key: '`' }, at), false, 'nothing is written there');
+
+// Heard while another program is in front, a key that writes sends while one writes there: the settings say so.
+for (const code of ['Backquote', 'KeyV', 'Digit1', 'Space', 'Enter', 'ShiftLeft', 'AltRight', 'IntlBackslash', 'Numpad0', 'ArrowUp']) assert.equal(writes(code), true, code);
+for (const code of ['F1', 'F8', 'F24', 'ControlLeft', 'AltLeft', 'MetaLeft', 'CapsLock', 'ScrollLock', 'Insert', 'PageUp', '']) assert.equal(writes(code), false, code);
+// What a key types is the layout's to say; a browser that cannot say it, or fails to, says nothing.
+const board = (keyboard) => Object.defineProperty(globalThis, 'navigator', { value: { keyboard }, configurable: true });
+board({ getLayoutMap: async () => new Map([['Backquote', '^'], ['KeyZ', 'y']]) });
+assert.equal(await keyTypes('Backquote'), '^');
+assert.equal(await keyTypes('KeyZ'), 'y');
+assert.equal(await keyTypes('F8'), null);
+board({ getLayoutMap: () => Promise.reject(new Error('no')) });
+assert.equal(await keyTypes('KeyZ'), null);
+board(undefined);
+assert.equal(await keyTypes('KeyZ'), null);
 console.log(`keys ok: ${KEYS.length} actions`);

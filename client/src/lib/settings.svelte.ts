@@ -41,6 +41,8 @@ export interface SettingsData {
   gateHold: number;
   /** KeyboardEvent.code of the push-to-talk key. */
   pttKey: string;
+  /** Desktop app: the key talks in a call also while another program is in front. */
+  pttElsewhere: boolean;
   /** Electron accelerators ("Control+Alt+M") that work outside the window in the desktop app; null = none. */
   desktopKeys: { mute: string | null; deafen: string | null };
   sounds: boolean;
@@ -118,6 +120,7 @@ const defaults: SettingsData = {
   gateThreshold: -45,
   gateHold: 300,
   pttKey: 'Backquote',
+  pttElsewhere: false,
   desktopKeys: { mute: null, deafen: null },
   sounds: true,
   cueVolume: 0.6,
@@ -205,6 +208,8 @@ function load(): SettingsData {
   ) as Record<string, string>;
   data.attention = attentionPrefs(stored.attention);
   data.dnd = data.dnd === true;
+  // Only a clear yes: the key is then looked at while other programs are in front.
+  data.pttElsewhere = data.pttElsewhere === true;
   const sound = data.shareSound as unknown;
   data.shareSound = Array.isArray(sound) ? sound.filter((n): n is string => typeof n === 'string').slice(0, 64) : null;
   // Only a clear no switches it off.

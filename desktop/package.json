@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "start": "electron .",
-    "check": "node check.mjs",
+    "check": "node talk.check.mjs && node check.mjs",
     "dist": "node build.mjs"
   },
   "devDependencies": {
@@ -21,9 +21,16 @@
       "main.js",
       "preload.js",
       "update.js",
+      "talk.js",
+      "dbus.js",
       "icons/*.png",
-      "client/**"
+      "client/**",
+      "!node_modules/koffi/{doc,lib,vendor}",
+      "!node_modules/koffi/cnoke.cjs",
+      "!node_modules/koffi/**/*.{hh,inc,def,S,asm}",
+      "!node_modules/@koromix/*/musl_*"
     ],
+    "npmRebuild": false,
     "linux": {
       "target": "AppImage",
       "artifactName": "Schatter-${version}.${ext}",
@@ -46,5 +53,8 @@
   },
   "overrides": {
     "tar": "^8.0.5"
+  },
+  "dependencies": {
+    "koffi": "^3.5.1"
   }
 }
