@@ -454,12 +454,16 @@ private fun SizeChoice(now: String, label: String, onPick: (String) -> Unit) = C
     }
 }
 
-/** That it is the small picture although there is room for more, and whose doing that is. */
+/** That it is not the picture that was wished for, and whose doing that is. */
 @Composable
 private fun BoxScope.SizeNote(why: String, name: String) {
-    val tip = if (why == "line") t("voice.size.lineTip") else t("voice.size.senderTip", "name" to name)
+    val (words, tip) = when (why) {
+        "line" -> t("voice.size.line") to t("voice.size.lineTip")
+        "large" -> t("voice.size.only") to t("voice.size.onlyTip", "name" to name)
+        else -> t("voice.size.sender") to t("voice.size.senderTip", "name" to name)
+    }
     Say(
-        t(if (why == "line") "voice.size.line" else "voice.size.sender"),
+        words,
         Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = Touch + S1)
             .clip(RoundedCornerShape(RadiusS)).background(MediaScrim).semantics { contentDescription = tip }.padding(horizontal = S3, vertical = S1),
         Small, OnMedia, lines = 1,

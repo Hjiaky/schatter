@@ -701,6 +701,10 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
       if (!user || !layer || !layers?.includes(layer) || (f.kind !== 'screen' && f.kind !== 'camera')) return null;
       return { t: 'layer_shown', user, kind: f.kind, layer, layers };
     }
+    case 'line': {
+      const lost = int(f.lost, 0, 100);
+      return lost === undefined ? null : { t: 'line', lost };
+    }
     // What the picture is, is looked at where it is taken (`still.ts`).
     case 'camera_snap':
       return need({ t: 'camera_snap' as const, user: userId(f.user)!, data: str(f.data, MAX_STILL_TEXT)! });

@@ -165,6 +165,8 @@ pub enum Then {
     },
     /// Switch guest mode off.
     GuestsOff(Key),
+    /// Keep the keys here as they are, and leave the keyring alone.
+    SealOff,
     /// A notice with a button to close it.
     Nothing,
 }
@@ -977,6 +979,7 @@ impl Client {
             }
             Then::ImportIdentity(identity) => self.keep_identity(*identity),
             Then::RemoveIdentity { id, .. } => self.send(Cmd::RemoveIdentity(id)),
+            Then::SealOff => self.seal_off(),
             Then::Nothing => {}
         }
         if !back {

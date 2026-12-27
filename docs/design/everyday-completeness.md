@@ -854,8 +854,10 @@ planned above:
 - **There is no `auto` on the wire.** Leaving `layer` out is the same as `h`: what fits a place and a
   line is the client's to know, and what arrives the server's. "Automatic" is a choice at the tile.
 - **The fallback is one for the whole connection**, not one per picture: loss and waiting are the
-  line's, and all pictures come over it. It measures packets missed and the way there and back, which
-  both clients can say; freezes and the jitter buffer are a browser's words only.
+  line's, and all pictures come over it. It goes by the packets lost and the way there and back. The
+  web client first took the loss from the browser's streams; that is also the loss on the way from
+  everyone else to the server, and one person's bad line made everybody's pictures small. Now the
+  server says it (`line`).
 - **VP8's counts are kept per viewer** in `layers::Vp8Counts`, not in `TrackOut` itself.
 - **The native client sends two sizes**, as an encoder on the processor for a third would cost more
   than it gives.
@@ -1075,6 +1077,7 @@ Server → client (new):
 | `camera_codecs` | `accepts` | 7 |
 | `layers_wanted` | `kind, layers` | 8 |
 | `layer_shown` | `user, kind, layer, layers` | 8 |
+| `line` | `lost` | 8 |
 
 `Message` gains `meta?`, `edit?: {ts, sig}`, `reactions?: [{e, n, me}]`.
 New error codes: `kicked`, `banned`, `timed_out`, `quota`, `too_large`, `blocked` (shown to

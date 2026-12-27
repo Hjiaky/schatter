@@ -11,7 +11,7 @@ import { ServerConn, type ConnHooks, type Poke, type ReactionToMine, type Heard 
 import { LocalSounds } from './sounds.svelte';
 import { Staged, type StagedFile } from './staged';
 import { Settings } from './settings.svelte';
-import { cleanName, fingerprint, hasStored, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
+import { canStore, cleanName, fingerprint, hasStored, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
 import { Voice } from './voice.svelte';
 import { createIdentity } from './identity';
 import { AVATAR_KEY, CARD_KEY, keyring } from './keyring.svelte';
@@ -52,7 +52,8 @@ export type Dialog =
   | { kind: 'identity-export'; back: Dialog | null }
   /** Asks for the password of a file; `done` gets what was in it. */
   | { kind: 'identity-unlock'; locked: Locked; done: (id: Identity) => void }
-  | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void; other?: { label: string; run: () => void } };
+  /** `told`: there is nothing to decide, so there is one way out of it. */
+  | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; told?: true; run: () => void; other?: { label: string; run: () => void } };
 
 const UPDATE_CHECK_MS = 5 * 60 * 1000;
 
@@ -166,6 +167,9 @@ export class App {
     onLayerShown: (conn, kind, user, layer, layers) => {
       if (conn === this.voice.conn) this.voice.sizes.onShown(kind, user, layer, layers);
     },
+    onLine: (conn, lost) => {
+      if (conn === this.voice.conn) this.voice.sizes.onLine(lost);
+    },
     onWatchRefused: (conn, user, message) => this.voice.onWatchRefused(conn, user, message),
     onVoiceClosed: (conn, reason) => this.voice.onClosed(conn, reason),
     onVoiceRefused: (conn, what, message) => this.voice.onRefused(conn, what, message),
@@ -243,13 +247,18 @@ export class App {
     // In the desktop app: the key is sealed with the system's keyring, once the window stands.
     void keyring.settle(this.identity);
     // fix-10 (R11-5): a stored identity that could not be read was kept aside, not overwritten; the person is told where.
-    if (identitySetAside) {
+    if (keyring.held !== null) this.tell(t('core.identity.setAsideTitle'), t('core.identity.held'));
+    else if (identitySetAside) this.tell(t('core.identity.setAsideTitle'), t('core.identity.setAside', { key: identitySetAside }));
+    else if (keyring.offer) {
+      // Nobody has to enter a password to be here: whoever had to is told how to do without, once.
+      keyring.offered();
       this.dialog = {
         kind: 'confirm',
-        title: t('core.identity.setAsideTitle'),
-        body: t('core.identity.setAside', { key: identitySetAside }),
-        action: t('common.close'),
-        run: () => {},
+        title: t('core.keyring.offerTitle'),
+        body: `${t('core.keyring.offer')} ${t('settings.keyring.unsealBody')}`,
+        action: t('settings.keyring.unseal'),
+        danger: true,
+        run: () => void keyring.switchOff(this.identity).then((done) => done || this.tell(t('settings.keyring.unseal'), t('core.keyring.notKept'))),
       };
     }
   }
@@ -940,13 +949,29 @@ export class App {
     const name = cleanName(raw);
     if (nameProblem(name, this.nameLimit)) return false;
     this.identity = { ...this.identity, name };
-    saveIdentity(this.identity);
+    if (!saveIdentity(this.identity)) this.notStored(t('core.identity.nameUnkept'));
     if (!this.started) {
       this.start();
     } else {
       for (const s of this.servers) s.setName(name);
     }
     return true;
+  }
+
+  /** Tells something about who one is, over whatever is open, which comes back after it. */
+  private tell(title: string, body: string): void {
+    const back = this.dialog;
+    this.dialog = { kind: 'confirm', title, body, action: t('common.close'), told: true, run: () => (this.dialog = back) };
+  }
+
+  private toldSession = false;
+  /** Says that what was just done holds for this session only: `full`, or once that nothing is ever stored here. */
+  private notStored(full: string): void {
+    if (canStore()) this.tell(t('core.identity.unkeptTitle'), full);
+    else if (!this.toldSession) {
+      this.toldSession = true;
+      this.tell(t('core.identity.unkeptTitle'), t('core.identity.session'));
+    }
   }
 
   // ------------------------------------------------------------------ games
@@ -1185,7 +1210,9 @@ export class App {
       action: t('settings.identity.replace'),
       danger: true,
       other: { label: t('settings.identity.exportFirst'), run: () => (this.dialog = { kind: 'identity-export', back: ask }) },
-      run: () => this.takeIdentity(next),
+      run: () => {
+        if (!this.takeIdentity(next)) this.say(t('core.keyring.notKept'));
+      },
     };
     this.dialog = ask;
   }
@@ -1350,11 +1377,18 @@ export class App {
     }
   }
 
-  /** Replace the identity with an imported one and reconnect everywhere. */
-  takeIdentity(found: Identity): void {
+  /** Replace the identity with an imported one and reconnect everywhere. False, and nothing changed, where it could not be stored. */
+  takeIdentity(found: Identity): boolean {
     const next = { ...found, name: found.name || this.identity.name };
+    const other = next.pub !== this.identity.pub;
+    // The one that goes is kept beside it, as the native client keeps `identity.previous-<key>.json`:
+    // an import does not lose a key that was never exported. Where there is no room for either, it
+    // stays who it was. Where nothing can be stored at all there is nothing to lose: it is who one is
+    // for this session, as whoever was here before was.
+    const kept = (!other || !this.identity.name || keyring.keepPrevious(this.identity)) && saveIdentity(next);
+    if (!kept && canStore()) return false;
     this.voice.leave();
-    if (next.pub !== this.identity.pub) {
+    if (other) {
       // The picture kept here was chosen for the identity that goes; it is not the new one's to wear.
       this.avatar = null;
       saveJson(AVATAR_KEY, null);
@@ -1367,17 +1401,15 @@ export class App {
         /* storage blocked: nothing was kept anyway */
       }
     }
-    // The one that goes is kept beside it, as the native client keeps `identity.previous-<key>.json`:
-    // an import does not lose a key that was never exported.
-    if (next.pub !== this.identity.pub && this.identity.name) keyring.keepPrevious(this.identity);
     this.identity = next;
-    saveIdentity(next);
     this.inbox.setUser(next.pub);
     if (this.started) {
       for (const s of this.servers) s.reconnect();
     } else if (next.name) {
       this.start();
     }
+    if (!kept) this.tell(t('core.identity.unkeptTitle'), t('core.identity.session'));
+    return true;
   }
 }
 

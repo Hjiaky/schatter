@@ -10,6 +10,8 @@
 //   is asked for itself first (dbus.js), and one that is not up yet can still be tried again.
 // - Where the keyring is locked its own calls wait for a person. So each has an end here, and what
 //   is still being waited for is picked up by the next call instead of asked for twice.
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { connect } from './dbus.js';
 
 const SECRETS = 'org.freedesktop.secrets';
@@ -52,6 +54,22 @@ export async function probe(env = process.env, ms = PROBE_MS) {
 }
 
 /**
+ * What has to be over before a key the keyring gives back is known to be kept: null where that
+ * cannot be told. A keyring on Linux may have it in its memory only, and that may outlive the app
+ * and even the login (a login that is let linger keeps its services), but never the computer's
+ * being started anew. DPAPI on Windows remembers nothing that could be forgotten.
+ */
+export function since(platform = process.platform, file = '/proc/sys/kernel/random/boot_id') {
+  if (platform !== 'linux') return `run:${randomUUID()}`;
+  try {
+    const id = readFileSync(file, 'utf8').trim();
+    return /^[0-9a-f-]{36}$/.test(id) ? `boot:${id}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * `crypt` is Electron's safeStorage; `ready` answers as `probe` does; `restart` starts the app
  * again. Everything that comes back is `{ why }` where it did not work: `none`, `locked`, `late` as
  * above, `wrong` for a keyring that is there and does not open what was sealed.
@@ -63,6 +81,9 @@ export function keyring({ crypt, restart, platform = process.platform, ready = p
   let refused = false;
   /** What it did not open with the key it has, which stays the same until a new start. */
   const dead = new Set();
+
+  /** What was opened only after the system had asked the person. */
+  const asked = new Set();
 
   const once = (name, fn) => {
     if (!waiting.has(name)) {
@@ -108,12 +129,13 @@ export function keyring({ crypt, restart, platform = process.platform, ready = p
         const not = await ready();
         // A locked one is asked: then the system puts its question to the person.
         if (not && (not !== 'locked' || quiet === true)) return { why: not };
+        if (not) asked.add(sealed);
       }
       const wait = Math.min(Math.max(Number(ms) || 0, 0), WAIT_MAX_MS);
       try {
         const opened = await within(wait, once(name, () => crypt.decryptStringAsync(Buffer.from(sealed, 'base64'))));
         if (opened === LATE) return { why: 'late' };
-        return { text: opened.result, again: opened.shouldReEncrypt === true };
+        return { text: opened.result, again: opened.shouldReEncrypt === true, ...(asked.has(sealed) ? { asked: true } : {}) };
       } catch {
         // Not opened: is the keyring there at all, or did the person say no to it?
         refused = !(await encrypt('x').catch(() => null));

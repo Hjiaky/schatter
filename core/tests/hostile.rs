@@ -3537,6 +3537,7 @@ fn honest_of_each() -> Vec<Value> {
         json!({"t": "layers_wanted", "kind": "screen", "layers": ["l", "h"]}),
         json!({"t": "layer_shown", "user": u, "kind": "camera", "layer": "m",
                "layers": ["l", "m", "h"]}),
+        json!({"t": "line", "lost": 12}),
     ]
 }
 
@@ -3844,6 +3845,17 @@ async fn these_frames_with_the_wrong_types_or_without_what_they_need_are_refused
                 ("layers", Some(json!(["l", "h"]))),
             ],
         ),
+        (
+            "line",
+            vec![
+                ("lost", None),
+                ("lost", Some(json!(-1))),
+                ("lost", Some(json!(101))),
+                ("lost", Some(json!(0.5))),
+                ("lost", Some(json!(1e30))),
+                ("lost", Some(json!("12"))),
+            ],
+        ),
     ] {
         let good = honest(kind);
         for (way, value) in ways {
@@ -4006,6 +4018,7 @@ async fn these_frames_for_what_is_not_there_change_nothing_held() {
         "camera_snap",
         "layers_wanted",
         "layer_shown",
+        "line",
     ] {
         // Again and again, for a channel and a message nobody has.
         let frame = Frame::parse(&honest(kind).to_string()).unwrap();

@@ -78,6 +78,18 @@ export function saveJson(key: string, value: unknown): boolean {
   }
 }
 
+/** Whether anything can be stored here at all: a full storage can, a blocked one cannot. */
+export function canStore(): boolean {
+  try {
+    if (localStorage.length > 0) return true;
+    localStorage.setItem('schatter.try', '1');
+    localStorage.removeItem('schatter.try');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Lets go of something kept under a key that is no longer used. */
 export function forgetJson(key: string): void {
   try {

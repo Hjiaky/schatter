@@ -3,15 +3,17 @@
   import { t } from '../lib/i18n.svelte';
   import type { Picture } from '../lib/layers';
 
-  /** Says over a picture that it is the small one although there is room for more, and why. */
+  /** Says over a picture that it is not in the size that was wished for, and why. */
   let { user, kind, name }: { user: string; kind: Picture; name: string } = $props();
 
   const why = $derived(app.voice.sizes.why[`${kind}:${user}`]);
+  const words = $derived(why === 'line' ? t('voice.size.line') : why === 'large' ? t('voice.size.only') : t('voice.size.sender'));
+  const tip = $derived(why === 'line' ? t('voice.size.lineTip') : t(why === 'large' ? 'voice.size.onlyTip' : 'voice.size.senderTip', { name }));
 </script>
 
 {#if why}
-  <span class="note" class:camera={kind === 'camera'} role="status" data-testid="{kind}-small-{user}" title={why === 'line' ? t('voice.size.lineTip') : t('voice.size.senderTip', { name })}>
-    {why === 'line' ? t('voice.size.line') : t('voice.size.sender')}
+  <span class="note" class:camera={kind === 'camera'} role="status" data-testid="{kind}-small-{user}" title={tip}>
+    {words}
   </span>
 {/if}
 

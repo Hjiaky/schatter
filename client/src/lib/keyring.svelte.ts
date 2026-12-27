@@ -2,14 +2,23 @@
 // the desktop app its secret is sealed with the system's keyring (desktop/keyring.js), and the
 // first rule of that is that nobody loses who they are:
 //
-// - The plain key goes only once a sealed one was opened again by a later start of the app. Until
-//   then both are kept: what only this run could open would be worth nothing. That holds for every
-//   key that comes here, made new, imported or put aside.
+// - The plain key goes only once a sealed one was opened again after everything the keyring may have
+//   had in its memory only was gone: on Linux after the computer was started anew, on Windows at a
+//   later start of the app (`DesktopBridge.keyringSince`). Until then both are kept. That holds for
+//   every key that comes here, made new, imported or put aside.
 // - A sealed one that does not open is never written over and never replaced by a new identity on
 //   its own: components/Locked.svelte says what is wrong and what can be done.
 //
-// Dropped, a plain key can still be read in the file Chromium keeps this storage in. From the first
-// time one was written the storage is marked (`RENEW_KEY`), and the mark goes only with a new file.
+// The second rule is that nobody has to enter a password for this, the keyring's own included:
+//
+// - By itself the plain key goes only where what was sealed opened without a question to the person,
+//   and the keyring asked for none since the computer was started. Else only "Seal it now" does it.
+// - A keyring may be locked later all the same. Whoever had to open it is offered once to switch the
+//   sealing off, which the settings offer always (`switchOff`). Off, the keyring is left alone.
+//
+// Dropped, a plain key can still be read in the file Chromium keeps this storage in. What takes its
+// place says so (`renew`), and says it until there is a new file. That needs no room of its own:
+// the storage may be full, and then everything here has to go on as well.
 import { ed25519 } from '@noble/curves/ed25519.js';
 import type { Identity } from './identity';
 import type { KeyringWhy } from './protocol';
@@ -29,56 +38,97 @@ export const CARD_KEY = 'schatter.card';
 interface Stored {
   secret?: string;
   sealed?: string;
-  /** The one before, which a later start opened, while `sealed` was not opened by one yet. */
+  /** The one before, which is known to last, while `sealed` is not yet. */
   was?: string;
+  /** What `sealed` has to outlast before it is known to last (`keyringSince` when it was made). */
+  since?: string;
+  /** A plain key lay here since the storage's file was made: it is to be made anew. */
+  renew?: true;
   pub?: string;
   name?: string;
 }
 
 /** Says that everything was written again after `renew`. */
 const RENEWED_KEY = 'schatter.renewed';
-/** A plain key was written since the storage's file was made: it is to be made anew. */
+/** Said `renew` for all of the storage in an earlier version. */
 const RENEW_KEY = 'schatter.renew';
+
+/** What the person chose: sealing switched `off`; or that they were `offered` that. */
+const CHOICE_KEY = 'schatter.keyring';
+/** Since when the keyring wanted a password: `keyringSince` at a start that found it locked. */
+const ASKED_KEY = 'schatter.keyring.asked';
 
 const isSecret = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 const bridge = () => (typeof window === 'undefined' ? undefined : window.schatterDesktop);
 /** How long the window waits for the keyring before it says that it waits. */
 const START_MS = 3000;
+/** How long one try of the person's own waits for them to answer the system's question. */
+const ASK_MS = 60_000;
 
 function stored(): Stored | null {
   const kept = loadJson<Stored | null>(IDENTITY_KEY, null);
   return kept && typeof kept === 'object' ? kept : null;
 }
 
-/** Writes and reads back. A plain key, where it is to be sealed, marks the storage first. */
-function write(kept: Stored, at = IDENTITY_KEY): boolean {
+const at = (key: string) => loadJson<Stored | null>(key, null);
+
+/** Writes and reads back. False where it was not stored: then what was there still is. */
+function write(kept: Stored, key = IDENTITY_KEY): boolean {
   try {
-    if (kept.secret && bridge()?.seal) localStorage.setItem(RENEW_KEY, '1');
-    const text = JSON.stringify(kept);
-    localStorage.setItem(at, text);
-    return localStorage.getItem(at) === text;
+    const { renew: _, ...rest } = kept;
+    const before = at(key);
+    const renew = !kept.secret && (isSecret(before?.secret) || before?.renew);
+    const text = JSON.stringify(renew ? { ...rest, renew } : rest);
+    localStorage.setItem(key, text);
+    return localStorage.getItem(key) === text;
   } catch {
     return false;
   }
 }
 
-const marked = () => localStorage.getItem(RENEW_KEY) !== null;
+/** Whether what was sealed then has outlasted what a keyring may have had in its memory only. */
+const lasted = (since?: string) => !!since && !!bridge()?.keyringSince && since !== bridge()?.keyringSince;
+const now = () => bridge()?.keyringSince ?? undefined;
+const off = () => localStorage.getItem(CHOICE_KEY) === 'off';
+/** Whether the keyring wanted a password since the computer was started. */
+const asked = () => !!now() && localStorage.getItem(ASKED_KEY) === now();
+function noteAsked(): void {
+  try {
+    if (!asked() && now()) localStorage.setItem(ASKED_KEY, now()!);
+  } catch {
+    /* no room: at worst one who opens the keyring by other means has the key sealed by this */
+  }
+}
+
 /** Where the ones put aside are. */
 const aside = () => Object.keys(localStorage).filter((k) => k.startsWith(`${PREVIOUS_KEY}.`));
+/** Whether a plain key can be read here: in an entry, or in what the storage's file still holds. */
+const readable = () => localStorage.getItem(RENEW_KEY) !== null || [IDENTITY_KEY, ...aside()].some((k) => isSecret(at(k)?.secret) || !!at(k)?.renew);
 
 class Keyring {
   /**
-   * How the key is kept, for the settings: sealed; sealed from the next start on; or as it is, and
-   * why. Null in a browser and before it is known.
+   * How the key is kept, for the settings: sealed; as it is until the next start (`next`) or until
+   * the computer was started anew (`boot`); as it is, since the system does not say when that was
+   * (`unsure`), the sealed one could not be stored (`unwritten`) or the person wants it so (`off`);
+   * or as it is, and why. Null in a browser and before it is known.
    */
-  how = $state<'sealed' | 'next' | KeyringWhy | null>(null);
+  how = $state<'sealed' | 'next' | 'boot' | 'unsure' | 'unwritten' | 'off' | KeyringWhy | null>(null);
   /**
-   * The secret sealed last, and as what; `was` beside it as in `Stored`. `proven`: one of the two was
-   * opened by a start after the one that made it.
+   * The secret sealed last, and as what; `was` and `since` as in `Stored`. `proven`: one of the two
+   * is known to last.
    */
-  private sealed: { secret: string; as: string; was?: string; proven: boolean } | null = null;
+  private sealed: { secret: string; as: string; was?: string; since?: string; proven: boolean } | null = null;
   /** The system has a better key by now: to be sealed anew with it. */
   private anew = false;
+  /**
+   * What is stored as the identity and does not read, where there was no room to put it aside. It
+   * stays there, and nothing is written over it.
+   */
+  held: string | null = null;
+  /** All of the storage was written back, as far as it had to be. If not, a later start does it, over what is kept now. */
+  private whole = true;
+  /** The keyring wanted a password at this start, and the person was never offered to do without. */
+  offer = false;
   /** What the sealed key held, once it was opened. */
   opened: Identity | null = null;
 
@@ -86,6 +136,11 @@ class Keyring {
   get shut(): boolean {
     const kept = stored();
     return !this.opened && typeof kept?.sealed === 'string' && !isSecret(kept.secret);
+  }
+
+  /** Whether anybody is stored here, opened or not. */
+  get there(): boolean {
+    return localStorage.getItem(IDENTITY_KEY) !== null;
   }
 
   /** Whose the sealed identity says it is, as far as that is known without opening it. */
@@ -99,18 +154,35 @@ class Keyring {
     const raw = localStorage.getItem(IDENTITY_KEY);
     const kept = stored();
     if (!kept?.sealed) return 'wrong';
-    let as = kept.sealed;
-    let said = await this.unseal(as, kept.pub, how);
-    if (said === 'wrong' && kept.was) said = await this.unseal((as = kept.was), kept.pub, how);
+    const { said, sealed } = await this.tried({ as: kept.sealed, was: kept.was, since: kept.since }, !kept.secret && !kept.was, kept.pub, how);
     if (typeof said === 'string') return said;
     // Another took its place while the system was asking: what it says now is of nobody here.
     if (localStorage.getItem(IDENTITY_KEY) !== raw) return 'wrong';
-    this.sealed = { secret: said.text, as, proven: true };
+    if (said.asked) {
+      noteAsked();
+      this.offer = localStorage.getItem(CHOICE_KEY) === null;
+    }
+    this.sealed = sealed;
     this.anew = said.again;
     this.opened = { secret: said.text, pub: said.pub, name: this.whose.name };
-    this.how = marked() ? 'next' : 'sealed';
+    this.how = readable() ? this.soon : 'sealed';
     if (kept.was) this.keep(this.opened);
     return null;
+  }
+
+  /** Opens what was sealed, or the one before it, and says which of them is known to last. `alone`: nothing lay beside it. */
+  private async tried(kept: { as: string; was?: string; since?: string }, alone: boolean, pub: string | undefined, how: { ms?: number; quiet?: boolean; again?: boolean }) {
+    let { as } = kept;
+    // With nothing beside it, it was known to last when the rest went.
+    // By itself (`quiet`) it does not count where the keyring wanted a password meanwhile.
+    let lasts = alone || (lasted(kept.since) && !(how.quiet && asked()));
+    let said = await this.unseal(as, pub, how);
+    if (said === 'wrong' && kept.was) {
+      said = await this.unseal((as = kept.was), pub, how);
+      lasts = true;
+    }
+    if (typeof said === 'string') return { said, sealed: null };
+    return { said, sealed: { secret: said.text, as, ...(lasts ? {} : { was: kept.was, since: kept.since ?? now() }), proven: lasts || !!kept.was } };
   }
 
   /** What was sealed for `pub`, or why it does not open. Whoever it opens as has to be who was put in. */
@@ -121,22 +193,51 @@ class Keyring {
     return { ...said, pub };
   }
 
-  /** Keeps `id`. Written before this returns, and whatever happens after, it can be opened. */
-  keep(id: Identity): void {
-    this.latest = id;
-    const { secret, pub, name } = id;
-    if (this.sealed?.secret !== secret) {
-      write({ secret, pub, name });
-      if (bridge()?.seal) void this.seal(id);
-      return;
-    }
-    const { as, was, proven } = this.sealed;
-    const kept = { sealed: as, ...(was ? { was } : {}), pub, name };
-    // Written and read back; where it was not, as it is.
-    if (!proven || !write(kept)) write({ secret, ...kept });
+  /** What a key that lies here as it is waits for. */
+  private get soon(): 'next' | 'boot' | 'unsure' {
+    const since = now();
+    return !since ? 'unsure' : since.startsWith('boot:') ? 'boot' : 'next';
   }
 
-  private latest: Identity | null = null;
+  /**
+   * Keeps `id`. Written before this returns, and whatever happens after, it can be opened. False
+   * where it could not be stored: then what was stored before still is.
+   */
+  keep(id: Identity): boolean {
+    if (!this.whole || !this.release()) return false;
+    const { secret, pub, name } = id;
+    if (this.sealed?.secret !== secret) {
+      if (!write({ secret, pub, name })) return false;
+      this.latest = id;
+      if (this.how === 'sealed') this.how = off() ? 'off' : this.soon;
+      if (bridge()?.seal) void this.seal(id);
+      return true;
+    }
+    this.latest = id;
+    const { as, was, since, proven } = this.sealed;
+    return write({ ...(proven ? {} : { secret }), sealed: as, ...(was ? { was } : {}), ...(since ? { since } : {}), pub, name });
+  }
+
+  /** Puts aside what is stored as the identity and does not read. Where it is then; null where there is no room. */
+  setAside(raw: string): string | null {
+    const key = `${UNREADABLE_KEY}.${Date.now()}`;
+    try {
+      localStorage.setItem(key, raw);
+      this.held = null;
+      return key;
+    } catch {
+      this.held = raw;
+      return null;
+    }
+  }
+
+  /** Whether the identity may be written: nothing is held there, or there is room for it by now. */
+  private release(): boolean {
+    return this.held === null || this.setAside(this.held) !== null;
+  }
+
+  /** Who was kept last. */
+  private latest: Identity = { secret: '', pub: '', name: '' };
 
   /** Seals a secret and opens it again. What was made, or why not. */
   private async make(secret: string, ask = false): Promise<{ sealed: string } | { why: KeyringWhy }> {
@@ -151,27 +252,115 @@ class Keyring {
   /** Seals `id` and keeps it so. With `ask` the system may put a question to the person. */
   async seal(id: Identity, ask = false): Promise<void> {
     this.latest = id;
-    if (!bridge()?.seal) return;
+    if (!bridge()?.seal || this.held !== null) return;
+    if (ask && off()) this.choose('offered');
+    if (off()) return;
+    // Renamed meanwhile, or another one by now: that one is kept, and seals itself. Or switched off.
+    const same = () => this.latest.secret === id.secret && !off();
+    const before = this.sealed?.secret === id.secret ? this.sealed : null;
+    if (before && !before.proven) {
+      // Sealed already, by a start whose keyring opened. It may be known to last by now, which a new
+      // one is not: it goes only where the keyring says that it will never open it.
+      const { said, sealed } = await this.tried(before, false, id.pub, ask ? { ms: ASK_MS } : { quiet: true });
+      if (!same()) return;
+      if (typeof said === 'object') {
+        this.sealed = sealed;
+        this.anew = said.again;
+        this.how = this.keep(this.latest) ? this.soon : 'unwritten';
+        if (ask) await this.rest();
+        return;
+      }
+      if (said !== 'wrong') {
+        this.how = said;
+        return;
+      }
+      this.sealed = null;
+    }
     const made = await this.make(id.secret, ask);
-    // Renamed meanwhile, or another one by now: that one is kept, and seals itself.
-    const now: Identity = this.latest;
-    if (now.secret !== id.secret) return;
+    if (!same()) return;
     const had = this.sealed?.secret === id.secret && this.sealed.proven ? this.sealed : null;
     if ('sealed' in made) {
-      // The one a later start has opened stays beside a new one until that was opened by one too.
-      this.sealed = { secret: id.secret, as: made.sealed, ...(had ? { was: had.as } : {}), proven: !!had };
-      if (!had) this.how = 'next';
-      return this.keep(now);
+      // The one that is known to last stays beside a new one until that is known to as well.
+      this.sealed = { secret: id.secret, as: made.sealed, since: now(), ...(had ? { was: had.was ?? had.as } : {}), proven: !!had };
+      const kept = this.keep(this.latest);
+      // No room for it: what is stored is what there was.
+      if (!kept) this.sealed = had;
+      if (!had) this.how = kept ? this.soon : 'unwritten';
+      if (ask) await this.rest();
+      return;
     }
     if (had) return;
     this.sealed = null;
     this.how = made.why;
-    write({ secret: now.secret, pub: now.pub, name: now.name });
+    const { secret, pub, name } = this.latest;
+    write({ secret, pub, name });
+  }
+
+  /** With the keyring open on the person's word: those put aside as well. The new file waits for the next start, when nothing else writes to it. */
+  private async rest(): Promise<void> {
+    const left = await this.drop(true);
+    if (!left && this.how === this.soon) this.how = 'next';
+    await this.sealAside();
+  }
+
+  /** The person was offered to switch the sealing off, once. */
+  offered(): void {
+    this.offer = false;
+    if (!off()) this.choose('offered');
+  }
+
+  private choose(what: 'off' | 'offered' | null): boolean {
+    try {
+      if (what) localStorage.setItem(CHOICE_KEY, what);
+      else localStorage.removeItem(CHOICE_KEY);
+      return true;
+    } catch {
+      if (what === 'offered') localStorage.removeItem(CHOICE_KEY);
+      return false;
+    }
+  }
+
+  /**
+   * Keeps every identity here as it is from now on, and leaves the keyring alone. The choice is
+   * stored first: a start that finds a sealed key then goes on with this. False where the key could
+   * not be stored: then nothing changed.
+   */
+  async switchOff(id: Identity): Promise<boolean> {
+    if (!this.whole || this.held !== null) return false;
+    const before = localStorage.getItem(CHOICE_KEY);
+    if (!this.choose('off')) return false;
+    if (!this.layOpen(id)) {
+      this.choose(before === 'offered' ? 'offered' : null);
+      return false;
+    }
+    await this.layAsideOpen();
+    return true;
+  }
+
+  /** Stores the identity as it is. What is sealed goes only once the plain key beside it was read back. */
+  private layOpen({ secret, pub, name }: Identity): boolean {
+    if (!write({ ...stored(), secret, pub, name })) return false;
+    write({ secret, pub, name });
+    this.latest = { secret, pub, name };
+    this.sealed = null;
+    this.how = 'off';
+    return true;
+  }
+
+  /** The same for those put aside, as far as the keyring opens them without a question. */
+  private async layAsideOpen(): Promise<void> {
+    for (const key of aside()) {
+      const kept = at(key);
+      if (!kept?.sealed) continue;
+      const said = isSecret(kept.secret) ? null : await this.unseal(kept.sealed, kept.pub, { quiet: true });
+      const secret = said === null ? kept.secret : typeof said === 'object' ? said.text : null;
+      if (secret && off() && write({ ...kept, secret }, key)) write({ secret, pub: kept.pub, name: kept.name }, key);
+    }
   }
 
   /**
    * Before the app is loaded (main.ts): null once there may be an identity, or why the one here does
-   * not open. Where an earlier start sealed the key and it opens now, the plain one goes.
+   * not open. Where what was sealed is known to last by now, the plain key goes.
    */
   async begin(): Promise<KeyringWhy | null> {
     const desktop = bridge();
@@ -179,65 +368,89 @@ class Keyring {
     // The storage was made anew (`renew`). Found back as it was written, the copy may go; a start
     // that ended before that is made good from it.
     const left = desktop.storageLeft;
-    if (left && localStorage.getItem(RENEWED_KEY) === null) this.putBack(left);
+    if (left && localStorage.getItem(RENEWED_KEY) === null) {
+      // Nobody new is made because the one there is did not come back.
+      if (!(await this.putBack(left)) && !this.there) throw new Error('the storage could not be written back');
+    }
     else if (left) await desktop.storageKept?.();
     else localStorage.removeItem(RENEWED_KEY);
     const kept = stored();
-    // Written by an app that did not mark it yet.
-    if (desktop.seal && [kept, ...aside().map((at) => loadJson<Stored | null>(at, null))].some((k) => isSecret(k?.secret))) localStorage.setItem(RENEW_KEY, '1');
     if (this.shut) {
       const why = await this.open();
       if (!why) await this.clean();
       return why;
     }
+    if (off()) {
+      const { secret, pub = '', name = '' } = kept ?? {};
+      if (kept?.sealed && isSecret(secret)) this.layOpen({ secret, pub, name });
+      this.how = 'off';
+      await this.layAsideOpen();
+      return null;
+    }
     if (!kept?.sealed || !isSecret(kept.secret)) return null;
     const why = await this.open({ quiet: true });
     if (!why && this.opened?.secret === kept.secret) {
-      this.keep(this.opened);
+      if (!this.keep(this.opened)) this.how = 'unwritten';
       await this.clean();
       return null;
     }
     // Still there as it is, and that is who we are. What was sealed stays for a start that can open
     // it, unless the keyring says that it never will.
+    if (why === 'locked') noteAsked();
     this.opened = null;
-    this.sealed = why && why !== 'wrong' ? { secret: kept.secret, as: kept.sealed, proven: false } : null;
+    this.sealed = why && why !== 'wrong' ? { secret: kept.secret, as: kept.sealed, was: kept.was, since: kept.since, proven: false } : null;
     this.how = why;
     return null;
   }
 
   /** Once the window stands: a key that is still here as it is gets sealed, and those put aside. */
   async settle(id: Identity): Promise<void> {
-    if (!bridge()?.seal) return;
+    if (!bridge()?.seal || this.held !== null || off()) return;
     if (!this.sealed || (this.anew && !this.sealed.was)) await this.seal(id);
-    for (const at of aside()) {
-      const kept = loadJson<Stored | null>(at, null);
+    await this.sealAside();
+  }
+
+  private async sealAside(): Promise<void> {
+    for (const key of aside()) {
+      const kept = at(key);
       if (!kept || !isSecret(kept.secret) || kept.sealed) continue;
       const made = await this.make(kept.secret);
       // It would be the same for each.
-      if ('why' in made) return;
-      write({ ...kept, sealed: made.sealed }, at);
+      if ('why' in made || off()) return;
+      if (!write({ ...kept, sealed: made.sealed, since: now() }, key)) this.how = 'unwritten';
     }
   }
 
   /**
-   * With the keyring open: of those put aside, the plain key goes where an earlier start sealed it
-   * and that opens. Once no plain key is left, the storage gets a new file. Whatever does not work
-   * is tried again at the next start, and until then the settings do not say that it is done.
+   * Before anything else is here (main.ts, Locked.svelte), with the keyring open: once no plain key
+   * is stored any more, the storage gets a new file. Whatever does not work is tried again at the
+   * next start, and until then the settings do not say that it is done.
    */
   async clean(): Promise<void> {
-    if (!marked()) return;
-    let left = isSecret(stored()?.secret);
-    for (const at of aside()) {
-      const kept = loadJson<Stored | null>(at, null);
-      if (!kept || !isSecret(kept.secret)) continue;
-      const { secret, sealed, ...rest } = kept;
-      const said = sealed ? await this.unseal(sealed, kept.pub, { quiet: true }) : 'none';
-      if (sealed && typeof said === 'object' && said.text === secret && write({ sealed, ...rest }, at)) continue;
-      left = true;
-      // To be sealed anew once the window stands.
-      if (said === 'wrong') write({ secret, ...rest }, at);
+    if (off()) {
+      // Switched off, and not all of it was done.
+      if (this.opened && this.layOpen(this.opened)) await this.layAsideOpen();
+      return;
     }
-    if (!left && (await this.renew())) this.how = 'sealed';
+    if (!readable()) return;
+    if (await this.drop(false)) return;
+    this.how = (await this.renew()) ? 'sealed' : 'next';
+  }
+
+  /** Of those put aside, the plain key goes where what was sealed is known to last. Whether one is left, or the identity's own. `byHand`: on the person's word, whatever the keyring wanted before. */
+  private async drop(byHand: boolean): Promise<boolean> {
+    for (const key of aside()) {
+      const kept = at(key);
+      if (!kept || !isSecret(kept.secret)) continue;
+      const { secret, sealed, since, ...rest } = kept;
+      const said = sealed ? await this.unseal(sealed, kept.pub, { quiet: true }) : 'none';
+      const opens = typeof said === 'object' && said.text === secret;
+      if (opens && lasted(since) && (byHand || !asked())) write({ sealed, ...rest }, key);
+      else if (opens && !since && now()) write({ ...kept, since: now() }, key);
+      // To be sealed anew once the window stands.
+      else if (said === 'wrong') write({ secret, ...rest }, key);
+    }
+    return [IDENTITY_KEY, ...aside()].some((key) => isSecret(at(key)?.secret));
   }
 
   /**
@@ -248,23 +461,35 @@ class Keyring {
    */
   private async renew(): Promise<boolean> {
     const all = Object.fromEntries(Object.keys(localStorage).map((k) => [k, localStorage.getItem(k) ?? '']));
-    delete all[RENEW_KEY];
     const made = (await bridge()?.renewStorage?.(all)) === true;
+    return (await this.putBack(all, made)) && made;
+  }
+
+  /** Writes `all` back. `renewed`: into a new file, so that nothing has to be said of the old one any more. */
+  private async putBack(all: Record<string, string>, renewed = false): Promise<boolean> {
     try {
-      this.putBack(all);
-      if (made) localStorage.removeItem(RENEW_KEY);
-      else localStorage.setItem(RENEW_KEY, '1');
-      return made;
+      // The word that all of it is back is said last, whatever an earlier time left in `all`.
+      for (const [k, v] of Object.entries(all)) if (k !== RENEWED_KEY) localStorage.setItem(k, v);
+      if (renewed) {
+        localStorage.removeItem(RENEW_KEY);
+        for (const key of [IDENTITY_KEY, ...aside()]) {
+          const { renew, ...rest } = at(key) ?? {};
+          if (renew) localStorage.setItem(key, JSON.stringify(rest));
+        }
+      }
     } catch (e) {
       // Not all of it went back: without the word that it did, the next start does it from the copy.
       console.error('[schatter] the storage is not whole', e);
+      this.whole = false;
       return false;
     }
-  }
-
-  private putBack(all: Record<string, string>): void {
-    for (const [k, v] of Object.entries(all)) localStorage.setItem(k, v);
-    localStorage.setItem(RENEWED_KEY, '1');
+    try {
+      localStorage.setItem(RENEWED_KEY, '1');
+    } catch {
+      // No room for the word. All is back, so the copy goes now: later it would be older than what is here.
+      await bridge()?.storageKept?.();
+    }
+    return true;
   }
 
   /**
@@ -272,6 +497,7 @@ class Keyring {
    * new one is made at the start that follows. False where that cannot be stored: then nothing changed.
    */
   replaceShut(id: Identity | null): boolean {
+    if (!this.whole) return false;
     try {
       const raw = localStorage.getItem(IDENTITY_KEY);
       const { pub } = this.whose;
@@ -286,15 +512,16 @@ class Keyring {
     }
   }
 
-  /** `id` put aside, as it is kept now, before another takes its place. */
-  keepPrevious(id: Identity): void {
+  /** `id` put aside, as it is kept now, before another takes its place. False where it could not be. */
+  keepPrevious(id: Identity): boolean {
+    if (!this.whole || !this.release()) return false;
     const { secret, pub, name } = id;
     const had = this.sealed?.secret === secret ? this.sealed : null;
-    const kept: Stored = { ...(had?.proven ? {} : { secret }), ...(had ? { sealed: had.was ?? had.as } : {}), pub, name };
+    const kept: Stored = { ...(had?.proven ? {} : { secret, since: had?.since }), ...(had ? { sealed: had.was ?? had.as } : {}), pub, name };
     try {
-      this.putAside(JSON.stringify(kept), pub);
+      return this.putAside(JSON.stringify(kept), pub);
     } catch {
-      /* storage full or blocked: nothing more can be done here */
+      return false; // storage full or blocked
     }
   }
 
@@ -304,19 +531,18 @@ class Keyring {
    */
   private putAside(raw: string, pub: string): boolean {
     const { secret, sealed } = JSON.parse(raw) as Stored;
-    const same = (at: string) => {
-      const there = loadJson<Stored | null>(at, null);
+    const same = (key: string) => {
+      const there = at(key);
       return !!there && (secret ? there.secret === secret : !!sealed && there.sealed === sealed);
     };
     const name = `${PREVIOUS_KEY}.${pub.slice(0, 8)}`;
-    let at = name;
-    for (let n = 1; localStorage.getItem(at) !== null; n++) {
-      if (same(at)) return true;
-      at = `${name}.${n}`;
+    let key = name;
+    for (let n = 1; localStorage.getItem(key) !== null; n++) {
+      if (same(key)) return true;
+      key = `${name}.${n}`;
     }
-    if (secret && bridge()?.seal) localStorage.setItem(RENEW_KEY, '1');
-    localStorage.setItem(at, raw);
-    return localStorage.getItem(at) === raw;
+    localStorage.setItem(key, raw);
+    return localStorage.getItem(key) === raw;
   }
 }
 

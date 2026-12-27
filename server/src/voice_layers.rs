@@ -249,22 +249,11 @@ async fn what_does_not_arrive_is_made_up_for_by_what_does() {
     b.film(&mut sender, &both, WHOLE, 1).await;
     b.film(&mut sender, &both, PART, 4).await;
     assert_eq!(b.seen(2), [Layer::High; 5]);
-    // Both stand still for longer than a layer may be missed: a screen on
-    // which nothing happens is no reason to change anything.
-    let ago = |b: &mut Bench, layer: Layer| {
-        b.peer(1)
-            .screen
-            .heard
-            .hear(layer, Instant::now() - Duration::from_secs(5));
-    };
-    ago(&mut b, Layer::Low);
-    ago(&mut b, Layer::High);
-    b.let_pass(2);
-    b.film(&mut sender, &[Layer::High], PART, 1).await;
-    b.film(&mut sender, &[Layer::Low], WHOLE, 1).await;
-    assert_eq!(b.seen(2), [Layer::High]);
     // Now only the low one goes on.
-    ago(&mut b, Layer::High);
+    let heard = &mut b.peer(1).screen.heard;
+    for n in 1..=5 {
+        heard.hear(Layer::Low, Instant::now() + n * Duration::from_millis(500));
+    }
     b.let_pass(2);
     b.film(&mut sender, &[Layer::Low], WHOLE, 1).await;
     b.film(&mut sender, &[Layer::Low], PART, 4).await;
@@ -276,6 +265,114 @@ async fn what_does_not_arrive_is_made_up_for_by_what_does() {
     assert_eq!(seen[seen.len() - 5..], [Layer::High; 5], "{seen:?}");
     assert!(seen.len() <= 6, "{seen:?}");
     assert_eq!(b.shown(2), [Layer::High, Layer::Low, Layer::High]);
+}
+
+/// Nothing comes for longer than a layer may be missed (the sender's line
+/// was gone, or nothing happens on a screen): whichever comes first after
+/// that, who had the high one keeps it.
+#[tokio::test]
+async fn a_silence_moves_nobody() {
+    for order in [[Layer::Low, Layer::High], [Layer::High, Layer::Low]] {
+        let mut b = Bench::new(2).await;
+        b.shows(Video::Screen, all(Video::Screen));
+        b.run(200).await;
+        let mut sender = Sender::new(b.slot(1, Video::Screen));
+        b.looks(2, Video::Screen, Layer::High);
+        b.run(200).await;
+        b.film(&mut sender, &order, WHOLE, 5).await;
+        assert_eq!(b.seen(2), [Layer::High; 5]);
+        b.run(2_300).await;
+        // Both begin anew, as they do when a line comes back, one behind
+        // the other: what is written at once goes out in any order.
+        for layer in order {
+            b.film(&mut sender, &[layer], WHOLE, 1).await;
+        }
+        b.film(&mut sender, &order, PART, 4).await;
+        assert_eq!(b.seen(2), [Layer::High; 5], "{order:?}");
+        assert_eq!(b.shown(2), [Layer::High]);
+    }
+}
+
+/// The low one is asked for and does not come, as on a sender's line that
+/// has room for one: the high one is there and will do, soon.
+#[tokio::test]
+async fn a_larger_one_is_not_waited_past() {
+    let mut b = Bench::new(2).await;
+    b.shows(Video::Camera, all(Video::Camera));
+    b.run(200).await;
+    let mut sender = Sender::new(b.slot(1, Video::Camera));
+    b.looks(2, Video::Camera, Layer::Low);
+    b.run(200).await;
+    b.film(&mut sender, &[Layer::High], WHOLE, 5).await;
+    assert_eq!(b.seen(2), [], "the low one may be on its way");
+    b.run(800).await;
+    b.film(&mut sender, &[Layer::High], WHOLE, 5).await;
+    assert_eq!(b.seen(2), [Layer::High; 5]);
+}
+
+/// A share that came in several is started again in one, on the same
+/// tracks: who watches is told, or they would wait for a size that is not.
+#[tokio::test]
+async fn a_share_started_again_in_one_size_says_so() {
+    let mut b = Bench::new(2).await;
+    b.shows(Video::Screen, all(Video::Screen));
+    b.run(200).await;
+    let mut sender = Sender::new(b.slot(1, Video::Screen));
+    b.looks(2, Video::Screen, Layer::Low);
+    b.run(200).await;
+    b.film(&mut sender, &[Layer::Low, Layer::High], WHOLE, 2)
+        .await;
+    assert_eq!(b.shown(2), [Layer::Low]);
+    b.shows(Video::Screen, None);
+    b.run(300).await;
+    let mut sender = Sender::new(b.slot(1, Video::Screen));
+    sender.named = false;
+    b.film(&mut sender, &[Layer::High], WHOLE, 5).await;
+    assert_eq!(b.seen(2).last(), Some(&Layer::High));
+    let last = b.said.iter().rev().find_map(|e| match e {
+        Event::Shown { layer, layers, .. } => Some((*layer, *layers)),
+        _ => None,
+    });
+    assert_eq!(last, Some((Layer::High, Layers::HIGH)));
+    assert_eq!(b.shown(2).len(), 2, "said once");
+}
+
+/// What is lost on the way from the sender is no word on the line of who
+/// watches; what is lost on the way to them is, and only they are told.
+#[tokio::test]
+async fn whose_line_loses_packets_is_told_apart() {
+    let mut b = Bench::new(3).await;
+    b.shows(Video::Camera, all(Video::Camera));
+    b.run(200).await;
+    let mut sender = Sender::new(b.slot(1, Video::Camera));
+    b.looks(2, Video::Camera, Layer::High);
+    b.looks(3, Video::Camera, Layer::High);
+    b.run(200).await;
+    let told = |b: &mut Bench, session: SessionId| -> Vec<u8> {
+        let lines = b.lines.iter().filter(|(s, _)| *s == session);
+        lines.map(|(_, lost)| *lost).collect()
+    };
+    // Every fourth packet of the sender is gone before the server has it.
+    for n in 0..1_200 {
+        let shot = if n < 5 { WHOLE } else { PART };
+        if n % 4 == 3 {
+            let (seq, ..) = sender.counts.get_mut(&Layer::High).unwrap();
+            *seq += 1;
+        }
+        sender.send(&mut b, Layer::High, shot);
+        b.step().await;
+    }
+    assert_eq!((told(&mut b, 2), told(&mut b, 3)), (vec![0], vec![0]));
+    assert!(told(&mut b, 1).is_empty(), "who watches nothing");
+    // Every fourth is gone on the way to one of those who watch.
+    b.clients[1].loses = 4;
+    b.film(&mut sender, &[Layer::High], PART, 2_500).await;
+    let lost = told(&mut b, 2);
+    assert!(
+        lost.iter().any(|lost| (15..35).contains(lost)),
+        "about a quarter: {lost:?}"
+    );
+    assert_eq!(told(&mut b, 3), [0]);
 }
 
 /// A client that says it can send several and then sends one as it is, and

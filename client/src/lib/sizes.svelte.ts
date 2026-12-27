@@ -1,12 +1,10 @@
 import type { ServerConn } from './server.svelte';
-import { type Choice, type Layer, LAYERS, type Line, layerFor, layerToAsk, newLine, type Picture, readLine } from './layers';
+import { type Choice, type Layer, type Line, layerFor, layerToAsk, newLine, type Picture, readLine, type Why, whyNot } from './layers';
 
-/** How often is measured what the line carries, and looked at why a picture is small. */
-const MEASURE_EVERY_MS = 2000;
+/** How often is measured what the line carries, and looked at why a picture is small: as often as the server says what it lost. */
+const MEASURE_EVERY_MS = 1000;
 /** A tile that changes its size is waited for until it stands. */
 const STANDS_MS = 400;
-/** For how long a size that was asked for may be on its way before we say that it does not come. */
-const COMES_WITHIN_MS = 5000;
 
 /** What this needs of the call it is in (`Voice`). */
 export interface SizesCall {
@@ -29,8 +27,8 @@ export class Sizes {
   shown = $state<Record<string, { layer: Layer; layers: Layer[] }>>({});
   /** key -> what was chosen, kept while the page is open. */
   choices = $state<Record<string, Choice>>({});
-  /** key -> why a picture is smaller than its place: our line, or that of who sends it. */
-  why = $state<Record<string, 'line' | 'sender'>>({});
+  /** key -> why a picture is not in the size that was wished for. */
+  why = $state<Record<string, Why>>({});
 
   private call: SizesCall;
   private line: Line = newLine();
@@ -38,7 +36,9 @@ export class Sizes {
   private asked = new Map<string, { layer: Layer; at: number }>();
   private waits = new Map<string, ReturnType<typeof setTimeout>>();
   private timer: ReturnType<typeof setInterval> | null = null;
-  private before: { lost: number; got: number } | null = null;
+  /** Of the packets sent to us, which part the server says was lost; and the least it said since we last looked. */
+  private lost = 0;
+  private lostLeast = 0;
 
   constructor(call: SizesCall) {
     this.call = call;
@@ -108,6 +108,16 @@ export class Sizes {
     this.explain();
   }
 
+  /**
+   * The server says how many of a hundred packets it sent us were lost on the way (`line`). A browser
+   * says that only of each stream, where what was lost on the way from someone else to the server is
+   * missing just the same: that would make their line ours.
+   */
+  onLine(lost: number): void {
+    this.lost = lost / 100;
+    this.lostLeast = Math.min(this.lostLeast, this.lost);
+  }
+
   /** The server would not hear of another size just now: it is asked for again a little later. */
   refused(kind: Picture, user: string): void {
     const asked = this.asked.get(keyOf(kind, user));
@@ -142,7 +152,7 @@ export class Sizes {
   private rest(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    this.before = null;
+    this.lost = this.lostLeast = 0;
   }
 
   private wish(kind: Picture, key: string): Layer {
@@ -162,27 +172,18 @@ export class Sizes {
     const report = await this.call.stats().catch(() => null);
     // Left meanwhile.
     if (!report || !this.timer) return;
-    let [lost, got] = [0, 0];
     let rtt: number | null = null;
     report.forEach((s) => {
-      if (s.type === 'inbound-rtp') {
-        lost += Math.max(0, Number(s.packetsLost) || 0);
-        got += Number(s.packetsReceived) || 0;
-      } else if (s.type === 'candidate-pair' && s.nominated && typeof s.currentRoundTripTime === 'number') {
-        rtt = s.currentRoundTripTime * 1000;
-      }
+      if (s.type === 'candidate-pair' && s.nominated && typeof s.currentRoundTripTime === 'number') rtt = s.currentRoundTripTime * 1000;
     });
-    const { before } = this;
-    this.before = { lost, got };
-    const [missed, came] = before ? [lost - before.lost, got - before.got] : [0, 0];
-    // Of a few packets one that is missing says nothing.
-    const part = came + missed >= 20 && missed >= 0 && came >= 0 ? missed / (came + missed) : null;
-    this.line = readLine(this.line, performance.now(), part, rtt);
+    // One bad second is no line that is short: it has to be so for all of the time.
+    this.line = readLine(this.line, performance.now(), this.lostLeast, rtt);
+    this.lostLeast = this.lost;
     for (const { kind, user } of this.call.watched) this.ask(kind, user);
     this.explain();
   }
 
-  /** Where a picture is smaller than its place has use for, says whose doing that is. */
+  /** Where a picture is not in the size that was wished for, says whose doing that is. */
   private explain(): void {
     for (const { kind, user } of this.call.watched) {
       const key = keyOf(kind, user);
@@ -192,18 +193,12 @@ export class Sizes {
     }
   }
 
-  private reason(kind: Picture, key: string): 'line' | 'sender' | null {
+  private reason(kind: Picture, key: string): Why | null {
     const shown = this.shown[key];
-    const choice = this.choices[key] ?? 'auto';
-    if (!shown || shown.layers.length < 2 || choice === 'small') return null;
-    const rank = (l: Layer) => LAYERS.indexOf(l);
-    const fits = choice === 'large' ? 'h' : (this.fits.get(key) ?? 'h');
-    // What there is of that size: it, or the next larger.
-    const due = shown.layers.find((l) => rank(l) >= rank(fits)) ?? shown.layer;
-    if (rank(shown.layer) >= rank(due)) return null;
+    if (!shown) return null;
     const asked = this.asked.get(key);
-    if (choice === 'auto' && asked && rank(asked.layer) < rank(fits)) return 'line';
-    return asked && Date.now() - asked.at >= COMES_WITHIN_MS ? 'sender' : null;
+    const fits = this.fits.get(key) ?? 'h';
+    return whyNot({ shown: shown.layer, layers: shown.layers, choice: this.choice(kind, key.slice(kind.length + 1)), fits, asked: asked?.layer ?? fits, since: asked ? Date.now() - asked.at : 0 });
   }
 }
 

@@ -350,8 +350,30 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     all
 }
 
+/// What a new key is tried on: nobody's.
+fn trial(dir: &Path) -> PathBuf {
+    dir.join("identity.keyring.json")
+}
+
+/// As if the computer were started anew before the program's next start:
+/// the key on trial was put there before that. (Its file names the start it
+/// was made in, and this one is the only one there is.)
+fn reboot(dir: &Path) {
+    let text = std::fs::read_to_string(trial(dir)).unwrap();
+    let mut all: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(
+        all["since"].as_str().unwrap().starts_with("boot:"),
+        "{text}"
+    );
+    all["since"] = "boot:another".into();
+    std::fs::write(trial(dir), all.to_string()).unwrap();
+}
+
 fn no_open_key(dir: &Path) {
     for (path, data) in files(dir) {
+        if path == trial(dir) {
+            continue;
+        }
         let text = String::from_utf8(data).unwrap();
         match IdentityFile::read(&text) {
             Ok(IdentityFile::Locked(file)) => assert!(file.keyring().is_some()),
@@ -395,20 +417,23 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     )
     .unwrap();
 
-    // At the first start all stays as it is, and the settings say that it
-    // is on its way: nobody has seen yet that the keyring keeps a key.
+    // At first all stays as it is, however often the program is started, and
+    // the settings say that it is on its way: nobody has seen yet that the
+    // keyring keeps a key.
     let older = files(&dir);
     let login = Login::new(&scratch, Keyring::Open);
-    let app = App::start(&login, &dir, &[]);
-    assert_eq!(app.says("identity"), own[0].id());
-    app.stands();
-    let now = files(&dir);
-    assert!(older.iter().all(|(path, was)| now[path] == *was));
-    settings(&app);
-    picture("0-settings-next");
-    drop(app);
+    for _ in 0..2 {
+        let app = App::start(&login, &dir, &[]);
+        assert_eq!(app.says("identity"), own[0].id());
+        app.stands();
+        let now = files(&dir);
+        assert!(older.iter().all(|(path, was)| now[path] == *was));
+        settings(&app);
+        picture("0-settings-boot");
+    }
 
-    // Sealed at the second, and the same person.
+    // Sealed once the computer was started anew, and the same person.
+    reboot(&dir);
     let exported = scratch.join("me.schatter-identity");
     login.saves(&exported);
     let app = App::start(&login, &dir, &[]);
@@ -420,7 +445,7 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     // Out as a file: under a password, typed twice. (The button is where
     // it is only once the settings have scrolled to their end.)
     let export = |app: &App| {
-        click(1072, if language == "de" { 592 } else { 632 });
+        click(1072, if language == "de" { 542 } else { 582 });
         app.hears("dialog identity-export", Duration::from_secs(5))
     };
     let opened = (0..6).any(|_| export(&app).is_some());
@@ -462,6 +487,12 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     answer(&question, PASSWORD);
     assert_eq!(app.says("keyring"), "opens");
     assert_eq!(app.says("identity"), own[0].id());
+    // Whoever had to enter it is offered to do without: once, and nothing
+    // happens if they leave it.
+    app.dialog("confirm");
+    picture("13-offer");
+    xdotool(&["key", "Escape"]);
+    app.says("dialog closed");
     drop(app);
     drop(login);
     assert_eq!(files(&dir), before);
@@ -523,14 +554,15 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     drop(app);
     drop(login);
 
-    // Set up anew: sealed again at the second start, with what the new one
-    // keeps; and what the old one kept waits where it is.
+    // Set up anew: sealed again with what the new one keeps, once that is
+    // known; and what the old one kept waits where it is.
     std::fs::remove_dir_all(scratch.join("home/.local/share/keyrings")).unwrap();
     let login = Login::new(&scratch, Keyring::Open);
     let app = App::start(&login, &dir, &[]);
     assert_eq!(app.says("identity"), own[0].id());
     app.stands();
     drop(app);
+    reboot(&dir);
     let app = App::start(&login, &dir, &[]);
     assert_eq!(app.says("identity"), own[0].id());
     app.stands();
@@ -557,19 +589,74 @@ fn identities_are_sealed_and_nobody_loses_theirs() {
     let kept: Vec<_> = files(&dir).into_values().collect();
     // But for the one a new key was tried on, which is nobody's: that keyring
     // is gone, and the new one gets a trial of its own.
-    let trial = dir.join("identity.keyring.json");
-    let of = |data: &[u8]| match IdentityFile::read(std::str::from_utf8(data).unwrap()) {
-        Ok(IdentityFile::Locked(file)) => file.id().unwrap().to_owned(),
-        _ => panic!("the trial is no sealed file"),
-    };
-    assert!(own.iter().all(|o| o.id() != of(&before[&trial])));
+    let tried = String::from_utf8(before[&trial(&dir)].clone()).unwrap();
+    assert!(own.iter().all(|o| !tried.contains(o.id())));
     let gone: Vec<_> = before
         .iter()
-        .filter(|(path, was)| **path != trial && !kept.contains(was))
+        .filter(|(path, was)| **path != trial(&dir) && !kept.contains(was))
         .map(|(path, _)| path.strip_prefix(&dir).unwrap())
         .collect();
     assert!(gone.is_empty(), "no longer there: {gone:?}");
     drop(app);
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// Sealed, and the keyring is locked at every start from then on: offered to
+/// do without its password, the person takes that, and is not asked again
+/// until they seal it anew.
+#[test]
+#[ignore = "needs a display with a window manager, xdotool and gnome-keyring: run ./e2e.sh"]
+fn nobody_has_to_enter_a_password_for_good() {
+    let scratch = std::env::temp_dir().join(format!("schatter-off-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let dir = scratch.join("app");
+    std::fs::create_dir_all(&dir).unwrap();
+    let own = Identity::from_secret_hex(&"5a".repeat(32), "Gus").unwrap();
+    std::fs::write(dir.join("identity.json"), own.export()).unwrap();
+    let look = std::env::var("KEYRING_LOOK").unwrap_or("en,moss-dark".into());
+    let (language, theme) = look.split_once(',').unwrap();
+    std::fs::write(
+        dir.join("settings.json"),
+        format!(r#"{{"language":"{language}","theme":"{theme}"}}"#),
+    )
+    .unwrap();
+    let login = Login::new(&scratch, Keyring::Open);
+    for sealed in [false, true] {
+        let app = App::start(&login, &dir, &[]);
+        assert_eq!(app.says("identity"), own.id());
+        app.stands();
+        if sealed {
+            no_open_key(&dir);
+            settings(&app);
+            picture("14-settings-sealed");
+        } else {
+            reboot(&dir);
+        }
+    }
+    drop(login);
+    let login = Login::new(&scratch, Keyring::Locked);
+    let app = App::start(&login, &dir, &[]);
+    app.is_shut("late");
+    answer(&question(), PASSWORD);
+    assert_eq!(app.says("identity"), own.id());
+    app.dialog("confirm");
+    xdotool(&["key", "Return"]);
+    assert_eq!(app.says("sealing off"), "true");
+    let text = std::fs::read_to_string(dir.join("identity.json")).unwrap();
+    assert_eq!(text, own.export());
+    drop(app);
+    drop(login);
+    // Locked again, and nobody is asked.
+    let login = Login::new(&scratch, Keyring::Locked);
+    let app = App::start(&login, &dir, &[]);
+    assert_eq!(app.says("identity"), own.id());
+    app.stands();
+    settings(&app);
+    picture("15-settings-off");
+    let asked = xdotool(&["search", "--onlyvisible", "--class", "gcr-prompter"]);
+    assert_eq!(asked.trim(), "", "the system asks all the same");
+    drop(app);
+    drop(login);
     let _ = std::fs::remove_dir_all(&scratch);
 }
 

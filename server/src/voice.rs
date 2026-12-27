@@ -143,6 +143,13 @@ pub enum Event {
         layer: Layer,
         layers: Layers,
     },
+    /// Of a hundred packets sent to `session` in the last second, how many
+    /// were lost on the way. Said to who watches something, when it changes.
+    Line {
+        session: SessionId,
+        tag: u64,
+        lost: u8,
+    },
     /// The connection ended without a [`Cmd::Leave`].
     Closed {
         session: SessionId,
@@ -184,14 +191,20 @@ pub struct Link {
     pub loss_down: Option<f32>,
     pub bytes_up: u64,
     pub bytes_down: u64,
-    /// Bytes per second since the measurement before.
+    /// Bytes per second over the last few seconds.
     pub rate_up: u64,
     pub rate_down: u64,
     at: Option<Instant>,
 }
 
-/// How often a connection is measured.
-const STATS_EVERY: Duration = Duration::from_secs(2);
+/// How often a connection is measured, and over how long its rates are.
+/// The library says of the packets of the last second which were lost.
+const STATS_EVERY: Duration = Duration::from_secs(1);
+const RATES_OVER: Duration = Duration::from_millis(1900);
+
+/// Of fewer packets than this in a second, one that is missing says nothing
+/// about a line.
+const TELLING: u32 = 20;
 
 impl VoiceHandle {
     pub fn send(&self, cmd: Cmd) {
@@ -402,6 +415,12 @@ struct Peer {
     /// layer.
     watching: HashMap<(SessionId, Video), Layer>,
     outs: Vec<TrackOut>,
+    /// Packets passed on to this peer since its line was last measured, how
+    /// many of a hundred were lost on the way there, and what of that it was
+    /// told ([`Event::Line`]).
+    passed_on: u32,
+    lost: u8,
+    lost_told: Option<u8>,
     deafened: bool,
     muted: bool,
     gagged: bool,
@@ -792,6 +811,8 @@ struct TrackOut {
     /// Of a video in several layers, the one this viewer is sent; `None`
     /// before the first whole picture of one.
     layer: Option<Layer>,
+    /// Its viewer was told so ([`Event::Shown`]).
+    sized: bool,
     /// When it was last moved to another, or since when it waits for the
     /// first.
     moved: Option<Instant>,
@@ -1337,6 +1358,17 @@ impl Engine {
         let mut news = Vec::new();
         for peer in &mut self.peers {
             let (session, tag) = (peer.session, peer.tag);
+            // Whoever watches nothing has no use for it.
+            if peer.watching.is_empty() {
+                peer.lost_told = None;
+            } else if peer.lost_told != Some(peer.lost) {
+                peer.lost_told = Some(peer.lost);
+                news.push(Event::Line {
+                    session,
+                    tag,
+                    lost: peer.lost,
+                });
+            }
             for shown in [&mut peer.screen, &mut peer.camera] {
                 let Some(all) = shown.layers.filter(|_| shown.want) else {
                     continue;
@@ -1433,6 +1465,9 @@ impl Engine {
             camera: VideoIn::new(Video::Camera, self.rates.camera, now),
             watching: HashMap::new(),
             outs: Vec::new(),
+            passed_on: 0,
+            lost: 0,
+            lost_told: None,
             deafened: false,
             gagged: false,
             muted: false,
@@ -1628,7 +1663,7 @@ impl Engine {
                         Some(Forwarded::Done) | None => {}
                     }
                 }
-                if let (Some(sizes), Some(video)) = (&sizes, kind.of()) {
+                if let Some(video) = kind.of() {
                     if waits && let Some(origin) = self.peer(session) {
                         contain(origin, |origin| {
                             origin.request_keyframe(video, layer, now);
@@ -1636,14 +1671,17 @@ impl Engine {
                     }
                     let of = self.peers.iter().find(|p| p.session == session);
                     let of = of.map(|p| p.user.as_str()).unwrap_or_default();
+                    let (layer, layers) = sizes
+                        .as_ref()
+                        .map_or((Layer::High, Layers::HIGH), |s| (s.layer, s.all));
                     for (session, tag) in moved {
                         self.emit(Event::Shown {
                             session,
                             tag,
                             of: of.to_owned(),
                             video,
-                            layer: sizes.layer,
-                            layers: sizes.all,
+                            layer,
+                            layers,
                         });
                     }
                 }
@@ -1801,6 +1839,7 @@ impl TrackOut {
             seq_floor: 0,
             asks: Asks::default(),
             layer: None,
+            sized: false,
             moved: None,
             moves: Asks::default(),
             counts: Vp8Counts::default(),
@@ -1823,14 +1862,21 @@ impl TrackOut {
     fn takes_layer(&mut self, sizes: &Sizes, want: Layer, now: Instant) -> Takes {
         // One that arrives late, or was only now asked for, is given a
         // moment: whoever looks at a text large is not shown it small
-        // because that came first.
+        // because that came first. A larger one than they asked for will do
+        // sooner.
         let since = *self.moved.get_or_insert(now);
         let stood = now.saturating_duration_since(since);
         let ideal = sizes.all.nearest(want);
-        let aim = if self.layer.is_none() && stood < WAIT_FOR_WANTED {
+        let there = sizes.arriving.nearest(want);
+        let waits = if there >= ideal {
+            layers::WAIT_FOR_SMALLER
+        } else {
+            WAIT_FOR_WANTED
+        };
+        let aim = if self.layer.is_none() && stood < waits {
             ideal
         } else {
-            sizes.arriving.nearest(want)
+            there
         };
         let settled = self.layer == Some(sizes.layer);
         // The one they have is as good while nothing better arrives, and
@@ -1853,6 +1899,7 @@ impl TrackOut {
         self.count_on();
         self.counts.move_on();
         self.layer = Some(sizes.layer);
+        self.sized = true;
         self.moved = Some(now);
         Takes::Moves
     }
@@ -2012,6 +2059,14 @@ impl Peer {
                         }
                     }
                     RtcEvent::PeerStats(s) => {
+                        let passed_on = std::mem::take(&mut self.passed_on);
+                        let lost = s.egress_loss_fraction.filter(|f| f.is_finite());
+                        self.lost = match lost {
+                            Some(part) if passed_on >= TELLING => {
+                                (part.clamp(0.0, 1.0) * 100.0).round() as u8
+                            }
+                            _ => 0,
+                        };
                         {
                             let mut all = self.stats.lock().unwrap_or_else(|e| e.into_inner());
                             let before = all.get(&self.session).copied().unwrap_or_default();
@@ -2038,7 +2093,11 @@ impl Peer {
                                 rate_down: rate(s.peer_bytes_tx, before.bytes_down),
                                 at: Some(s.timestamp),
                             };
-                            all.insert(self.session, link);
+                            // The one before stands until there is enough
+                            // for the next.
+                            if secs.is_none_or(|secs| secs >= RATES_OVER.as_secs_f64()) {
+                                all.insert(self.session, link);
+                            }
                         }
                     }
                     RtcEvent::RtpPacket(packet) => {
@@ -2503,6 +2562,12 @@ impl Peer {
 
         let mut done = Forwarded::Done;
         let mut payload = packet.payload.clone();
+        // It came in several and comes in one from here on: whoever was told
+        // which they are sent is told that too.
+        if sizes.is_none() && std::mem::take(&mut out.sized) {
+            out.layer = None;
+            done = Forwarded::Moved;
+        }
         if let Some(sizes) = sizes {
             match out.takes_layer(sizes, want, now) {
                 Takes::Goes => {}
@@ -2542,6 +2607,7 @@ impl Peer {
                 .nackable(kind.is_picture())
                 .ext_vals(ext),
         );
+        self.passed_on = self.passed_on.saturating_add(1);
         done
     }
 

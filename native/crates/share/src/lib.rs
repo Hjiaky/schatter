@@ -175,9 +175,10 @@ pub struct How {
 /// The small picture of a share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Small {
-    /// What part it has of the width and height [`How::max`] gives the
-    /// large one.
-    pub part: (u32, u32),
+    /// How many lines it has, along the shorter side, whatever the large one
+    /// comes with (a camera gives what it can, not what was asked of it);
+    /// half of the large one's where that is not said.
+    pub lines: Option<u32>,
     pub fps: u32,
     pub bitrate: u32,
 }
@@ -211,10 +212,7 @@ impl How {
                 (by, of)
             },
             small: self.small.map(|small| Small {
-                part: match small.part {
-                    (by, of) if by == 0 || by >= of => (1, 2),
-                    part => part,
-                },
+                lines: small.lines.map(|n| n.max(16)),
                 fps: small.fps.clamp(1, 60),
                 ..small
             }),

@@ -1965,6 +1965,11 @@ impl Client {
                 tx,
             );
         }
+        // Nobody has to enter a password to be here: whoever had to is told
+        // how to do without, once.
+        if self.dialog.is_none() && self.store.offers_off() {
+            self.ask_seal_off(true, tx);
+        }
         if self.my_name.trim().is_empty() {
             self.welcome.focused = true;
             if !start.address.is_empty() {
@@ -2403,6 +2408,7 @@ impl Client {
                 // A call that was made again knows nothing of what was
                 // watched on the one before: ask again.
                 if voice.connected && !self.voice.connected {
+                    self.sizes.clear();
                     for user in self.watching.clone() {
                         self.send(Cmd::Watch { user, on: true });
                     }
@@ -2453,15 +2459,7 @@ impl Client {
             }
             Update::Size { key, seen } => {
                 self.trace(|| format!("size {} {seen:?}", cut_id(&key)));
-                // As many as are watched, and a few that just were.
-                if self.sizes.len() >= 4 * MAX_WATCHED {
-                    let (watching, cameras) = (&self.watching, &self.cameras);
-                    self.sizes.retain(|key, _| {
-                        watching.contains(key)
-                            || cameras.iter().any(|c| crate::net::camera_key(c) == *key)
-                    });
-                }
-                self.sizes.insert(key, seen);
+                self.size_said(key, seen);
             }
             Update::ScreenSound { user, on } => {
                 self.trace(|| format!("screen-sound {} {on}", cut_id(&user)));
@@ -4102,6 +4100,7 @@ impl Client {
         for user in std::mem::take(&mut self.cameras) {
             self.send_camera(CameraCmd::Watch { user, on: false });
         }
+        self.drop_sizes();
         self.stage_focus = None;
     }
 
@@ -4109,6 +4108,7 @@ impl Client {
         if let Some(at) = self.watching.iter().position(|w| w == user) {
             let user = self.watching.remove(at);
             self.send(Cmd::Watch { user, on: false });
+            self.drop_sizes();
         }
         if self.stage_focus.as_deref() == Some(user) {
             self.stage_focus = None;

@@ -1,8 +1,9 @@
 // The key of the desktop app's identity in the system's keyring: the real app, GNOME's real keyring
 // on a session bus and in a home of their own.
 //
-// Passes only if the plain key goes from the disk once a second start has opened the sealed one, and
-// not before; if an app that kept its key as it is moves over by itself; if a keyring that is
+// Passes only if the plain key goes from the disk once a start after the computer's own has opened the
+// sealed one, and not before, whatever the app itself is started again; if a keyring that keeps its
+// things only until then costs nobody anything; if an app that kept its key as it is moves over by itself; if a keyring that is
 // locked, gone or reset leaves everything as it was, makes nobody new and says so; if the person
 // gets in again by unlocking it, by an exported file, or as someone new when they ask for that; and
 // if a system without a keyring keeps the key as before and says so.
@@ -96,6 +97,17 @@ async function quit() {
   await app.close().catch(() => {});
   app = null;
 }
+/**
+ * As if the computer were started anew before the app's next start: whatever was sealed was sealed
+ * before that. (What is stored names the start it was made in, and this one is the only one there is.)
+ */
+const reboot = (page) =>
+  page.evaluate(() => {
+    for (const k of Object.keys(localStorage).filter((k) => k.startsWith('schatter.identity'))) {
+      const kept = JSON.parse(localStorage.getItem(k));
+      if (kept.since) localStorage.setItem(k, JSON.stringify({ ...kept, since: `boot:${'0'.repeat(36)}` }));
+    }
+  });
 const stored = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('schatter.identity')));
 const asIs = (page) => page.evaluate(() => localStorage.getItem('schatter.identity'));
 /** The files of a profile in which a piece of the key can be read. */
@@ -120,6 +132,18 @@ const picture = async (page, name) => {
   await sleep(300);
   await page.screenshot({ path: join(shots, `${name}.png`) });
 };
+/** Answers the system's own question for the keyring's password, or closes it. */
+async function answer(password) {
+  const xdotool = (...args) => spawnSync('xdotool', args, { encoding: 'utf8' }).stdout.trim();
+  const find = () => xdotool('search', '--onlyvisible', '--class', 'gcr-prompter').split('\n')[0];
+  const question = await waitFor("the system's question", find);
+  if (shots) spawnSync('import', ['-window', 'root', join(shots, 'system-question.png')]);
+  xdotool('windowfocus', '--sync', question);
+  await sleep(500);
+  if (password) xdotool('type', password);
+  xdotool('key', password ? 'Return' : 'Escape');
+  await waitFor('its end', () => !find());
+}
 const why = (page) => page.getByTestId('locked-why').getAttribute('data-why');
 
 try {
@@ -130,11 +154,18 @@ try {
   await page.getByTestId('name-submit').click();
   await waitFor('the key to be sealed', async () => (await stored(page)).sealed);
   const gus = await stored(page);
-  must(gus.secret && gus.pub, 'the plain key went before a second start had opened the sealed one');
-  must((await settings(page)) === 'next', 'the settings do not say that it is on its way');
-  await picture(page, 'settings-next-en-dark');
+  must(gus.secret && gus.pub, 'the plain key went before the sealed one was known to last');
+  must((await settings(page)) === 'boot', 'the settings do not say that it is on its way');
+  await picture(page, 'settings-boot-en-light');
   await quit();
   must(found('gus', gus.secret).length, 'this script does not find a key that is there');
+  page = await start('gus', { language: 'de', theme: 'moss-light' });
+  await quit();
+  page = await start('gus', { language: 'en', theme: 'moss-dark' });
+  must((await settings(page)) === 'boot' && (await stored(page)).secret === gus.secret, 'the app started again was enough');
+  await picture(page, 'settings-boot-de-light');
+  await reboot(page);
+  await quit();
   page = await start('gus');
   must((await settings(page)) === 'sealed', 'the settings do not say that it is sealed');
   await picture(page, 'settings-sealed-en-dark');
@@ -150,8 +181,14 @@ try {
   page = await start('gus');
   await settings(page);
   await picture(page, 'settings-sealed-de-light');
+  // Asked first, and left alone.
+  await page.getByTestId('keyring-unseal').click();
+  await page.getByTestId('keyring-unseal-go').scrollIntoViewIfNeeded();
+  await picture(page, 'settings-unseal-de-light');
+  await page.locator('[aria-labelledby="unseal-ask"]').getByRole('button', { name: 'Abbrechen' }).click();
+  must((await stored(page)).sealed, 'switched off without a word');
   await quit();
-  step('a new key is sealed, and the plain one goes from the disk once a second start has opened it');
+  step('a new key is sealed, and the plain one goes from the disk once the computer was started anew');
 
   // ---- an app from before there was a keyring in it
   const old = { secret: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex') };
@@ -162,6 +199,8 @@ try {
   await quit();
   page = await start('old');
   await waitFor('the key to be sealed', async () => (await stored(page)).sealed);
+  await waitFor('the one put aside to be', () => page.evaluate(() => JSON.parse(localStorage.getItem('schatter.identity.previous.aaaaaaaa')).sealed));
+  await reboot(page);
   await quit();
   page = await start('old');
   now = await stored(page);
@@ -181,15 +220,15 @@ try {
   await sleep(1000);
   must((await asIs(page)) === before, 'something was written over the sealed identity');
   // The person enters the password at the system's own question; the app goes on by itself.
-  const xdotool = (...args) => spawnSync('xdotool', args, { encoding: 'utf8' }).stdout.trim();
-  const question = await waitFor("the system's question", () => xdotool('search', '--onlyvisible', '--class', 'gcr-prompter').split('\n')[0]);
-  if (shots) spawnSync('import', ['-window', 'root', join(shots, 'system-question.png')]);
-  xdotool('windowfocus', '--sync', question);
-  await sleep(500);
-  xdotool('type', 'a login password');
-  xdotool('key', 'Return');
+  await answer('a login password');
   await page.getByTestId('add-server').waitFor();
   must((await stored(page)).pub === gus.pub, 'someone else came in');
+  // Whoever had to enter it is offered to do without, and may leave it.
+  await page.getByTestId('confirm-action').waitFor();
+  await picture(page, 'offer-de-light');
+  await page.keyboard.press('Escape');
+  await page.getByTestId('confirm-action').waitFor({ state: 'detached' });
+  must((await stored(page)).sealed, 'switched off without a word');
   await quit();
   step('a locked keyring is waited for, and its password lets the person in');
 
@@ -242,6 +281,93 @@ try {
   must((await page.evaluate((p) => localStorage.getItem(`schatter.identity.previous.${p}`), old.pub.slice(0, 8))) === sealed, 'the sealed one was not put aside');
   await quit();
   step('a keyring that was reset makes nobody new unless the person says so');
+
+  // ---- locked at every start, as after a login without a password, and opened by hand
+  await logIn('open');
+  page = await start('mia');
+  await page.getByTestId('name-input').fill('Mia');
+  await page.getByTestId('name-submit').click();
+  await waitFor('the key to be sealed', async () => (await stored(page)).sealed);
+  await reboot(page);
+  const mia = await stored(page);
+  await quit();
+  await logIn('shut');
+  page = await start('mia');
+  must((await settings(page)) === 'locked', 'the settings do not say that it is locked');
+  await page.getByTestId('keyring-seal').click();
+  await answer(null);
+  await waitFor('the button again', () => page.getByTestId('keyring-seal').isEnabled());
+  must((await settings(page)) === 'locked', 'not locked any more');
+  must((await asIs(page)) === JSON.stringify(mia), 'a question that was closed threw away what is sealed');
+  await quit();
+  page = await start('mia');
+  await settings(page);
+  await page.getByTestId('keyring-seal').click();
+  await answer('a login password');
+  await waitFor('the plain key to go', async () => !(await stored(page)).secret);
+  must((await stored(page)).sealed === mia.sealed, 'sealed anew');
+  must((await settings(page)) === 'next', `the settings say ${await settings(page)}`);
+  await quit();
+  page = await start('mia');
+  must((await settings(page)) === 'sealed' && (await stored(page)).pub === mia.pub, 'not sealed for good');
+  await quit();
+  must(!found('mia', mia.secret).length, `the key can still be read in ${found('mia', mia.secret)}`);
+  step('a keyring that is locked at every start is opened by hand, and what was sealed before counts');
+
+  // ---- sealed, and locked at every start from then on: offered to do without, nobody is asked again
+  await logIn('open');
+  page = await start('lea');
+  await page.getByTestId('name-input').fill('Lea');
+  await page.getByTestId('name-submit').click();
+  await waitFor('the key to be sealed', async () => (await stored(page)).sealed);
+  const lea = await stored(page);
+  await reboot(page);
+  await quit();
+  page = await start('lea', { language: 'en', theme: 'moss-dark' });
+  must((await settings(page)) === 'sealed', 'not sealed');
+  await quit();
+  await logIn('shut');
+  page = await start('lea');
+  await answer('a login password');
+  await page.getByTestId('confirm-action').waitFor();
+  await picture(page, 'offer-en-dark');
+  await page.getByTestId('confirm-action').click();
+  await waitFor('the plain key', async () => (await stored(page)).secret === lea.secret && !(await stored(page)).sealed);
+  await quit();
+  await logIn('shut');
+  page = await start('lea');
+  must((await settings(page)) === 'off', 'the settings do not say that it is off');
+  await picture(page, 'settings-off-en-dark');
+  await sleep(4000);
+  must(!spawnSync('xdotool', ['search', '--onlyvisible', '--class', 'gcr-prompter'], { encoding: 'utf8' }).stdout.trim(), 'the system asks all the same');
+  must((await stored(page)).pub === lea.pub && !(await stored(page)).sealed, 'sealed again by itself');
+  // On again, on the person's word.
+  await page.getByTestId('keyring-seal').click();
+  await answer('a login password');
+  await waitFor('the key to be sealed', async () => (await stored(page)).sealed);
+  must((await settings(page)) === 'boot', 'not on its way again');
+  await quit();
+  step('whoever had to enter a password is offered to do without, and is not asked again');
+
+  // ---- one that keeps things only as long as somebody is logged in, and an app started twice in that
+  await logIn('open');
+  page = await start('ida');
+  await page.getByTestId('name-input').fill('Ida');
+  await page.getByTestId('name-submit').click();
+  await waitFor('the key to be sealed', async () => (await stored(page)).sealed);
+  const ida = await stored(page);
+  await quit();
+  page = await start('ida');
+  await reboot(page);
+  await quit();
+  logOut();
+  rmSync(join(home, '.local/share/keyrings'), { recursive: true });
+  await logIn('open');
+  page = await start('ida');
+  await page.getByTestId('add-server').waitFor();
+  must((await stored(page)).secret === ida.secret, 'the key went with the keyring');
+  await quit();
+  step('a keyring that forgets with the login costs nobody who they are');
 
   // ---- never had one
   await logIn('none');

@@ -451,8 +451,9 @@ impl Voice {
                 }
                 true
             }
-            // Of what this phone sends, which is its voice.
-            Frame::LayersWanted { .. } => true,
+            // Of what this phone sends, which is its voice; and what it
+            // measures itself.
+            Frame::LayersWanted { .. } | Frame::Line { .. } => true,
             Frame::Error {
                 code,
                 reference: Some(user),
@@ -1083,6 +1084,7 @@ impl Worker {
                     why: seen.why.map(|why| match why {
                         Why::Line => "line",
                         Why::Sender => "sender",
+                        Why::Large => "large",
                     }),
                 };
                 self.voice.out.tell(engine::Update::Voice(size)).await;

@@ -150,7 +150,18 @@ impl Bus {
     pub fn ring(&self) -> SecretService {
         SecretService {
             bus: Some(self.address.clone()),
+            boot: Some(self.dir.join("boot_id")),
+            ..SecretService::default()
         }
+    }
+
+    /// The computer is started anew: from now on this is another run of it,
+    /// or with `None` nobody can tell which.
+    pub fn boot(&self, no: Option<usize>) {
+        let id = no.map_or("?".into(), |no| {
+            format!("00000000-0000-4000-8000-{no:012}\n")
+        });
+        std::fs::write(self.dir.join("boot_id"), id).unwrap();
     }
 
     pub fn way<T>(&self, change: impl FnOnce(&mut Way) -> T) -> T {

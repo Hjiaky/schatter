@@ -11740,6 +11740,9 @@ async fn who_sends_several_sizes_is_told_which_are_looked_at() {
             break;
         }
     }
+    // Who watches is told what their own line loses, and nobody else is.
+    assert_eq!(mia.recv_t("line").await["lost"], 0);
+    max.expect_no("line").await;
     // Another size is another wish of the same viewer: nobody hears of it
     // but the one who sends it. A screen has no middle one, so who asks for
     // that is sent the high one.
@@ -11776,6 +11779,9 @@ async fn sizes_that_are_none_are_refused() {
             .await;
         assert_eq!(refused["code"], "bad_request", "{refused}");
     }
+    // What a line loses is measured here, and not a client's to say.
+    let refused = mia.refusal_of(json!({"t": "line", "lost": 100})).await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
     let refused = max
         .refusal_of(json!({"t": "screen_start", "layers": ["l", "m", "h"]}))
         .await;

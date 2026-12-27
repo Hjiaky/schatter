@@ -99,7 +99,7 @@ try {
 
   /** A connection let in by a server that proved its key; the hooks are recorded. */
   async function connect({ ready = {}, base = `https://s${sockets.length}.example`, viewing = () => false } = {}) {
-    const calls = { unseen: [], reacted: [], gone: [], pokes: [], stills: [], layers: [], offers: [], disconnected: 0 };
+    const calls = { unseen: [], reacted: [], gone: [], pokes: [], stills: [], layers: [], lines: [], offers: [], disconnected: 0 };
     const hooks = new Proxy(
       {
         identity: () => ME,
@@ -110,6 +110,7 @@ try {
         onPoke: (_c, p) => calls.pokes.push(p),
         onLayersWanted: (_c, kind, layers) => calls.layers.push([kind, layers]),
         onLayerShown: (_c, kind, user, layer, layers) => calls.layers.push([kind, user, layer, layers]),
+        onLine: (_c, lost) => calls.lines.push(lost),
         onCameraStill: (_c, user, data) => calls.stills.push({ user, data }),
         onVoiceOffer: (_c, sdp, screen, camera) => calls.offers.push({ screen, camera }),
         onDisconnected: () => calls.disconnected++,
@@ -495,6 +496,9 @@ try {
       ['camera', OLIVIA.pub, 'm', ['l', 'm', 'h']],
       ['camera', ['h', 'h', 'h']],
     ]);
+    // What our line loses: a part of a hundred, or nothing is said of it.
+    for (const lost of [0, 12, 100, -1, 101, 0.5, NaN, '12', null, undefined, [12], 1e300]) c.ws.deliver({ t: 'line', lost });
+    assert.deepEqual(c.calls.lines, [0, 12, 100]);
     c.ws.deliver({ t: 'voice_offer', sdp: 'v=0', camera: { video: 'abc' } });
     for (const camera of [5, 'abc', {}, { video: 5 }, { video: 'x'.repeat(65) }, []]) c.ws.deliver({ t: 'voice_offer', sdp: 'v=0', camera });
     assert.deepEqual(c.calls.offers, [{ screen: undefined, camera: { video: 'abc' } }]);

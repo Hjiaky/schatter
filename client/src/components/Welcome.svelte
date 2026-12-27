@@ -18,8 +18,8 @@
   let locked = $state.raw<Locked | null>(null);
   function take(id: Identity) {
     locked = null;
-    app.takeIdentity(id);
-    taken = id.pub;
+    if (app.takeIdentity(id)) taken = id.pub;
+    else fileError = t('core.keyring.notKept');
   }
   async function takeFile(e: Event) {
     const input = e.currentTarget as HTMLInputElement;

@@ -673,6 +673,8 @@ export type ServerMsg =
   | { t: 'layers_wanted'; kind: 'camera' | 'screen'; layers: Layer[] }
   /** We are now sent this size of the picture of `user`, of those it comes in. */
   | { t: 'layer_shown'; user: string; kind: 'camera' | 'screen'; layer: Layer; layers: Layer[] }
+  /** Of a hundred packets the server sent us in the last second, how many were lost on the way. */
+  | { t: 'line'; lost: number }
   /** The latest still of the camera of `user`, who is in our call. */
   | { t: 'camera_snap'; user: string; data: string }
   | { t: 'voice_closed'; reason: string }
@@ -1053,13 +1055,19 @@ export interface DesktopBridge {
    * Opens what was sealed, waiting `ms` at most; what is still waited for goes on with the next
    * call. `quiet`: not if the system would have to ask the person first. `again`: the person asked
    * for another try, for which the app may start anew. The answer's `again` says that it is to be
-   * sealed anew.
+   * sealed anew, and `asked` that the system had to ask the person first.
    */
-  unseal?(sealed: string, how?: { ms?: number; quiet?: boolean; again?: boolean }): Promise<{ text: string; again: boolean } | { why: KeyringWhy }>;
+  unseal?(sealed: string, how?: { ms?: number; quiet?: boolean; again?: boolean }): Promise<{ text: string; again: boolean; asked?: boolean } | { why: KeyringWhy }>;
+  /**
+   * What has to be over before a keyring that gives something back is known to have kept it: on
+   * Linux, where some have it in their memory only, this run of the computer (`boot:…`); elsewhere
+   * this run of the app (`run:…`). Null where the system does not say.
+   */
+  keyringSince?: string | null;
   /**
    * Empties this page's storage so that nothing written over stays in its file, once `all` of it is
-   * kept aside; the page writes it back. False where there is no new file. `storageLeft` is that copy at the next start, null where
-   * there is none, and `storageKept` drops it.
+   * kept aside; the page writes it back. False where there is no new file. `storageLeft` is that
+   * copy at the next start, null where there is none, and `storageKept` drops it.
    */
   renewStorage?(all: Record<string, string>): Promise<boolean>;
   storageLeft?: Record<string, string> | null;

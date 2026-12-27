@@ -65,6 +65,16 @@ pub trait Ring: Send + Sync {
     /// Keeps `key`; the entry it is found by again.
     fn keep(&self, key: &Key, ask: bool) -> Result<String, Why>;
     fn find(&self, entry: &str, ask: bool) -> Result<Key, Why>;
+    /// What has to be over before a key it gives back is known to be kept,
+    /// and not only remembered: on Linux this run of the computer
+    /// (`boot:…`), on Windows this run of the program (`run:…`). `None`
+    /// where the system does not say.
+    fn since(&self) -> Option<String>;
+    /// Whether the system had to ask the person before a key was found, in
+    /// this run of the program.
+    fn asked(&self) -> bool {
+        false
+    }
     /// Lets go of an entry that turned out to be of no use.
     fn forget(&self, _entry: &str) {}
 }

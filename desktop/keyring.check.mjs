@@ -2,7 +2,7 @@
 // and that one which is locked, silent or lying is told apart, with an end to every wait.
 // `node keyring.check.mjs`. With the app and a real keyring: ../e2e/keyring.mjs.
 import assert from 'node:assert/strict';
-import { keyring, probe } from './keyring.js';
+import { keyring, probe, since } from './keyring.js';
 import { startBus } from './talk.standin.mjs';
 
 const KEY = '5a'.repeat(32);
@@ -85,7 +85,7 @@ for (const why of ['none', 'late']) {
 const locked = ring({}, 'locked');
 assert.deepEqual([await locked.seal(KEY), await locked.unseal(sealed, { quiet: true }), locked.c.calls], [{ why: 'locked' }, { why: 'locked' }, 0]);
 assert.deepEqual(await locked.seal(KEY, true), { sealed });
-assert.equal((await locked.unseal(sealed)).text, KEY);
+assert.deepEqual(await locked.unseal(sealed), { text: KEY, again: false, asked: true });
 
 // One that waits for the person: said within the time given, asked once, and picked up later.
 let answer;
@@ -112,4 +112,13 @@ assert.deepEqual(await ring({ mark: 'v10' }).unseal(sealed), { why: 'locked' });
 // One it does not open says nothing of another: the one from before a new key was made still opens.
 const both = ring({ crypt: { decryptStringAsync: async (b) => (b.length === 9 ? Promise.reject(new Error('no')) : { result: KEY, shouldReEncrypt: false }) } });
 assert.deepEqual([await both.unseal(Buffer.from('v11nothin').toString('base64')), (await both.unseal(sealed)).text], [{ why: 'wrong' }, KEY]);
+
+// What a key has to outlast: on Linux this run of the computer, elsewhere this run of the app.
+if (process.platform === 'linux') {
+  assert.match(since(), /^boot:[0-9a-f-]{36}$/);
+  assert.equal(since(), since());
+  for (const no of ['/nowhere', '/proc/version']) assert.equal(since('linux', no), null);
+}
+assert.match(since('win32'), /^run:[0-9a-f-]{36}$/);
+assert.notEqual(since('win32'), since('win32'));
 console.log('keyring ok');

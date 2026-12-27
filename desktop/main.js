@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { keyring } from './keyring.js';
+import { keyring, since } from './keyring.js';
 import { keyOf, talkKey } from './talk.js';
 import { download, intact, newer, offerOk, placeAppImage, signedText } from './update.js';
 
@@ -647,6 +647,8 @@ function start() {
         app.quit();
       },
     });
+    const keyringSince = since();
+    ipc.sync('keyring-since', () => keyringSince);
     ipc.handle('keyring-seal', (_e, text, ask) => ring.seal(text, ask));
     ipc.handle('keyring-unseal', (_e, sealed, how) => ring.unseal(sealed, how ?? {}));
     // Chromium writes the page's storage by adding to a file, and what was written over stays in
@@ -678,7 +680,11 @@ function start() {
         return null; // there is none
       }
     });
-    ipc.handle('storage-kept', () => fs.rmSync(STORAGE_FILE, { force: true }));
+    ipc.handle('storage-kept', () => {
+      // What the page wrote may still be on its way to the disk.
+      ses.flushStorageData();
+      fs.rmSync(STORAGE_FILE, { force: true });
+    });
     // The key to talk while another program is in front (talk.js). The page says which key and
     // when it is needed; it is told what the key does.
     const talk = talkKey({

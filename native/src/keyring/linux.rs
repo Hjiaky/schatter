@@ -4,8 +4,10 @@
 //! where the service has that, which all in use have, and as it is where
 //! it does not: the bus is this person's own either way.
 
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
@@ -36,6 +38,11 @@ const PROGRAM: &str = "schatter-native";
 pub struct SecretService {
     /// Another bus than this session's: a test brings its own.
     pub bus: Option<String>,
+    /// Another file than the kernel's that says which run of the computer
+    /// this is: a test's too.
+    pub boot: Option<std::path::PathBuf>,
+    /// The person opened the keyring for a key that was looked for.
+    asked: Arc<AtomicBool>,
 }
 
 impl Ring for SecretService {
@@ -51,7 +58,30 @@ impl Ring for SecretService {
     /// Each time over a connection of its own: what is found was there.
     fn find(&self, entry: &str, ask: bool) -> Result<Key, Why> {
         let (entry, bus) = (entry.to_owned(), self.bus.clone());
-        within(ask, move || Talk::new(bus)?.find(&entry, ask))
+        let asked = self.asked.clone();
+        within(ask, move || {
+            let talk = Talk::new(bus)?;
+            let key = talk.find(&entry, ask)?;
+            if talk.asked.get() {
+                asked.store(true, Ordering::Relaxed);
+            }
+            Ok(key)
+        })
+    }
+
+    fn asked(&self) -> bool {
+        self.asked.load(Ordering::Relaxed)
+    }
+
+    /// A keyring may outlive this program with what it has in its memory
+    /// only, and the login too (one that is let linger keeps its
+    /// services), but not the computer's being started anew.
+    fn since(&self) -> Option<String> {
+        let kernels = std::path::Path::new("/proc/sys/kernel/random/boot_id");
+        let id = std::fs::read_to_string(self.boot.as_deref().unwrap_or(kernels)).ok()?;
+        let id = id.trim();
+        let one = id.len() == 36 && id.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit());
+        one.then(|| format!("boot:{id}"))
     }
 
     fn forget(&self, entry: &str) {
@@ -127,6 +157,8 @@ struct Talk {
     session: OwnedObjectPath,
     /// `None`: as it is.
     wrap: Option<Zeroizing<[u8; 16]>>,
+    /// The person answered a question of the system's.
+    asked: Cell<bool>,
 }
 
 /// Oakley's second group (RFC 2409, 6.2), which the specification names.
@@ -155,7 +187,12 @@ impl Talk {
             }
             Err(why) => return Err(why),
         };
-        Ok(Self { bus, session, wrap })
+        Ok(Self {
+            bus,
+            session,
+            wrap,
+            asked: Cell::new(false),
+        })
     }
 
     /// The collection keys go to, open. Only with `may_make`, for a key
@@ -256,6 +293,7 @@ impl Talk {
                 return if dismissed {
                     Err(Why::Locked)
                 } else {
+                    self.asked.set(true);
                     Ok(result)
                 };
             }
@@ -552,6 +590,7 @@ mod tests {
         // No bus; a bus and nothing on it.
         let nowhere = SecretService {
             bus: Some("unix:path=/nowhere/at/all".into()),
+            ..SecretService::default()
         };
         assert_eq!(nowhere.keep(&key(1), true).err(), Some(Why::None));
         assert_eq!(nowhere.find("00", true).err(), Some(Why::None));

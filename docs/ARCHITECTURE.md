@@ -935,17 +935,41 @@ storage ([Desktop shell](#desktop-shell)). Android seals with its Keystore as be
 What that protects is a disk, a backup, a folder that is synced or copied. It does not protect
 from a program that runs as the same person: that one can ask the keyring as Schatter does.
 And it makes the keyring part of who one is, so the rule before all others is that nobody loses
-their identity to it:
+their identity to it. The second is that nobody has to enter a password to use Schatter, that of
+the keyring included:
 
-- The plain key goes only once a later start of the program has opened what was sealed. What a
-  keyring gives back in the same run it may hold in its memory only. The desktop app keeps the
-  plain key beside the sealed one until then, for every key that comes in: made new, imported or
-  put aside. The native client has one key for all its files, so it tries that one: at first it
-  seals an identity that is nobody's (`identity.keyring.json`), and only a start that opens this seals
-  one's own. From then on a new or imported identity is sealed at once, with a key known to be
-  kept. Until then the settings say that the key still lies there as it is.
+- By itself a program seals only with a keyring that asks for nothing. The plain key goes when what
+  was sealed opened without a question to the person, and the keyring was not found locked at a
+  start since the computer was started: opened for something else meanwhile, it does not count.
+  "Seal it now" does it on the person's word, and only then may the system ask them.
+- A keyring may be locked later all the same (a login without a password, or one that was
+  changed), and then the sealed key is not to be had without it. Whoever had to open the keyring
+  at a start is offered once to switch the sealing off, and the settings offer it always. The choice
+  is stored first. Then every identity here is stored as it is, and each seal goes only once the plain key
+  was read back; a start that ends in between goes on with it. Off, nothing is sealed and the
+  keyring is not asked for, until "Seal it now". The settings say what that means: whoever gets at
+  the disk can be that person.
+- The plain key goes only once what was sealed was opened again after everything a keyring may
+  have had in its memory only was gone. On Linux that is a start of the program after the
+  computer's own: the kernel's `boot_id` is written down beside what is sealed, and has to be
+  another one. The program started again proves nothing, since the keyring still runs. Nor does
+  another login: a login that is let linger keeps its services, the keyring among them, so the
+  session's number may change while its memory does not. On Windows a later start of the program is
+  enough, since DPAPI keeps nothing it could forget. Where `boot_id` cannot be read, the key stays
+  as it is, and the settings say so.
+- The desktop app keeps the plain key beside the sealed one until then, for every key that comes
+  in: made new, imported or put aside. The native client has one key for all its files, so it
+  tries that one: at first it seals an identity that is nobody's (`identity.keyring.json`), and only
+  once that has passed seals one's own. From then on a new or imported identity is sealed at
+  once, with a key known to be kept. Until then the settings say that the key still lies there as
+  it is. What an earlier version sealed for good stays sealed.
 - A seal that opens is not given up for a new one either. Where the system wants a key sealed
-  anew, the desktop app keeps the old one beside it until a later start has opened the new one.
+  anew, the desktop app keeps the old one beside it until the new one has passed in the same way.
+- Another identity takes the place of the one in use only once that one is put aside and the new
+  one is stored. Without room for both nothing changes, the picture included, and it is said. A
+  browser that lets nothing be stored at all takes it for the session, and says that. One that
+  does not read stays where it is until there is room to put it aside: until then whoever one
+  is instead is not stored.
 - A sealed key that does not open is never written over and nobody new is made in its place. The
   window says which it is: locked, not answering (after 3 seconds; the system may be asking the
   person meanwhile, which is waited for), no keyring, or one without the key. It tries again when
@@ -1093,14 +1117,17 @@ asked, and one that is locked is asked only for a key that is needed or when the
 person pressed for it. What was asked for once and refused can only be asked
 again by a new start, which "Try again" makes. And its calls wait for a person
 without an end, so each has one here. A new key is therefore stored plain and
-sealed at first; the next start opens the sealed one before the app is loaded,
-and drops the plain one. Chromium only adds to the file its storage is in, so what
-was written over could still be read there months later. The first plain key
-written therefore marks the storage (`schatter.renew`), and once none is left in it
-the page hands all of its storage to main, which keeps it in `storage.json`,
+sealed at first, with the run of the computer it was sealed in (`keyringSince`); a
+start in a later one opens the sealed key before the app is loaded, and drops the plain one. Chromium only adds to the file its storage is in, so what
+was written over could still be read there months later. What takes the place of a
+plain key therefore says so in its own entry (`renew`), which needs no room the
+key did not have, and once no plain key is left the page hands all of its storage to main, which keeps it in `storage.json`,
 empties the storage (that makes a new file), and the page writes it again. Only
 then does the mark go; where anything of it failed, every start tries again, and
-the settings do not say "sealed" before. The copy goes when a later start has found
+the settings do not say "sealed" before. That is only done before the app is loaded,
+when nothing else writes to the storage. The storage may be full at any point of this:
+then what was there stays, the start goes on, and the settings say that the sealed key
+found no room. The copy goes when a later start has found
 everything in its place, and makes good a start that ended in between. An answer
 of the keyring that comes after another identity took the place counts for nothing.
 
@@ -1488,27 +1515,34 @@ size; what they measure is the sender's to say.
   seconds longer, and where nobody watches it is `h`, so that who comes next
   finds a picture.
 - `layer_shown { user, kind, layer, layers }`, to the viewer alone: the size
-  they are sent from here on, and those there are. Never told of a picture
-  that comes in one.
+  they are sent from here on, and those there are. Not told of a picture
+  that comes in one, unless it came in several before (a share that starts
+  again): then `h`, of `h` alone.
+- `line { lost }`, to who watches something, alone: of a hundred packets the
+  server sent them in the last second, how many were lost on the way. Said
+  when it changes, once a second at most.
 
 **Who gets which is the server's to say** (`server/src/layers.rs`,
 `TrackOut::takes_layer`). The viewer names a wish; the engine takes, of the
 sizes that arrive, the one they wished for, else the next larger, else the
-next smaller. A size counts as arriving while its last packet is no more
-than two seconds older than the newest of any size of the same picture, so a
-sender whose line carries only the small one is seen in that by everyone,
-and a screen on which nothing happens changes nothing. Who has not been
-sent anything yet waits up to three seconds for the size they wished for:
-who looks at a text large is not shown it small because that came first.
+next smaller. A size counts as missing once another of the same picture has
+gone on without it for two seconds, so a sender whose line carries only the
+small one is seen in that by everyone. A time in which nothing comes of any
+counts for half a second at most: neither a screen on which nothing happens
+nor a line that was gone for a moment says which size comes next. Who has
+not been sent anything yet waits up to three seconds for the size they
+wished for (who looks at a text large is not shown it small because that
+came first), and 0.7 seconds where a larger one is there.
 
 A change happens only where the other size begins a whole picture, which is
 asked for; until it comes, the size they have goes on. Whether a packet
 begins one is read from its first bytes (VP8's descriptor and frame header,
 H.264's parameter set), with no decoder. From there on the packets go out as
 one stream: the sequence numbers go on by one, the time by as much as
-passed, and VP8's own picture number and `TL0PICIDX`, which are rewritten in
-place, since a decoder that sees them jump waits for pictures that never
-were.
+passed, and VP8's own picture number and `TL0PICIDX`, which are rewritten,
+since a decoder that sees them jump waits for pictures that never were. (A
+picture number may have 7 bits, which start over every few seconds; from the
+first change on it goes out in 15, so that it can go on from any other.)
 
 **Bounds.** A viewer is moved once a second at most, and the whole pictures
 asked for to move them are rationed as their own requests are, with a longest
@@ -1525,19 +1559,27 @@ stream up for each.
 **What a viewer asks for** (`client/src/lib/layers.ts` and
 `core/src/layers.rs`, by the same numbers): the size their tile has use for,
 from its height in pixels of the screen (a camera: up to 200 `l`, up to 400
-`m`; a screen: up to 360 `l`), or less when their line is short. Their
-client measures that itself, over the whole connection: 8 % of the packets
-missed, or 400 ms more there and back than at best, for a second and a half,
-takes one step down; ten seconds with less than 2 % and 150 ms take one up,
-and twice as long each time that was too early, up to four minutes. Between
-two steps down lie four seconds. A picture that is small for that reason
-says so, and so does one whose large size does not arrive from its sender.
+`m`; a screen: up to 360 `l`), or less when their line is short. That is
+measured over the whole connection: 8 % of the packets lost, or 400 ms more
+there and back than at best in the last minute or two, for a second and a
+half, takes one step down; ten seconds with less than 2 % and 150 ms take one
+up, and twice as long each time that was too early, up to four minutes.
+Between two steps down lie four seconds. Which packets were lost the core
+knows from the numbers every packet of a connection has; a browser keeps
+those to itself and says only what is missing of each stream, which is also
+what never reached the server. So the server says it (`line`), from what the
+browser acknowledges. A picture that is small because of the line says so,
+and so does one whose large size does not arrive from its sender, and one
+that comes large although the small one was chosen or is all the line
+carries.
 At the tile one can choose "always large", which the line has no say in, or
 "always small". The choice is kept until the program or the page is closed.
 
 **What is sent.** The web client and the desktop app: a camera in 180, 360
 and all its lines (`l` 150, `m` 400 kbit/s), a screen in half its width and
-height at 15 pictures a second at most and 500 kbit/s beside itself. Chromium
+height at 15 pictures a second at most and 500 kbit/s beside itself. Where
+the operator lets little through, the small ones take a part of it (15 and
+30 %, a screen's 30 %), so that all of them together stay within it. Chromium
 makes each of several sizes in three layers of time unless told otherwise,
 which took a screen of text from 1.1 to 2 Mbit/s; it is told otherwise
 (`L1T1`). It also makes the large one smaller as it begins, on a guess of
@@ -1555,7 +1597,8 @@ than a least bitrate is left for it, so that one thumbnail somewhere would
 take the sharp picture from everyone. So a small size is sent beside the
 large one only where the estimate of the line leaves that enough (1.5 Mbit/s
 for a screen of 1080 lines); below, whoever asked for it gets the large one,
-as without sizes. A screen on which nothing moves sends little, and what
+as without sizes, and is told. Nothing makes way where nobody looks at the
+large one. A screen on which nothing moves sends little, and what
 sends little is estimated low: there it can take half a minute until a
 small size is made.
 
@@ -4499,16 +4542,23 @@ numbers:
     desktop app an identity an import put aside, or a sealed one the person
     began anew instead of, has no button that brings it back. The native
     client does take its own `identity.previous-….json` as a file, where the
-    keyring still has its key. With a keyring that forgets at every login
-    what it was given, a key stays on the disk as it is, and the settings
-    say each time that the next start will seal it. KWallet, KeePassXC and Windows itself were
+    keyring still has its key. On Linux the plain key stays on the disk
+    until the computer was started anew, however long that takes; with a
+    keyring that forgets at every login what it was given, it stays for
+    good, and the settings say each time that it waits for a restart. That a
+    keyring was opened with a password before Schatter's first start since
+    the computer's is not seen: it counts as one that asks for nothing, and
+    the next time it is locked the person is asked, and offered to switch
+    the sealing off. One put aside that no longer opens stays sealed when it
+    is switched off. KWallet,
+    KeePassXC and Windows itself were
     not tried (DPAPI ran under Wine), nor was a Mac, where nothing seals.
     A password's work in a phone's browser was not measured; the
     64 MiB may take several seconds there.
 41. Several sizes of one picture (see
     [Several sizes](#several-sizes-of-one-picture)) leave these open.
-    - What a viewer's line carries is measured by their client alone. One
-      that asks for the large size on a line too short for it is sent that
+    - What a viewer's line carries is judged by their client alone, in a
+      browser with the server's word on what was lost. A client that asks for the large size on a line too short for it is sent that
       all the same, and loses it: the server has no estimate of its own of
       the way to a viewer and slows nothing down. That costs the viewer and
       the operator's line, no other viewer.
@@ -4522,6 +4572,9 @@ numbers:
       sends at that moment.
     - On a sender's line too short for two sizes a viewer whose own line is
       short as well is sent the large one, as before there were sizes.
+    - A browser that does not acknowledge what it gets (transport-wide
+      feedback, which Chromium sends) has no loss the server could tell it
+      of, and goes by the way there and back only.
     - A native client has no middle size: a tile of 200 to 400 pixels gets
       its large one.
     - Only Chromium was tried as a browser. Firefox and Safari get the same

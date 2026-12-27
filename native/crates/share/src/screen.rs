@@ -141,7 +141,8 @@ impl SmallOnes {
         // Of the size the large one is to have: where that is held smaller
         // for want of bits or time, this one stays as it is.
         let (w, h) = schatter_video::fitted_size(seen.width, seen.height, how.max.0, how.max.1);
-        let (by, of) = small.part;
+        let side = w.min(h).max(1);
+        let (by, of) = small.lines.map_or((1, 2), |lines| (lines.min(side), side));
         let part = |n: u32| (u64::from(n) * u64::from(by) / u64::from(of)).max(16) as u32;
         let how = How {
             max: (part(w), part(h)),

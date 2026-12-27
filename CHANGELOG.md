@@ -20,8 +20,9 @@ the server and gets the same changes as soon as the server is updated.
   your window has use for. If your connection cannot keep up, your picture
   becomes smaller instead of freezing, says so, and grows again by itself;
   nobody else's changes. At the picture you can choose "Always large" or
-  "Always small". In the browser, the app, the Rust client and on Android;
-  the server has to be updated first.
+  "Always small"; should only the large one come, since the connection of
+  who sends it carries no more, the picture says so. In the browser, the
+  app, the Rust client and on Android; the server has to be updated first.
 - A screen shared from a browser or the app after a camera, or after another
   screen, no longer sometimes stays blurred or nearly still. The server has
   to be updated.
@@ -84,10 +85,14 @@ the server and gets the same changes as soon as the server is updated.
   before this cannot open a file with a password.
 - The app and the Rust client seal your key with your system's keyring, on
   Windows with your login. What lies on the disk is then of no use without
-  it. It happens by itself at the second start; under Profile you see whether
-  it did. If the
-  keyring is locked or gone nothing is lost: Schatter says so, tries again,
-  and takes an exported file. So keep one.
+  it. It happens by itself: on Linux once your computer was restarted, on
+  Windows at the second start of Schatter. Under Profile you see whether it
+  did. If the keyring is locked or gone nothing is lost: Schatter says so,
+  tries again, and takes an exported file. So keep one.
+- Nobody has to enter a password for that. Schatter seals by itself only
+  where your keyring opens without one. If it wants one later, Schatter
+  offers to switch the sealing off, and so do the settings under Profile.
+  Your key then lies on the disk as it is.
 - Moving from the app to the Rust client now takes that exported file, since
   only the app can open the key it sealed. Your servers come along.
 

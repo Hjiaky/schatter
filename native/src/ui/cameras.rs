@@ -152,6 +152,7 @@ impl Client {
             user: user.to_owned(),
             on: false,
         });
+        self.drop_sizes();
         if self.stage_focus == Some(camera_key(user)) {
             self.stage_focus = None;
         }
@@ -187,8 +188,10 @@ impl Client {
             camera = v.camera_viewers.contains(&state.me.id);
             screen = v.viewers.contains(&state.me.id);
         }
-        if !camera {
-            self.cameras.retain(|c| c != user);
+        // Also for the net thread, which would ask for another size of it
+        // later on, and so watch it with nobody looking.
+        if !camera && self.cameras.iter().any(|c| c == user) {
+            self.unwatch_camera(user);
         }
         let sizes = self
             .voice_server_state()

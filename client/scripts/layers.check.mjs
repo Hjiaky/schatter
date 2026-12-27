@@ -1,7 +1,7 @@
 // Self-check for which size of a picture is asked for and which are sent (src/lib/layers.ts):
 // `node scripts/layers.check.mjs`. The first half is what core/src/layers.rs checks as well.
 import assert from 'node:assert/strict';
-import { encodingOf, layerFor, layersOf, layerToAsk, newLine, readLine, sentLayers, needed, newRoom, nextRoom } from '../src/lib/layers.ts';
+import { encodingOf, layerFor, layersOf, layerToAsk, newLine, readLine, sentLayers, needed, newRoom, nextRoom, whyNot } from '../src/lib/layers.ts';
 
 // --- what a place has use for --------------------------------------------------------------------
 for (const [height, now, want] of [
@@ -74,6 +74,30 @@ assert.deepEqual(over(state, 0, 50, null, null), []);
 assert.deepEqual(over(state, 50, 100, NaN, Infinity), []);
 assert.equal(readLine(state.line, NaN, 1, 1), state.line);
 
+// Another, longer way for good is no queue for ever: what the line was held to is forgotten.
+state = { line: newLine() };
+assert.deepEqual(over(state, 0, 100, 0, 30), []);
+assert.equal(over(state, 100, 107, 0.2, 30).length, 2);
+const back = over(state, 107, 400, 0, 280);
+assert.equal(back.length, 2, 'the large one comes back');
+assert.ok(back[1][0] <= 107 + 2 * 60 + 30, `${back}`);
+assert.equal(over(state, 400, 403, 0, 700).length, 1, 'and a queue is found out all the same');
+
+// --- what is said of a picture that is not in the size one wished for ----------------------------
+const both = { layers: ['l', 'h'], choice: 'auto', fits: 'h', asked: 'h', since: 9000 };
+assert.equal(whyNot({ ...both, shown: 'h' }), null);
+assert.equal(whyNot({ ...both, shown: 'l' }), 'sender');
+assert.equal(whyNot({ ...both, shown: 'l', since: 100 }), null, 'on its way');
+assert.equal(whyNot({ ...both, shown: 'l', asked: 'l' }), 'line');
+assert.equal(whyNot({ ...both, shown: 'l', asked: 'l', choice: 'small' }), null, 'as was chosen');
+// The small one was wished for, and the large one comes: the sender's line has no room for both.
+assert.equal(whyNot({ ...both, shown: 'h', asked: 'l', choice: 'small' }), 'large');
+assert.equal(whyNot({ ...both, shown: 'h', asked: 'l' }), 'large', 'our line carries no more');
+assert.equal(whyNot({ ...both, shown: 'h', asked: 'l', choice: 'small', since: 100 }), null);
+assert.equal(whyNot({ ...both, shown: 'h', asked: 'l', fits: 'l' }), null, 'a small tile is no wish for less');
+assert.equal(whyNot({ ...both, shown: 'h', asked: 'm' }), null, 'there is no middle one');
+assert.equal(whyNot({ layers: ['h'], choice: 'small', fits: 'l', asked: 'l', since: 9000, shown: 'h' }), null, 'there is one');
+
 // --- what we send --------------------------------------------------------------------------------
 assert.deepEqual(layersOf('camera', 720), ['l', 'm', 'h']);
 assert.deepEqual(layersOf('camera', 360), ['l', 'h']);
@@ -97,6 +121,24 @@ const full = { side: 1080, most: 2_250_000, fps: 30, room: 2_250_000 };
 const sum = sizes.map((l) => encodingOf('camera', l, sizes, sizes, full).maxBitrate).reduce((a, b) => a + b);
 assert.equal(sum, full.room);
 assert.equal(encodingOf('camera', 'h', sizes, ['h'], full).maxBitrate, 2_250_000, 'alone it has all of it');
+// Whatever the operator lets through and whichever are sent; and the large one has the most of it.
+for (const kind of ['camera', 'screen']) {
+  const all = kind === 'camera' ? sizes : ['l', 'h'];
+  for (let room = 90_000; room < 30_000_000; room = Math.round(room * 1.3)) {
+    for (const most of [room, Math.round(room / 2), 200_000]) {
+      const of = { side: 1080, most: Math.min(most, room), fps: 30, room };
+      for (const wanted of [all, ['l', 'h'], ['h'], ['l']]) {
+        const sent = all.map((l) => encodingOf(kind, l, all, wanted, of)).filter((e) => e.active);
+        const sum = sent.reduce((n, e) => n + e.maxBitrate, 0);
+        assert.ok(sum <= room, `${kind} ${wanted}: ${sum} of ${room}`);
+        if (wanted.includes('h')) assert.ok(sent.at(-1).maxBitrate * 2 >= of.most, `${kind} ${wanted} of ${room}`);
+      }
+      // What it takes for all of them to be sent is within what a line is found to carry that has
+      // room to spare: a browser looks for twice what it sends.
+      if (most === room) assert.ok(needed(kind, all, of) * 1.25 < 2 * room, `${kind} at ${room}: ${needed(kind, all, of)}`);
+    }
+  }
+}
 // The small one of a game that is held at its floor stays as it is.
 const screen = { side: 1080, most: 8_000_000, fps: 60, room: 18_000_000, scale: 1.5 };
 assert.deepEqual(encodingOf('screen', 'l', ['l', 'h'], ['l', 'h'], screen), { active: true, maxBitrate: 500_000, maxFramerate: 15, scaleResolutionDownBy: 2 });
@@ -104,10 +146,10 @@ assert.equal(encodingOf('screen', 'h', ['l', 'h'], ['l', 'h'], screen).scaleReso
 
 // On a line too short for both, the small one makes way: a thumbnail somewhere is not to take the
 // sharp picture from everyone else.
-const text = { side: 1080, most: 4_000_000 };
+const text = { side: 1080, most: 4_000_000, room: 18_000_000 };
 const need = needed('screen', ['l', 'h'], text);
 assert.equal(need, 1_460_000);
-assert.equal(needed('camera', ['l', 'm', 'h'], { side: 720, most: 1_500_000 }), 1_270_000);
+assert.equal(needed('camera', ['l', 'm', 'h'], { side: 720, most: 1_500_000, room: 2_250_000 }), 1_270_000);
 let room = newRoom();
 const look = (s, estimate, starved = false) => (room = nextRoom(room, s * 1000, { need, estimate, starved })).small;
 assert.equal(look(0, 3_000_000), true);

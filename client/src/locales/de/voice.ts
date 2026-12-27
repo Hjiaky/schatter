@@ -108,6 +108,8 @@ const de: Record<keyof typeof en, string> = {
   'voice.size.lineTip': 'Deine Verbindung trägt das große Bild gerade nicht. Es kommt von selbst wieder. Willst du es trotzdem, wähle „Immer groß“.',
   'voice.size.sender': 'Vorerst ein kleineres Bild',
   'voice.size.senderTip': 'Das große Bild von {name} kommt gerade nicht an.',
+  'voice.size.only': 'Vorerst nur das große Bild',
+  'voice.size.onlyTip': 'Die Verbindung von {name} trägt gerade nur ein Bild, deshalb bekommst du das große. Es braucht mehr Daten.',
 
   'voice.soundboard.failed': 'Dieser Sound konnte nicht abgespielt werden.',
 };
