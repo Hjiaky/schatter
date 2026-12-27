@@ -4416,6 +4416,12 @@ numbers:
       Rust programs remember 16 384 conversations.) So could one towards a
       device whose list an older version wrote, until it lists the person
       once.
+    - Whose each conversation is, is known of 10 000 on a server in the Rust
+      programs and of 20 000 in the web client, and until the program is
+      started again (the page loaded again): what is known is not let go of
+      in between, or a server could have it forgotten. Past that no other
+      conversation opens, which is said, and what someone new writes in one
+      is not shown.
     - A damaged list of whom nothing goes to in the clear (`sealed-dms`, or
       the browser's) is as good as an empty one: whom it named is learnt
       again from their statement or the history.

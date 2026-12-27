@@ -29,6 +29,7 @@ export default {
   'sidebar.dm.new': 'New direct message',
   'sidebar.dm.search': 'Find a member',
   'sidebar.dm.nobody': 'Nobody found.',
+  'sidebar.dm.full': 'This app knows as many conversations on this server as it can at once. Start it again to open another one.',
   'sidebar.channel.joinHint': 'Click opens the chat, double-click joins',
   'sidebar.dm.pick': 'Pick a conversation on the left.',
   'sidebar.section.archivedDms': 'Archived direct messages',

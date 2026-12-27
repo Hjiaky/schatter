@@ -2946,8 +2946,13 @@ impl Worker {
                 self.show_own(&who, true, data);
             }
             Cmd::Request { server, request } => {
+                let updates = self.updates.clone();
                 self.send_to(&server, |handle| async move {
-                    let _ = handle.request(request).await;
+                    if let Err(e) = handle.request(request).await
+                        && let Some(said) = not_asked(&e)
+                    {
+                        let _ = updates.send(Update::Notice(said)).await;
+                    }
                 });
             }
             Cmd::Say {
@@ -5693,6 +5698,13 @@ fn join_notice(e: &Error) -> String {
         Error::Network(_) | Error::Timeout(_) => t("voice.err.connectFailed"),
         _ => t("voice.err.setup"),
     }
+}
+
+/// What is said of a request that was not made: a press on "Message" with
+/// nothing after it would say nothing. What else can go wrong is the
+/// connection, which says so itself.
+fn not_asked(e: &Error) -> Option<String> {
+    matches!(e, Error::ManyTalks).then(|| crate::ui::i18n::t("sidebar.dm.full"))
 }
 
 /// Why what was written did not go out, to be read beside it.
@@ -9035,6 +9047,16 @@ mod connection_tests {
 
     fn network() -> Error {
         Error::Network("no route".into())
+    }
+
+    /// Where no more conversations can be known, a press on "Message" says
+    /// so, in the window's words. That the core refuses then is its test
+    /// (`past_the_last_conversation_none_is_asked_for`).
+    #[test]
+    fn a_conversation_too_many_is_said() {
+        let said = not_asked(&Error::ManyTalks).unwrap();
+        assert!(said != "sidebar.dm.full" && !said.is_empty(), "{said}");
+        assert_eq!(not_asked(&Error::Closed), None);
     }
 
     #[tokio::test]

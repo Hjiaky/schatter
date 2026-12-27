@@ -1130,8 +1130,10 @@ export class ServerConn {
     if (!this.connected) return false;
     // The last look at whatever goes out, by whoever made it: words in the clear do not go into a
     // conversation that is sealed, nor into one of which nobody knows whose it is.
-    if ((msg.t === 'send' || msg.t === 'edit' || msg.t === 'eph') && !isSealed(msg.meta) && this.seals(msg.channel)) {
-      throw new Error(t('chat.sealed.doubt'));
+    // Not `isSealed`: that says what is not to be shown, and takes more for sealed than is.
+    if (msg.t === 'send' || msg.t === 'edit' || msg.t === 'eph') {
+      const sealed = msg.t === 'eph' ? readOuterFiles(msg.meta) : joinMeta(msg.meta, '');
+      if (!sealed && this.seals(msg.channel)) throw new Error(t('chat.sealed.doubt'));
     }
     return this.sendRaw(msg);
   }
@@ -1226,6 +1228,16 @@ export class ServerConn {
    */
   private meet(channel: string, peer: string): boolean {
     if (this.peers.has(channel)) return true;
+    if (!this.note(channel, peer)) return false;
+    // Called a channel before anyone could know: it is one no more.
+    const at = this.channels.findIndex((c) => c.id === channel && c.kind !== 'dm');
+    if (at >= 0) this.channels[at] = dmChannel({ channel, peer, last_seq: this.channels[at].last_seq, read_seq: this.channels[at].read_seq ?? 0 });
+    return true;
+  }
+
+  /** The same for one in a `ready`, whose channels are looked at after it. */
+  private note(channel: string, peer: string): boolean {
+    if (this.peers.has(channel)) return true;
     if (!this.info || !this.me || peer === this.me.id || dmChannelId(this.info.id, this.me.id, peer) !== channel) return false;
     if (this.peers.size >= 2 * MAX_DMS) return false;
     this.peers.set(channel, peer);
@@ -1245,7 +1257,7 @@ export class ServerConn {
     return null;
   }
 
-  /** Whether what a server calls a channel is one. A conversation comes as that and in no other way. */
+  /** Whether what a server calls a channel is one, as of the last `pins.look`. A conversation comes as that and in no other way. */
   private isRoom(channel: string): boolean {
     return !this.peers.has(channel) && !this.pins.hasTalk(channel);
   }
@@ -1253,7 +1265,7 @@ export class ServerConn {
   /**
    * Whether what is written to `peer`, in the conversation `channel`, goes out sealed: from the first
    * time they were seen to be able to open it, always, whatever the server says of them or of itself
-   * later.
+   * later. As of the last `pins.look`.
    */
   private sealsTo(channel: string, peer: string): boolean {
     const known = this.pins.has(peer) || this.pins.hasTalk(channel);
@@ -1269,6 +1281,7 @@ export class ServerConn {
   seals(channel: string): boolean {
     void this.pinned;
     try {
+      this.pins.look();
       const peer = this.peerOf(channel);
       return peer !== null && this.sealsTo(channel, peer);
     } catch {
@@ -1282,6 +1295,7 @@ export class ServerConn {
    */
   private talkOut(channel: string): Conversation | null {
     const before = this.pins.changes;
+    this.pins.look();
     try {
       const peer = this.peerOf(channel);
       if (peer === null || !this.sealsTo(channel, peer)) return null;
@@ -1643,6 +1657,7 @@ export class ServerConn {
         break;
       case 'channel': {
         // A conversation comes as `dm`, under the id its two people give it, and in no other way.
+        this.pins.look();
         if (!msg.channel || msg.channel.kind === 'dm' || !this.isRoom(msg.channel.id)) break;
         const idx = this.channels.findIndex((c) => c.id === msg.channel.id);
         if (idx >= 0) {
@@ -2096,11 +2111,12 @@ export class ServerConn {
     const dms = (msg.dms ?? [])
       .filter((d) => typeof d?.peer === 'string' && d.channel === dmChannelId(msg.server.id, msg.me.id, d.peer))
       .slice(0, MAX_DMS)
-      .filter((d) => this.meet(d.channel, d.peer))
+      .filter((d) => this.note(d.channel, d.peer))
       .map(dmChannel);
     const listed = new Set(dms.map((d) => d.id));
     // Whoever is remembered without their conversation, as an older version kept them, is so with it
     // from here on, before anything is taken for a channel.
+    this.pins.look();
     const people = new Set([...msg.members.map((m) => m?.id), ...dms.map((d) => d.peer)]);
     this.pins.add([...people].filter((id): id is string => typeof id === 'string' && this.pins.names(id)).map((id) => [id, dmChannelId(proven, msg.me.id, id)]));
     // A conversation just opened has no messages yet and is not listed by
@@ -3261,6 +3277,7 @@ export class ServerConn {
     opts: { spoiler: boolean; onProgress(sent: number, of: number): void; signal: AbortSignal },
   ): Promise<MetaFile> {
     // A file goes up as it is: not into a conversation, whatever the server calls it by now.
+    this.pins.look();
     if (!this.isRoom(channelId)) throw new Error(t('chat.sealed.doubt'));
     const max = this.info?.limits?.upload ?? 0;
     if (!max) throw new Error(t('core.file.noUploads'));
@@ -3838,7 +3855,13 @@ export class ServerConn {
       this.select(existing.id);
       return;
     }
-    if (!this.canReach(user)) return;
+    if (!this.canReach(user) || !this.info || !this.me) return;
+    // Whoever asks for it knows whose it is, whatever the server answers with. Where no more can be
+    // known it is not asked for: it could not be shown.
+    if (user !== this.me.id && (!this.roomFor('dm') || !this.meet(dmChannelId(this.info.id, this.me.id, user), user))) {
+      this.notice = t('sidebar.dm.full');
+      return;
+    }
     this.pendingDm = user;
     this.send({ t: 'dm_open', user });
   }

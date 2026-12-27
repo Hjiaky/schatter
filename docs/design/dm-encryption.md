@@ -142,6 +142,10 @@ reconnect would go into one that nobody knows. Last, whatever leaves the connect
 more, however it was made: a message, an edit or an ephemeral message that is not sealed does not go
 into a conversation that is.
 
+Whoever opens a conversation knows whose it is from that moment, whatever the server answers with. As
+many are known at once as a client keeps, 10 000 on a server in the Rust programs and 20 000 in the
+web client, until it is started again. Past that another one is not opened, and the client says so.
+
 What a server can do about this: from the very beginning keep someone's statement to itself. Two
 people who never saw a sealed message of each other then write in the clear, and each sees that in
 the head of the conversation: *not encrypted*. That the reason given is right ("their app cannot do
@@ -159,7 +163,9 @@ instead of text. That is the price of not falling back.
   since the id is the key.
 - A message that came in the clear into a conversation that is encrypted says so, whether it is an
   old one or a new one: *not encrypted*.
-- A message that does not open says that, and never shows what came instead of it.
+- A message that does not open says that, and never shows what came instead of it. So does one whose
+  `meta` does not read but has `enc` in it somewhere, also in escapes: it is no text to be shown as
+  one that was sent in the clear.
 - In a browser, and only there, the start of the conversation says that the page itself comes from
   the server, and that the app protects better against its operator. In the desktop app, the native
   client and on Android the program does not come from there.

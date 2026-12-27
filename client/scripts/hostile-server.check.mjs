@@ -896,6 +896,64 @@ try {
     assert.equal(await writeAll(c), 5);
   });
 
+  await check('sealed: whoever opens a conversation knows whose it is, whatever is answered', async () => {
+    for (const first of [[channel(GENERAL, 'general', 0)], [channel(GENERAL, 'general', 0), channel(TALK, 'plans', 1)]]) {
+      clearSealed();
+      const members = withHer(statement(OLIVIA)).members;
+      const c = await connect({ ready: { ...able(), members, channels: first } });
+      c.conn.openDm(OLIVIA.pub);
+      assert.equal(sent(c, 'dm_open').length, 1);
+      c.ws.deliver({ t: 'channel', channel: channel(TALK, 'Olivia', 0) });
+      await settle();
+      assert.notEqual(c.conn.channel(TALK)?.kind, 'text');
+      assert.equal(await writeAll(c), 5);
+      c.ws.deliver({ t: 'dm', dm: { channel: TALK, peer: OLIVIA.pub, last_seq: 0, read_seq: 0 } });
+      await settle();
+      assert.equal(c.conn.activeChannel, TALK);
+      assert.ok(c.conn.seals(TALK));
+    }
+  });
+
+  await check('sealed: past the last conversation none is opened, and that is said', async () => {
+    clearSealed();
+    const c = await connect({ ready: withHer(null, able()) });
+    const others = (from) => Array.from({ length: 7000 }, (_, i) => (from + i).toString(16).padStart(64, '0')).map((peer) => ({ channel: D.dmChannelId(SERVER.pub, ME.pub, peer), peer, last_seq: 1, read_seq: 1 }));
+    const members = [...withHer(null).members, member(MALLORY, 'Mallory')];
+    for (let n = 1; n < 4; n++) c.ws.deliver({ t: 'ready', me: member(ME, 'Bob'), ...able(), channels: [], members, voice: [], dms: others(n * 7000) });
+    await settle();
+    c.conn.openDm(MALLORY.pub);
+    assert.equal(sent(c, 'dm_open').length, 0);
+    assert.match(c.conn.notice, /as many conversations/);
+    // One there is opens as before.
+    c.conn.notice = null;
+    const there = c.conn.channels.find((x) => x.kind === 'dm');
+    c.conn.openDm(there.peer);
+    assert.deepEqual([c.conn.activeChannel, c.conn.notice], [there.id, null]);
+  });
+
+  await check('sealed: what is kept is read once for a login, not for each member and channel', async () => {
+    clearSealed();
+    const { getItem } = localStorage;
+    let reads = 0;
+    localStorage.getItem = (k) => {
+      if (k.startsWith('schatter.sealed')) reads += 1;
+      return getItem(k);
+    };
+    try {
+      const c = await connect({ ready: withHer(statement(OLIVIA), able()) });
+      const members = [...withHer(null).members, ...Array.from({ length: 5000 }, (_, i) => ({ id: (i + 1).toString(16).padStart(64, '0'), name: 'x', role: 'member', online: false }))];
+      const channels = Array.from({ length: 200 }, (_, i) => channel(`c${i}`, `c${i}`, i));
+      const dms = members.slice(2, 60).map(({ id: peer }) => ({ channel: D.dmChannelId(SERVER.pub, ME.pub, peer), peer, last_seq: 1, read_seq: 1 }));
+      reads = 0;
+      c.ws.deliver({ t: 'ready', me: member(ME, 'Bob'), ...able(), channels, members, voice: [], dms });
+      await settle();
+      assert.equal(c.conn.channels.length, 258 + 1);
+      assert.ok(reads <= 6, `${reads} times`);
+    } finally {
+      localStorage.getItem = getItem;
+    }
+  });
+
   await check('sealed: a full storage does not open it either', async () => {
     clearSealed();
     const { setItem } = localStorage;

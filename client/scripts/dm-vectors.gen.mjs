@@ -129,6 +129,24 @@ const metas = [
   ['{"enc":1}', '[]', null],
   ['{"enc":1}', '{"cmds":["/a"]', null],
 ].map(([outer, inner, read]) => ({ outer, inner, read: read && JSON.stringify(read) }));
+const sealed = [
+  ['{"enc":1}', true],
+  ['{"enc":7,"re":"x"}', true],
+  ['{"\\u0065nc":null}', true],
+  // One that does not read is not read as a text either, if `enc` is in it.
+  ['{"enc":1,"x":"\\ud800"}', true],
+  ['{"\\u0065\\u006E\\u0063":1,"x":"\\ud800"}', true],
+  ['{"enc":1', true],
+  ['{"enc":1,"x":1e999}', true],
+  [`{"enc":1,"x":${'['.repeat(127)}${']'.repeat(127)}}`, true],
+  ['["enc"]', true],
+  ['{"re":"enc"}', false],
+  ['{"x":"\\ud800"}', false],
+  ['{"\\u00e9nc":1', false],
+  ['\\u006', false],
+  ['\\u00é5nc', false],
+  ['', false],
+].map(([meta, is]) => ({ meta, sealed: is }));
 const h = (n) => n.toString(16).padStart(2, '0').repeat(32);
 const outerFiles = [
   ['{"enc":1}', true],
@@ -163,7 +181,7 @@ writeFileSync(  new URL('../../core/tests/dm-vectors.json', import.meta.url),
   `${JSON.stringify(
     {
       about:
-        'Sealed messages both sides make and open alike: core/tests/dm.rs and client/scripts/dm.check.mjs, written by client/scripts/dm-vectors.gen.mjs. texts and files: sealed to these bytes under the nonce given, and opened, by either of the two. A file is `size` bytes, the k-th of them (k * 7 + first) % 251. refused: opens for nobody. blank: whether a text says nothing. metas: what the meta outside and the one inside are together, null where they do not read. outer_files and inner_files: whether a list of ephemeral files is one. nobody: ids with which nobody has a conversation.',
+        'Sealed messages both sides make and open alike: core/tests/dm.rs and client/scripts/dm.check.mjs, written by client/scripts/dm-vectors.gen.mjs. texts and files: sealed to these bytes under the nonce given, and opened, by either of the two. A file is `size` bytes, the k-th of them (k * 7 + first) % 251. refused: opens for nobody. blank: whether a text says nothing. metas: what the meta outside and the one inside are together, null where they do not read. sealed: whether what carries a meta came sealed. outer_files and inner_files: whether a list of ephemeral files is one. nobody: ids with which nobody has a conversation.',
       server,
       people: Object.entries(people).map(([name, secret]) => ({ name, secret, id: ids[name] })),
       channel: dmChannelId(server, ids.ada, ids.mo),
@@ -172,6 +190,7 @@ writeFileSync(  new URL('../../core/tests/dm-vectors.json', import.meta.url),
       refused,
       blank,
       metas,
+      sealed,
       outer_files: outerFiles,
       inner_files: innerFiles,
       nobody: [

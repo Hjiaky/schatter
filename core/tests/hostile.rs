@@ -5051,6 +5051,9 @@ mod sealed {
             // the field written another way.
             two.message_in("c", 13, mo, &id(13), &hi(13), enc),
             two.message(14, mo, &id(14), "just a text", r#"{"\u0065nc":1}"#),
+            // Beside something that does not read, and that written so too.
+            two.message(15, mo, &id(15), "just a text", r#"{"enc":1,"x":"\ud800"}"#),
+            two.message(16, mo, &id(16), "just a text", r#"{"\u0065nc":1,"#),
         ];
         let count = bad.len();
         let good = two.message(20, mo, &id(20), &hi(20), enc);
@@ -5394,7 +5397,7 @@ mod sealed {
                 ts: 1,
                 ttl: 60,
                 content,
-                meta: None,
+                meta: Some(r#"{"enc":1,"x":"\ud800"}"#.into()),
                 sig,
             },
         ];

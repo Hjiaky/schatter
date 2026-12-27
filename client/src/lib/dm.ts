@@ -208,10 +208,16 @@ export function object(meta: string | undefined): Record<string, unknown> | null
   }
 }
 
-/** Whether what carries this `meta` is sealed, in whatever form. */
+/**
+ * Whether what carries this `meta` came sealed, in whatever form. One that does not read and has
+ * `enc` in it somewhere counts as sealed too: what it carries is not for anyone to read as a text.
+ */
 export function isSealed(meta: string | undefined): boolean {
+  if (meta === undefined) return false;
   const m = object(meta);
-  return m !== null && Object.hasOwn(m, 'enc');
+  if (m) return Object.hasOwn(m, 'enc');
+  // A key can be written with escapes, too.
+  return meta.replace(/\\u([0-9a-f]{4})/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16))).includes('enc');
 }
 
 /** What is left to be seen of the `meta` of one that is not to be opened: what it answers. */
@@ -290,7 +296,7 @@ class Starts {
 
   constructor(place: Place) {
     this.#place = place;
-    this.#take();
+    this.look();
   }
 
   get full(): boolean {
@@ -298,7 +304,7 @@ class Starts {
   }
 
   /** What another window wrote meanwhile. Anything that is no list of ids is passed over. */
-  #take(): void {
+  look(): void {
     const text = this.#place.read();
     if (text === this.#last) return;
     this.#last = text;
@@ -314,15 +320,13 @@ class Starts {
   }
 
   has(id: string): boolean {
-    const start = id.slice(0, PIN_LEN);
-    // Before it is a no, another window is asked: a list goes one way only, so a yes stays one.
-    if (!this.#kept.has(start)) this.#take();
-    return this.#kept.has(start);
+    return this.#kept.has(id.slice(0, PIN_LEN));
   }
 
   add(ids: string[]): void {
+    if (ids.every((id) => this.has(id))) return;
     // Whom another window has seen meanwhile is not written over.
-    this.#take();
+    this.look();
     let more = false;
     for (const id of ids) more = this.#put(id.slice(0, PIN_LEN)) || more;
     if (!more) return;
@@ -339,6 +343,9 @@ const nowhere: Place = { read: () => null, write: () => {} };
  * enough: the id of a conversation is a hash, and a server that leaves the person out and calls it a
  * channel would have it written in like one. By its own id it is known whatever else is said.
  *
+ * Before somebody is not among them another window is to be asked (`look`), which reads what is kept:
+ * once for whatever is asked together, and not for each.
+ *
  * Past `PINS_MOST` people nobody is added and everyone counts as remembered: a server that names
  * people by the thousand gets nobody forgotten.
  */
@@ -353,6 +360,11 @@ export class Pins {
 
   get changes(): number {
     return this.#people.changes + this.#talks.changes;
+  }
+
+  look(): void {
+    this.#people.look();
+    this.#talks.look();
   }
 
   has(peer: string): boolean {
@@ -372,9 +384,7 @@ export class Pins {
   /** Remembers people, each with the conversation there is with them. */
   add(pairs: [peer: string, channel: string][]): void {
     const sound = pairs.filter(([peer]) => USER_ID.test(peer));
-    const people = sound.filter(([peer]) => !this.has(peer));
-    if (people.length) this.#people.add(people.map(([peer]) => peer));
-    const talks = sound.filter(([, channel]) => !this.hasTalk(channel));
-    if (talks.length) this.#talks.add(talks.map(([, channel]) => channel));
+    this.#people.add(sound.map(([peer]) => peer));
+    this.#talks.add(sound.map(([, channel]) => channel));
   }
 }

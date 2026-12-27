@@ -346,12 +346,38 @@ fn object(meta: &str) -> Option<Map<String, Value>> {
     }
 }
 
-/// Whether what carries this `meta` is sealed, in whatever form.
+/// Whether what carries this `meta` came sealed, in whatever form. One that
+/// does not read and has `enc` in it somewhere counts as sealed too: what it
+/// carries is not for anyone to read as a text.
 pub fn is_sealed(meta: Option<&str>) -> bool {
     // A key can be written with escapes, too.
     meta.filter(|m| m.contains("enc") || m.contains('\\'))
-        .and_then(object)
-        .is_some_and(|m| m.contains_key("enc"))
+        .is_some_and(|m| match object(m) {
+            Some(map) => map.contains_key("enc"),
+            None => unescaped(m).contains("enc"),
+        })
+}
+
+/// `text` with every `\uXXXX` as what it stands for.
+fn unescaped(text: &str) -> String {
+    let mut parts = text.split("\\u");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let digits = part
+            .get(..4)
+            .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()));
+        match digits.and_then(|d| u32::from_str_radix(d, 16).ok()) {
+            Some(code) => {
+                out.push(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+                out.push_str(&part[4..]);
+            }
+            None => {
+                out.push_str("\\u");
+                out.push_str(part);
+            }
+        }
+    }
+    out
 }
 
 /// The `re` of a `meta`, for one that is not to be opened.
@@ -987,11 +1013,13 @@ impl Vault {
     /// need not wait for the server to say so: what is written meanwhile
     /// would go out as into a channel.
     pub fn guard(&self, request: &Request) -> Result<()> {
-        if let Request::DmOpen { user } = request
-            && proto::is_hex(user, 64)
-        {
-            self.note(&self.talk_id(user), user);
-            return Ok(());
+        if let Request::DmOpen { user } = request {
+            // Oneself and what is no id are the server's to refuse.
+            let someone = proto::is_hex(user, 64) && user != self.me.id();
+            return match !someone || self.note(&self.talk_id(user), user) {
+                true => Ok(()),
+                false => Err(Error::ManyTalks),
+            };
         }
         let (Request::Send { channel, meta, .. }
         | Request::Edit { channel, meta, .. }
@@ -999,7 +1027,13 @@ impl Vault {
         else {
             return Ok(());
         };
-        if is_sealed(meta.as_deref()) || self.seals(channel) != Some(true) {
+        // Not `is_sealed`: that says what is not to be shown, and takes more
+        // for sealed than is.
+        let sealed = match request {
+            Request::Eph { .. } => meta.as_deref().and_then(read_outer_files).is_some(),
+            _ => join(meta.as_deref(), "").is_some(),
+        };
+        if sealed || self.seals(channel) != Some(true) {
             return Ok(());
         }
         Err(Error::InDoubt)
@@ -1370,6 +1404,10 @@ mod tests {
             let read = joined.map(|meta| value(meta.as_deref().unwrap_or("{}")));
             assert_eq!(read, case["read"].as_str().map(value), "{case}");
         }
+        for case in all("sealed") {
+            let is = case["sealed"].as_bool().unwrap();
+            assert_eq!(is_sealed(case["meta"].as_str()), is, "{case}");
+        }
         for case in all("outer_files") {
             let read = read_outer_files(case["meta"].as_str().unwrap());
             assert_eq!(read.is_some(), case["reads"].as_bool().unwrap(), "{case}");
@@ -1378,6 +1416,34 @@ mod tests {
             let read = ephemeral::files(case["meta"].as_str());
             assert_eq!(read.is_some(), case["reads"].as_bool().unwrap(), "{case}");
         }
+    }
+
+    /// As many conversations as can be known: another is not asked for, and
+    /// whoever asks is told. Those there are can be opened as before.
+    #[test]
+    fn past_the_last_conversation_none_is_asked_for() {
+        let me = Identity::from_secret([1; 32], "");
+        let server = "5e".repeat(32);
+        let pins = Pins::new();
+        let vault = Vault::new(&me, &server, pins.clone());
+        let ask = |vault: &Vault, user: &str| {
+            vault.guard(&Request::DmOpen {
+                user: user.to_owned(),
+            })
+        };
+        let id = |n: usize| format!("{n:064x}");
+        for n in 0..MAX_TALKS {
+            ask(&vault, &id(n)).unwrap();
+        }
+        assert_eq!(ask(&vault, &id(MAX_TALKS)), Err(Error::ManyTalks));
+        ask(&vault, &id(3)).unwrap();
+        ask(&vault, me.id()).unwrap();
+        ask(&vault, "nobody").unwrap();
+        // After a lost connection as well, and not on another server.
+        let again = Vault::new(&me, &server, pins.clone());
+        assert_eq!(ask(&again, &id(MAX_TALKS)), Err(Error::ManyTalks));
+        let other = Vault::new(&me, &"5f".repeat(32), pins);
+        ask(&other, &id(MAX_TALKS)).unwrap();
     }
 
     /// The list of an older version counts as it did, and what is written

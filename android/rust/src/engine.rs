@@ -693,7 +693,10 @@ impl Worker {
             // What these send goes at once or not at all, as in a chat.
             ServerCmd::Ask { server, request } => {
                 if let Some(handle) = self.handle(&server) {
-                    let _ = at_once(handle.request(request));
+                    // A press on "Message" that asks for nothing says why.
+                    if at_once(handle.request(request)) == Err(Error::ManyTalks) {
+                        self.out.tell(said(&server, "sidebar.dm.full")).await;
+                    }
                 }
             }
             ServerCmd::Act { server, id, action } => {
@@ -1166,6 +1169,19 @@ pub(crate) fn refusal(server: &str, reference: Option<String>, e: &Error) -> Upd
             code: "local".into(),
             message: e.to_string(),
             reference,
+        }),
+    })
+}
+
+/// Something this side has to say, by its key: as an error of the server's
+/// that is about nothing it was asked under an id.
+fn said(server: &str, key: &str) -> Update {
+    Update::Server(ServerUpdate::Frame {
+        server: server.to_owned(),
+        frame: Box::new(Frame::Error {
+            code: "local".into(),
+            message: key.to_owned(),
+            reference: None,
         }),
     })
 }

@@ -1,5 +1,5 @@
 {
- "about": "Sealed messages both sides make and open alike: core/tests/dm.rs and client/scripts/dm.check.mjs, written by client/scripts/dm-vectors.gen.mjs. texts and files: sealed to these bytes under the nonce given, and opened, by either of the two. A file is `size` bytes, the k-th of them (k * 7 + first) % 251. refused: opens for nobody. blank: whether a text says nothing. metas: what the meta outside and the one inside are together, null where they do not read. outer_files and inner_files: whether a list of ephemeral files is one. nobody: ids with which nobody has a conversation.",
+ "about": "Sealed messages both sides make and open alike: core/tests/dm.rs and client/scripts/dm.check.mjs, written by client/scripts/dm-vectors.gen.mjs. texts and files: sealed to these bytes under the nonce given, and opened, by either of the two. A file is `size` bytes, the k-th of them (k * 7 + first) % 251. refused: opens for nobody. blank: whether a text says nothing. metas: what the meta outside and the one inside are together, null where they do not read. sealed: whether what carries a meta came sealed. outer_files and inner_files: whether a list of ephemeral files is one. nobody: ids with which nobody has a conversation.",
  "server": "8146640f02493af4fbc54fe33388e75dc2c937ae0b7727cc2b2afb1b75199a3e",
  "people": [
   {
@@ -475,6 +475,68 @@
    "outer": "{\"enc\":1}",
    "inner": "{\"cmds\":[\"/a\"]",
    "read": null
+  }
+ ],
+ "sealed": [
+  {
+   "meta": "{\"enc\":1}",
+   "sealed": true
+  },
+  {
+   "meta": "{\"enc\":7,\"re\":\"x\"}",
+   "sealed": true
+  },
+  {
+   "meta": "{\"\\u0065nc\":null}",
+   "sealed": true
+  },
+  {
+   "meta": "{\"enc\":1,\"x\":\"\\ud800\"}",
+   "sealed": true
+  },
+  {
+   "meta": "{\"\\u0065\\u006E\\u0063\":1,\"x\":\"\\ud800\"}",
+   "sealed": true
+  },
+  {
+   "meta": "{\"enc\":1",
+   "sealed": true
+  },
+  {
+   "meta": "{\"enc\":1,\"x\":1e999}",
+   "sealed": true
+  },
+  {
+   "meta": "{\"enc\":1,\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+   "sealed": true
+  },
+  {
+   "meta": "[\"enc\"]",
+   "sealed": true
+  },
+  {
+   "meta": "{\"re\":\"enc\"}",
+   "sealed": false
+  },
+  {
+   "meta": "{\"x\":\"\\ud800\"}",
+   "sealed": false
+  },
+  {
+   "meta": "{\"\\u00e9nc\":1",
+   "sealed": false
+  },
+  {
+   "meta": "\\u006",
+   "sealed": false
+  },
+  {
+   "meta": "\\u00é5nc",
+   "sealed": false
+  },
+  {
+   "meta": "",
+   "sealed": false
   }
  ],
  "outer_files": [

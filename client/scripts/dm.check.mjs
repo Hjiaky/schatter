@@ -70,7 +70,7 @@ assert.deepEqual(joinMeta('{"enc":1}', ''), { meta: undefined });
 assert.deepEqual(joinMeta('{"enc":1}', '{"files":[{}],"at":["x"],"re":"msg0000000000001","ttl":60}'), { meta: undefined });
 for (const [outer, inner] of [['{"enc":2}', ''], ['{"enc":"1"}', ''], ['{}', ''], ['x', ''], ['{"enc":1}', '['], ['{"enc":1}', '[]']]) assert.equal(joinMeta(outer, inner), null, outer + inner);
 assert.ok(isSealed('{"enc":1}') && isSealed('{"enc":7,"re":"x"}') && isSealed('{"\\u0065nc":null}'));
-assert.ok(!isSealed(undefined) && !isSealed('{"re":"enc"}') && !isSealed('"enc"') && !isSealed('{"enc"'));
+assert.ok(!isSealed(undefined));
 assert.equal(answersOnly('{"re":"x","enc":3,"cmds":["/a"]}'), '{"re":"x"}');
 assert.equal(answersOnly('{"re":1}'), undefined);
 
@@ -82,6 +82,7 @@ for (const c of v.metas) {
   const joined = joinMeta(c.outer, c.inner);
   assert.deepEqual(joined && JSON.parse(joined.meta ?? '{}'), c.read && JSON.parse(c.read), `${c.outer} ${c.inner.slice(0, 60)}`);
 }
+for (const c of v.sealed) assert.equal(isSealed(c.meta), c.sealed, c.meta.slice(0, 60));
 for (const c of v.outer_files) assert.equal(readOuterFiles(c.meta) !== null, c.reads, c.meta);
 for (const c of v.inner_files) assert.equal(ephFiles(object(c.meta)) !== null, c.reads, c.meta);
 
@@ -103,6 +104,8 @@ assert.ok(pins.has(mo.id) && pins.hasTalk(v.channel) && !pins.has(eve.id) && !pi
 assert.ok(window1().has(mo.id) && window1().hasTalk(v.channel));
 // A window that was open all along knows it as well.
 const before = window2.changes;
+assert.ok(!window2.has(mo.id), 'not before it is asked');
+window2.look();
 assert.ok(window2.has(mo.id) && window2.hasTalk(v.channel));
 assert.ok(window2.changes > before);
 for (const damaged of [null, 7, {}, 'zz', `${kept}!`]) assert.ok(!new Pins({ read: () => damaged, write: () => {} }).has(mo.id));

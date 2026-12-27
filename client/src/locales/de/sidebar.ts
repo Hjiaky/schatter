@@ -30,6 +30,7 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.dm.new': 'Neue Direktnachricht',
   'sidebar.dm.search': 'Mitglied suchen',
   'sidebar.dm.nobody': 'Niemand gefunden.',
+  'sidebar.dm.full': 'Mehr Unterhaltungen auf diesem Server kann die App nicht auf einmal kennen. Starte sie neu, um eine weitere zu öffnen.',
   'sidebar.channel.joinHint': 'Klick öffnet den Chat, Doppelklick tritt bei',
   'sidebar.dm.pick': 'Wähle links eine Unterhaltung.',
   'sidebar.section.archivedDms': 'Archivierte Direktnachrichten',
