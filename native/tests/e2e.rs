@@ -1607,12 +1607,13 @@ async fn the_program_from_the_outside() {
     .await;
     std::thread::sleep(Duration::from_millis(500));
     screenshot("4-watching-red");
-    click(1119, 577);
+    // (At the foot of the tile, which is as high as the picture is.)
+    click(1119, 559);
     app.expect(&mut bot, "her screen muted", |l| {
         l == format!("TRACE screen-volume {olivia8} 0.0")
     })
     .await;
-    click(1151, 577);
+    click(1151, 559);
     app.expect(&mut bot, "her screen softer, and heard again", |l| {
         l == format!("TRACE screen-volume {olivia8} 0.9")
     })
@@ -1830,8 +1831,9 @@ async fn the_program_from_the_outside() {
     let (twin_session, _) = Session::connect(&twin, &Options::new(&server.url()))
         .await
         .unwrap();
-    let mut twin_call = Call::join(&twin_session.handle(), &second).await.unwrap();
+    // Before the other joins: it is said as soon as that is done.
     app.forget();
+    let mut twin_call = Call::join(&twin_session.handle(), &second).await.unwrap();
     app.expect(&mut bot, "being moved out", |l| {
         l == "TRACE voice closed moved"
     })
