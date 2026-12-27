@@ -93,6 +93,8 @@
   /* A film is not themed: black behind video, white writing on it. */
   --media: #000;
   --on-media: #fff;
+  /* The crucible while it burns: dark in every theme, as light shows only there. */
+  --night: #0c0d12;
   --media-scrim: rgb(0 0 0 / 0.7);
   --media-veil: rgb(0 0 0 / 0.5);
 }

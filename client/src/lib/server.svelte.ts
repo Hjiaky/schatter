@@ -2160,6 +2160,12 @@ export class ServerConn {
     this.cachedName = msg.server.name;
     this.me = mendMember(msg.me);
     this.cases = readCases(msg.cases) ?? NO_CASES;
+    // A new connection answers nothing asked on the old one: whoever waits is told now, not when
+    // they lose patience.
+    if (this.caseOpening > 0) this.caseRefused = 'silent';
+    this.caseOpening = 0;
+    if (this.fusing) this.fuseRefused = 'silent';
+    this.fusing = false;
     this.caseMs = this.cases.ms;
     this.casesGroup = readCasesGroup(msg.cases_group, msg.groups ?? []);
     // Only conversations under their own id (see `dm`), and no channel that claims to be one.

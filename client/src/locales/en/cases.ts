@@ -73,6 +73,7 @@ export default {
   'cases.fuse.count': '{count} of {n}',
   'cases.fuse.countSaid': '{count} of {n} items chosen',
   'cases.fuse.hint': 'Choose what you give up. The oldest come first.',
+  'cases.fuse.full': 'The crucible is full. Take an item out to put in another.',
   'cases.fuse.takeOut': 'Take out: {item}',
   'cases.fuse.fill': 'Fill up',
   'cases.fuse.do': 'Fuse them',

@@ -12,6 +12,7 @@
   // sent before all ten lie there and the button says so.
   // docs/design/identity.md, section 9.3.
   import { onDestroy, tick, untrack } from 'svelte';
+  import { fade } from 'svelte/transition';
   import { app } from '../lib/app.svelte';
   import { calm } from '../lib/calm';
   import { fusable } from '../lib/cases';
@@ -20,7 +21,6 @@
   import { rankOf, type CaseItem } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { ODDS, TIERS, TIER_COLOUR, type Item, type Tier } from '../lib/skin';
-  import { unfold } from '../lib/unfold';
   import { fingerprint } from '../lib/util';
   import CaseOpening from './CaseOpening.svelte';
   import Crucible from './Crucible.svelte';
@@ -190,7 +190,7 @@
   });
   // A refusal: the server names the request it refuses, so nothing else it says is taken for
   // one. Said in our words, by the reason it gives.
-  const REFUSED: Record<string, Key> = { no_case: 'cases.refused.none', full: 'cases.refused.full', cases_off: 'cases.refused.off' };
+  const REFUSED: Record<string, Key> = { no_case: 'cases.refused.none', full: 'cases.refused.full', cases_off: 'cases.refused.off', silent: 'cases.refused.silent' };
   $effect(() => {
     const code = conn.caseRefused;
     if (!asking || code === null) return;
@@ -209,7 +209,11 @@
     quiet = true;
     chosen = wonId;
   });
-  onDestroy(() => clearTimeout(patience));
+  onDestroy(() => {
+    clearTimeout(patience);
+    // What was being filled in stops: there is no crucible any more.
+    pour += 1;
+  });
 
   // --- fusing ---------------------------------------------------------------
 
@@ -229,6 +233,11 @@
   /** Goes up with every press: whatever was being filled in stops. */
   let pour = 0;
   let stage = $state<HTMLElement>();
+  let stageHeight = $state(0);
+  let again = $state('');
+  /** In a low window there is no room for the crucible and the shelf at once: they go by together (the 640 px below). */
+  let windowHeight = $state(0);
+  const low = $derived(windowHeight <= 640);
   let grid = $state<HTMLElement>();
   let foot = $state<HTMLElement>();
 
@@ -245,6 +254,8 @@
     });
   });
   const inIt = $derived(pieces.filter((p) => p !== null).length);
+  /** What came of it stands large in the crucible: it is marked on the shelf, and not shown a second time beside it. */
+  const beside = $derived(picked && !(fusing && picked.id === madeId) ? picked : null);
   const saidOf = (p: Shelved) => t('cases.item.said', { tier: tierName(p.tier), finish: p.finish, pattern: p.pattern, heat: p.heat });
 
   // What a second device of ours fused, threw away or put on the card meanwhile is no longer to
@@ -255,12 +266,13 @@
     if (slots.some((id) => id !== null && !there.has(id))) slots = slots.map((id) => (id !== null && there.has(id) ? id : null));
   });
 
-  function startFusing() {
+  /** "Fuse…": the tier `wanted`, where one was named. */
+  function startFusing(wanted?: number) {
     explain = !conn.casesOn || !enough;
     if (explain) return;
     // The tier the shelf was showing, where there are enough of it; else the commonest there are.
     const shown = melts.find((m) => m.tier === only && m.count >= takes);
-    choose((shown ?? melts.find((m) => m.count >= takes)!).rank);
+    choose(wanted ?? (shown ?? melts.find((m) => m.count >= takes)!).rank);
     refusal = null;
     chosen = null;
     fusing = true;
@@ -283,6 +295,8 @@
 
   function stopFusing() {
     pour += 1;
+    // What came of it is shown beside the shelf now; nothing scrolls for that.
+    quiet = chosen !== null && chosen === madeId;
     fusing = false;
     refusal = null;
     slots = [];
@@ -313,6 +327,9 @@
     crucible?.prime();
     crucible?.take(place, piece.look, boxOf(piece.id));
     slots[place] = null;
+    // Taken out by the keyboard: the crucible went on to the next piece, if there is one.
+    const gone = document.activeElement?.getAttribute('data-item') === piece.id && !!stage?.contains(document.activeElement);
+    if (gone) void tick().then(() => foot?.querySelector<HTMLElement>('[data-testid="fuse-fill"]')?.focus({ preventScroll: true }));
   }
 
   function toggle(id: string, band: Element | null) {
@@ -320,7 +337,11 @@
     refusal = null;
     const place = slots.indexOf(id);
     if (place >= 0) removeFrom(place);
-    else lay(id, band?.getBoundingClientRect() ?? boxOf(id));
+    else if (!slots.includes(null)) {
+      // Said to a screen reader each time it is tried: the same words again would be silent.
+      again = again === '' ? '\u00a0' : '';
+      crucible?.nudge();
+    } else lay(id, band?.getBoundingClientRect() ?? boxOf(id));
   }
 
   /** The oldest that are left, one after another, until every place has one. */
@@ -336,6 +357,16 @@
     }
   }
 
+  /** Brings the crucible into view, where it goes by with the shelf: what happens now happens there. */
+  function showCrucible(): void {
+    const around = stage?.closest('.scroll');
+    const bowl = stage?.querySelector('[data-testid="crucible"]')?.getBoundingClientRect();
+    if (!around || !bowl) return;
+    const view = around.getBoundingClientRect();
+    if (bowl.top >= view.top && bowl.bottom <= view.bottom) return;
+    around.scrollTo({ top: around.scrollTop + bowl.top + bowl.height / 2 - (view.top + view.height / 2), behavior: calm() ? 'auto' : 'smooth' });
+  }
+
   function fuse() {
     const ids = slots.filter((id) => id !== null);
     if (melting !== 'choose' || ids.length !== takes) return;
@@ -348,6 +379,7 @@
       refusal = conn.casesOn ? 'cases.fuse.refused.silent' : 'cases.refused.off';
       return;
     }
+    showCrucible();
     crucible?.ask();
     clearTimeout(patience);
     patience = setTimeout(() => {
@@ -374,7 +406,7 @@
       void crucible?.run(lookOf(item) ?? { tier: 'grey', seed: item.id, heat: 0.5 });
     });
   });
-  const NOT_FUSED: Record<string, Key> = { not_found: 'cases.fuse.refused.gone', worn: 'cases.fuse.refused.worn', cases_off: 'cases.refused.off' };
+  const NOT_FUSED: Record<string, Key> = { not_found: 'cases.fuse.refused.gone', worn: 'cases.fuse.refused.worn', cases_off: 'cases.refused.off', silent: 'cases.fuse.refused.silent' };
   $effect(() => {
     const code = conn.fuseRefused;
     if (melting !== 'asking' || code === null) return;
@@ -384,18 +416,17 @@
   let revealed = 0;
   const acts = (what: () => void) => () => void (performance.now() - revealed > 300 && what());
   // It has been seen in the crucible: only now the shelf has it, as the one chosen, and no longer
-  // what went into it, and the column beside it shows it. What comes in under the crucible fades in.
+  // what went into it. The shelf fades in; everything else stays where it is.
   $effect(() => {
     if (melting !== 'reveal') return;
     untrack(() => {
       revealed = performance.now();
-      if (!calm()) for (const el of stage?.closest('.collection')?.querySelectorAll('.shelf, .how') ?? []) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 380, easing: 'ease-out' });
+      if (!calm()) for (const el of stage?.closest('.collection')?.querySelectorAll('.shelf') ?? []) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 380, easing: 'ease-out' });
       // The crucible stood at the top of what scrolls; the shelf under it is another one now.
-      stage?.closest('.scroll')?.scrollTo({ top: 0 });
+      if (!low) stage?.closest('.scroll')?.scrollTo({ top: 0 });
       frozen = null;
       slots = slots.map(() => null);
       only = '';
-      quiet = true;
       chosen = conn.cases.items.some((i) => i.id === madeId) ? madeId : null;
     });
   });
@@ -407,11 +438,14 @@
   });
   $effect(() => {
     void [melting, fusing, inIt];
-    // Those that were there may still be fading (`unfold`): they do not count.
+    // Those that were there may still be fading: they do not count.
     const row = foot?.querySelector(melting === 'reveal' ? '.foot.made' : '.foot:not(.made)');
     const now = document.activeElement;
     if (onFoot && (!row?.contains(now) || now?.matches(':disabled'))) row?.querySelector<HTMLElement>('button:not(:disabled)')?.focus({ preventScroll: true });
   });
+
+  /** The buttons under the crucible change in their place, the one fading over the other. */
+  const turned = () => ({ duration: calm() ? 0 : 240 });
 
   /** Escape, or a press beside the dialog: out of what is being picked first, and the collection stays. */
   const away = () => (fusing && melting === 'choose' ? stopFusing() : onclose());
@@ -436,8 +470,10 @@
   const wearing = $derived(!!conn.cases.worn);
 </script>
 
+<svelte:window bind:innerHeight={windowHeight} />
+
 <Modal title={t('cases.title')} {onclose} onaway={away} huge>
-  <div class="collection" class:picking data-testid="collection">
+  <div class="collection" class:fusing class:picking style:--stuck="{picking && !low ? stageHeight : 0}px" data-testid="collection">
     <div class="main">
       {#if fusing}
         {@render fusingStage()}
@@ -523,24 +559,25 @@
         {/if}
         <div class="lead">
           <p class="hint" data-testid={items.length === 0 ? 'items-none' : undefined}>
-            {t(items.length === 0 ? 'cases.items.none' : picking ? 'cases.fuse.hint' : 'cases.items.hint')}
+            {t(items.length === 0 ? 'cases.items.none' : !picking ? 'cases.items.hint' : melting === 'choose' && inIt === takes ? 'cases.fuse.full' : 'cases.fuse.hint')}
           </p>
           {#if takes > 0 && !fusing}
-            <button class="btn" data-testid="fuse-start" disabled={busy} onclick={startFusing}>{t('cases.fuse.start')}</button>
+            <button class="btn" data-testid="fuse-start" disabled={busy} onclick={() => startFusing()}>{t('cases.fuse.start')}</button>
           {/if}
         </div>
         {#if explain && !fusing}
           <p class="why" role="status" data-testid="fuse-why">{conn.casesOn ? tooFew() : t('cases.refused.off')}</p>
         {/if}
         {#if items.length > 0}
-          <ItemGrid items={shelf} bind:chosen worn={conn.cases.worn} picking={picking ? { taken, toggle, locked: melting !== 'choose' } : undefined} />
+          <ItemGrid items={shelf} bind:chosen worn={conn.cases.worn} picking={picking ? { taken, toggle, locked: melting !== 'choose', full: inIt === takes } : undefined} />
         {/if}
       </section>
     </div>
 
     <div class="side">
-      {#if picked}
-        <section class="picked" in:unfold={{ when: melting === 'reveal' && picked.id === madeId }} bind:this={pickedBox} data-testid="item-picked" data-item={picked.id} aria-label={t('cases.picked.label')}>
+      {#if beside}
+        {@const picked = beside}
+        <section class="picked" bind:this={pickedBox} data-testid="item-picked" data-item={picked.id} aria-label={t('cases.picked.label')}>
           <div class="large" style:box-shadow={ring(picked.tier)}>
             {#key picked.id}
               <SkinBand seed={picked.look.seed} tier={picked.look.tier} heat={picked.look.heat} />
@@ -603,7 +640,7 @@
               {t('cases.card.plain')}
             {/if}
           </p>
-          {#if wearing && !picked}
+          {#if wearing && !beside}
             <button class="btn" data-testid="card-take-off" onclick={() => conn.wearItem(null)}>{t('cases.takeOff')}</button>
           {/if}
         </section>
@@ -645,7 +682,7 @@
 
 {#snippet fusingStage()}
   {@const [from, to] = [TIERS[meltRank], TIERS[meltRank + 1]]}
-  <section class="stage fuse" data-testid="fuse-stage" data-phase={melting} aria-busy={melting === 'asking' || melting === 'melting'} aria-label={t('cases.fuse.do')} bind:this={stage}>
+  <section class="stage fuse" data-testid="fuse-stage" data-phase={melting} aria-busy={melting === 'asking' || melting === 'melting'} aria-label={t('cases.fuse.do')} bind:this={stage} bind:offsetHeight={stageHeight}>
     <Crucible bind:this={crucible} bind:phase={melting} bind:won={made} slots={pieces} {to} said={saidOf} onremove={removeFrom}>
       {#snippet children(item: Item)}
         {@const facts = factsOf(item)}
@@ -659,37 +696,34 @@
         <p class="hint">{t('cases.fuse.made', { count: takes, tier: tierName(from) })}</p>
       {/snippet}
     </Crucible>
-    {#if melting !== 'reveal'}
-      <div class="before" out:unfold>
-        <div class="seg tiers" role="radiogroup" aria-label={t('cases.fuse.tiers')}>
-          {#each melts as m (m.tier)}
-            <button
-              role="radio"
-              aria-checked={m.rank === meltRank}
-              aria-label={t('cases.fuse.tierSaid', { tier: tierName(m.tier), count: m.count })}
-              data-testid="fuse-tier-{m.tier}"
-              disabled={melting !== 'choose' || m.count < takes}
-              onclick={() => m.rank !== meltRank && choose(m.rank)}
-            >
-              <span class="swatch small" style:background={TIER_COLOUR[m.tier]}></span>
-              <span>{tierName(m.tier)}</span>
-              <span class="many">{m.count}</span>
-            </button>
-          {/each}
-        </div>
-        <p class="recipe" data-testid="fuse-recipe">
-          <span class="swatch small" style:background={TIER_COLOUR[from]}></span>
-          <span>{t('cases.fuse.pieces', { count: takes, tier: tierName(from) })}</span>
-          <span class="quiet">{t('cases.fuse.become')}</span>
-          <span class="swatch small" style:background={TIER_COLOUR[to]}></span>
-          <span>{t('cases.fuse.pieces', { count: 1, tier: tierName(to) })}</span>
-          <span class="quiet">{t('cases.fuse.final')}</span>
-        </p>
-      </div>
-    {/if}
+    <!-- It stays as it is when what came of it is there, so that nothing under the crucible moves; a tier is the way to the next. -->
+    <div class="seg tiers" role="radiogroup" aria-label={t('cases.fuse.tiers')}>
+      {#each melts as m (m.tier)}
+        <button
+          role="radio"
+          aria-checked={m.rank === meltRank}
+          aria-label={t('cases.fuse.tierSaid', { tier: tierName(m.tier), count: m.count })}
+          data-testid="fuse-tier-{m.tier}"
+          disabled={(melting !== 'choose' && melting !== 'reveal') || m.count < takes || (melting === 'reveal' && !conn.casesOn)}
+          onclick={melting === 'reveal' ? acts(() => startFusing(m.rank)) : () => m.rank !== meltRank && choose(m.rank)}
+        >
+          <span class="swatch small" style:background={TIER_COLOUR[m.tier]}></span>
+          <span>{tierName(m.tier)}</span>
+          <span class="many">{m.count}</span>
+        </button>
+      {/each}
+    </div>
+    <p class="recipe" data-testid="fuse-recipe">
+      <span class="swatch small" style:background={TIER_COLOUR[from]}></span>
+      <span>{t('cases.fuse.pieces', { count: takes, tier: tierName(from) })}</span>
+      <span class="quiet">{t('cases.fuse.become')}</span>
+      <span class="swatch small" style:background={TIER_COLOUR[to]}></span>
+      <span>{t('cases.fuse.pieces', { count: 1, tier: tierName(to) })}</span>
+      <span class="quiet">{t('cases.fuse.final')}</span>
+    </p>
     <div class="feet" bind:this={foot}>
       {#if melting !== 'reveal'}
-        <div class="foot" out:unfold>
+        <div class="foot" out:fade={turned()}>
           {#if melting === 'choose'}
             <button class="btn primary" data-testid="fuse-do" disabled={inIt < takes || !conn.casesOn} onclick={fuse}>{t('cases.fuse.do')}</button>
             <button class="btn" data-testid="fuse-fill" disabled={inIt === takes || melts[meltRank].count <= inIt} onclick={fill}>{t('cases.fuse.fill')}</button>
@@ -701,21 +735,21 @@
           {/if}
         </div>
       {:else}
-        <div class="foot made" in:unfold>
+        <div class="foot made" in:fade={turned()}>
           {#if madeId && conn.cases.worn === madeId}
             <span class="hint" role="status" data-testid="fuse-worn">{t('cases.onCard')}</span>
           {:else if conn.cases.items.some((i) => i.id === madeId)}
             <button class="btn primary" data-testid="fuse-wear" onclick={acts(() => madeId && conn.wearItem(madeId))}>{t('cases.wear')}</button>
           {/if}
           {#if conn.casesOn && enough}
-            <button class="btn" data-testid="fuse-more" onclick={acts(startFusing)}>{t('cases.fuse.more')}</button>
+            <button class="btn" data-testid="fuse-more" onclick={acts(() => startFusing())}>{t('cases.fuse.more')}</button>
           {/if}
           <button class="btn quiet" data-testid="fuse-done" onclick={acts(stopFusing)}>{t('common.done')}</button>
         </div>
       {/if}
     </div>
     <p class="sr" role="status" aria-live="polite">
-      {#if melting === 'choose'}{t('cases.fuse.countSaid', { count: inIt, n: takes })}{:else if melting === 'reveal' && made}{t('cases.fuse.madeSaid', { tier: tierName(made.tier), finish: finishName(factsOf(made).finish) })}{:else}{t('cases.fuse.asking')}{/if}
+      {#if melting === 'choose'}{t('cases.fuse.countSaid', { count: inIt, n: takes })}{#if inIt === takes}. {t('cases.fuse.full')}{again}{/if}{:else if melting === 'reveal' && made}{t('cases.fuse.madeSaid', { tier: tierName(made.tier), finish: finishName(factsOf(made).finish) })}{:else}{t('cases.fuse.asking')}{/if}
     </p>
     {#if refusal}
       <p class="error-text" role="alert" data-testid="fuse-refused">{t(refusal, { max: room ?? 0 })}</p>
@@ -795,20 +829,48 @@
     background: var(--surface);
   }
 
-  /* What goes and comes here makes its room while it fades (lib/unfold.ts), which a gap would not. */
   .fuse {
-    gap: 0;
     padding-bottom: var(--s2);
   }
 
-  .fuse > :global(* + *) {
-    margin-top: var(--s3);
+  /* What goes by under it neither looks out over it, where the dialog has some space at its top,
+     nor ends as if it were cut off. */
+  .picking .fuse::before,
+  .picking .fuse::after {
+    content: '';
+    position: absolute;
+    left: -4px;
+    right: -4px;
+    z-index: -1;
+    background: var(--surface);
   }
 
-  .before {
+  .picking .fuse::before {
+    top: calc(-1 * var(--s2));
+    bottom: 0;
+  }
+
+  .picking .fuse::after {
+    top: 100%;
+    height: var(--s4);
+    background: linear-gradient(var(--surface), transparent);
+    pointer-events: none;
+  }
+
+  /* One goes by the keyboard through what is on the shelf: it stops short of the crucible. */
+  .picking .shelf :global(button) {
+    scroll-margin: calc(var(--stuck) + var(--s5)) 0 var(--s4);
+  }
+
+  /* Both rows of buttons in one place, while one goes and the other comes. */
+  .feet {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--s3);
+    align-items: start;
+  }
+
+  .feet > .foot {
+    grid-area: 1 / 1;
   }
 
   .tiers button {
@@ -918,18 +980,6 @@
     padding-block: var(--s1);
   }
 
-  .side {
-    gap: 0;
-  }
-
-  .picked {
-    margin-bottom: var(--s5);
-  }
-
-  .mine + .how {
-    margin-top: var(--s5);
-  }
-
   .picked {
     padding: var(--s3);
     border-radius: var(--radius);
@@ -962,6 +1012,11 @@
     .picking .stage {
       position: static;
     }
+
+    .picking .fuse::before,
+    .picking .fuse::after {
+      content: none;
+    }
   }
 
   @media (max-width: 760px) {
@@ -982,17 +1037,12 @@
       order: 2;
     }
 
-    .picking .how {
+    .fusing .how {
       display: none;
     }
 
-    /* Here they stand in one column, whose gap it is. */
-    .picked {
-      margin-bottom: 0;
-    }
-
-    .mine + .how {
-      margin-top: 0;
+    .picking .side :global(button) {
+      scroll-margin-top: calc(var(--stuck) + var(--s5));
     }
 
     /* As low as it can be, so that there is room for the shelf under it. */

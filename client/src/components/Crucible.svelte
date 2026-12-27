@@ -6,12 +6,13 @@
   // where they were. Everything moves by transforms and opacity the browser runs by itself,
   // once, and nothing of it is left running when the picture stands.
   // Where things lie is lib/fuse.ts, when they happen and how it sounds lib/unbox.ts.
+  // While it burns it is dark in every theme: only there do colours add up to light.
   // docs/design/identity.md, section 9.3.
   import { onDestroy, tick, type Snippet } from 'svelte';
   import { calm } from '../lib/calm';
   import { cssColour } from '../lib/colour';
   import { EMBERS, HIGH, LOW } from '../lib/fire';
-  import { LEAN, drawn, rim } from '../lib/fuse';
+  import { DIM, LEAN, drawn, drop, rim, spark, strike } from '../lib/fuse';
   import { t } from '../lib/i18n.svelte';
   import { TIERS, TIER_COLOUR, molten, type Item, type Tier } from '../lib/skin';
   import { Speaker } from '../lib/speaker';
@@ -69,8 +70,10 @@
   let coming = $state<Record<number, boolean>>({});
   let flights = $state.raw<{ id: number; look: Item; to: DOMRect; from: DOMRect; lands: number | null }[]>([]);
   let serial = 0;
-  let blobs = $state.raw<{ colour?: string; frames: Keyframe[] }[]>([]);
+  let blobs = $state.raw<{ colour?: string; kind: 'drop' | 'tail' | 'core'; frames: Keyframe[] }[]>([]);
   let motion = $state(true);
+  /** The light over it is out. With less motion it goes with the picture that goes. */
+  const night = $derived(phase === 'struck' || phase === 'reveal' || (phase !== 'choose' && !calm()));
 
   const speaker = new Speaker();
   let cut: (() => void) | undefined;
@@ -100,6 +103,12 @@
 
   /** The piece in `place` is taken out, and goes back to `to`, where the shelf shows it. */
   export function take(place: number, look: Item, back: DOMRect | null): void {
+    // Whoever took it out by the keyboard goes on from the next piece; the caller, where there is none.
+    if (places[place]?.contains(document.activeElement)) {
+      const order = Array.from({ length: n - 1 }, (_, i) => (place + 1 + i) % n);
+      const next = order.find((i) => slots[i] !== null && places[i]);
+      if (next !== undefined) places[next]?.focus({ preventScroll: true });
+    }
     speaker.play((ctx, volume) => laid(ctx, Math.max(0, filled - 1), n, volume, true));
     delete coming[place];
     const from = places[place]?.getBoundingClientRect();
@@ -139,6 +148,11 @@
     }
     was = now;
   });
+
+  /** It is full, and somebody wants to put one more in: it says so. */
+  export function nudge(): void {
+    if (!calm()) mould?.animate([{ transform: 'none' }, { transform: 'translateX(-5px)', offset: 0.25 }, { transform: 'translateX(4px)', offset: 0.6 }, { transform: 'none' }], { duration: 260, easing: 'ease-in-out' });
+  }
 
   /** The server has been asked: the pieces lean in, and wait there. */
   export function ask(): void {
@@ -219,29 +233,27 @@
       const piece = slots[i];
       if (!piece) return;
       molten(piece.look.seed, piece.look.tier, piece.look.heat).forEach((colour, c) => {
-        // Each colour a little behind the one before it: a drop with a tail.
-        const lag = c * 0.1;
-        const edge = ((i * 3 + c) / (n * 3)) * 2 * Math.PI;
+        const way = steps.map((u) => drop(seat, lay, i, n, c, own(u), from));
+        melts.push({ colour, kind: 'drop', frames: way.map((d) => ({ transform: shift(d, d.size), opacity: d.seen })) });
+        if (c > 0) return;
+        // The first of them draws a tail; it turns with its way, and never the long way round.
+        let turned = way[0].angle;
         melts.push({
           colour,
-          frames: steps.map((u) => {
-            const v = Math.max(0, own(u) - lag) / (1 - lag);
-            const p = drawn(seat, lay, v, from);
-            // They do not become one point, but one drop that has all of them in it.
-            const r = 13 * Math.pow(v, 3);
-            return {
-              transform: shift({ x: p.x + r * Math.cos(edge + v * 3), y: p.y + 0.7 * r * Math.sin(edge + v * 3) }, (0.42 + 0.5 * Math.sin(Math.PI * Math.min(1, v * 0.86))) * (1 - c * 0.1)),
-              opacity: 0.9 * Math.min(1, Math.max(0, (v - 0.08) / 0.34)),
-            };
+          kind: 'tail',
+          frames: way.map((d) => {
+            turned += Math.atan2(Math.sin(d.angle - turned), Math.cos(d.angle - turned));
+            return { transform: `translate(${d.x.toFixed(1)}px, ${d.y.toFixed(1)}px) rotate(${turned.toFixed(3)}rad) scale(${(d.size * d.tail).toFixed(3)}, ${d.size.toFixed(3)})`, opacity: d.seen * d.tail };
           }),
         });
       });
     });
     // Where all of them meet it grows white hot (no colour of a piece: the style's own).
     melts.push({
+      kind: 'core',
       frames: steps.map((u) => {
         const v = Math.max(0, (u - 0.62) / 0.38);
-        return { transform: shift({ x: 0, y: 0 }, 0.25 + 0.45 * v), opacity: 0.95 * v };
+        return { transform: shift({ x: 0, y: 0 }, 0.25 + 0.5 * v), opacity: 0.95 * v };
       }),
     });
     blobs = melts;
@@ -294,12 +306,13 @@
   }
 
   const pour = (el: HTMLElement, b: (typeof blobs)[number]) => {
-    el.animate(b.frames, { duration: melt(TIERS.indexOf(to)) * 1000, fill: 'both' });
+    el.animate(b.frames, { duration: melt(held ? TIERS.indexOf(held.tier) : 1) * 1000, fill: 'both' });
   };
 
-  // What is struck out of the drop: a flash in the new colour and as many rings as the tier is
-  // high; from purple on the whole crucible is lit, by gold the most.
+  // What is struck out of the drop, in the colour of what came of it (`strike`): the whole
+  // crucible is lit, once, and it only fades from there; a flash, rings, and sparks.
   const rank = $derived(won ? TIERS.indexOf(won.tier) : 0);
+  const struck = $derived(strike(rank));
   const flash = (el: HTMLElement, rank: number) => {
     el.animate([{ transform: 'scale(0.9)', opacity: 1 }, { transform: `scale(${2.6 + rank * 1.1})`, opacity: 0 }], { duration: 520 + rank * 130, easing: 'cubic-bezier(0.1, 0.7, 0.3, 1)', fill: 'both' });
   };
@@ -309,10 +322,16 @@
   };
   // The first has the size of the mould: that is what bursts.
   const ring = (el: HTMLElement, i: number) => {
-    el.animate([{ transform: 'scale(0.75)', opacity: 0.9 }, { transform: `scale(${1.5 + i * 0.25})`, opacity: 0 }], { duration: 700 + i * 120, delay: i * 130, easing: 'cubic-bezier(0.1, 0.6, 0.3, 1)', fill: 'both' });
+    el.animate([{ transform: 'scale(0.75)', opacity: i ? 0 : 1 }, { opacity: 1, offset: 0.25 }, { transform: `scale(${2.1 + i * 0.2})`, opacity: 0 }], { duration: 820 + i * 120, delay: i * 130, easing: 'cubic-bezier(0.1, 0.6, 0.3, 1)', fill: 'both' });
   };
-  const flush = (el: HTMLElement, rank: number) => {
-    el.animate([{ opacity: 0 }, { opacity: rank >= 4 ? 0.5 : 0.24, offset: 0.12 }, { opacity: 0 }], { duration: 900 + (rank - 3) * 700, easing: 'ease-out', fill: 'both' });
+  const flush = (el: HTMLElement, s: { light: number; long: number }) => {
+    el.animate([{ opacity: 0 }, { opacity: s.light, offset: 70 / s.long, easing: 'cubic-bezier(0.2, 0.5, 0.4, 1)' }, { opacity: 0 }], { duration: s.long, fill: 'both' });
+  };
+  const flies = (el: HTMLElement, i: number) => {
+    const s = spark(i, struck.sparks);
+    const [near, far] = [s.near, s.far].map((way) => way * Math.min(1, width / 332));
+    const turn = `rotate(${s.angle.toFixed(3)}rad)`;
+    el.animate([{ transform: `${turn} translateX(${near.toFixed(0)}px) scaleX(${(0.6 * s.size).toFixed(2)})`, opacity: 1 }, { opacity: 1, offset: 0.5 }, { transform: `${turn} translateX(${far.toFixed(0)}px) scaleX(${(0.3 * s.size).toFixed(2)})`, opacity: 0 }], { duration: (760 + rank * 130) * s.long, easing: 'cubic-bezier(0.12, 0.6, 0.35, 1)', fill: 'both' });
   };
 
   // It is struck where the drop was, in the middle; then it makes room for what is said of it.
@@ -336,6 +355,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <div
   class="bowl"
+  class:night
   role="presentation"
   data-testid="crucible"
   data-phase={phase}
@@ -343,16 +363,19 @@
   bind:this={bowl}
   bind:clientWidth={width}
   style:min-height="{lay.height}px"
-  style:--to={TIER_COLOUR[to]}
+  style:--to={TIER_COLOUR[won?.tier ?? to]}
+  style:--dim="{DIM}ms"
   onclick={skip}
 >
+  <span class="dark" aria-hidden="true"></span>
   {#if (phase === 'struck' || phase === 'reveal') && won}
-    {#if motion && rank >= 3}<span class="flush" aria-hidden="true" use:flush={rank}></span>{/if}
+    {#if motion}<span class="flush" aria-hidden="true" use:flush={struck}></span>{/if}
     <div class="won" data-testid="fuse-won" data-tier={won.tier} data-seed={won.seed} data-heat={won.heat}>
       <div class="struck" use:settle>
         {#if motion}
           <span class="flash" aria-hidden="true" use:flash={rank}></span>
-          {#each { length: rank } as _, i (i)}<span class="ring" aria-hidden="true" use:ring={i}></span>{/each}
+          {#each { length: struck.rings } as _, i (i)}<span class="ring" aria-hidden="true" use:ring={i}></span>{/each}
+          {#each { length: struck.sparks } as _, i (i)}<span class="fly" aria-hidden="true" use:flies={i}></span>{/each}
         {/if}
         <Prize item={won} {motion} />
         {#if motion}<span class="flare" aria-hidden="true" use:flare></span>{/if}
@@ -390,7 +413,7 @@
     {/each}
     <div class="pool" bind:this={pool} aria-hidden="true">
       {#each blobs as b, i (i)}
-        <i class="blob" style:--melt={cssColour(b.colour)} use:pour={b}></i>
+        <i class={b.kind} style:--melt={cssColour(b.colour)} use:pour={b}></i>
       {/each}
     </div>
   {/if}
@@ -415,7 +438,31 @@
     place-items: center;
     overflow: hidden;
     border-radius: var(--radius-s);
+    color: var(--text);
     background: var(--surface-rail);
+  }
+
+  /* It burns in the dark, whatever the theme: the colours of the pieces add up to light there,
+     where on a pale ground they would only soil each other. Tinted a little by what will come. */
+  .dark {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    background: radial-gradient(farthest-side, color-mix(in srgb, var(--to) 20%, var(--night)), color-mix(in srgb, var(--to) 7%, var(--night)));
+    pointer-events: none;
+    /* style-check: the light goes out and comes back, it is not switched (DIM in lib/fuse.ts) */
+    transition: opacity var(--dim) var(--ease);
+  }
+
+  .night > .dark {
+    opacity: 1;
+  }
+
+  /* What is written on it is light then, in every theme. */
+  .night {
+    --text: var(--on-media);
+    --text-2: color-mix(in srgb, var(--on-media) 78%, transparent);
+    --text-3: var(--text-2);
   }
 
   .seat,
@@ -424,6 +471,7 @@
   .flash,
   .flare,
   .ring,
+  .fly,
   .flush {
     position: absolute;
   }
@@ -433,6 +481,7 @@
   .flash,
   .flare,
   .ring,
+  .fly,
   .flush {
     pointer-events: none;
   }
@@ -527,6 +576,7 @@
     font-size: var(--fs-s);
     line-height: 1;
     color: var(--text-3);
+    transition: color var(--dur) var(--ease);
   }
 
   .fire.lit {
@@ -550,15 +600,45 @@
     height: 0;
   }
 
-  .blob {
+  .drop,
+  .core,
+  .tail {
     position: absolute;
+    opacity: 0;
+    mix-blend-mode: plus-lighter;
+  }
+
+  /* A core that glows, and its light round it. */
+  .drop {
     left: -54px;
     top: -54px;
     width: 108px;
     height: 108px;
-    border-radius: 50%;
-    background: radial-gradient(closest-side, var(--melt, var(--on-media)) 18%, transparent);
-    opacity: 0;
+    background: radial-gradient(
+      closest-side,
+      var(--melt) 14%,
+      color-mix(in srgb, var(--melt) 46%, transparent) 30%,
+      color-mix(in srgb, var(--melt) 13%, transparent) 60%,
+      transparent
+    );
+  }
+
+  .core {
+    left: -70px;
+    top: -70px;
+    width: 140px;
+    height: 140px;
+    background: radial-gradient(closest-side, var(--on-media) 20%, color-mix(in srgb, var(--on-media) 34%, transparent) 40%, transparent);
+  }
+
+  /* Behind the drop, where it came from. */
+  .tail {
+    left: -96px;
+    top: -18px;
+    width: 96px;
+    height: calc(var(--s1) * 9);
+    transform-origin: 100% 50%;
+    background: radial-gradient(farthest-side at 100% 50%, var(--melt), color-mix(in srgb, var(--melt) 30%, transparent) 45%, transparent);
   }
 
   .won {
@@ -592,7 +672,18 @@
   }
 
   .flash {
-    background: radial-gradient(closest-side, var(--to), color-mix(in srgb, var(--to) 40%, transparent) 55%, transparent);
+    background: radial-gradient(closest-side, var(--on-media), var(--to) 32%, color-mix(in srgb, var(--to) 40%, transparent) 60%, transparent);
+  }
+
+  .fly {
+    left: 50%;
+    top: 48px;
+    width: 44px;
+    height: var(--s1);
+    margin-top: -2px;
+    border-radius: var(--radius-xs);
+    background: linear-gradient(to left, var(--on-media), var(--to) 40%, transparent);
+    transform-origin: 0 50%;
   }
 
   .flare {
@@ -604,11 +695,13 @@
   }
 
   .ring {
-    box-shadow: 0 0 0 2px var(--to);
+    box-shadow:
+      0 0 0 4px var(--to),
+      0 0 30px var(--to);
   }
 
   .flush {
     inset: 0;
-    background: var(--to);
+    background: radial-gradient(farthest-side, color-mix(in srgb, var(--to) 70%, var(--on-media)), var(--to) 45%, color-mix(in srgb, var(--to) 78%, transparent));
   }
 </style>

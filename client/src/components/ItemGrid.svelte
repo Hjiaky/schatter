@@ -34,8 +34,8 @@
     chosen?: string | null;
     /** The id of the item on the card. */
     worn?: string;
-    /** Several are picked, to be fused (Crucible.svelte): those taken off the shelf, and what a press does; none on the card, and none while `locked`. */
-    picking?: { taken: Set<string>; locked: boolean; toggle: (id: string, band: Element | null) => void };
+    /** Several are picked, to be fused (Crucible.svelte): those taken off the shelf, and what a press does; none on the card, none while `locked`, and while it is `full` none but those in it: a press on one is still told, so that it can be said why. */
+    picking?: { taken: Set<string>; locked: boolean; full: boolean; toggle: (id: string, band: Element | null) => void };
   } = $props();
 
   /** A tile is at least this wide; the gap between two; what stands under a picture (its tier's colour, two lines). */
@@ -113,7 +113,9 @@
         class="tile"
         class:worn={item.id === worn}
         class:taken={picking?.taken.has(item.id)}
+        class:over={picking?.full && !picking.taken.has(item.id) && item.id !== worn}
         disabled={picking && (picking.locked || item.id === worn)}
+        aria-disabled={picking?.full && !picking.taken.has(item.id) ? true : undefined}
         data-testid="item"
         data-item={item.id}
         data-tier={item.tier}
@@ -165,7 +167,7 @@
     transition: background var(--dur) var(--ease);
   }
 
-  .tile:hover:not(:disabled) {
+  .tile:hover:not(:disabled, .over) {
     background: var(--fill);
   }
 
@@ -179,8 +181,28 @@
     opacity: 0.55;
   }
 
-  .tile.worn:disabled .band {
+  /* The one on the card is barred, and says so: its picture is dimmed and not its words. */
+  .tile.worn:disabled {
+    opacity: 1;
+  }
+
+  .tile.worn:disabled .band,
+  .tile.worn:disabled .rank {
+    opacity: 0.4;
+  }
+
+  /* The crucible has no place left for it. */
+  .tile.over {
+    cursor: default;
+  }
+
+  .tile.over .band,
+  .tile.over .rank {
     opacity: 0.45;
+  }
+
+  .tile.over .words {
+    color: var(--text-2);
   }
 
   .tile:not(.taken)[aria-pressed='true'] {

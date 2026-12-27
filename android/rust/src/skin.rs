@@ -311,7 +311,7 @@ mod tests {
             facts(r#"[{"tier":4,"seed":"deadbeef","heat":731},{"tier":9,"seed":"1","heat":0}]"#);
         assert_eq!(
             said,
-            json!([{ "finish": "sunrise", "pattern": 997, "molten": [0x25457a, 0x32aec1, 0xe9696a] }, null])
+            json!([{ "finish": "sunrise", "pattern": 997, "molten": [0x4682e6, 0x3ccfe6, 0xe9696a] }, null])
         );
         assert_eq!(facts("nonsense"), json!([]));
         assert_eq!(facts(r#"[{"tier":-1}]"#), json!([]));
@@ -348,7 +348,7 @@ mod tests {
         assert!(sound(r#"{"fused":"melted"}"#, made, true, 1.0).is_none());
         // Every picture says what it melts to.
         let said = facts(r#"[{"tier":2,"seed":"9e3779b9","heat":700}]"#);
-        assert_eq!(said[0]["molten"], json!([0xc7310f, 0xf2701c, 0xffb347]));
+        assert_eq!(said[0]["molten"], json!([0xe63911, 0xf2701c, 0xffb347]));
     }
 
     #[test]

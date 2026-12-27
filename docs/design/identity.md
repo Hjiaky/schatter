@@ -159,6 +159,7 @@ Worked out from those, in `tokens.css`, on every element that carries a theme: `
 
 The same in every theme, because a film is not themed: `--media` (black behind video),
 `--on-media` (white on it and on a colour somebody chose), `--media-scrim`, `--media-veil`.
+And `--night`, the ground of the crucible while it burns (§9.3).
 
 **Why the accent is three numbers.** A person may choose an accent of their own (§7.3). They
 choose hue and strength; the theme sets the lightness, and lightness is what contrast is made

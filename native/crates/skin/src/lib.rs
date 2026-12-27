@@ -262,10 +262,28 @@ fn fire_of(pattern: u32) -> [&'static str; 4] {
     }
 }
 
-/// Three colours one sees in the picture of `look`, brighter and brighter
-/// (`0xrrggbb`): what it melts to when items are fused (`molten` in
-/// `skin.ts`).
+/// Three colours one sees in the picture of `look`, as bright as they are
+/// when they glow (`0xrrggbb`): what it melts to when items are fused
+/// (`molten` in `skin.ts`).
 pub fn molten(look: &Look) -> [u32; 3] {
+    melting(look).map(glowing)
+}
+
+/// `0xrrggbb` with its brightest part near the top, its hue kept: what is
+/// dark in a picture is not dark as a light.
+fn glowing(colour: u32) -> u32 {
+    let c = [16, 8, 0].map(|at| f64::from((colour >> at) & 0xff));
+    let most = c.iter().copied().fold(0.0, f64::max);
+    let k = if most > 0.0 && most < 230.0 {
+        (230.0 / most).min(4.0)
+    } else {
+        1.0
+    };
+    c.iter()
+        .fold(0, |all, v| all << 8 | ((v * k).round() as u32).min(0xff))
+}
+
+fn melting(look: &Look) -> [u32; 3] {
     let skin = skin_of(&look.seed, look.tier(), look.heat());
     let of = |colour: &str| u32::from_str_radix(&colour[1..], 16).unwrap_or(0);
     match skin.finish {
@@ -1118,15 +1136,15 @@ mod tests {
                 heat,
             })
         };
-        assert_eq!(of(0, "7", 500), [0x305157, 0x478872, 0xbc63aa]);
-        assert_eq!(of(1, "c0ffee", 250), [0x274a6b, 0x37aa7c, 0xdc5d76]);
-        assert_eq!(of(2, "ff", 750), [0xd43d16, 0xf79a1f, 0xffe682]);
-        assert_eq!(of(2, "9e3779b9", 700), [0xc7310f, 0xf2701c, 0xffb347]);
-        assert_eq!(of(2, "b54cda56", 700), [0x792559, 0x7332c0, 0xade968]);
-        assert_eq!(of(2, "111", 500), [0x804299, 0xc99e33, 0x5cb3ff]);
-        assert_eq!(of(3, "333", 500), [0x76248f, 0xcc33ca, 0xd864ba]);
-        assert_eq!(of(3, "78dde6e4", 300), [0x596d27, 0xac8a37, 0x5e7ede]);
-        assert_eq!(of(3, "daa66d2b", 880), [0x247c7e, 0x30c984, 0xed6db8]);
+        assert_eq!(of(0, "7", 500), [0x7fd6e6, 0x78e6c1, 0xe679d0]);
+        assert_eq!(of(1, "c0ffee", 250), [0x549fe6, 0x4ae6a8, 0xe6617b]);
+        assert_eq!(of(2, "ff", 750), [0xe64218, 0xf79a1f, 0xffe682]);
+        assert_eq!(of(2, "9e3779b9", 700), [0xe63911, 0xf2701c, 0xffb347]);
+        assert_eq!(of(2, "b54cda56", 700), [0xe646a9, 0x8a3ce6, 0xade968]);
+        assert_eq!(of(2, "111", 500), [0xc063e6, 0xe6b53a, 0x5cb3ff]);
+        assert_eq!(of(3, "333", 500), [0xbe3ae6, 0xe63ae4, 0xe66ac6]);
+        assert_eq!(of(3, "78dde6e4", 300), [0xbce652, 0xe6b94a, 0x6183e6]);
+        assert_eq!(of(3, "daa66d2b", 880), [0x42e2e6, 0x37e697, 0xed6db8]);
     }
 
     /// What the web client works out for these (`node` on

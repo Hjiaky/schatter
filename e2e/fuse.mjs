@@ -135,6 +135,14 @@ try {
 
   // Fused: what is shown is what the server sent, and both windows hold it.
   const before = await held(gus);
+  // What stands round the crucible while it is filled is where it was when it is done.
+  const places = () =>
+    gus.evaluate(() => {
+      const y = (el) => Math.round(el.getBoundingClientRect().top);
+      const stage = document.querySelector('[data-testid="fuse-stage"]');
+      return JSON.stringify({ tiers: y(stage.querySelector('.tiers')), recipe: y(stage.querySelector('.recipe')), buttons: y(stage.querySelector('.foot:not([inert])')), card: y(document.querySelector('[data-testid="collection-card"]')) });
+    });
+  const stood = await places();
   await gus.getByTestId('fuse-do').click();
   await stage(gus, 'melting').waitFor();
   if (answers(gus).length !== 1) throw new Error('it began before the server had answered');
@@ -146,7 +154,11 @@ try {
   });
   if (told.phase === 'struck' && (!told.seen || told.beside || told.wear || !told.skip)) throw new Error(`told too early: ${JSON.stringify(told)}`);
   await stage(gus, 'reveal').waitFor();
-  await gus.getByTestId('item-picked').waitFor();
+  // It stands there once, large: beside the shelf it is not shown again, and on the shelf it is marked.
+  await gus.locator('[data-testid="item"][aria-pressed="true"]').waitFor();
+  await gus.waitForTimeout(400);
+  if (await gus.getByTestId('item-picked').count()) throw new Error('what came of it is shown twice');
+  if ((await places()) !== stood) throw new Error(`it moved: ${stood}, then ${await places()}`);
   const sent = answers(gus)[0];
   const shown = await gus.getByTestId('fuse-won').evaluate((el) => ({ ...el.dataset }));
   if (sent.tier !== 1 || shown.tier !== TIERS[sent.tier] || shown.seed !== sent.seed.toString(16) || Number(shown.heat) !== sent.heat / 1000) {
@@ -167,6 +179,15 @@ try {
   const moving = await gus.evaluate(() => document.querySelector('[data-testid="fuse-stage"]').getAnimations({ subtree: true }).filter((a) => a.playState === 'running').length);
   if (moving) throw new Error(`${moving} things still move`);
   await shot(gus, 'fuse-made');
+  // Dark, whatever the theme; and what is written there can be read on it.
+  const lit = await gus.evaluate(() => {
+    const of = (el, p) => getComputedStyle(el)[p];
+    const bowl = document.querySelector('[data-testid="crucible"]');
+    return { dark: of(bowl.querySelector('.dark'), 'opacity'), ink: of(bowl.querySelector('.about .hint'), 'color') };
+  });
+  if (lit.dark !== '1' || !/^(rgb\(255|color\(srgb 1 1 1)/.test(lit.ink)) throw new Error(`written on the night: ${JSON.stringify(lit)}`);
+  await gus.getByTestId('fuse-done').click();
+  await gus.getByTestId('item-picked').waitFor();
   step('ten become one: what is shown is what the server sent, both windows hold it, and then nothing moves');
 
   // Skipped, and with less motion: the same end.
@@ -192,6 +213,115 @@ try {
   }
   await gus.evaluate(() => (window.__schatter.settings.data.lessMotion = false));
   step('it can be skipped, and with less motion one picture fades into the other');
+
+  // By the keyboard alone, and with a full crucible.
+  stock(me, 0, 60);
+  await open(gus);
+  await gus.getByTestId('fuse-start').focus();
+  await gus.keyboard.press('Enter');
+  const on = () =>
+    gus.evaluate(() => {
+      const el = document.activeElement;
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { id: el.dataset.testid ?? el.tagName, item: el.dataset.item, hidden: !el.contains(top), top: r.top, under: document.querySelector('[data-testid="fuse-stage"]').getBoundingClientRect().bottom };
+    });
+  await waitFor('the focus', async () => (await on()).id === 'fuse-fill');
+  for (let i = 0; i < 26; i++) await gus.keyboard.press('Tab');
+  for (let i = 0; i < 20; i++) {
+    await gus.keyboard.press('Shift+Tab');
+    await gus.waitForTimeout(30);
+    const now = await on();
+    if (now.id === 'item' && (now.hidden || now.top < now.under)) throw new Error(`the focus is behind the crucible: ${JSON.stringify(now)}`);
+  }
+  // Under it nothing looks out, neither above it nor beside it.
+  await gus.locator('.scroll:has([data-testid="collection"])').evaluate((el) => (el.scrollTop = 300));
+  await gus.waitForTimeout(100);
+  const over = await gus.evaluate(() => {
+    const r = document.querySelector('[data-testid="fuse-stage"]').getBoundingClientRect();
+    return !document.elementFromPoint(r.left + 40, r.top - 4)?.matches('[data-testid="fuse-stage"]');
+  });
+  if (over) throw new Error('the shelf looks out over the crucible');
+  await gus.getByTestId('fuse-fill').click();
+  await filled(gus, 10);
+  await gus.waitForTimeout(500);
+  // One more has no place: said, also to a screen reader, and nothing else happens.
+  const more = gus.locator('[data-testid="item"][aria-disabled="true"]').first();
+  const said = () => gus.locator('[data-testid="fuse-stage"] [role="status"].sr').textContent();
+  const first = await said();
+  if (!first.includes('The crucible is full')) throw new Error(`with a full crucible it says: ${first}`);
+  await more.evaluate((el) => el.click());
+  await gus.waitForTimeout(100);
+  if ((await said()) === first) throw new Error('an eleventh is refused in silence');
+  if ((await gus.getByTestId('fuse-piece').count()) !== 10) throw new Error('an eleventh went in');
+  // Taken out by the keyboard: on to the next piece, and after the last to the button that fills it.
+  await gus.getByTestId('fuse-piece').nth(4).focus();
+  const next = await gus.getByTestId('fuse-piece').nth(5).getAttribute('data-item');
+  await gus.keyboard.press('Enter');
+  await filled(gus, 9);
+  if ((await on()).item !== next) throw new Error(`taken out, the focus is on ${JSON.stringify(await on())}`);
+  for (let i = 8; i >= 0; i--) {
+    await gus.keyboard.press('Enter');
+    await filled(gus, i);
+  }
+  if ((await on()).id !== 'fuse-fill') throw new Error(`the last taken out, the focus is on ${JSON.stringify(await on())}`);
+  // Closed while it is being filled: nothing goes on, and nothing breaks.
+  const broke = [];
+  gus.on('pageerror', (e) => broke.push(e.message));
+  await gus.getByTestId('fuse-fill').click();
+  await gus.waitForTimeout(150);
+  await gus.locator('.panel header button').first().click();
+  await gus.waitForTimeout(700);
+  if (broke.length) throw new Error(`closed while it was filled: ${broke[0]}`);
+  step('by the keyboard nothing is lost or hidden, a full crucible says so, and closing it stops what was being filled in');
+
+  // Low windows: there the crucible goes by with the shelf, and is fetched when something happens in it.
+  for (const [width, height] of [[780, 360], [320, 568], [1100, 560]]) {
+    await gus.setViewportSize({ width, height });
+    await gus.evaluate(() => window.__schatter.openCollection(window.__schatter.active));
+    await gus.getByTestId('fuse-start').click();
+    for (let i = 1; i <= 10; i++) {
+      await free(gus).and(gus.locator(':not(.taken)')).first().click();
+      await filled(gus, i);
+    }
+    const seen = () =>
+      gus.evaluate(() => {
+        const c = document.querySelector('[data-testid="crucible"]').getBoundingClientRect();
+        const s = document.querySelector('[data-testid="crucible"]').closest('.scroll').getBoundingClientRect();
+        return Math.max(0, Math.min(c.bottom, s.bottom) - Math.max(c.top, s.top)) / Math.min(c.height, s.height);
+      });
+    await gus.getByTestId('fuse-do').click();
+    await stage(gus, 'melting').waitFor();
+    await gus.waitForTimeout(600);
+    const melting = await seen();
+    await stage(gus, 'reveal').waitFor();
+    await gus.waitForTimeout(500);
+    const shown = await seen();
+    if (melting < 0.95 || shown < 0.95) throw new Error(`${width}x${height}: ${melting} of the crucible is in view while it runs, ${shown} after it`);
+    await shot(gus, `fuse-low-${width}`);
+    await gus.keyboard.press('Escape');
+    await gus.getByTestId('collection').waitFor({ state: 'detached' });
+  }
+  await gus.setViewportSize({ width: 1100, height: 820 });
+  step('in a low window the crucible is brought into view when it runs, and stays there');
+
+  // The connection goes while the server is waited for: the new one answers nothing, and that is said at once.
+  await open(gus);
+  await gus.getByTestId('fuse-start').click();
+  await gus.getByTestId('fuse-fill').click();
+  await filled(gus, 10);
+  await gus.evaluate(() => {
+    const conn = window.__schatter.active;
+    const send = conn.ws.send.bind(conn.ws);
+    conn.ws.send = (text) => (String(text).includes('case_craft') ? conn.ws.close() : send(text));
+  });
+  await gus.getByTestId('fuse-do').click();
+  const asked2 = Date.now();
+  await gus.getByTestId('fuse-refused').waitFor({ timeout: 8000 });
+  if (Date.now() - asked2 > 8000) throw new Error('it waited for the old connection');
+  await stage(gus, 'choose').waitFor();
+  if ((await gus.locator('.bowl.night').count()) !== 0) throw new Error('it stays dark after a refusal');
+  step('a new connection ends the waiting at once');
 
   // Cases switched off while something is picked: said, and nothing is asked.
   stock(me, 0, 10);

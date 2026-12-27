@@ -68,6 +68,7 @@ const de: Record<keyof typeof en, string> = {
   'cases.fuse.count': '{count} von {n}',
   'cases.fuse.countSaid': '{count} von {n} Stücken gewählt',
   'cases.fuse.hint': 'Wähle, was du hergibst. Die ältesten stehen vorn.',
+  'cases.fuse.full': 'Der Tiegel ist voll. Nimm ein Stück heraus, um ein anderes hineinzulegen.',
   'cases.fuse.takeOut': 'Herausnehmen: {item}',
   'cases.fuse.fill': 'Auffüllen',
   'cases.fuse.do': 'Verschmelzen',

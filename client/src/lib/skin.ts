@@ -284,8 +284,18 @@ export const metalSheet = (heat: number, points = 48) => metalPaint(METAL_SHEET.
 const fireOf = (seed: number) =>
   seed % 8 === 0 ? ['#071a52', '#1d56c9', '#58b6ff', '#e2f7ff'] : seed % 8 === 1 ? ['#06371c', '#17994a', '#7fe38a', '#efffd9'] : ['#6f1206', '#d43d16', '#f79a1f', '#ffe682'];
 
-/** Three colours one sees in a picture, brighter and brighter: what it melts to (lib/fuse.ts). The native client has the same (`native/crates/skin`). */
-export function molten(id: string, tier: Tier, heat: number): string[] {
+/** Three colours one sees in a picture, as bright as they are when they glow: what it melts to (lib/fuse.ts). The native client has the same (`native/crates/skin`). */
+export const molten = (id: string, tier: Tier, heat: number): string[] => melting(id, tier, heat).map(glowing);
+
+/** `#rrggbb` with its brightest part near the top, its hue kept: what is dark in a picture is not dark as a light. */
+export function glowing(colour: string): string {
+  const c = [1, 3, 5].map((at) => parseInt(colour.slice(at, at + 2), 16));
+  const most = Math.max(...c);
+  const k = most > 0 && most < 230 ? Math.min(4, 230 / most) : 1;
+  return '#' + c.map((v) => Math.round(v * k).toString(16).padStart(2, '0')).join('');
+}
+
+function melting(id: string, tier: Tier, heat: number): string[] {
   const skin = skinOf(id, tier, heat);
   switch (skin.finish) {
     // These have colours of their own and not those of the seed.

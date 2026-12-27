@@ -18,7 +18,7 @@
     el?.animate(
       [
         { transform: 'scale(0.55)', opacity: 0 },
-        { transform: `scale(${1.06 + rank * 0.02})`, opacity: 1, offset: 0.55 },
+        { transform: `scale(${1.08 + rank * 0.03})`, opacity: 1, offset: 0.55 },
         { transform: 'scale(1)', opacity: 1 },
       ],
       { duration: 420 + rank * 60, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)' },
