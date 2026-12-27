@@ -10,7 +10,7 @@
 //
 //   xvfb-run -a node e2e/keyring.mjs
 //
-// Needs `pnpm --dir client build`, `npm ci` in desktop/, `dbus-daemon`,
+// Needs `pnpm --dir client build`, `npm ci` in desktop/, `dbus-daemon`, `dbus-monitor`,
 // `gnome-keyring-daemon`, `gcr-prompter` and `xdotool`.
 // KEYRING_SHOTS=DIR keeps pictures. Linux only; the rules without a window are
 // desktop/keyring.check.mjs's.
@@ -294,6 +294,9 @@ try {
   await logIn('shut');
   page = await start('mia');
   must((await settings(page)) === 'locked', 'the settings do not say that it is locked');
+  must(await page.getByTestId('keyring-unseal').isVisible(), 'no way to switch it off');
+  await page.getByTestId('keyring-unseal').scrollIntoViewIfNeeded();
+  await picture(page, 'settings-locked');
   await page.getByTestId('keyring-seal').click();
   await answer(null);
   await waitFor('the button again', () => page.getByTestId('keyring-seal').isEnabled());
@@ -341,6 +344,14 @@ try {
   await sleep(4000);
   must(!spawnSync('xdotool', ['search', '--onlyvisible', '--class', 'gcr-prompter'], { encoding: 'utf8' }).stdout.trim(), 'the system asks all the same');
   must((await stored(page)).pub === lea.pub && !(await stored(page)).sealed, 'sealed again by itself');
+  // A question that is closed does not switch it on again.
+  await page.getByTestId('keyring-seal').click();
+  await answer(null);
+  await page.getByText('keyring is locked').waitFor();
+  must((await settings(page)) === 'off' && !(await stored(page)).sealed, 'on again, and nothing was sealed');
+  await quit();
+  page = await start('lea');
+  must((await settings(page)) === 'off', 'on again at the next start');
   // On again, on the person's word.
   await page.getByTestId('keyring-seal').click();
   await answer('a login password');
@@ -348,6 +359,30 @@ try {
   must((await settings(page)) === 'boot', 'not on its way again');
   await quit();
   step('whoever had to enter a password is offered to do without, and is not asked again');
+
+  // ---- KDE: safeStorage goes to KWallet there, whatever the Secret Service says. It may ask for a
+  // password, so nothing goes to it by itself: seen on the bus.
+  await logIn('open');
+  Object.assign(login.env, { XDG_CURRENT_DESKTOP: 'KDE', KDE_SESSION_VERSION: '6' });
+  const bus = spawn('dbus-monitor', ['--address', login.env.DBUS_SESSION_BUS_ADDRESS], { stdio: ['ignore', 'pipe', 'ignore'] });
+  let heard = '';
+  bus.stdout.on('data', (d) => (heard += d));
+  await waitFor('the monitor', () => heard.length > 0);
+  page = await start('kai');
+  await page.getByTestId('name-input').fill('Kai');
+  await page.getByTestId('name-submit').click();
+  must((await settings(page)) === 'asks', `the settings say ${await settings(page)}`);
+  await picture(page, 'settings-kwallet');
+  await sleep(2000);
+  must((await stored(page)).secret && !(await stored(page)).sealed, 'sealed by itself');
+  must(!/kwalletd/i.test(heard), 'KWallet was asked');
+  // On the person's word it is asked. (There is none here.)
+  await page.getByTestId('keyring-seal').click();
+  await waitFor('KWallet to be asked', () => /org\.kde\.kwalletd6/.test(heard));
+  must((await stored(page)).secret, 'the key went');
+  await quit();
+  bus.kill();
+  step('on KDE nothing goes to KWallet but on the word of the person');
 
   // ---- one that keeps things only as long as somebody is logged in, and an app started twice in that
   await logIn('open');

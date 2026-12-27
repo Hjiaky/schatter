@@ -73,6 +73,8 @@ export default {
   'settings.keyring.unwritten': 'There is no room to store the sealed key, so your key lies on the disk as it is.',
   'settings.keyring.none': 'This system has no keyring, so your key lies on the disk as it is.',
   'settings.keyring.locked': 'This system’s keyring is locked, so your key lies on the disk as it is.',
+  'settings.keyring.asks':
+    'This system keeps keys in KWallet, which may ask for a password. Schatter does not do that to you by itself, so your key lies on the disk as it is.',
   'settings.keyring.late': 'This system’s keyring does not answer, so your key lies on the disk as it is.',
   'settings.keyring.wrong': 'This system’s keyring did not give back what it was given, so your key lies on the disk as it is.',
   'settings.keyring.off':

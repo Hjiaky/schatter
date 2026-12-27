@@ -75,6 +75,8 @@ const de: Record<keyof typeof en, string> = {
   'settings.keyring.unwritten': 'Für den versiegelten Schlüssel ist kein Platz im Speicher, deshalb liegt dein Schlüssel offen auf der Festplatte.',
   'settings.keyring.none': 'Dieses System hat keinen Schlüsselbund, deshalb liegt dein Schlüssel offen auf der Festplatte.',
   'settings.keyring.locked': 'Der Schlüsselbund dieses Systems ist gesperrt, deshalb liegt dein Schlüssel offen auf der Festplatte.',
+  'settings.keyring.asks':
+    'Dieses System bewahrt Schlüssel in KWallet auf, das nach einem Passwort fragen kann. Von selbst mutet Schatter dir das nicht zu, deshalb liegt dein Schlüssel offen auf der Festplatte.',
   'settings.keyring.late': 'Der Schlüsselbund dieses Systems antwortet nicht, deshalb liegt dein Schlüssel offen auf der Festplatte.',
   'settings.keyring.wrong':
     'Der Schlüsselbund dieses Systems hat nicht zurückgegeben, was er bekommen hat, deshalb liegt dein Schlüssel offen auf der Festplatte.',

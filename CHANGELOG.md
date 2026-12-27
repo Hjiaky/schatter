@@ -92,7 +92,8 @@ the server and gets the same changes as soon as the server is updated.
 - Nobody has to enter a password for that. Schatter seals by itself only
   where your keyring opens without one. If it wants one later, Schatter
   offers to switch the sealing off, and so do the settings under Profile.
-  Your key then lies on the disk as it is.
+  Your key then lies on the disk as it is. On KDE the app seals
+  only when you ask it to, since KWallet may want a password.
 - Moving from the app to the Rust client now takes that exported file, since
   only the app can open the key it sealed. Your servers come along.
 

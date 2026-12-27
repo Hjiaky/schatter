@@ -3,9 +3,12 @@
 // (GNOME's keyring, KWallet) and by DPAPI on Windows. The page keeps what was sealed and decides
 // when the plain key may go (client/src/lib/keyring.svelte.ts); here it is only sealed and opened.
 //
-// Three things about safeStorage this file is built around:
+// Four things about safeStorage this file is built around:
 // - On Linux without a keyring it seals all the same, with a password that is in Chromium's source.
 //   What was sealed so starts with "v10" instead of "v11", and is no protection: refused.
+// - On KDE it does not use the Secret Service but KWallet itself (org.kde.kwalletd5 and 6), whatever
+//   the Secret Service says: `getSelectedStorageBackend` names it, and what goes over the bus shows
+//   it. Whether KWallet would ask the person cannot be told beforehand, so it is only used on their word.
 // - It asks the keyring once, the first time it is used, and stays with what it got. So the keyring
 //   is asked for itself first (dbus.js), and one that is not up yet can still be tried again.
 // - Where the keyring is locked its own calls wait for a person. So each has an end here, and what
@@ -72,9 +75,16 @@ export function since(platform = process.platform, file = '/proc/sys/kernel/rand
 /**
  * `crypt` is Electron's safeStorage; `ready` answers as `probe` does; `restart` starts the app
  * again. Everything that comes back is `{ why }` where it did not work: `none`, `locked`, `late` as
- * above, `wrong` for a keyring that is there and does not open what was sealed.
+ * above, `wrong` for a keyring that is there and does not open what was sealed, and `asks` for one
+ * that may ask the person (KWallet), where nobody told it to.
  */
 export function keyring({ crypt, restart, platform = process.platform, ready = platform === 'linux' ? probe : async () => null }) {
+  const kwallet = () => platform === 'linux' && /^kwallet/.test(crypt.getSelectedStorageBackend?.() ?? '');
+  /** safeStorage has its key: KWallet is not asked again in this run. */
+  let has = false;
+  /** Whether the keyring would answer without a question: null, or why not. */
+  const state = async () => (kwallet() ? (has ? null : 'asks') : ready());
+
   /** What is being waited for, by what it was asked with. */
   const waiting = new Map();
   /** safeStorage got no key from the keyring: only a new start asks for it again. */
@@ -95,19 +105,22 @@ export function keyring({ crypt, restart, platform = process.platform, ready = p
   };
   const encrypt = async (text) => {
     const sealed = await crypt.encryptStringAsync(text);
-    return platform === 'linux' && sealed.subarray(0, 3).toString('latin1') !== 'v11' ? null : sealed;
+    if (platform === 'linux' && sealed.subarray(0, 3).toString('latin1') !== 'v11') return null;
+    has = true;
+    return sealed;
   };
 
   return {
     /** Seals a key (64 hex digits). Only with `ask` may the system put a question to the person. */
     async seal(text, ask = false) {
       if (typeof text !== 'string' || !/^[0-9a-f]{64}$/.test(text)) return { why: 'wrong' };
-      const not = ask === true ? null : await ready();
+      const not = ask === true ? null : await state();
       if (not) return { why: not };
       try {
         const sealed = await within(ask === true ? WAIT_MAX_MS : PROBE_MS, once(`seal ${text}`, () => encrypt(text)));
         if (sealed === LATE) return { why: 'late' };
-        return sealed ? { sealed: sealed.toString('base64') } : { why: 'none' };
+        // Nothing it could seal with: gone, or was the question closed?
+        return sealed ? { sealed: sealed.toString('base64') } : { why: (await state()) ?? 'none' };
       } catch {
         return { why: 'none' };
       }
@@ -126,15 +139,20 @@ export function keyring({ crypt, restart, platform = process.platform, ready = p
       }
       const name = `open ${sealed}`;
       if (!waiting.has(name)) {
-        const not = await ready();
+        const not = await state();
         // A locked one is asked: then the system puts its question to the person.
-        if (not && (not !== 'locked' || quiet === true)) return { why: not };
-        if (not) asked.add(sealed);
+        if (not && ((not !== 'locked' && not !== 'asks') || quiet === true)) return { why: not };
+        if (not === 'locked') asked.add(sealed);
       }
       const wait = Math.min(Math.max(Number(ms) || 0, 0), WAIT_MAX_MS);
       try {
         const opened = await within(wait, once(name, () => crypt.decryptStringAsync(Buffer.from(sealed, 'base64'))));
-        if (opened === LATE) return { why: 'late' };
+        if (opened === LATE) {
+          // KWallet does not say so, but this is how long a question takes.
+          if (kwallet() && wait >= PROBE_MS) asked.add(sealed);
+          return { why: 'late' };
+        }
+        has = true;
         return { text: opened.result, again: opened.shouldReEncrypt === true, ...(asked.has(sealed) ? { asked: true } : {}) };
       } catch {
         // Not opened: is the keyring there at all, or did the person say no to it?

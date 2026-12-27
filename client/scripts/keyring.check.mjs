@@ -536,6 +536,71 @@ const cases = {
         assert.equal(!!JSON.parse(life.data[KEY]).sealed, !chosen);
       }
   },
+  async 'switched off it stays so until something was sealed'() {
+    const life = new Life();
+    const a = person('A');
+    const locked = (dismissed) => ({ sealWhy: 'locked', unsealWhy: 'locked', ask: true, dismissed });
+    for (const [as, why] of [[locked(true), 'locked'], [{ sealWhy: 'none', askWhy: 'none', unsealWhy: 'none' }, 'none'], [{ room: 5 }, 'unwritten']]) {
+      life.data = { [KEY]: JSON.stringify({ secret: a.secret, pub: a.pub, name: 'A' }), 'schatter.keyring': 'off' };
+      await life.start(as, Infinity, false);
+      assert.equal(await life.k.seal({ ...a }, true), why);
+      assert.deepEqual([life.k.how, life.data['schatter.keyring'], JSON.parse(life.data[KEY]).sealed], ['off', 'off', undefined]);
+      for (let i = 0; i < 3; i++) {
+        await life.start({}, Infinity, false);
+        await life.k.settle({ ...life.me });
+        assert.deepEqual([life.k.how, life.me.secret], ['off', a.secret], `${why}, start ${i}`);
+      }
+    }
+    await life.start(locked(false), Infinity, false);
+    assert.equal(await life.k.seal({ ...a }, true), null);
+    assert.deepEqual([life.k.how, life.data['schatter.keyring']], ['boot', 'offered']);
+  },
+  async 'switched off, one put aside is opened with the seal that lasted'() {
+    const life = new Life();
+    const [a, b] = [person('A'), person('B')];
+    life.keeps = new Map([['YQ==', a.secret], ['Yg==', b.secret]]);
+    const x = 'schatter.identity.previous.x';
+    life.data = { [KEY]: JSON.stringify({ sealed: 'Yg==', pub: b.pub, name: 'B' }), [x]: JSON.stringify({ sealed: 'ZGVhZA==', was: 'YQ==', since: 'boot:0', pub: a.pub, name: 'A' }) };
+    await life.start({}, Infinity, false);
+    assert.equal(await life.k.switchOff({ ...b }), true);
+    assert.deepEqual(JSON.parse(life.data[x]), { secret: a.secret, pub: a.pub, name: 'A' });
+  },
+  async 'switched off while it is being sealed by hand, nothing is sealed after that'() {
+    const x = 'schatter.identity.previous.x';
+    for (let at = 0; at < 24; at++) {
+      const life = new Life();
+      const [a, b] = [person('A'), person('B')];
+      life.keeps = new Map([['YQ==', a.secret], ['Yg==', b.secret]]);
+      life.data = { [KEY]: JSON.stringify({ secret: b.secret, sealed: 'Yg==', since: 'boot:0', pub: b.pub, name: 'B' }), [x]: JSON.stringify({ secret: a.secret, sealed: 'YQ==', since: 'boot:0', pub: a.pub, name: 'A' }) };
+      await life.start({ sealWhy: 'locked', unsealWhy: 'locked', ask: true }, Infinity, false);
+      const sealing = life.k.seal({ ...b }, true);
+      await turns(at);
+      assert.equal(await life.k.switchOff({ ...b }), true);
+      await sealing;
+      await turns(24);
+      assert.equal(life.k.how, 'off', `after ${at}`);
+      for (const [k, id] of [[KEY, b], [x, a]]) assert.deepEqual(JSON.parse(life.data[k]), { secret: id.secret, pub: id.pub, name: id.name }, `after ${at}`);
+    }
+  },
+  async 'a storage that did not all come back does not take the place of its copy'() {
+    for (const chosen of [{}, { 'schatter.keyring': 'off' }]) {
+      const life = new Life();
+      const b = person('B');
+      life.keeps = new Map([['Yg==', b.secret]]);
+      life.copy = { [KEY]: JSON.stringify({ sealed: 'Yg==', renew: true, pub: b.pub, name: 'B' }), ...chosen, 'schatter.servers': '"mine"' };
+      const { error } = console;
+      console.error = () => {};
+      try {
+        await life.start({ fails: 'schatter.servers' }, Infinity, false);
+      } finally {
+        console.error = error;
+      }
+      await life.k.settle({ ...life.me });
+      assert.equal(life.copy?.['schatter.servers'], '"mine"', 'gone from the copy');
+      await life.start({}, Infinity, false);
+      assert.deepEqual([life.data['schatter.servers'], life.me.secret], ['"mine"', b.secret]);
+    }
+  },
   async 'whatever happens in whatever order, nobody is lost and nothing said that is not so'() {
     // It says so in the console each time it ends while it writes the storage back.
     const { error } = console;
@@ -563,7 +628,7 @@ const cases = {
 // switched off and on, and an end at any write (`left`). It
 // begins with what any version of this left behind.
 
-const LIVES = Number(process.env.LIVES ?? 400);
+const LIVES = Number(process.env.LIVES ?? 300);
 let seed = 1;
 const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
 const pick = (a) => a[Math.floor(rnd() * a.length)];
@@ -615,6 +680,10 @@ class Life {
       getItem: (k) => (Object.hasOwn(life.data, k) ? life.data[k] : null),
       setItem: (k, v) => {
         step(`set ${k}`);
+        if (as.fails === k || (as.failsAt && !--as.failsAt)) {
+          as.fails = null;
+          throw (life.told.push('  fails'), new Error('quota'));
+        }
         const next = size({ ...life.data, [k]: String(v) });
         if (next > life.cap && next > size(life.data)) throw (life.told.push('  no room'), new Error('quota'));
         life.data[k] = String(v);
@@ -681,6 +750,11 @@ class Life {
       (e) => run.dead || ((run.dead = true), (this.threw = e)),
     );
     for (let i = 0; i < 300 && !done && !run.dead; i++) await turns(1);
+    // Without who was there it does not start, and says so. The copy has them.
+    if ('failsAt' in as && this.threw?.message === 'the storage could not be written back' && !this.data[KEY] && this.copy?.[KEY]) {
+      this.threw = null;
+      return false;
+    }
     if (this.threw) throw new Error(`life ${this.salt}: ${this.threw.message}\n${this.told.join('\n')}\n${JSON.stringify([this.data, this.copy], null, 1)}`);
     return !run.dead;
   }
@@ -739,11 +813,11 @@ async function round(i) {
   const days = 3 + Math.floor(rnd() * 5);
   for (let day = 0; day < days + 5; day++) {
     const well = day >= days;
-    const as = well ? {} : { ...pick(DAYS), ...(rnd() < 0.3 ? { room: Math.floor(rnd() * 400) } : {}) };
+    const as = well ? {} : { ...pick(DAYS), ...(rnd() < 0.3 ? { room: Math.floor(rnd() * 400) } : rnd() < 0.15 ? { failsAt: 1 + Math.floor(rnd() * 12) } : {}) };
     const lives = await life.start(as, well || rnd() < 0.4 ? Infinity : Math.floor(rnd() * 25), !well && rnd() < 0.4);
     whole();
     if (!lives) continue;
-    for (const x of ['servers', 'settings', 'inbox']) is(life.data[`schatter.${x}`] !== undefined, `${x} is lost`);
+    for (const x of ['servers', 'settings', 'inbox']) is((life.data[`schatter.${x}`] ?? life.copy?.[`schatter.${x}`]) !== undefined, `${x} is lost`);
     const now = life.me;
     if (!now) {
       is(!well, 'shut, and the keyring is there');

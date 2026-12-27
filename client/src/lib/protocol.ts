@@ -1040,9 +1040,10 @@ export interface TalkKey {
 
 /**
  * Why the system's keyring did not seal or open: there is none (`none`), it is locked or was not
- * unlocked (`locked`), it does not answer (`late`), or it is there and does not fit (`wrong`).
+ * unlocked (`locked`), it does not answer (`late`), or it is there and does not fit (`wrong`). `asks`:
+ * it may ask the person first, and whether it would cannot be told, so it is only used on their word.
  */
-export type KeyringWhy = 'none' | 'locked' | 'late' | 'wrong';
+export type KeyringWhy = 'none' | 'locked' | 'late' | 'wrong' | 'asks';
 
 export interface DesktopBridge {
   version: string;

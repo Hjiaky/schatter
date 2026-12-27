@@ -657,6 +657,28 @@ fn nobody_has_to_enter_a_password_for_good() {
     assert_eq!(asked.trim(), "", "the system asks all the same");
     drop(app);
     drop(login);
+    // Not sealed yet, and locked: said, and nobody is asked either.
+    let dir = scratch.join("another");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("identity.json"), own.export()).unwrap();
+    std::fs::copy(scratch.join("app/settings.json"), dir.join("settings.json")).unwrap();
+    for (keyring, name) in [
+        (Keyring::Open, None),
+        (Keyring::Locked, Some("16-settings-locked")),
+    ] {
+        let login = Login::new(&scratch, keyring);
+        let app = App::start(&login, &dir, &[]);
+        assert_eq!(app.says("identity"), own.id());
+        app.stands();
+        if let Some(name) = name {
+            settings(&app);
+            picture(name);
+            let asked = xdotool(&["search", "--onlyvisible", "--class", "gcr-prompter"]);
+            assert_eq!(asked.trim(), "");
+        }
+    }
+    let text = std::fs::read_to_string(dir.join("identity.json")).unwrap();
+    assert_eq!(text, own.export());
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
