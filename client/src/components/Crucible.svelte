@@ -8,7 +8,7 @@
   // Where things lie is lib/fuse.ts, when they happen and how it sounds lib/unbox.ts.
   // docs/design/identity.md, section 9.3.
   import { onDestroy, tick, type Snippet } from 'svelte';
-  import { app } from '../lib/app.svelte';
+  import { calm } from '../lib/calm';
   import { EMBERS, HIGH, LOW } from '../lib/fire';
   import { LEAN, drawn, rim } from '../lib/fuse';
   import { t } from '../lib/i18n.svelte';
@@ -34,8 +34,8 @@
     to: Tier;
     /** What is said of a piece, for the button that takes it out. */
     said: (item: Shelved) => string;
-    /** Where it is: being filled, the server asked, running together, what came of it. */
-    phase?: 'choose' | 'asking' | 'melting' | 'reveal';
+    /** Where it is: being filled, the server asked, running together, struck, and what came of it, there to be read and acted on. */
+    phase?: 'choose' | 'asking' | 'melting' | 'struck' | 'reveal';
     won?: Item | null;
     onremove: (place: number) => void;
     /** What is written under what came of it. */
@@ -79,7 +79,6 @@
   /** What the server said came of it, also before it is shown. */
   let held: Item | null = null;
   const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
-  const calm = () => !!app.settings.data.lessMotion || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   /** Called from a press, as with a case. */
   export function prime(): void {
@@ -191,7 +190,7 @@
       const gone = bowl?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: 'ease-in', fill: 'forwards' });
       await wait(260);
       if (mine !== turn) return;
-      show(item);
+      void show(item);
       gone?.cancel();
       bowl?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 520, easing: 'ease-out' });
       return;
@@ -255,23 +254,33 @@
     pool?.animate([{ transform: 'none' }, { transform: 'scale(0.72)' }], { duration: hush(rank) * 1000, easing: 'cubic-bezier(0.3, 0, 0.6, 1)', fill: 'forwards' });
     await wait(hush(rank) * 1000);
     if (mine !== turn) return;
-    show(item);
+    await show(item);
   }
 
-  function show(item: Item) {
+  /** How long it stands where it was struck, before it makes room for its words, in milliseconds. */
+  const stand = (item: Item) => (motion ? 560 + TIERS.indexOf(item.tier) * 90 : 260);
+
+  /** It is struck; and only once it has been seen, everything round the crucible may speak of it (`reveal`). */
+  async function show(item: Item): Promise<void> {
+    const mine = turn;
     won = item;
     blobs = [];
-    phase = 'reveal';
+    phase = 'struck';
+    await wait(stand(item));
+    if (mine === turn) phase = 'reveal';
   }
 
   /** Straight to what came of it. Not in the first moment: the second press of a double click means nothing. */
   export function skip(): void {
-    if (phase !== 'melting' || !held || performance.now() - begun < 400) return;
+    if ((phase !== 'melting' && phase !== 'struck') || !held || performance.now() - begun < 400) return;
     turn += 1;
+    // Struck already: only what is said round it is still waited for.
+    if (phase === 'struck') return void (phase = 'reveal');
     cut?.();
     const item = held;
     cut = speaker.play((ctx, volume) => fusing(ctx, ctx.currentTime + 0.01, item, n, volume, false));
-    show(item);
+    begun = performance.now();
+    void show(item);
   }
   /** An empty crucible, with nothing of the last time left. */
   export function reset(): void {
@@ -292,14 +301,15 @@
   // high; from purple on the whole crucible is lit, by gold the most.
   const rank = $derived(won ? TIERS.indexOf(won.tier) : 0);
   const flash = (el: HTMLElement, rank: number) => {
-    el.animate([{ transform: 'scale(0.25)', opacity: 1 }, { transform: `scale(${2.6 + rank * 1.1})`, opacity: 0 }], { duration: 520 + rank * 130, easing: 'cubic-bezier(0.1, 0.7, 0.3, 1)', fill: 'both' });
+    el.animate([{ transform: 'scale(0.9)', opacity: 1 }, { transform: `scale(${2.6 + rank * 1.1})`, opacity: 0 }], { duration: 520 + rank * 130, easing: 'cubic-bezier(0.1, 0.7, 0.3, 1)', fill: 'both' });
   };
   /** The drop itself, for the moment in which it is struck. */
   const flare = (el: HTMLElement) => {
     el.animate([{ transform: 'scale(0.5)', opacity: 1 }, { transform: 'scale(1.5, 1.2)', opacity: 0.9, offset: 0.3 }, { transform: 'scale(3.4, 1.5)', opacity: 0 }], { duration: 320, easing: 'ease-out', fill: 'both' });
   };
+  // The first has the size of the mould: that is what bursts.
   const ring = (el: HTMLElement, i: number) => {
-    el.animate([{ transform: 'scale(0.5)', opacity: 0.9 }, { transform: `scale(${1.5 + i * 0.25})`, opacity: 0 }], { duration: 700 + i * 120, delay: i * 130, easing: 'cubic-bezier(0.1, 0.6, 0.3, 1)', fill: 'both' });
+    el.animate([{ transform: 'scale(0.75)', opacity: 0.9 }, { transform: `scale(${1.5 + i * 0.25})`, opacity: 0 }], { duration: 700 + i * 120, delay: i * 130, easing: 'cubic-bezier(0.1, 0.6, 0.3, 1)', fill: 'both' });
   };
   const flush = (el: HTMLElement, rank: number) => {
     el.animate([{ opacity: 0 }, { opacity: rank >= 4 ? 0.5 : 0.24, offset: 0.12 }, { opacity: 0 }], { duration: 900 + (rank - 3) * 700, easing: 'ease-out', fill: 'both' });
@@ -310,10 +320,10 @@
     if (!motion || !bowl) return;
     const [box, mine] = [bowl.getBoundingClientRect(), el.getBoundingClientRect()];
     const down = box.top + box.height / 2 - (mine.top + mine.height / 2);
-    const [stand, duration] = [560 + rank * 90, 340];
-    const [offset, easing] = [stand / (stand + duration), 'cubic-bezier(0.2, 0.7, 0.3, 1)'];
-    el.animate([{ transform: `translateY(${down}px)` }, { transform: `translateY(${down}px)`, offset, easing }, { transform: 'none' }], { duration: stand + duration });
-    el.nextElementSibling?.animate([{ opacity: 0 }, { opacity: 0, offset }, { opacity: 1 }], { duration: stand + duration });
+    const [still, duration] = [stand(won!), 340];
+    const [offset, easing] = [still / (still + duration), 'cubic-bezier(0.2, 0.7, 0.3, 1)'];
+    el.animate([{ transform: `translateY(${down}px)` }, { transform: `translateY(${down}px)`, offset, easing }, { transform: 'none' }], { duration: still + duration });
+    el.nextElementSibling?.animate([{ opacity: 0 }, { opacity: 0, offset }, { opacity: 1 }], { duration: still + duration });
   };
 
   onDestroy(() => {
@@ -336,7 +346,7 @@
   style:--to={TIER_COLOUR[to]}
   onclick={skip}
 >
-  {#if phase === 'reveal' && won}
+  {#if (phase === 'struck' || phase === 'reveal') && won}
     {#if motion && rank >= 3}<span class="flush" aria-hidden="true" use:flush={rank}></span>{/if}
     <div class="won" data-testid="fuse-won" data-tier={won.tier} data-seed={won.seed} data-heat={won.heat}>
       <div class="struck" use:settle>
@@ -444,7 +454,9 @@
     cursor: pointer;
   }
 
+  /* While they melt they cannot be pressed, and are none the less there for it. */
   .piece:disabled {
+    opacity: 1;
     cursor: inherit;
   }
 

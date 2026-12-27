@@ -558,6 +558,13 @@ of one tier, it says what there is and what it takes, and does nothing else.
   by gold the most, and the picture with its sparks as out of a case. It is struck where the drop
   was and then makes room for its words. Two to three seconds, longer the rarer; "Skip" or a
   press on the picture goes past it. A refusal lays every piece back where it was.
+- **It is seen in the crucible first.** Until it makes room for its words, nothing round the
+  crucible tells of it: the shelf, the item beside it and the buttons are as they were. Then what
+  was there goes and what comes fades in, and nothing under the crucible jumps (on the web it
+  makes its room while it fades, `lib/unfold.ts`; in the native client and on Android the one is
+  gone before the other takes its place). At that moment, and not before, a screen reader is told
+  what came of it, and the focus goes from "Skip" to the first of the new buttons; a press meant
+  for "Skip" that comes a moment late does nothing there.
 - **Less motion:** nothing flies, leans or flickers. The full crucible fades out and what came of
   it fades in. This is the one fade that stays when motion is off: without it one picture would
   be another between two blinks.

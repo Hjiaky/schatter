@@ -6,7 +6,7 @@
   // odds and mean nothing. When what happens, and how it sounds, is lib/unbox.ts.
   // docs/design/identity.md, section 9.3.
   import { onDestroy, type Snippet } from 'svelte';
-  import { app } from '../lib/app.svelte';
+  import { calm } from '../lib/calm';
   import { TIER_COLOUR, roll, type Item } from '../lib/skin';
   import { Speaker } from '../lib/speaker';
   import { HOLD, JOLT, ROLL, ease, plan, sound, type Plan } from '../lib/unbox';
@@ -47,7 +47,6 @@
   let turn = 0;
   const wait = (seconds: number) => new Promise((done) => setTimeout(done, seconds * 1000));
   const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
-  const calm = () => !!app.settings.data.lessMotion || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   /**
    * Called from the press of the button, before the answer is there: a browser lets a page make

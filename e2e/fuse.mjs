@@ -138,7 +138,15 @@ try {
   await gus.getByTestId('fuse-do').click();
   await stage(gus, 'melting').waitFor();
   if (answers(gus).length !== 1) throw new Error('it began before the server had answered');
+  // Struck, it is seen in the crucible first; nothing beside it or under it tells of it before.
+  await stage(gus, 'struck').waitFor();
+  const told = await gus.evaluate(() => {
+    const there = (id) => !!document.querySelector(`[data-testid="${id}"]`);
+    return { phase: document.querySelector('[data-testid="fuse-stage"]').dataset.phase, seen: there('fuse-won'), beside: there('item-picked'), wear: there('fuse-wear'), skip: there('fuse-skip') };
+  });
+  if (told.phase === 'struck' && (!told.seen || told.beside || told.wear || !told.skip)) throw new Error(`told too early: ${JSON.stringify(told)}`);
   await stage(gus, 'reveal').waitFor();
+  await gus.getByTestId('item-picked').waitFor();
   const sent = answers(gus)[0];
   const shown = await gus.getByTestId('fuse-won').evaluate((el) => ({ ...el.dataset }));
   if (sent.tier !== 1 || shown.tier !== TIERS[sent.tier] || shown.seed !== sent.seed.toString(16) || Number(shown.heat) !== sent.heat / 1000) {
@@ -152,6 +160,7 @@ try {
   }
   if (other.received.some((f) => f.includes('"case_crafted"'))) throw new Error('the answer went to another window too');
   // It is put on the card from there; and once it stands, nothing of the scene goes on moving.
+  await gus.waitForTimeout(350);
   await gus.getByTestId('fuse-wear').click();
   await gus.getByTestId('fuse-worn').waitFor();
   await gus.waitForTimeout(2500);
@@ -175,9 +184,11 @@ try {
       await gus.waitForTimeout(450);
       await gus.getByTestId('fuse-skip').click();
     }
-    await stage(gus, 'reveal').waitFor({ timeout: calm ? 900 : 300 });
+    await stage(gus, 'reveal').waitFor({ timeout: 1500 });
     if (answers(gus).length !== n + 1) throw new Error('not one answer');
-    if (!(await gus.evaluate(() => !!document.activeElement?.closest('[data-testid="fuse-stage"]')))) throw new Error('the focus was lost');
+    // "Skip" is gone; whoever was on it is on the first button that took its place.
+    await waitFor('the focus', () => gus.evaluate(() => document.activeElement?.dataset.testid === 'fuse-wear'), 2000);
+    await gus.waitForTimeout(400);
   }
   await gus.evaluate(() => (window.__schatter.settings.data.lessMotion = false));
   step('it can be skipped, and with less motion one picture fades into the other');

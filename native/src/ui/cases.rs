@@ -94,6 +94,10 @@ const UNDER: f32 = 44.0;
 const LEAD: usize = 4;
 const PITCH: f32 = 158.0;
 
+/// Under this height a window has no room for the crucible and, under it, a
+/// shelf that scrolls.
+const LOW_WINDOW: f32 = 680.0;
+
 /// The right-hand column of the collection.
 const SIDE: f32 = 300.0;
 
@@ -1076,6 +1080,16 @@ impl Client {
         })
     }
 
+    /// Asks for every picture of `look` that is shown once it is: the large
+    /// one, the one beside the shelf and the one on it. Made while the
+    /// pieces still run together, they are there when it is struck.
+    pub(super) fn picture_ahead(&self, look: &Look) {
+        let foil = band_foil(look);
+        for (shown, foil) in [(LARGE, foil), (PICKED, foil), (TILE, true)] {
+            self.skin_pixels(look, shown, foil);
+        }
+    }
+
     /// A picture out of a case, as `SkinBand` draws it: on the ground of
     /// the rail until it is made; but on small pictures among many, with what its tier lays over it and moves
     /// ([`super::sheen`]): the gloss under the pointer, the foil that
@@ -1851,8 +1865,31 @@ impl Client {
         side = side.child(self.mine_view(&key, held, d.chosen.is_some()));
         side = side.child(self.how_view(&key, held, &limits, s.has("cases")));
 
-        if picking {
-            // The crucible stays in view, and the shelf goes by under it.
+        if let Some(f) = fuse {
+            let around = f.around(now);
+            let (shelf_part, side) = (shelf_part.opacity(around), side.opacity(around));
+            // Another shelf once it is told what came of it: from its top.
+            // The crucible stays in view, and the shelf goes by under it; in
+            // a low window there is no room for both, and it goes by too.
+            let low = cx
+                .layout_size("schatter")
+                .is_some_and(|size| size[1] < LOW_WINDOW);
+            let scrolled = |key: &'static str| {
+                col()
+                    .key(key)
+                    .shrink()
+                    .min_h(0.0)
+                    .scroll(rune::ScrollSpec::default())
+                    .scroll_edge_fade(24.0)
+            };
+            let main = if low {
+                scrolled(if picking { "fuse-all" } else { "made-all" })
+                    .child(col().w_full().gap(S4).child(stage_part).child(shelf_part))
+            } else {
+                col().min_h(0.0).gap(S4).child(stage_part).child(
+                    scrolled(if picking { "fuse-shelf" } else { "made-shelf" }).child(shelf_part),
+                )
+            };
             return col()
                 .key("fuse-root")
                 .gap(S4)
@@ -1865,33 +1902,10 @@ impl Client {
                         .gap(S5)
                         .shrink()
                         .min_h(0.0)
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .min_h(0.0)
-                                .gap(S4)
-                                .child(stage_part)
-                                .child(
-                                    col()
-                                        .key("fuse-shelf")
-                                        .shrink()
-                                        .min_h(0.0)
-                                        .scroll(rune::ScrollSpec::default())
-                                        .scroll_edge_fade(24.0)
-                                        .child(shelf_part),
-                                ),
-                        )
-                        .child(
-                            col()
-                                .key("fuse-side")
-                                .min_h(0.0)
-                                .scroll(rune::ScrollSpec::default())
-                                .scroll_edge_fade(24.0)
-                                .child(side),
-                        ),
+                        .child(main.grow(1.0).min_w(0.0))
+                        .child(scrolled("fuse-side").child(side)),
                 )
-                .children(fuse.map(|f| self.fuse_flights(f, now)).unwrap_or_default());
+                .children(self.fuse_flights(f, now));
         }
         col()
             .gap(S4)

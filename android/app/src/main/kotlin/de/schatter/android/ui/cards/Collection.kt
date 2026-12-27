@@ -2,14 +2,18 @@ package de.schatter.android.ui.cards
 
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -54,9 +58,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -324,13 +331,18 @@ private fun BoxScope.Collection(server: Server) {
         return
     }
 
+    // What came of it has been seen in the crucible; what stands round it changes for that, and fades in.
+    val around = remember(current) { Animatable(if (current == null || calm) 1f else 0f) }
+    LaunchedEffect(around) { around.animateTo(1f, tween(300)) }
+    val seen = Modifier.graphicsLayer { alpha = around.value }
+
     Column(Modifier.fillMaxSize()) { Top(); LazyVerticalGrid(
         GridCells.Adaptive(132.dp), Modifier.fillMaxSize(),
         contentPadding = PaddingValues(S4, S2, S4, S5 + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
         horizontalArrangement = Arrangement.spacedBy(S2), verticalArrangement = Arrangement.spacedBy(S2),
     ) {
         if (current != null) wide("fused") {
-            Fused(server, current, madeId, enough && server.casesOn, ::startFusing, ::leave)
+            Fused(server, current, madeId, enough && server.casesOn, { around.value }, ::startFusing, ::leave)
         } else wide("stage") {
             Column(Modifier.fillMaxWidth().widthIn(max = 560.dp), Arrangement.spacedBy(S3)) {
                 val said = when {
@@ -358,10 +370,10 @@ private fun BoxScope.Collection(server: Server) {
                 if (server.casesOn) Odds()
             }
         }
-        wide("how") { How(server) }
-        wide("mine") { Mine(server, cases.worn != null) }
+        wide("how") { Box(seen) { How(server) } }
+        wide("mine") { Box(seen) { Mine(server, cases.worn != null) } }
         wide("shelf") {
-            Column(Modifier.fillMaxWidth().padding(top = S4), Arrangement.spacedBy(S2)) {
+            Column(seen.fillMaxWidth().padding(top = S4), Arrangement.spacedBy(S2)) {
                 Heading(if (room != null) t("cases.items.titleOf", "count" to items.size, "max" to room) else t("cases.items.title", "count" to items.size))
                 Say(t(if (items.isEmpty()) "cases.items.none" else "cases.items.hint"), style = Small, color = look.text2)
                 if (takes > 0 && current == null) Button(t("cases.fuse.start"), ::startFusing, Modifier.fillMaxWidth(), enabled = !busy)
@@ -379,7 +391,7 @@ private fun BoxScope.Collection(server: Server) {
                 }
             }
         }
-        items(shelf, key = { it.item.id }, contentType = { "item" }) { Tile(it, worn = it.item.id == cases.worn, chosen = it.item.id == chosen) { chosen = it.item.id } }
+        items(shelf, key = { it.item.id }, contentType = { "item" }) { Tile(it, worn = it.item.id == cases.worn, chosen = it.item.id == chosen, modifier = seen) { chosen = it.item.id } }
     } }
 
     // What the web client shows beside the shelf comes up from below. One that is gone is not the chosen one.
@@ -420,7 +432,7 @@ private fun Fusing(
     val stage: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().widthIn(max = 560.dp).padding(bottom = S2), Arrangement.spacedBy(S2)) {
             val told = if (choosing) t("cases.fuse.countSaid", "count" to c.pieces.size, "n" to c.takes) else t("cases.fuse.asking")
-            CrucibleScene(c, said = said, onTake = onTake) { }
+            CrucibleScene(c, said = said, onTake = onTake) { MadeOf(c, it) }
             Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite; contentDescription = told })
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).semantics { contentDescription = t("cases.fuse.tiers") }, Arrangement.spacedBy(S2)) {
                 counts.forEachIndexed { tier, n ->
@@ -463,7 +475,8 @@ private fun Fusing(
         val pinned = maxHeight >= 640.dp && LocalDensity.current.fontScale < 1.5f
         Column(Modifier.fillMaxSize()) {
             Top()
-            if (pinned) Box(Modifier.fillMaxWidth().padding(horizontal = S4), Alignment.TopCenter) { stage() }
+            // As far down as it stands afterwards, among the rest of the page (`contentPadding`).
+            if (pinned) Box(Modifier.fillMaxWidth().padding(horizontal = S4).padding(top = S2), Alignment.TopCenter) { stage() }
             LazyVerticalGrid(
                 GridCells.Adaptive(132.dp), Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(S4, S2, S4, S5 + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
@@ -485,29 +498,39 @@ private fun Fusing(
     }
 }
 
-/** What came of it, and what can be done then. */
 @Composable
-private fun Fused(server: Server, c: Crucible, id: String?, more: Boolean, onMore: () -> Unit, onDone: () -> Unit) =
+private fun ColumnScope.MadeOf(c: Crucible, made: Art) {
+    val facts = remember(made) { factsOf(made) }
+    TierName(made)
+    Say(t("cases.item.about", "finish" to facts.finishName, "pattern" to facts.pattern, "heat" to made.heatText()), style = Small, color = look.text2, align = TextAlign.Center)
+    Say(t("cases.fuse.made", "count" to c.takes, "tier" to Tiers[c.rank].name), style = Small, color = look.text2, align = TextAlign.Center)
+}
+
+/** What came of it, and what can be done then; what stands under the picture is seen as much as [around] says. */
+@Composable
+private fun Fused(server: Server, c: Crucible, id: String?, more: Boolean, around: () -> Float, onMore: () -> Unit, onDone: () -> Unit) =
     Column(Modifier.fillMaxWidth().widthIn(max = 560.dp), Arrangement.spacedBy(S3)) {
         val core = app.core
         val said = c.made?.let { t("cases.fuse.madeSaid", "tier" to it.rank.name, "finish" to factsOf(it).finishName) }.orEmpty()
-        CrucibleScene(c, Modifier.semantics { liveRegion = LiveRegionMode.Polite; contentDescription = said }, said = { "" }, onTake = { }) { made ->
-            val facts = remember(made) { factsOf(made) }
-            TierName(made)
-            Say(t("cases.item.about", "finish" to facts.finishName, "pattern" to facts.pattern, "heat" to made.heatText()), style = Small, color = look.text2, align = TextAlign.Center)
-            Say(t("cases.fuse.made", "count" to c.takes, "tier" to Tiers[c.rank].name), style = Small, color = look.text2, align = TextAlign.Center)
-        }
+        CrucibleScene(c, Modifier.semantics { liveRegion = LiveRegionMode.Polite; contentDescription = said }, said = { "" }, onTake = { }) { MadeOf(c, it) }
         val cases = server.cases ?: CaseState()
-        if (id != null && cases.worn == id) Say(t("cases.onCard"), Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, Small, look.text2, TextAlign.Center)
-        else if (cases.items.any { it.id == id }) Button(t("cases.wear"), { core.cases.wear(server.address, id) }, Modifier.fillMaxWidth(), Kind.PRIMARY, enabled = server.ready)
-        // One under the other where the writing is large: side by side their words would be cut.
-        val wide = Modifier.fillMaxWidth()
-        if (LocalDensity.current.fontScale < 1.5f) Row(wide, Arrangement.spacedBy(S2)) {
-            if (more) Button(t("cases.fuse.more"), onMore, Modifier.weight(1f))
-            Button(t("common.done"), onDone, Modifier.weight(1f), Kind.QUIET)
-        } else {
-            if (more) Button(t("cases.fuse.more"), onMore, wide)
-            Button(t("common.done"), onDone, wide, Kind.QUIET)
+        // "Skip" is gone with what was here before: whoever goes by the keys is on the first of these.
+        val first = remember { FocusRequester() }
+        LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+        // A tap meant for "Skip" a moment ago is not one for what took its place.
+        fun acts(what: () -> Unit) = { if (around() >= 1f) what() }
+        Column(Modifier.graphicsLayer { alpha = around() }.focusRequester(first).focusGroup(), Arrangement.spacedBy(S3)) {
+            if (id != null && cases.worn == id) Say(t("cases.onCard"), Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, Small, look.text2, TextAlign.Center)
+            else if (cases.items.any { it.id == id }) Button(t("cases.wear"), acts { core.cases.wear(server.address, id) }, Modifier.fillMaxWidth(), Kind.PRIMARY, enabled = server.ready)
+            // One under the other where the writing is large: side by side their words would be cut.
+            val wide = Modifier.fillMaxWidth()
+            if (LocalDensity.current.fontScale < 1.5f) Row(wide, Arrangement.spacedBy(S2)) {
+                if (more) Button(t("cases.fuse.more"), acts(onMore), Modifier.weight(1f))
+                Button(t("common.done"), acts(onDone), Modifier.weight(1f), Kind.QUIET)
+            } else {
+                if (more) Button(t("cases.fuse.more"), acts(onMore), wide)
+                Button(t("common.done"), acts(onDone), wide, Kind.QUIET)
+            }
         }
     }
 

@@ -902,7 +902,7 @@ const STRAIGHT: To = To {
 /// out of it again (`laid`): wood on wood, a step higher with every one,
 /// and the last answered by a drum.
 pub fn laid_sound(n: usize, of: usize, out: bool, volume: f64) -> Vec<f32> {
-    let ready = !out && n + 1 >= of;
+    let ready = !out && n.saturating_add(1) >= of;
     let mut mix = Mix::new(if ready { 1.2 } else { 0.5 });
     let small = mix.room(0.55);
     let near = To {

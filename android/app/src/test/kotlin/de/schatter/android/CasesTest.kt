@@ -361,6 +361,11 @@ class CasesTest {
             Thread.sleep(60)
             compose.mainClock.advanceTimeBy(16)
             shot("fuse-$name")
+            // Struck, it is seen in the crucible, and nothing round it tells of it yet.
+            if (name == "struck") {
+                compose.onNodeWithText("Skip").assertExists()
+                compose.onNodeWithText("Put it on your card").assertDoesNotExist()
+            }
         }
         compose.mainClock.advanceTimeBy(4000)
         compose.mainClock.autoAdvance = true

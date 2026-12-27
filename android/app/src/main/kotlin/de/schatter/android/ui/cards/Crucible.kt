@@ -143,7 +143,8 @@ internal class Flight(val art: Art, val from: Rect, val to: Rect, val lands: Boo
     var u by mutableFloatStateOf(0f)
 }
 
-enum class Heat { CHOOSE, ASKING, MELTING, REVEAL }
+/** Being filled, the server asked, running together, struck; and what came of it, seen by now and there to be read and acted on. */
+enum class Heat { CHOOSE, ASKING, MELTING, STRUCK, REVEAL }
 
 /** A crucible for [takes] pieces of the tier [rank], as it runs; [CrucibleScene] draws it. */
 @Stable
@@ -269,8 +270,9 @@ class Crucible(val takes: Int, val rank: Int) {
         if (calm) {
             animate(1f, 0f, animationSpec = tween(260)) { v, _ -> seen = v }
             made = item
-            heat = Heat.REVEAL
+            heat = Heat.STRUCK
             haptic.reveal(item.tier)
+            launch { delay(260); heat = Heat.REVEAL }
             animate(0f, 1f, animationSpec = tween(520)) { v, _ -> seen = v }
             return@coroutineScope
         }
@@ -294,20 +296,28 @@ class Crucible(val takes: Int, val rank: Int) {
         sparks = thrownSparks(item.tier)
         shown = 0f
         made = item
-        heat = Heat.REVEAL
+        heat = Heat.STRUCK
         haptic.reveal(item.tier)
         val since = withFrameNanos { it }
         val long = maxOf(settles(item.tier, sparks), 1100f + item.tier * 250, 900f + (item.tier - 3) * 700)
-        while (shown < long) shown = withFrameNanos { (it - since) / 1e6f }
+        while (shown < long) {
+            shown = withFrameNanos { (it - since) / 1e6f }
+            if (shown >= stand(item.tier)) heat = Heat.REVEAL
+        }
     }
 
     /** Straight to what came of it. Not in the first moment: the second tap of a double one means nothing. */
     fun skip() {
         if (heat == Heat.MELTING && run * Tiers[rank + 1].melt > 0.4) skipped = true
+        // Struck already: only what is said round it is still waited for.
+        if (heat == Heat.STRUCK && shown > 400) heat = Heat.REVEAL
     }
 
     internal val calm: Boolean get() = still
 }
+
+/** How long what was struck stands where the drop was, before it makes room for its words, in milliseconds. */
+private fun stand(rank: Int) = 560f + rank * 90
 
 /** A value over the whole of [long] milliseconds, from [late] on. */
 private fun part(ms: Float, long: Float, late: Float = 0f) = ((ms - late) / long).coerceIn(0f, 1f)
@@ -352,7 +362,7 @@ private fun DrawScope.drop(colour: Color, core: Float, at: Offset, size: Float, 
 fun CrucibleScene(crucible: Crucible, modifier: Modifier = Modifier, said: (Piece) -> String, onTake: (Int) -> Unit, about: @Composable ColumnScope.(Art) -> Unit) {
     val density = LocalDensity.current
     val shape = RoundedCornerShape(RadiusS)
-    val made = crucible.made?.takeIf { crucible.heat == Heat.REVEAL }
+    val made = crucible.made?.takeIf { crucible.heat == Heat.STRUCK || crucible.heat == Heat.REVEAL }
     LaunchedEffect(crucible.pieces.map { it.art }) { crucible.pieces.forEach { p -> small(p.art, density)?.let { Skins.paint(it) } } }
     BoxWithConstraints(
         modifier.fillMaxWidth().clip(shape).background(look.surfaceRail)
@@ -457,8 +467,7 @@ private fun Made(crucible: Crucible, made: Art, least: Dp, about: @Composable Co
     val colour = made.rank.colour
     val rank = made.tier
     val calm = crucible.calm
-    val stand = 560f + rank * 90
-    fun up() = if (calm) 1f else SETTLE.transform(part(crucible.shown, 340f, stand))
+    fun up() = if (calm) 1f else SETTLE.transform(part(crucible.shown, 340f, stand(rank)))
     var words by remember { mutableIntStateOf(0) }
     Box(Modifier.fillMaxWidth().heightIn(min = least), Alignment.Center) {
         if (!calm && rank >= 3) Box(
@@ -477,7 +486,7 @@ private fun Made(crucible: Crucible, made: Art, least: Dp, about: @Composable Co
                     val flash = part(ms, 520f + rank * 130)
                     if (flash < 1) {
                         val k = BURST.transform(flash)
-                        val grown = 0.25f + (2.35f + 1.1f * rank) * k
+                        val grown = 0.9f + (1.7f + 1.1f * rank) * k
                         scale(size.width / size.height * grown, grown, center) {
                             val r = size.height / 2
                             drawCircle(Brush.radialGradient(0f to colour, 0.55f to colour.copy(alpha = 0.4f), 1f to colour.copy(alpha = 0f), center = center, radius = r), r, center, 1 - k)
@@ -487,7 +496,7 @@ private fun Made(crucible: Crucible, made: Art, least: Dp, about: @Composable Co
                         val u = part(ms, 700f + i * 120, i * 130f)
                         if (u <= 0 || u >= 1) continue
                         val k = BURST.transform(u)
-                        val grown = size * (0.5f + (1 + 0.25f * i) * k)
+                        val grown = size * (0.75f + (0.75f + 0.25f * i) * k)
                         drawRoundRect(colour, center - Offset(grown.width / 2, grown.height / 2), grown, CornerRadius(RadiusS.toPx()), Stroke(2.dp.toPx()), 0.9f * (1 - k))
                     }
                 },

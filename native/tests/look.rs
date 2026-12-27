@@ -1512,7 +1512,7 @@ async fn ten_items_are_fused_into_one() {
     // Full and at rest: nothing is drawn for it.
     tokio::time::sleep(Duration::from_secs(2)).await;
     let mut frames = Vec::new();
-    let mut count = async |app: &mut App, what: &str| {
+    let count = async |app: &mut App, what: &str| {
         let mut last = 0;
         while let Ok(line) = app.lines.try_recv() {
             println!("  app: {line}");
@@ -1588,7 +1588,7 @@ const FIRST_SEAT: (u32, u32) = (708, 254);
 const FUSE_DO: (u32, u32) = (395, 597);
 const FUSE_FILL: (u32, u32) = (502, 597);
 const FUSE_WEAR_Y: u32 = 512;
-const FUSE_MORE: (u32, u32) = (590, 512);
+const FUSE_MORE: (u32, u32) = (520, 512);
 
 /// "Show collection" in the news of cases, under its words, which do not
 /// leave it room beside them.

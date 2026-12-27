@@ -13,12 +13,14 @@
   // docs/design/identity.md, section 9.3.
   import { onDestroy, tick, untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
+  import { calm } from '../lib/calm';
   import { fusable } from '../lib/cases';
   import { formatNumber, t, tn, type Key } from '../lib/i18n.svelte';
   import { cardLook, factsOf, lookOf } from '../lib/look';
   import { rankOf, type CaseItem } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { ODDS, TIERS, TIER_COLOUR, type Item, type Tier } from '../lib/skin';
+  import { unfold } from '../lib/unfold';
   import { fingerprint } from '../lib/util';
   import CaseOpening from './CaseOpening.svelte';
   import Crucible from './Crucible.svelte';
@@ -221,7 +223,7 @@
   /** A place in the crucible each: the id of the item in it, or none. */
   let slots = $state<(string | null)[]>([]);
   let crucible = $state<Crucible>();
-  let melting = $state<'choose' | 'asking' | 'melting' | 'reveal'>('choose');
+  let melting = $state<'choose' | 'asking' | 'melting' | 'struck' | 'reveal'>('choose');
   let made = $state<Item | null>(null);
   let madeId = $state<string | null>(null);
   /** Goes up with every press: whatever was being filled in stops. */
@@ -378,10 +380,16 @@
     if (melting !== 'asking' || code === null) return;
     untrack(() => notFused(NOT_FUSED[code] ?? 'cases.fuse.refused.other'));
   });
-  // It is shown: the shelf has it now, as the one chosen, and no longer what went into it.
+  /** When what came of it was there to be acted on. The press that was meant for "Skip" a moment ago is not one for what took its place. */
+  let revealed = 0;
+  const acts = (what: () => void) => () => void (performance.now() - revealed > 300 && what());
+  // It has been seen in the crucible: only now the shelf has it, as the one chosen, and no longer
+  // what went into it, and the column beside it shows it. What comes in under the crucible fades in.
   $effect(() => {
     if (melting !== 'reveal') return;
     untrack(() => {
+      revealed = performance.now();
+      if (!calm()) for (const el of stage?.closest('.collection')?.querySelectorAll('.shelf, .how') ?? []) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 380, easing: 'ease-out' });
       // The crucible stood at the top of what scrolls; the shelf under it is another one now.
       stage?.closest('.scroll')?.scrollTo({ top: 0 });
       frozen = null;
@@ -399,8 +407,10 @@
   });
   $effect(() => {
     void [melting, fusing, inIt];
+    // Those that were there may still be fading (`unfold`): they do not count.
+    const row = foot?.querySelector(melting === 'reveal' ? '.foot.made' : '.foot:not(.made)');
     const now = document.activeElement;
-    if (onFoot && (!foot?.contains(now) || now?.matches(':disabled'))) foot?.querySelector<HTMLElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+    if (onFoot && (!row?.contains(now) || now?.matches(':disabled'))) row?.querySelector<HTMLElement>('button:not(:disabled)')?.focus({ preventScroll: true });
   });
 
   /** Escape, or a press beside the dialog: out of what is being picked first, and the collection stays. */
@@ -429,85 +439,87 @@
 <Modal title={t('cases.title')} {onclose} onaway={away} huge>
   <div class="collection" class:picking data-testid="collection">
     <div class="main">
-      {#if fusing}{@render fusingStage()}{:else}
-      <section class="stage" data-testid="case-stage" data-phase={asking ? 'asking' : phase} aria-busy={busy}>
-        <CaseOpening bind:this={scene} bind:phase bind:won>
-          {#snippet children(item: Item)}
-            {@const facts = factsOf(item)}
-            <p class="tier" data-testid="unbox-tier">
-              <span class="swatch small" style:background={TIER_COLOUR[item.tier]}></span>
-              {tierName(item.tier)}
-            </p>
-            <p class="hint selectable" data-testid="unbox-about">
-              {t('cases.item.about', { finish: finishName(facts.finish), pattern: facts.pattern, heat: heatOf(item) })}
-              {t('cases.odds.of', { n: facts.odds })}
-            </p>
-          {/snippet}
-        </CaseOpening>
+      {#if fusing}
+        {@render fusingStage()}
+      {:else}
+        <section class="stage" data-testid="case-stage" data-phase={asking ? 'asking' : phase} aria-busy={busy}>
+          <CaseOpening bind:this={scene} bind:phase bind:won>
+            {#snippet children(item: Item)}
+              {@const facts = factsOf(item)}
+              <p class="tier" data-testid="unbox-tier">
+                <span class="swatch small" style:background={TIER_COLOUR[item.tier]}></span>
+                {tierName(item.tier)}
+              </p>
+              <p class="hint selectable" data-testid="unbox-about">
+                {t('cases.item.about', { finish: finishName(facts.finish), pattern: facts.pattern, heat: heatOf(item) })}
+                {t('cases.odds.of', { n: facts.odds })}
+              </p>
+            {/snippet}
+          </CaseOpening>
 
-        <div class="foot">
-          {#if conn.casesOn}
-            <button class="btn primary" data-testid="case-open" disabled={busy || !!blocked} onclick={open}>
-              {asking ? t('cases.asking') : phase === 'reveal' ? t('cases.openAnother') : t('cases.open')}
-            </button>
-          {/if}
-          {#if phase === 'reveal' && wonId}
-            {#if conn.cases.worn === wonId}
-              <span class="hint" role="status" data-testid="case-worn">{t('cases.onCard')}</span>
-            {:else if conn.cases.items.some((i) => i.id === wonId)}
-              <button class="btn" data-testid="case-wear" onclick={() => wonId && conn.wearItem(wonId)}>{t('cases.wear')}</button>
+          <div class="foot">
+            {#if conn.casesOn}
+              <button class="btn primary" data-testid="case-open" disabled={busy || !!blocked} onclick={open}>
+                {asking ? t('cases.asking') : phase === 'reveal' ? t('cases.openAnother') : t('cases.open')}
+              </button>
             {/if}
-          {/if}
-          <span class="held" data-testid="cases-held" data-count={held}>{held === 0 ? t('cases.heldNone') : tn('cases.held', held)}</span>
-        </div>
-        <!-- What happened is said to a screen reader too: the picture is not. -->
-        <p class="sr" role="status" aria-live="polite">
-          {#if asking}{t('cases.asking')}{:else if phase === 'reveal' && won}{t('cases.wonSaid', { tier: tierName(won.tier), finish: finishName(factsOf(won).finish) })}{/if}
-        </p>
-        {#if refusal}
-          <p class="error-text" role="alert" data-testid="case-refused">{t(refusal, { max: room ?? 0 })}</p>
-        {:else if blocked === 'cases.refused.full'}
-          <p class="hint" data-testid="case-full">{t('cases.refused.full', { max: room ?? 0 })}</p>
-        {/if}
-
-        {#if conn.casesOn}
-          <div class="odds">
-            <span class="label" id="odds-title">{t('cases.odds.title')}</span>
-            <ul aria-labelledby="odds-title" data-testid="case-odds">
-              {#each TIERS as tier (tier)}
-                <li>
-                  <span class="swatch small" style:background={TIER_COLOUR[tier]}></span>
-                  <span>{tierName(tier)}</span>
-                  <span class="share">{ODDS[tier]}</span>
-                </li>
-              {/each}
-            </ul>
+            {#if phase === 'reveal' && wonId}
+              {#if conn.cases.worn === wonId}
+                <span class="hint" role="status" data-testid="case-worn">{t('cases.onCard')}</span>
+              {:else if conn.cases.items.some((i) => i.id === wonId)}
+                <button class="btn" data-testid="case-wear" onclick={() => wonId && conn.wearItem(wonId)}>{t('cases.wear')}</button>
+              {/if}
+            {/if}
+            <span class="held" data-testid="cases-held" data-count={held}>{held === 0 ? t('cases.heldNone') : tn('cases.held', held)}</span>
           </div>
-        {/if}
-      </section>
+          <!-- What happened is said to a screen reader too: the picture is not. -->
+          <p class="sr" role="status" aria-live="polite">
+            {#if asking}{t('cases.asking')}{:else if phase === 'reveal' && won}{t('cases.wonSaid', { tier: tierName(won.tier), finish: finishName(factsOf(won).finish) })}{/if}
+          </p>
+          {#if refusal}
+            <p class="error-text" role="alert" data-testid="case-refused">{t(refusal, { max: room ?? 0 })}</p>
+          {:else if blocked === 'cases.refused.full'}
+            <p class="hint" data-testid="case-full">{t('cases.refused.full', { max: room ?? 0 })}</p>
+          {/if}
+
+          {#if conn.casesOn}
+            <div class="odds">
+              <span class="label" id="odds-title">{t('cases.odds.title')}</span>
+              <ul aria-labelledby="odds-title" data-testid="case-odds">
+                {#each TIERS as tier (tier)}
+                  <li>
+                    <span class="swatch small" style:background={TIER_COLOUR[tier]}></span>
+                    <span>{tierName(tier)}</span>
+                    <span class="share">{ODDS[tier]}</span>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+        </section>
       {/if}
 
       <section class="shelf" bind:this={grid}>
         {#if !picking}
-        <header>
-          <h3 data-testid="items-count">
-            {room !== null ? t('cases.items.titleOf', { count: items.length, max: room }) : t('cases.items.title', { count: items.length })}
-          </h3>
-          {#if items.length > 1}
-            <div class="sift">
-              <select class="select" data-testid="items-tier" aria-label={t('cases.items.show')} bind:value={only}>
-                <option value="">{t('cases.items.all')}</option>
-                {#each tiersHeld as tier (tier)}
-                  <option value={tier}>{tierName(tier)}</option>
-                {/each}
-              </select>
-              <select class="select" data-testid="items-order" aria-label={t('cases.items.order')} bind:value={order}>
-                <option value="new">{t('cases.items.newest')}</option>
-                <option value="rare">{t('cases.items.rarest')}</option>
-              </select>
-            </div>
-          {/if}
-        </header>
+          <header>
+            <h3 data-testid="items-count">
+              {room !== null ? t('cases.items.titleOf', { count: items.length, max: room }) : t('cases.items.title', { count: items.length })}
+            </h3>
+            {#if items.length > 1}
+              <div class="sift">
+                <select class="select" data-testid="items-tier" aria-label={t('cases.items.show')} bind:value={only}>
+                  <option value="">{t('cases.items.all')}</option>
+                  {#each tiersHeld as tier (tier)}
+                    <option value={tier}>{tierName(tier)}</option>
+                  {/each}
+                </select>
+                <select class="select" data-testid="items-order" aria-label={t('cases.items.order')} bind:value={order}>
+                  <option value="new">{t('cases.items.newest')}</option>
+                  <option value="rare">{t('cases.items.rarest')}</option>
+                </select>
+              </div>
+            {/if}
+          </header>
         {/if}
         <div class="lead">
           <p class="hint" data-testid={items.length === 0 ? 'items-none' : undefined}>
@@ -528,7 +540,7 @@
 
     <div class="side">
       {#if picked}
-        <section class="picked" bind:this={pickedBox} data-testid="item-picked" data-item={picked.id} aria-label={t('cases.picked.label')}>
+        <section class="picked" in:unfold={{ when: melting === 'reveal' && picked.id === madeId }} bind:this={pickedBox} data-testid="item-picked" data-item={picked.id} aria-label={t('cases.picked.label')}>
           <div class="large" style:box-shadow={ring(picked.tier)}>
             {#key picked.id}
               <SkinBand seed={picked.look.seed} tier={picked.look.tier} heat={picked.look.heat} />
@@ -648,50 +660,58 @@
       {/snippet}
     </Crucible>
     {#if melting !== 'reveal'}
-      <div class="seg tiers" role="radiogroup" aria-label={t('cases.fuse.tiers')}>
-        {#each melts as m (m.tier)}
-          <button
-            role="radio"
-            aria-checked={m.rank === meltRank}
-            aria-label={t('cases.fuse.tierSaid', { tier: tierName(m.tier), count: m.count })}
-            data-testid="fuse-tier-{m.tier}"
-            disabled={melting !== 'choose' || m.count < takes}
-            onclick={() => m.rank !== meltRank && choose(m.rank)}
-          >
-            <span class="swatch small" style:background={TIER_COLOUR[m.tier]}></span>
-            <span>{tierName(m.tier)}</span>
-            <span class="many">{m.count}</span>
-          </button>
-        {/each}
+      <div class="before" out:unfold>
+        <div class="seg tiers" role="radiogroup" aria-label={t('cases.fuse.tiers')}>
+          {#each melts as m (m.tier)}
+            <button
+              role="radio"
+              aria-checked={m.rank === meltRank}
+              aria-label={t('cases.fuse.tierSaid', { tier: tierName(m.tier), count: m.count })}
+              data-testid="fuse-tier-{m.tier}"
+              disabled={melting !== 'choose' || m.count < takes}
+              onclick={() => m.rank !== meltRank && choose(m.rank)}
+            >
+              <span class="swatch small" style:background={TIER_COLOUR[m.tier]}></span>
+              <span>{tierName(m.tier)}</span>
+              <span class="many">{m.count}</span>
+            </button>
+          {/each}
+        </div>
+        <p class="recipe" data-testid="fuse-recipe">
+          <span class="swatch small" style:background={TIER_COLOUR[from]}></span>
+          <span>{t('cases.fuse.pieces', { count: takes, tier: tierName(from) })}</span>
+          <span class="quiet">{t('cases.fuse.become')}</span>
+          <span class="swatch small" style:background={TIER_COLOUR[to]}></span>
+          <span>{t('cases.fuse.pieces', { count: 1, tier: tierName(to) })}</span>
+          <span class="quiet">{t('cases.fuse.final')}</span>
+        </p>
       </div>
-      <p class="recipe" data-testid="fuse-recipe">
-        <span class="swatch small" style:background={TIER_COLOUR[from]}></span>
-        <span>{t('cases.fuse.pieces', { count: takes, tier: tierName(from) })}</span>
-        <span class="quiet">{t('cases.fuse.become')}</span>
-        <span class="swatch small" style:background={TIER_COLOUR[to]}></span>
-        <span>{t('cases.fuse.pieces', { count: 1, tier: tierName(to) })}</span>
-        <span class="quiet">{t('cases.fuse.final')}</span>
-      </p>
     {/if}
-    <div class="foot" bind:this={foot}>
-      {#if melting === 'choose'}
-        <button class="btn primary" data-testid="fuse-do" disabled={inIt < takes || !conn.casesOn} onclick={fuse}>{t('cases.fuse.do')}</button>
-        <button class="btn" data-testid="fuse-fill" disabled={inIt === takes || melts[meltRank].count <= inIt} onclick={fill}>{t('cases.fuse.fill')}</button>
-        <button class="btn quiet" data-testid="fuse-cancel" onclick={stopFusing}>{t('common.cancel')}</button>
-      {:else if melting === 'reveal'}
-        {#if madeId && conn.cases.worn === madeId}
-          <span class="hint" role="status" data-testid="fuse-worn">{t('cases.onCard')}</span>
-        {:else if conn.cases.items.some((i) => i.id === madeId)}
-          <button class="btn primary" data-testid="fuse-wear" onclick={() => madeId && conn.wearItem(madeId)}>{t('cases.wear')}</button>
-        {/if}
-        {#if conn.casesOn && enough}
-          <button class="btn" data-testid="fuse-more" onclick={startFusing}>{t('cases.fuse.more')}</button>
-        {/if}
-        <button class="btn quiet" data-testid="fuse-done" onclick={stopFusing}>{t('common.done')}</button>
+    <div class="feet" bind:this={foot}>
+      {#if melting !== 'reveal'}
+        <div class="foot" out:unfold>
+          {#if melting === 'choose'}
+            <button class="btn primary" data-testid="fuse-do" disabled={inIt < takes || !conn.casesOn} onclick={fuse}>{t('cases.fuse.do')}</button>
+            <button class="btn" data-testid="fuse-fill" disabled={inIt === takes || melts[meltRank].count <= inIt} onclick={fill}>{t('cases.fuse.fill')}</button>
+            <button class="btn quiet" data-testid="fuse-cancel" onclick={stopFusing}>{t('common.cancel')}</button>
+          {:else}
+            <button class="btn" data-testid="fuse-skip" aria-disabled={melting === 'asking'} onclick={() => crucible?.skip()}>
+              {t(melting === 'asking' ? 'cases.fuse.asking' : 'cases.fuse.skip')}
+            </button>
+          {/if}
+        </div>
       {:else}
-        <button class="btn" data-testid="fuse-skip" aria-disabled={melting === 'asking'} onclick={() => crucible?.skip()}>
-          {t(melting === 'asking' ? 'cases.fuse.asking' : 'cases.fuse.skip')}
-        </button>
+        <div class="foot made" in:unfold>
+          {#if madeId && conn.cases.worn === madeId}
+            <span class="hint" role="status" data-testid="fuse-worn">{t('cases.onCard')}</span>
+          {:else if conn.cases.items.some((i) => i.id === madeId)}
+            <button class="btn primary" data-testid="fuse-wear" onclick={acts(() => madeId && conn.wearItem(madeId))}>{t('cases.wear')}</button>
+          {/if}
+          {#if conn.casesOn && enough}
+            <button class="btn" data-testid="fuse-more" onclick={acts(startFusing)}>{t('cases.fuse.more')}</button>
+          {/if}
+          <button class="btn quiet" data-testid="fuse-done" onclick={acts(stopFusing)}>{t('common.done')}</button>
+        </div>
       {/if}
     </div>
     <p class="sr" role="status" aria-live="polite">
@@ -772,8 +792,23 @@
     position: sticky;
     top: 0;
     z-index: 1;
-    padding-bottom: var(--s2);
     background: var(--surface);
+  }
+
+  /* What goes and comes here makes its room while it fades (lib/unfold.ts), which a gap would not. */
+  .fuse {
+    gap: 0;
+    padding-bottom: var(--s2);
+  }
+
+  .fuse > :global(* + *) {
+    margin-top: var(--s3);
+  }
+
+  .before {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s3);
   }
 
   .tiers button {
@@ -883,6 +918,18 @@
     padding-block: var(--s1);
   }
 
+  .side {
+    gap: 0;
+  }
+
+  .picked {
+    margin-bottom: var(--s5);
+  }
+
+  .mine + .how {
+    margin-top: var(--s5);
+  }
+
   .picked {
     padding: var(--s3);
     border-radius: var(--radius);
@@ -910,6 +957,13 @@
     white-space: nowrap;
   }
 
+  /* In a low window (a phone on its side) there is no room for both, and it goes by too. */
+  @media (max-height: 640px) {
+    .picking .stage {
+      position: static;
+    }
+  }
+
   @media (max-width: 760px) {
     .collection {
       grid-template-columns: minmax(0, 1fr);
@@ -930,6 +984,15 @@
 
     .picking .how {
       display: none;
+    }
+
+    /* Here they stand in one column, whose gap it is. */
+    .picked {
+      margin-bottom: 0;
+    }
+
+    .mine + .how {
+      margin-top: 0;
     }
 
     /* As low as it can be, so that there is room for the shelf under it. */

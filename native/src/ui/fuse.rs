@@ -46,6 +46,9 @@ const FLIGHT: f32 = 0.3;
 const BACK: f32 = 0.24;
 const FADE_OUT: f64 = 0.26;
 const FADE_IN: f64 = 0.52;
+/// What stands round the crucible goes, and what takes its place comes.
+const TURN_OUT: f64 = 0.18;
+const TURN_IN: f64 = 0.3;
 /// Between two pieces that are filled in.
 const POUR: Duration = Duration::from_millis(65);
 /// `cubic-bezier(0.2, 0.7, 0.3, 1)`, the web's `--ease`.
@@ -143,8 +146,11 @@ struct Melt {
     id: String,
     /// Where the pieces were when it began: 1 at their places.
     from: f32,
-    /// When what came of it is shown, in seconds from `start`.
+    /// When what came of it is struck, and when it has been seen in the
+    /// crucible and everything round it may speak of it; in seconds from
+    /// `start`.
     reveal: f64,
+    told: f64,
     sparks: Vec<Spark>,
     shown: bool,
 }
@@ -177,20 +183,40 @@ impl Melt {
         }
     }
 
-    fn revealed(&self, now: Instant) -> bool {
-        matches!(self.phase(now), Phase::Reveal(_))
+    /// Whether what came of it has been seen, and is there to be read and
+    /// acted on.
+    fn told(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start).as_secs_f64() >= self.told
+    }
+
+    /// How much is seen of what stands round the crucible: it goes just
+    /// before what came of it is told there, and what takes its place comes.
+    /// The one takes the other's room while neither is seen, so nothing jumps.
+    fn around(&self, now: Instant) -> f32 {
+        let t = now.saturating_duration_since(self.start).as_secs_f64() - self.told;
+        let seen = if t < 0.0 { -t / TURN_OUT } else { t / TURN_IN };
+        seen.clamp(0.0, 1.0) as f32
     }
 
     /// How long after the reveal something still moves.
     fn settles(&self) -> f64 {
         if !self.motion {
-            return FADE_IN;
+            return FADE_IN.max(stand(0, false) + TURN_IN);
         }
         let rank = f64::from(self.made.tier);
         let sparks = self.sparks.iter().map(Spark::gone).fold(0.0, f64::max);
-        // The rings, the light over the whole crucible, and the picture
-        // that makes room for its words.
-        sparks.max(1.1 + 0.25 * rank).max(0.9 + 0.7 * (rank - 3.0))
+        // The flash, the rings, the light over the whole crucible, and the
+        // picture that makes room for its words while the rest comes.
+        let light = if rank >= 3.0 {
+            0.9 + 0.7 * (rank - 3.0)
+        } else {
+            0.0
+        };
+        sparks
+            .max(0.52 + 0.13 * rank)
+            .max(0.7 + 0.25 * (rank - 1.0))
+            .max(light)
+            .max(stand(self.made.tier, true) + 0.34)
     }
 
     fn moving(&self, now: Instant) -> bool {
@@ -256,9 +282,14 @@ impl Fuse {
     }
 
     /// Whether the shelf shows what can be picked: not any more once what
-    /// came of it is shown.
+    /// came of it has been seen.
     pub(super) fn picking(&self, now: Instant) -> bool {
-        !self.melt.as_ref().is_some_and(|m| m.revealed(now))
+        !self.melt.as_ref().is_some_and(|m| m.told(now))
+    }
+
+    /// How much is seen of everything round the crucible ([`Melt::around`]).
+    pub(super) fn around(&self, now: Instant) -> f32 {
+        self.melt.as_ref().map_or(1.0, |m| m.around(now))
     }
 
     /// What the shelf shows while it is not to change.
@@ -318,6 +349,16 @@ impl Fuse {
 /// `keyframes` for a point that is a share `u` of its way, `f32` all along.
 fn frames(at: &[f64], values: &[f64], u: f32) -> f32 {
     keyframes(at, values, f64::from(u)) as f32
+}
+
+/// How long what was struck stands where the drop was, before it makes room
+/// for its words, in seconds; with less motion, until half of it is there.
+fn stand(rank: u32, motion: bool) -> f64 {
+    if motion {
+        0.56 + 0.09 * f64::from(rank)
+    } else {
+        FADE_IN / 2.0
+    }
 }
 
 /// How much of the crucible's glow and its mould's edge shows with so many
@@ -720,19 +761,22 @@ impl Client {
         let volume = self.fuse_volume();
         let now = Instant::now();
         let made = look_of(item);
+        self.picture_ahead(&made);
         let Some(f) = self.fuse_mut().filter(|f| f.asking.is_some()) else {
             return;
         };
         let of = f.slots.len();
+        let reveal = if motion {
+            melt(made.tier) + hush(made.tier)
+        } else {
+            FADE_OUT
+        };
         f.melt = Some(Melt {
             start: now,
             motion,
             from: f.leaning(now, !motion),
-            reveal: if motion {
-                melt(made.tier) + hush(made.tier)
-            } else {
-                FADE_OUT
-            },
+            reveal,
+            told: reveal + stand(made.tier, motion),
             sparks: if motion {
                 sparks(made.tier, &mut unbox::chance())
             } else {
@@ -763,6 +807,15 @@ impl Client {
         });
     }
 
+    /// Whether what came of it has been there long enough to be acted on: a
+    /// press meant for "Skip" a moment ago is not one for what took its
+    /// place.
+    fn fuse_settled(&self) -> bool {
+        self.collection()
+            .and_then(|d| d.fuse.as_ref())
+            .is_none_or(|f| f.around(Instant::now()) >= 1.0)
+    }
+
     /// Straight to what came of it. Not in the first moment: the second
     /// press of a double click means nothing.
     fn fuse_skip(&mut self, tx: &mut Tx) {
@@ -773,10 +826,16 @@ impl Client {
         let of = f.slots.len();
         let Some(m) = &mut f.melt else { return };
         let t = now.saturating_duration_since(m.start).as_secs_f64();
-        if m.revealed(now) || t < 0.4 {
+        if m.told(now) || t < 0.4 {
+            return;
+        }
+        if t >= m.reveal {
+            // Struck already: only what is said round it is still waited for.
+            m.told = t;
             return;
         }
         m.reveal = t;
+        m.told = t + stand(m.made.tier, m.motion);
         let made = m.made.clone();
         self.trace(|| "fuse skipped".into());
         self.send(Cmd::Unbox(None));
@@ -832,14 +891,12 @@ impl Client {
         }
         if let Some(m) = &mut f.melt
             && !m.shown
-            && m.revealed(now)
+            && m.told(now)
         {
             m.shown = true;
             said = Some((m.id.clone(), m.made.clone()));
             f.frozen = None;
-            for slot in &mut f.slots {
-                *slot = None;
-            }
+            f.slots.fill(None);
         }
         if f.moving(now) && seen {
             tx.wake_after(Duration::from_millis(16));
@@ -1279,10 +1336,10 @@ impl Client {
         // Where it stands in the end, and where the drop was.
         let rest = (height - ph - S3 - words) / 2.0;
         let middle = (height - ph) / 2.0;
-        let stand = 0.56 + 0.09 * r;
+        let still = stand(rank, m.motion) as f32;
         let t = t as f32;
         let up = if m.motion {
-            EASE.eval(((t - stand) / 0.34).clamp(0.0, 1.0))
+            EASE.eval(((t - still) / 0.34).clamp(0.0, 1.0))
         } else {
             1.0
         };
@@ -1295,9 +1352,10 @@ impl Client {
             if rank >= 3 {
                 let u = out_of(0.9 + (r - 3.0) * 0.7, 0.0);
                 let most = if rank >= 4 { 0.5 } else { 0.24 };
-                let seen = frames(&[0.0, 0.12, 1.0], &[0.0, f64::from(most), 0.0], u);
+                let seen = frames(&[0.0, 0.12, 1.0], &[0.0, most, 0.0], u);
                 out = out.child(
-                    el().absolute(0.0, 0.0)
+                    el().key("fuse-lit")
+                        .absolute(0.0, 0.0)
                         .w(width)
                         .h(height)
                         .fill(tint.alpha(seen)),
@@ -1306,10 +1364,11 @@ impl Client {
             let u = out_of(0.52 + 0.13 * r, 0.0);
             if u < 1.0 {
                 let k = Easing::cubic(0.1, 0.7, 0.3, 1.0).eval(u);
-                let size = 0.25 + (2.35 + 1.1 * r) * k;
+                let size = 0.9 + (1.7 + 1.1 * r) * k;
                 let (w, h) = (pw * size, ph * size);
                 out = out.child(
-                    el().absolute(cx - w / 2.0, cy - h / 2.0)
+                    el().key("fuse-flash")
+                        .absolute(cx - w / 2.0, cy - h / 2.0)
                         .w(w)
                         .h(h)
                         .radial_gradient(
@@ -1323,17 +1382,19 @@ impl Client {
                         ),
                 );
             }
-            for i in 0..rank {
-                let i = i as f32;
+            for ring in 0..rank {
+                let i = ring as f32;
                 let u = out_of(0.7 + 0.12 * i, 0.13 * i);
                 if u <= 0.0 || u >= 1.0 {
                     continue;
                 }
                 let k = Easing::cubic(0.1, 0.6, 0.3, 1.0).eval(u);
-                let size = 0.5 + (1.0 + 0.25 * i) * k;
+                // The first has the size of the mould: that is what bursts.
+                let size = 0.75 + (0.75 + 0.25 * i) * k;
                 let (w, h) = (pw * size, ph * size);
                 out = out.child(
-                    el().absolute(cx - w / 2.0, cy - h / 2.0)
+                    el().key(format!("fuse-ring-{ring}"))
+                        .absolute(cx - w / 2.0, cy - h / 2.0)
                         .w(w)
                         .h(h)
                         .radius(RADIUS_S * size.max(1.0))
@@ -1342,16 +1403,25 @@ impl Client {
             }
         }
         let prize = self.prize_view(made, f64::from(t), m.motion, &m.sparks, (pw, ph));
-        out = out.child(el().absolute(x, y).w(pw).h(ph).child(prize));
+        // Each part by its name: they come and go, and what stays is not to be
+        // taken for what stood there before it.
+        out = out.child(
+            el().key("fuse-prize")
+                .absolute(x, y)
+                .w(pw)
+                .h(ph)
+                .child(prize),
+        );
         if m.motion && t < 0.32 {
             // The drop itself, for the moment in which it is struck.
             let u = t / 0.32;
             let size = frames(&[0.0, 0.3, 1.0], &[0.5, 1.4, 2.4], u);
             let seen = frames(&[0.0, 0.3, 1.0], &[1.0, 0.9, 0.0], u);
-            out = out.child(drop_of(th.on_media, 0.22, (cx, cy), size, seen));
+            out = out.child(drop_of(th.on_media, 0.22, (cx, cy), size, seen).key("fuse-flare"));
         }
         let (finish, pattern) = made.facts();
         let about = col()
+            .key("fuse-about")
             .absolute(S4, rest + ph + S3)
             .w(width - 2.0 * S4)
             .center()
@@ -1414,13 +1484,13 @@ impl Client {
             .layout_size("fuse-bowl")
             .map_or(588.0, |size| size[0])
             .max(1.0);
-        let mut stage = col()
+        let stage = col()
             .key("fuse-stage")
             .label(t("cases.fuse.do"))
             .w_full()
             .gap(S3)
             .child(self.fuse_bowl(f, now, width));
-        let revealed = f.melt.as_ref().filter(|m| m.revealed(now));
+        let revealed = f.melt.as_ref().filter(|m| m.told(now));
         let mut foot = row()
             .key("fuse-foot")
             .w_full()
@@ -1441,29 +1511,43 @@ impl Client {
             } else if held.is_some_and(|h| h.item(&m.id).is_some()) {
                 let (k, id) = (key.to_owned(), m.id.clone());
                 foot = foot.child(
-                    parts::btn("fuse-wear", t("cases.wear"), Kind::Primary, th)
-                        .on_press(move |c: &mut Client| c.wear(&k, Some(id.clone()))),
+                    parts::btn("fuse-wear", t("cases.wear"), Kind::Primary, th).on_press(
+                        move |c: &mut Client| {
+                            if c.fuse_settled() {
+                                c.wear(&k, Some(id.clone()));
+                            }
+                        },
+                    ),
                 );
             }
             if on && counts.iter().any(|(_, have)| *have >= n) {
                 foot = foot.child(
-                    parts::btn("fuse-more", t("cases.fuse.more"), Kind::Plain, th)
-                        .on_press_tx(|c: &mut Client, tx| c.fuse_start(tx)),
+                    parts::btn("fuse-more", t("cases.fuse.more"), Kind::Plain, th).on_press_tx(
+                        |c: &mut Client, tx| {
+                            if c.fuse_settled() {
+                                c.fuse_start(tx);
+                            }
+                        },
+                    ),
                 );
             }
             foot = foot.child(
                 parts::btn("fuse-done", t("common.done"), Kind::Quiet, th).on_press_tx(
                     |c: &mut Client, tx| {
                         tx.instant();
+                        if !c.fuse_settled() {
+                            return;
+                        }
                         c.fuse_leave();
                     },
                 ),
             );
-            return stage.child(foot);
+            return stage.child(foot.opacity(f.around(now)));
         }
 
         let choosing = f.choosing();
-        stage = stage.child(
+        let mut under = col().w_full().gap(S3).opacity(f.around(now));
+        under = under.child(
             parts::seg(th)
                 .key("fuse-tiers")
                 .role("radiogroup")
@@ -1523,7 +1607,7 @@ impl Client {
                 .child(parts::swatch(Some(colour(tier)), true, th))
                 .child(parts::small(pieces(count, tier), th.text).nowrap())
         };
-        stage = stage.child(
+        under = under.child(
             row()
                 .key("fuse-recipe")
                 .center_y()
@@ -1571,15 +1655,15 @@ impl Client {
                     .on_press_tx(|c: &mut Client, tx| c.fuse_skip(tx)),
             );
         }
-        stage = stage.child(foot);
+        under = under.child(foot);
         if let Some(why) = f.refusal {
-            stage = stage.child(parts::error_text(t(why), th).key("fuse-refused"));
+            under = under.child(parts::error_text(t(why), th).key("fuse-refused"));
         } else if choosing && !on {
-            stage = stage.child(parts::error_text(t("cases.refused.off"), th).key("fuse-off"));
+            under = under.child(parts::error_text(t("cases.refused.off"), th).key("fuse-off"));
         } else if choosing && have < n {
-            stage = stage.child(parts::hint(self.fuse_too_few(key), th).key("fuse-few"));
+            under = under.child(parts::hint(self.fuse_too_few(key), th).key("fuse-few"));
         }
-        stage
+        stage.child(under)
     }
 }
 
@@ -1647,13 +1731,23 @@ mod tests {
                 id: "new".into(),
                 from: 0.9,
                 reveal: melt(tier) + hush(tier),
+                told: melt(tier) + hush(tier) + stand(tier, true),
                 sparks: sparks(tier, &mut unbox::dice("fuse")),
                 shown: false,
             };
             let at = |s: f64| start + Duration::from_secs_f64(s);
             assert!(matches!(m.phase(start), Phase::Melting(_)));
             assert!(matches!(m.phase(at(melt(tier) + 0.05)), Phase::Hush(_)));
-            assert!(m.revealed(at(m.reveal + 0.01)));
+            assert!(matches!(m.phase(at(m.reveal + 0.01)), Phase::Reveal(_)));
+            // It is seen in the crucible before anything round it speaks of
+            // it, and that is while it still moves; the one is gone when the
+            // other takes its room.
+            assert_eq!(m.around(at(m.reveal)), 1.0);
+            assert!(m.around(at(m.told - 0.001)) < 0.02);
+            assert!(m.around(at(m.told + 0.001)) < 0.02);
+            assert_eq!(m.around(at(m.told + TURN_IN + 0.01)), 1.0);
+            assert!(!m.told(at(m.reveal + 0.5)));
+            assert!(m.told(at(m.reveal + 1.0)) && m.moving(at(m.told)));
             assert!(m.moving(at(m.reveal + 0.3)));
             // Two to four seconds in all, longer the rarer, and then still.
             let whole = m.reveal + m.settles();
@@ -1662,11 +1756,14 @@ mod tests {
             let calm = Melt {
                 motion: false,
                 reveal: FADE_OUT,
+                told: FADE_OUT + stand(tier, false),
                 sparks: Vec::new(),
                 ..m
             };
-            assert!(calm.revealed(at(0.3)));
-            assert!(!calm.moving(at(FADE_OUT + FADE_IN + 0.01)));
+            assert!(matches!(calm.phase(at(0.3)), Phase::Reveal(_)));
+            assert!(calm.told(at(0.6)));
+            assert!(!calm.moving(at(FADE_OUT + calm.settles() + 0.01)));
+            assert!(calm.settles() < 0.7);
         }
     }
 
