@@ -54,6 +54,9 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
 - **Cameras.** You see your picture before anyone else does. While your camera is
   on, the others in the call see a still of it, renewed every half minute;
   whoever clicks it sees you live. It never turns itself on.
+- **A picture for each connection.** Screens and cameras are sent in more than
+  one size, and everyone gets the one their window has use for. On a slow
+  connection yours gets smaller, says why, and nobody else's does.
 - **Text channels** with history, unread markers that follow you to your
   other devices, and signed messages: every message carries its author's
   signature, so a server cannot forge them. Edit and delete, reply, react

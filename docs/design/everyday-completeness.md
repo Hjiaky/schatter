@@ -14,7 +14,7 @@ where the code was known to have gone another way; it was not rewritten after th
 | 5 | Channel permissions, groups, rename, topic, order (§7) | built | `acl` | Channels are moved up and down with buttons, not dragged. |
 | 6 | Direct messages (§8) | built | `dm` | The client asks the server for a conversation instead of computing its id (§8.2). |
 | 7 | Camera (§9) | built | `camera` | Where it differs from §9: [§9.4](#94-as-built). Android watches and does not send. |
-| 8 | Simulcast (§10) | not built | | |
+| 8 | Simulcast (§10) | built | `simulcast` | The spike (§10.4) carried in Chromium, for cameras and screens. What differs from §10: [§10.5](#105-as-built). The server's own estimate (§10.3, 3) is not built. |
 | 9 | Web Push (second half of §5.4) | not built | | Not part of step 2 ([decision 1](#decisions)). |
 
 Checked on 2026-11-23 against `FEATURES`, the frames and the actions in `server/src/proto.rs` and
@@ -816,6 +816,80 @@ What the engine adds:
 - Clients or browsers without simulcast publish one layer; everyone gets it. Exactly today's
   behaviour, so the feature only ever adds.
 
+**The spike, on 2026-12-27.** One page and one `str0m` 0.25 offer with `a=rid … recv` and
+`a=simulcast:recv l;m;h`, answered by Chromium 159 the way the client answers (the track put into
+the transceiver the offer made). It carries, for cameras and for screens (a drawn page marked
+`text` and `detail`, and a real `getDisplayMedia` of a virtual display), in VP8 (libvpx) and H.264
+(OpenH264): `getParameters()` shows one encoding for each rid, every rid arrives under its own
+SSRC with a 15 bit picture id and `TL0PICIDX`, and `encodings[i].active` turns each off and on
+without a new offer; a size that is turned on begins with a whole picture. Found on the way:
+
+- A whole picture asked of one size comes for all that are sent.
+- H.264 is sent only where the client puts it first in the offer, as without simulcast.
+- Each size is made in three temporal layers unless `scalabilityMode` says `L1T1`: a screen of text
+  took 2.0 Mbit/s with them and 1.1 without, as much as one that is sent in one size.
+- With the large size alone turned on, Chromium starts it smaller on a guess of the line (268 of
+  720 lines) and was still there half a minute later; told `maintain-resolution` for the first
+  seconds it stays at 720.
+- A `setParameters` whose slot the server takes away at the same moment may never be answered.
+
+Firefox and WebKit are not on the machine this was tried on, and nothing was installed for it: they
+are **not tried**. A browser that answers without simulcast sends one size to everyone.
+
+### 10.5 As built
+
+ARCHITECTURE.md → "Several sizes of one picture" says how it works. What came out otherwise than
+planned above:
+
+- **The client says which sizes it can send** (`layers` with `screen_start` and `camera_start`), and
+  only then does the offer ask for them. A browser takes an offer for several as asked to send them,
+  so an older client would have sent sizes nobody told apart.
+- **The sender is told what is looked at** (`layers_wanted`) and makes nothing else. With one viewer,
+  or all alike, a share costs its sharer what it did.
+- **The viewer is told what they get** (`layer_shown`), which also says that there is a choice.
+- **There is no `auto` on the wire.** Leaving `layer` out is the same as `h`: what fits a place and a
+  line is the client's to know, and what arrives the server's. "Automatic" is a choice at the tile.
+- **The fallback is one for the whole connection**, not one per picture: loss and waiting are the
+  line's, and all pictures come over it. It measures packets missed and the way there and back, which
+  both clients can say; freezes and the jitter buffer are a browser's words only.
+- **VP8's counts are kept per viewer** in `layers::Vp8Counts`, not in `TrackOut` itself.
+- **The native client sends two sizes**, as an encoder on the processor for a third would cost more
+  than it gives.
+- **A small size makes way on a short uplink**, which was not foreseen: Chromium gives up the large
+  one first.
+
+Measured on 2026-12-27 on a machine with four cores at 2.1 GHz that did other work besides, all of it
+on that one machine (`node e2e/simulcast.mjs --measure`; the time is the encoders' for one picture in
+all its sizes, VP8 on the processor):
+
+| What is sent | `l` | `m` | `h` | Time for a picture |
+|---|---|---|---|---|
+| Camera, all look large | | | 720 lines, 1137 kbit/s | 6.0 ms |
+| Camera, one looks small | 140 kbit/s | | 1196 kbit/s | 6.8 ms |
+| Camera, all three sizes | 139 kbit/s | 388 kbit/s | 764 kbit/s | 8.1 ms |
+| Screen of text, all look large | | | 1080 lines, 26 pictures a second, 884 kbit/s | 27 ms |
+| Screen of text, one looks small | 15 a second, 237 kbit/s | | 28 a second, 932 kbit/s | 20 ms (`l` alone 7.5 ms) |
+
+From the wish for another size to its first picture, the middle of six and the longest: a camera 98 ms
+(111) to the large one and 136 ms (182) to the small one, a screen 162 ms (345) and 125 ms (146). On a
+line cut to 720 kbit/s it took 6 to 7 s until the small screen was there, most of it the time the
+line is given to show that it is short; 25 to 28 s after the line was good again the large one was back.
+
+The voice thread of the server, for one camera in packets of 1150 bytes at 30 pictures a second
+(`cargo test --release -p schatter-server --lib many_viewers -- --ignored --nocapture`):
+
+| | 50 viewers | 100 viewers |
+|---|---|---|
+| One size, as before | 5.2 % of a core, 72 Mbit/s out | 16.6 %, 143 Mbit/s |
+| Three sizes, all look large | 5.3 %, 72 Mbit/s | 15.0 %, 143 Mbit/s |
+| Three sizes, two of three look small | 3.7 %, 34 Mbit/s | 10.7 %, 68 Mbit/s |
+| Three sizes, all look small | 2.7 %, 14 Mbit/s | 9.5 %, 29 Mbit/s |
+
+The web client that watches eight cameras (`node e2e/perf.mjs --cameras`, headless, drawn and decoded
+by the processor): 12 % of a core with their stills, 21 % with one live, 29 % with all eight live in
+the size of their tiles and 25 % with all eight in 720 lines; the two last are within what a run
+differs from the next. What the sizes save here is memory (345 against 480 MB) and the line.
+
 ## 11. Build order
 
 Each phase ends in something deployable and useful by itself, like the roadmap's steps.
@@ -840,8 +914,7 @@ the largest new attack surface, so it comes after the moderation tools that clea
 5 before 6 because DMs are the first channels not everyone may see. Voice work (7, 8) is
 independent of all text work and can run in parallel if there are two streams of work.
 
-The simulcast spike (§10.4) is a day's work with no dependencies and decides the shape of 8;
-do it before phase 8 starts, camera (7) does not wait for it.
+The simulcast spike (§10.4) had no dependencies and decided the shape of 8.
 
 ## 12. Testing
 
@@ -971,8 +1044,9 @@ Client → server (new):
 | `block` | `user, on` | 6 |
 | `dm_policy` | `allow: everyone \| nobody` | 6 |
 | `camera_start`, `camera_stop` | | 7 |
+| `camera_start`, `screen_start` *(extended)* | `+ layers?` | 8 |
 | `camera_snap` | `data` (base64 JPEG) | 7 |
-| `watch` | `user, kind, on, layer?` | 7 |
+| `watch` | `user, kind, on`; `+ layer?` | 7, 8 |
 | `push_subscribe`, `push_unsubscribe` | `endpoint, p256dh, auth` | 9 |
 
 Server → client (new):
@@ -995,6 +1069,8 @@ Server → client (new):
 | `voice_state` *(extended)* | `+ camera, camera_viewers, gagged` | 1, 7 |
 | `camera_snap` | `user, data` | 7 |
 | `camera_codecs` | `accepts` | 7 |
+| `layers_wanted` | `kind, layers` | 8 |
+| `layer_shown` | `user, kind, layer, layers` | 8 |
 
 `Message` gains `meta?`, `edit?: {ts, sig}`, `reactions?: [{e, n, me}]`.
 New error codes: `kicked`, `banned`, `timed_out`, `quota`, `too_large`, `blocked` (shown to
@@ -1113,4 +1189,6 @@ CREATE TABLE push_subs (user TEXT, endpoint TEXT, p256dh TEXT NOT NULL, auth TEX
 | Camera upstream / publishers per channel | 2.5 Mbit/s / 16 (flags) | §9.1 |
 | Camera still | 320 a side, 32 KiB, three and then one per 20 s, per member | §9.1 |
 | Screens and cameras one person watches | 9 | §9.4 |
+| A size of a picture | `l` a quarter, `m` half of what the picture may take, at least 64 kB/s; all together what it may | §10.5 |
+| Changes of size for one viewer | one a second; whole pictures for them after 2, 4, 8 s | §10.5 |
 | Web Push | 1 per 30 s per user, coalesced | §5.4 |

@@ -31,17 +31,17 @@ The words in the tables:
 
 ## Summary
 
-1167 lines in all: 1134 present, 2 partial, none absent, none that differs on purpose, none in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The partial lines are the sound of a share on Windows, written and never run there, and who sees a new channel, of which one choice of four waits for its settings. (Before cameras: 1153 lines, 1120 present, 1 that differed. Before guest mode and the list of all channels' files, seven lines more: 1114 present, 1 partial. Before the motion of cases and the film's controls, three lines more, and the four differences closed with it: 1110 present, 31 only for a browser. Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1172 lines in all: 1139 present, 2 partial, none absent, none that differs on purpose, none in work, 31 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The partial lines are the sound of a share on Windows, written and never run there, and who sees a new channel, of which one choice of four waits for its settings. (Before a picture came in several sizes: 1167 lines, 1134 present. Before cameras: 1153 lines, 1120 present, 1 that differed. Before guest mode and the list of all channels' files, seven lines more: 1114 present, 1 partial. Before the motion of cases and the film's controls, three lines more, and the four differences closed with it: 1110 present, 31 only for a browser. Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | differs | in work | n/a | lines |
 |---|---|---|---|---|---|---|---|
 | The Electron shell | 29 | 1 | 0 | 0 | 0 | 7 | 37 |
-| The app and the protocol | 282 | 0 | 0 | 0 | 0 | 15 | 297 |
+| The app and the protocol | 285 | 0 | 0 | 0 | 0 | 15 | 300 |
 | The chat | 191 | 0 | 0 | 0 | 0 | 0 | 191 |
-| Sidebar, voice, screens, cameras, soundboard | 203 | 0 | 0 | 0 | 0 | 5 | 208 |
+| Sidebar, voice, screens, cameras, soundboard | 205 | 0 | 0 | 0 | 0 | 5 | 210 |
 | People, files, games | 231 | 0 | 0 | 0 | 0 | 0 | 231 |
 | Settings and dialogs | 198 | 1 | 0 | 0 | 0 | 4 | 203 |
-| **In all** | **1134** | **2** | **0** | **0** | **0** | **31** | **1167** |
+| **In all** | **1139** | **2** | **0** | **0** | **0** | **31** | **1172** |
 
 How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens, the small items, the last rows, the four differences closed after them (the archive of conversations a browser kept, counted until then as nothing the native client needs, is taken over now) and the motion of cases and films. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
@@ -335,6 +335,7 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `screen_watch` | voice:637 | core/voice.rs:981, net.rs:2284 | `Cmd::Watch` ui.rs:1671, 3142, 3185 | present | the request works; what a watched screen costs is cut down (`stage.rs` `wants`/`put`, `schatter_video::Yuv::to_rgba`) |  |
 | `camera_start`, `camera_stop` | camera.svelte.ts | core/voice.rs (`start_camera`, `stop_camera`) | `Cmd::Camera(Show)` net/camera.rs | present | | |
 | `camera_snap` | camera.svelte.ts, still.ts | core/voice.rs (`send_still`) | net/camera.rs, still.rs | present | every half minute, from the camera's own pictures | |
+| `layers` with `screen_start` and `camera_start`, `layer` with `watch` | voice.svelte.ts, sizes.svelte.ts | core/voice.rs (`start_screen_in`, `start_camera_in`, `watch_in`) | net/sizes.rs (`ask_screen`, `ask_camera_as`, `ask_watch`) | present | sends two sizes, `l` and `h`; the web client three of a camera | |
 | `watch` (kind `camera`) | camera.svelte.ts | core/voice.rs (`watch_camera`) | `Cmd::Camera(Watch)` ui/cameras.rs | present | | |
 | `table_join` | srv:1638, invite to / join a game | core/session.rs:609; `Cmd::Invite`, `Cmd::JoinTable` | ui/game.rs:235, 262 | present |  |  |
 | `table_leave` | srv:1643 | core/session.rs:618; `Cmd::LeaveTable` | ui/game.rs:129, 145 | present |  |  |
@@ -442,6 +443,8 @@ Sizes: S = under about 50 lines and certain; M; L.
 | `screen_codecs` | srv:1417-1419; voice:971, 1538 | core/wire.rs:1343 | net.rs:2065, 4058 (`screen_codecs`), 4746 (`SENDS`, `Codecs`, `names`: the web client's `codecKey`) | present | what every viewer who had trouble can show is kept for the call; the share goes on in VP8 by changing its encoder, without asking the server for new slots (the web client starts its share again, since a browser picks the codec from the offer); nothing left, the sharer is told once a share (`native.share.noCodec`) | |
 | `camera_codecs` | voice.svelte.ts | core/wire.rs | net/camera.rs | present | as `screen_codecs` | |
 | `camera_snap` | camera.svelte.ts, still.ts | core/wire.rs (`read_still`) | net/camera.rs (`still_came`), still.rs, stage.rs (64) | present | | |
+| `layers_wanted` | voice.svelte.ts, camera.svelte.ts | core/wire.rs | net/sizes.rs (`layers_wanted`), crates/share (`How::large`, `How::small`) | present | | |
+| `layer_shown` | sizes.svelte.ts | core/layers.rs (`Sizes`) | net/sizes.rs (`layer_shown`) | present | | |
 | `voice_closed` | srv:1420 | core/voice.rs:908; net.rs:3825-3830 | voice panel | present | | |
 | `table` | srv:1655-1669 | core/session.rs:755; net.rs:1666 | game | present | | |
 | `table_data` | srv:1672-1692 | core/session.rs:772; net.rs:1654 | game | present | | |
@@ -1036,6 +1039,8 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Tiles: one's own as a mirror with who watches and a button to end it; the others as a still, live on a press, back on the next | CameraTile.svelte | ui/cameras.rs (`camera_tile`) | present | | |
 | Live ones large where no screen is watched, else everyone in a row under the screens | ScreenStage.svelte | ui/cameras.rs (`cameras_placed`), ui/screens.rs (`stage_view`) | present | | |
 | A live camera on the full screen | CameraTile.svelte | ui/cameras.rs, ui.rs (`fill_screen`) | present | | |
+| In which size a watched camera or screen comes: automatic, always large, always small | SizeChoice.svelte | ui/sizes.rs (`size_button`, `size_menu`) | present | in a window of its own the button goes on to the next choice, since that window has no menus (ui/apart.rs) | |
+| Words over a picture that is smaller than its place, and why | SizeNote.svelte | ui/sizes.rs (`note`) | present | | |
 | Switch between the front and the back camera of a phone | CameraTile.svelte | — | n/a | a desktop has neither; its cameras are in the list | |
 | Cameras are read | the browser | crates/video/src/camera_linux.rs (V4L2), camera_windows.rs (Media Foundation) | present | Linux run against a stand-in, Windows only compiled (Known gap 39) | |
 

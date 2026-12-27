@@ -1200,8 +1200,8 @@ whether it stays up. The
 bitrate ceiling follows from resolution and frame rate, or is one of a few
 coarse steps; either way it stays below what the server passes on
 (`limits.screen_mbit`). The sharer's browser adapts its bitrate to its own
-uplink. A viewer on a weak downlink gets the same stream as everyone else:
-the remedy today is a lower step for all; simulcast layers are **planned**.
+uplink. A viewer on a weak downlink gets a smaller picture, and nobody else
+does ([Several sizes](#several-sizes-of-one-picture)).
 
 Where a title comes from: the desktop app offers the title of the window
 that was picked, read once when the share starts; it does not follow the
@@ -1288,8 +1288,106 @@ in a grid (1, 2, 2 × 2, 3 × 2, 3 × 3; on a phone one above the other, from
 five on two beside each other) with the stills below. Who has no camera on
 has no tile; the voice stage and the list of the channel show them.
 
-There is one encoding for all who watch, as with screens; two or three are
-**planned** (simulcast).
+A camera is sent in up to three sizes, and each viewer gets the one their
+tile has use for: see the next section.
+
+### Several sizes of one picture
+
+Whoever shares a screen or shows a camera can send it in several sizes at
+once (simulcast, feature `simulcast`), and the server passes on one of them
+to each viewer. Without the feature on either side all of it is as it was:
+one encoding, for everyone.
+
+**The words.** `l`, `m` and `h` are the small, the middle and the large
+size; what they measure is the sender's to say.
+
+- `screen_start` and `camera_start` take `layers`, the sizes this client can
+  send: each once, `h` among them; a screen has no `m`. Only then does the
+  slot in the offer ask for them (`a=simulcast:recv`): a browser takes such
+  an offer as asked to, so a client that did not say so is never given one.
+- `watch { user, kind, on, layer }`: the largest size this viewer has use
+  for; without it that is `h`, as with `screen_watch`. Watching again in
+  another size changes that and nothing else, costs from the budget for
+  `watch`, and is told to nobody.
+- `layers_wanted { kind, layers }`, to the sender alone: which sizes anyone
+  looks at. The others need not be made. Told as a share or a camera begins
+  and when it changes; a size nobody looks at any more is asked for ten
+  seconds longer, and where nobody watches it is `h`, so that who comes next
+  finds a picture.
+- `layer_shown { user, kind, layer, layers }`, to the viewer alone: the size
+  they are sent from here on, and those there are. Never told of a picture
+  that comes in one.
+
+**Who gets which is the server's to say** (`server/src/layers.rs`,
+`TrackOut::takes_layer`). The viewer names a wish; the engine takes, of the
+sizes that arrive, the one they wished for, else the next larger, else the
+next smaller. A size counts as arriving while its last packet is no more
+than two seconds older than the newest of any size of the same picture, so a
+sender whose line carries only the small one is seen in that by everyone,
+and a screen on which nothing happens changes nothing. Who has not been
+sent anything yet waits up to three seconds for the size they wished for:
+who looks at a text large is not shown it small because that came first.
+
+A change happens only where the other size begins a whole picture, which is
+asked for; until it comes, the size they have goes on. Whether a packet
+begins one is read from its first bytes (VP8's descriptor and frame header,
+H.264's parameter set), with no decoder. From there on the packets go out as
+one stream: the sequence numbers go on by one, the time by as much as
+passed, and VP8's own picture number and `TL0PICIDX`, which are rewritten in
+place, since a decoder that sees them jump waits for pictures that never
+were.
+
+**Bounds.** A viewer is moved once a second at most, and the whole pictures
+asked for to move them are rationed as their own requests are, with a longest
+wait of eight seconds, since everyone else who watches pays for them. A size
+has a budget of its own, a quarter (`l`) and a half (`m`) of what the
+operator lets through of one picture and never less than 64 kB/s; all of
+them together have the one budget they always had (`--screen-max-mbit`,
+`--camera-max-mbit`), so senders make the large one smaller by what the
+others take. A description that names more sizes than a connection full of
+pictures has is refused by the server, and one that asks a client for more
+than four on a line ends the call in the core, because the library sets a
+stream up for each.
+
+**What a viewer asks for** (`client/src/lib/layers.ts` and
+`core/src/layers.rs`, by the same numbers): the size their tile has use for,
+from its height in pixels of the screen (a camera: up to 200 `l`, up to 400
+`m`; a screen: up to 360 `l`), or less when their line is short. Their
+client measures that itself, over the whole connection: 8 % of the packets
+missed, or 400 ms more there and back than at best, for a second and a half,
+takes one step down; ten seconds with less than 2 % and 150 ms take one up,
+and twice as long each time that was too early, up to four minutes. Between
+two steps down lie four seconds. A picture that is small for that reason
+says so, and so does one whose large size does not arrive from its sender.
+At the tile one can choose "always large", which the line has no say in, or
+"always small". The choice is kept until the program or the page is closed.
+
+**What is sent.** The web client and the desktop app: a camera in 180, 360
+and all its lines (`l` 150, `m` 400 kbit/s), a screen in half its width and
+height at 15 pictures a second at most and 500 kbit/s beside itself. Chromium
+makes each of several sizes in three layers of time unless told otherwise,
+which took a screen of text from 1.1 to 2 Mbit/s; it is told otherwise
+(`L1T1`). It also makes the large one smaller as it begins, on a guess of
+what the line carries, and with several sizes at hand does not undo that for
+half a minute and more; so the large one holds its size for the first
+seconds, each time it begins. The native client sends two, `l` and `h`: the
+small one by an encoder of its own on the processor, from the same look at
+the screen, while someone looks at it, and no large one while nobody does.
+The Android app sends no pictures, and asks for the size it draws.
+
+**On a sender's line that is too short for several, the small ones make
+way** (`uplink.ts`; `has_room` in the native client's `net/sizes.rs`).
+Chromium serves the smallest first and leaves the large one out where less
+than a least bitrate is left for it, so that one thumbnail somewhere would
+take the sharp picture from everyone. So a small size is sent beside the
+large one only where the estimate of the line leaves that enough (1.5 Mbit/s
+for a screen of 1080 lines); below, whoever asked for it gets the large one,
+as without sizes. A screen on which nothing moves sends little, and what
+sends little is estimated low: there it can take half a minute until a
+small size is made.
+
+What came of it, in numbers, is in
+[design/everyday-completeness.md](design/everyday-completeness.md#105-as-built).
 
 ## The Rust core
 
@@ -1334,7 +1432,9 @@ bot or a command line: no window, no microphone, no codec.
 - **Voice.** The WebRTC connection (str0m, the library the server uses),
   as a state machine without a socket, and a task that runs it on one:
   microphone up, voices, watched screens and watched cameras down, as
-  encoded frames, a screen and a camera up.
+  encoded frames, a screen and a camera up, each in the sizes the server
+  asks for ([Several sizes](#several-sizes-of-one-picture); which to ask
+  for of others is `layers.rs`).
   It measures what the way to the server carries (the engine's estimate
   from what the server acknowledges, transport-wide) and says so
   (`VoiceEvent::Estimate`), and once a second how the connection does
@@ -2636,7 +2736,8 @@ It holds to the rules of the core, with these ends of its own:
   `share` while sharing, and another while the camera is on (in
   `native/crates/share`, as those of the next lines; on Windows one more
   beside it that reads the camera, and one for a moment to list them), which does the same the other way and has
-  OpenH264's own threads under it (4 at most, one per slice), and, where a
+  OpenH264's own threads under it (4 at most, one per slice; 2 more for
+  the small picture beside a screen), and, where a
   graphics card encodes, `share-card`, on which the card's encoder is made,
   called and let go, with the driver's own threads under it (it ends when
   its encoder is let go, which nobody waits for; four at once at most, that
@@ -4109,10 +4210,6 @@ numbers:
     - Who watches a camera is told to everyone who sees the channel, in
       `voice_state`, as with screens. The clients show it to the person
       watched only.
-    - There is one encoding for all. Someone on a weak connection who
-      watches many has no smaller one to ask for; the encoder of a client
-      that sends follows what the way to the server carries, not what the
-      way to each viewer does.
     - In the desktop app any press in the window lets the page ask for the
       camera within ten seconds. A page that was taken over could use a
       press meant for something else; the camera's own lamp is then the only
@@ -4127,6 +4224,28 @@ numbers:
     - The Android app shows others' cameras and sends none. No version of
       any client was tried with a camera on a phone, in Firefox or in
       Safari.
+40. Several sizes of one picture (see
+    [Several sizes](#several-sizes-of-one-picture)) leave these open.
+    - What a viewer's line carries is measured by their client alone. One
+      that asks for the large size on a line too short for it is sent that
+      all the same, and loses it: the server has no estimate of its own of
+      the way to a viewer and slows nothing down. That costs the viewer and
+      the operator's line, no other viewer.
+    - A client that says the wrong size is large, or sends one picture as
+      `l` and another as `h`, is believed: the server decodes nothing. Who
+      watches sees what they would see of any client that shows something
+      else than it says.
+    - Which sizes are looked at is told to the sender. In a channel with one
+      viewer that says how large they look.
+    - A keyframe asked for one size makes Chromium send one of every size it
+      sends at that moment.
+    - On a sender's line too short for two sizes a viewer whose own line is
+      short as well is sent the large one, as before there were sizes.
+    - A native client has no middle size: a tile of 200 to 400 pixels gets
+      its large one.
+    - Only Chromium was tried as a browser. Firefox and Safari get the same
+      offer; one that answers it without sizes sends its picture as it is,
+      to everyone.
 
 ## Encryption
 
@@ -4173,9 +4292,9 @@ Roughly in order. Each step is usable on its own.
    moderation (timeout, kick, ban) with a signed audit log. Also built,
    though this step did not name them: pictures of members and of the
    server, the soundboard, and who is connected and for how long. Cameras
-   are there, each a still until one asks to watch it. Not
-   built: simulcast for screen shares and cameras, notifications while no
-   client is open. What was built of which phase is in
+   are there, each a still until one asks to watch it, and screens and
+   cameras come in the size a viewer has use for. Not built:
+   notifications while no client is open. What was built of which phase is in
    [design/everyday-completeness.md](design/everyday-completeness.md).
 3. **Desktop and mobile apps.** A desktop app for Linux and Windows exists
    (`desktop/`, an Electron shell around the same client): a tray icon,

@@ -52,7 +52,12 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   question is answered, the still, watching and stopping, a camera beside a screen, a smaller
   size, another codec, how many can be watched, off by leaving and by a moderator, on again with
   a connection made anew, the look at it in the settings; `--shots DIR` saves pictures of the
-  stage with one to nine people); `node e2e/voice-local.mjs` (9 steps: microphones and the share's sound stopped
+  stage with one to nine people); `node e2e/simulcast.mjs` (9 steps, with a relay in the test that
+  lets only so many bytes a second through to one viewer: which sizes of a camera and a screen are
+  made and who is sent which, a tile that grows, a text that is looked at large and never comes
+  small, a line that becomes slow and good again, the choice at the tile, and a slow line at the
+  sender's end; it needs a machine with time to spare; `--measure` prints what each size takes and how long a change does, `--shots
+  DIR` saves pictures); `node e2e/voice-local.mjs` (9 steps: microphones and the share's sound stopped
   when a call no longer uses them, voice offers of the wrong type, streams named after no
   member, the key to talk in a text field, and one the desktop app says is held and then says
   nothing more of); `node e2e/talk.mjs` (7 steps: the desktop app in a call with a terminal in front; the key to
@@ -112,7 +117,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   card's encoder may do wrong is done by a stand-in on both systems
   (`crates/video/src/card_stand_in.rs`).
 
-Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `guests.mjs`, `bots.mjs` and `camera.mjs`; `desktop/check.mjs
+Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `guests.mjs`, `bots.mjs`, `camera.mjs` and `simulcast.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
 
 ## What the client costs
@@ -121,7 +126,10 @@ Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `gues
 what the browser's processes used of a processor core, how often the page was drawn in a second
 and what it holds in memory: the window at rest, a person's card open on a picture of every
 finish, a card picture of one's own (still and moving), the collection with 200 items, an item
-picked, and a case being opened. It runs in headless Chromium, which draws with the processor,
+picked, a case being opened, and a call in which eight people have their cameras on: their stills,
+one live, all eight live in the size of their tiles, and all eight in their large size, which is
+what they cost before there were several. (The eight run in a browser of their own that is not
+counted.) `--cameras` takes those alone. It runs in headless Chromium, which draws with the processor,
 or with `--desktop` in the desktop app from `desktop/` (after `npm ci` there), in a window on
 this screen and drawn by the graphics card. `--shots DIR` saves a picture of every scene. It
 needs what the other browser tests need, and Linux: the numbers of a process are read from
@@ -223,6 +231,17 @@ Nothing here can be checked by a program on the real server.
   is a mirror. The app put in the background: what B sees then, and that it comes back.
 - [ ] **Many cameras.** Five people or more with their cameras on, all watched: faces move, voices
   do not break up, and the machine stays usable. With a watched screen as well.
+- [ ] **A slow line.** Built 2026-12-27, tried only through a relay on one machine. A shares a
+  screen with text; B watches it on a good connection, C on a slow one (a phone's hotspot with a
+  bad signal, or a line someone else fills). C's picture becomes smaller instead of freezing and
+  says why; B's stays sharp the whole time; C's comes back by itself when the line is good again.
+  C chooses "Always large", then "Automatic". Both clients and the Android app, as sharer and
+  viewer; the sharer also with an encoder of the graphics card.
+- [ ] **Sizes in other browsers.** A shares a screen and shows a camera from Firefox and from
+  Safari, B watches in a large window and C in a small one: both see it. (Whether these browsers
+  send more than one size is not known; the voice engine's stats in the browser say it.)
+- [ ] **Sharing with several sizes costs little.** A shares a game, B watches it large and C in a
+  small tile: the game runs as before C came.
 - [ ] **Camera on Android.** In the app, B's still is on the channel's page and the page of the
   call; tapped, B moves, upright. The app shows it in the small window when it is left.
 - [ ] **Red dot on the tab.** In a call and not muted, or sharing a screen: the tab's icon has a
