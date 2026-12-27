@@ -120,9 +120,10 @@ instead. Whether a taskbar shows the blinking is up to the system.
 - Navigation away from `app://schatter/` is refused; links open in the system browser
   (`shell.openExternal`, http and https only).
 - The page's Content-Security-Policy is the server's, set as a header by the `app://` handler.
-- Identity keys stay where the client keeps them now (the page's storage, inside the app's
-  profile directory). ponytail: no keyring; add `safeStorage` if the profile directory is ever
-  synced or shared.
+- Identity keys stay where the client keeps them (the page's storage, inside the app's profile
+  directory), sealed with the system's keyring by `safeStorage` where there is one
+  (`keyring.js`). What has to hold, and why the plain key goes only at the second start, is in
+  [ARCHITECTURE.md](../ARCHITECTURE.md), "Identity files" and "Desktop shell".
 - Screen share picker: on Wayland the portal's dialog picks (`desktopCapturer.getSources` shows
   it, and the one source it gives is taken); elsewhere the app shows its own menu of screens,
   then windows (`setDisplayMediaRequestHandler`).
@@ -155,7 +156,7 @@ instead. Whether a taskbar shows the blinking is up to the system.
 
 ## 11. Not built
 
-Silent update, code signing, a macOS package, autostart at login, a keyring, an overlay in games,
+Silent update, code signing, a macOS package, autostart at login, an overlay in games,
 per-app audio capture on Windows (on Linux the sound of a share is picked by program).
 
 ## 12. Download from the server

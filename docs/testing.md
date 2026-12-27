@@ -54,7 +54,12 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   nothing more of); `node e2e/talk.mjs` (7 steps: the desktop app in a call with a terminal in front; the key to
   talk held there is heard and typed, and let go of with the key, the window, the switch and the
   call; then the same as a Wayland desktop's portal says it; it needs an X display with a window
-  manager, `xdotool` and `xterm`); `node e2e/guests.mjs` (15 steps, against a server in guest mode, which the others
+  manager, `xdotool` and `xterm`); `node e2e/identity.mjs` (5 steps: an identity file under a password goes
+  out and comes in at the first start, in the settings and dropped on the window, the page not
+  standing still meanwhile; what asks too much or is of a later version is refused);
+  `node e2e/keyring.mjs` (6 steps: the desktop app with GNOME's real keyring, open, locked,
+  gone and set up anew; it needs an X display, `dbus-daemon`, `gnome-keyring-daemon`,
+  `gcr-prompter` and `xdotool`); `node e2e/guests.mjs` (15 steps, against a server in guest mode, which the others
   switch off: a guest is shown the lobby and nothing else, by name or in a frame, talks and
   writes there, is offered nothing the server would refuse, and sees everything the moment a
   moderator makes them a member); `node e2e/bots.mjs` (5 steps: only a member the owner marked is
@@ -78,7 +83,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   check --workspace --all-targets --locked` with the Rust `rust-version` names, 1.89),
   `native-lock` (the same tests with `native/Cargo.lock` put in place of the root lock, and a
   check that no crate moved from native's version), `client` (`check` and `test`), `e2e`
-  (`smoke.mjs` and `older.mjs` only) and `docker` (the image builds, runs as 10001:10001, and
+  (`smoke.mjs`, `older.mjs` and `identity.mjs` only) and `docker` (the image builds, runs as 10001:10001, and
   turns healthy over HTTP and over self-signed HTTPS).
 - `.github/workflows/audit.yml`, every Monday, by hand, and when a lockfile changes: `cargo
   audit` on `Cargo.lock` and `native/Cargo.lock` (a vulnerability fails it; unsound,
@@ -108,7 +113,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   card's encoder may do wrong is done by a stand-in on both systems
   (`crates/video/src/card_stand_in.rs`).
 
-Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `guests.mjs` and `bots.mjs`; `desktop/check.mjs
+Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `keyring.mjs`, `guests.mjs` and `bots.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
 
 ## What the client costs
@@ -319,6 +324,34 @@ Chromium's noise suppression makes clicks look more like a voice. Whispered spee
 Other noise, unprocessed, gate open before and after: mouse clicks 63 % and 2 %, breathing 77 %
 and 8 %, a vacuum cleaner 98 % and 15 %, a washing machine 98 % and 14 %.
 `node client/scripts/gate.measure.mjs` repeats the unprocessed part on any folder of recordings.
+
+## Identity files and the keyring
+
+What a program checked here: GNOME's keyring on a bus of its own with both desktop programs,
+DPAPI under Wine for the native client, the file in Chromium and with the Android app's screens
+off a phone. What it could not:
+
+- [ ] **A file from each to each.** Export with a password in the browser, the desktop app, the
+  native client and on the phone; open each file in the other three, with an umlaut in the
+  password, typed on the phone's keyboard as well. It takes a second or two at most, on an old
+  phone's browser perhaps more: note how long. Firefox and Safari as well.
+- [ ] **A real GNOME login.** Update the desktop app and the native client over an installation
+  that is in use: nobody is asked anything, Settings → Profile says that the key is sealed (the
+  desktop app after a second start), and you are who you were on every server. `Passwords and Keys`
+  lists "Schatter: key to your identities".
+- [ ] **KDE Plasma** with KWallet, 5 and 6: the same. Without a wallet set up, neither program may
+  open its wizard by itself; "Seal it now" may. KeePassXC as the Secret Service: locked, both say
+  so and wait.
+- [ ] **Logged in without a password** (automatic login): the keyring is locked at the start. The
+  system asks once; with "Cancel" the window says what is wrong, and "Try again" asks again.
+- [ ] **Windows 10 and 11**, both programs: the key is sealed, a restart of the computer and a
+  changed password of one's own leave it so. Copy the program's folder to another user: it says
+  that the key does not open, and changes nothing.
+- [ ] **Autostart** before the keyring is up: the window says so, and "Try again" is enough.
+- [ ] **Double click on an identity file** with a password (Linux, Windows): the native client asks
+  for it, also while it runs already.
+- [ ] **Moving** from a desktop app that sealed its key to the native client: the first start names
+  the identity, the exported file is taken, and the servers are there.
 
 ## Pictures and member details
 
@@ -561,8 +594,9 @@ theme, `node e2e/smoke.mjs --shots DIR --theme ID` pictures of the app in one.
 Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm install`, `npm start`.
 `npm run check` is the automated part. First `talk.check.mjs`: the key to talk in other programs,
 without a window (which key is meant on a German and an American keyboard, when it counts as held,
-and what a desktop's portal, or whoever else is on its bus, may say). Then it starts the unpacked app with `--auto` and fails unless
-each of its 28 checks prints `ok`: origin, bridge, the sender of every message to the main
+and what a desktop's portal, or whoever else is on its bus, may say). Then `keyring.check.mjs`: what
+counts as a keyring, and that one which is locked, silent or lying is told apart. Then it starts the unpacked app with `--auto` and fails unless
+each of its 29 checks prints `ok`: origin, bridge, the key sealed and opened again (or why not), the sender of every message to the main
 process, permissions, the client rendered, the graphics-card switch being kept, full screen for
 the app's own page only, screen-source order, which programs' sound a share links, navigation, the empty window a watched screen is given,
 the camera refused, a bounded list of shown notifications, CSP, single instance, tray image, the words of the menus, global keys (taken,
@@ -671,7 +705,8 @@ participant: text, voice, mute, the microphone test, watching and sharing a scre
 sound's volume, a server restart, a second start; then `tests/look.rs`: formatting, replies,
 mentions, reactions, editing, settings, a second server, the file browser and the soundboard;
 `tests/bots.rs`: a member marked as a bot from its menu, its commands pressed and typed, and what
-arrives at the bot; and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
+arrives at the bot; `tests/keyring.rs`: identities sealed with GNOME's real keyring, and what the
+window does where it is locked, gone or set up anew; and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
 the web client in a browser). Neither has a sound card, a graphics card or a person. Among
 `cargo test --workspace` there, the game host's tests in `crates/game/tests/hostile.rs` stop or
 refuse modules and messages that break the rules, with no panic and no hang (an import called in a loop is stopped as soon as a plain

@@ -37,6 +37,20 @@ the server and gets the same changes as soon as the server is updated.
   on; the settings say so where it cannot. In the desktop app and the Rust
   client; a browser cannot do it.
 
+**Your identity**
+- The file you export can have a password on it, and does unless you choose
+  otherwise. Without the password nobody can open it, you included: there is
+  no way back from a forgotten one. Files without a password still work. In
+  the browser, the app, the Rust client and on Android; a Schatter from
+  before this cannot open a file with a password.
+- The app and the Rust client seal your key with your system's keyring, on
+  Windows with your login. What lies on the disk is then of no use without
+  it. It happens by itself; under Profile you see whether it did. If the
+  keyring is locked or gone nothing is lost: Schatter says so, tries again,
+  and takes an exported file. So keep one.
+- Moving from the app to the Rust client now takes that exported file, since
+  only the app can open the key it sealed. Your servers come along.
+
 **Members**
 - Where two people have the same name, the start of their key stands under
   the name and no longer takes its place.
