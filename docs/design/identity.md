@@ -550,22 +550,34 @@ of one tier, it says what there is and what it takes, and does nothing else.
 - **A press, not a hold.** Holding would suit it, but a screen reader and a switch press and do
   not hold, and one way for everyone is better than two. What protects from a slip is that all
   ten have to lie there.
+- **It burns in the dark.** From the press on, the light over the crucible is out in every theme
+  (`--night`, tinted a little by the tier to come), and it comes back when the result is left, or
+  at once after a refusal. On a pale ground ten times three colours only soil each other; in the
+  dark they add up to light. What is written there is white. The pieces melt to colours of their
+  pictures made as bright as a light (`glowing`), each a drop with a hot core and a short tail.
 - **What moves, and when.** The press: the pieces lean in and the fire flickers, for as long as
   the server takes (that is the waiting indicator here). Its answer: they run round the middle and
   into it, their pictures fading into three colours of their own (`molten` in `lib/skin.ts`: what
   one sees in that picture, not the tier's), one after another and all there at the same moment.
-  Then nothing, for about a third of a second: one drop, white hot. Then it is struck: a flash in
-  the new tier's colour, as many rings as the tier is high, from purple on the whole crucible lit,
-  by gold the most, and the picture with its sparks as out of a case. It is struck where the drop
+  Then nothing, for about a third of a second: one drop, white hot. Then it is struck, and at
+  every tier with all there is (`strike` in `lib/fuse.ts`): the whole crucible lit in the colour
+  of what came of it, a flash, rings, sparks that fly out from behind the picture, and its own as
+  out of a case. Green has one ring and eighteen sparks, and gold four and fifty-two and more than
+  twice the time. It brightens once and only fades from there. It is struck where the drop
   was and then makes room for its words. Two to three seconds, longer the rarer; "Skip" or a
   press on the picture goes past it. A refusal lays every piece back where it was.
 - **It is seen in the crucible first.** Until it makes room for its words, nothing round the
-  crucible tells of it: the shelf, the item beside it and the buttons are as they were. Then what
-  was there goes and what comes fades in, and nothing under the crucible jumps (on the web it
-  makes its room while it fades, `lib/unfold.ts`; in the native client and on Android the one is
-  gone before the other takes its place). At that moment, and not before, a screen reader is told
+  crucible tells of it. Then the shelf fades in with it marked, and the buttons change in their
+  place. It stands there once: large in the crucible, not a second time beside the shelf, where
+  one's card stays as it was until the result is left. The tiers and the recipe stay too, so
+  nothing under the crucible moves, and a tier is the way to the next. At that moment, and not before, a screen reader is told
   what came of it, and the focus goes from "Skip" to the first of the new buttons; a press meant
   for "Skip" that comes a moment late does nothing there.
+- **Nothing is out of reach.** In a low window the crucible goes by with the shelf, and is brought
+  into view when it burns. A full crucible says so, shakes its head at an eleventh, and dims what
+  has no place in it. By the keyboard the focus stops short of the crucible that stays in view,
+  and goes on to the next piece when one is taken out. The item on the card is barred and its
+  words stay readable. A new connection ends the waiting for an answer at once.
 - **Less motion:** nothing flies, leans or flickers. The full crucible fades out and what came of
   it fades in. This is the one fade that stays when motion is off: without it one picture would
   be another between two blinks.

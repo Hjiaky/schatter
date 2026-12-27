@@ -63,6 +63,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -232,26 +236,38 @@ private fun BoxScope.Collection(server: Server) {
     }
 
     fun fuseTier(rank: Int) {
+        // From what came of the last ones: the light comes back.
+        val dark = if (calm) 0f else crucible?.night ?: 0f
         leave()
         madeId = null
-        crucible = Crucible(takes, rank)
+        val fresh = Crucible(takes, rank, dark)
+        crucible = fresh
+        if (dark > 0) heating = scope.launch { fresh.dim(0f) }
     }
 
-    fun startFusing() {
+    fun startFusing(wanted: Int? = null) {
         explain = !server.casesOn || !enough
         if (explain) return
         job?.cancel()
         opening.reset()
         // The tier the shelf was showing, where there are enough of it; else the commonest there are.
-        fuseTier(only?.takeIf { (counts.getOrNull(it) ?: 0) >= takes } ?: counts.indexOfFirst { it >= takes })
+        fuseTier(wanted ?: only?.takeIf { (counts.getOrNull(it) ?: 0) >= takes } ?: counts.indexOfFirst { it >= takes })
     }
 
     fun tap(n: Int, out: Boolean) {
         if (volume > 0) scope.launch { Sound.play("""{"fused":"laid","n":$n,"of":$takes,"out":$out}""", null, true, volume) }
     }
 
+    /** How often one more was to go into a full crucible: it is said each time. */
+    var tooMany by remember { mutableIntStateOf(0) }
+
     fun lay(c: Crucible, item: Item) {
-        if (c.full || c.holds(item.id)) return
+        if (c.holds(item.id)) return
+        if (c.full) {
+            tooMany++
+            scope.launch { c.nudge(calm, haptic) }
+            return
+        }
         tap(c.pieces.size, false)
         scope.launch { c.put(item.id, item.art(), places[item.id], calm, haptic) }
     }
@@ -322,7 +338,7 @@ private fun BoxScope.Collection(server: Server) {
         val there = frozen ?: cases.items
         // What is given does not change the numbers before it is shown what came of it.
         val before = if (frozen == null) counts else (0 until MAX_TIER).map { cases.copy(items = there).fusable(it).size }
-        Fusing(server, current, there, before, places, refusal, calm, ::fuseTier, ::leave, ::fill, ::fuse, { takeOut(current, it) }) { item ->
+        Fusing(server, current, there, before, places, refusal, calm, tooMany, ::fuseTier, ::leave, ::fill, ::fuse, { takeOut(current, it) }) { item ->
             pouring?.cancel()
             refusal = null
             val i = current.slots.indexOfFirst { it?.id == item.id }
@@ -342,7 +358,7 @@ private fun BoxScope.Collection(server: Server) {
         horizontalArrangement = Arrangement.spacedBy(S2), verticalArrangement = Arrangement.spacedBy(S2),
     ) {
         if (current != null) wide("fused") {
-            Fused(server, current, madeId, enough && server.casesOn, { around.value }, ::startFusing, ::leave)
+            Fused(server, current, counts, madeId, enough && server.casesOn, { around.value }, ::startFusing, ::leave)
         } else wide("stage") {
             Column(Modifier.fillMaxWidth().widthIn(max = 560.dp), Arrangement.spacedBy(S3)) {
                 val said = when {
@@ -376,7 +392,7 @@ private fun BoxScope.Collection(server: Server) {
             Column(seen.fillMaxWidth().padding(top = S4), Arrangement.spacedBy(S2)) {
                 Heading(if (room != null) t("cases.items.titleOf", "count" to items.size, "max" to room) else t("cases.items.title", "count" to items.size))
                 Say(t(if (items.isEmpty()) "cases.items.none" else "cases.items.hint"), style = Small, color = look.text2)
-                if (takes > 0 && current == null) Button(t("cases.fuse.start"), ::startFusing, Modifier.fillMaxWidth(), enabled = !busy)
+                if (takes > 0 && current == null) Button(t("cases.fuse.start"), { startFusing() }, Modifier.fillMaxWidth(), enabled = !busy)
                 val why = remember { BringIntoViewRequester() }
                 // It stands under the button, which may be the last thing in view.
                 LaunchedEffect(explain) { if (explain) why.bringIntoView() }
@@ -391,7 +407,7 @@ private fun BoxScope.Collection(server: Server) {
                 }
             }
         }
-        items(shelf, key = { it.item.id }, contentType = { "item" }) { Tile(it, worn = it.item.id == cases.worn, chosen = it.item.id == chosen, modifier = seen) { chosen = it.item.id } }
+        items(shelf, key = { it.item.id }, contentType = { "item" }) { Tile(it, worn = it.item.id == cases.worn, chosen = it.item.id == chosen || current != null && it.item.id == madeId, modifier = seen) { chosen = it.item.id } }
     } }
 
     // What the web client shows beside the shelf comes up from below. One that is gone is not the chosen one.
@@ -414,7 +430,7 @@ private fun pieces(n: Int, tier: Int) = t("cases.fuse.pieces", "count" to n, "ti
  */
 @Composable
 private fun Fusing(
-    server: Server, c: Crucible, items: List<Item>, counts: List<Int>, places: MutableMap<String, Rect>, refusal: String?, calm: Boolean,
+    server: Server, c: Crucible, items: List<Item>, counts: List<Int>, places: MutableMap<String, Rect>, refusal: String?, calm: Boolean, tooMany: Int,
     onTier: (Int) -> Unit, onLeave: () -> Unit, onFill: (Crucible) -> Unit, onFuse: (Crucible) -> Unit, onTake: (Int) -> Unit, onPick: (Item) -> Unit,
 ) {
     val worn = server.cases?.worn
@@ -429,40 +445,18 @@ private fun Fusing(
         val facts = factsOf(p.art)
         t("cases.item.said", "tier" to p.art.rank.name, "finish" to facts.finishName, "pattern" to facts.pattern, "heat" to p.art.heatText())
     }
+    val filling = remember { FocusRequester() }
     val stage: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().widthIn(max = 560.dp).padding(bottom = S2), Arrangement.spacedBy(S2)) {
-            val told = if (choosing) t("cases.fuse.countSaid", "count" to c.pieces.size, "n" to c.takes) else t("cases.fuse.asking")
-            CrucibleScene(c, said = said, onTake = onTake) { MadeOf(c, it) }
+            // The same words again would be silent: every second time a space that nobody hears is put after them.
+            val told = if (!choosing) t("cases.fuse.asking")
+            else t("cases.fuse.countSaid", "count" to c.pieces.size, "n" to c.takes) + if (c.full) ". " + t("cases.fuse.full") + if (tooMany % 2 == 1) "\u00a0" else "" else ""
+            CrucibleScene(c, said = said, onTake = onTake, onEmpty = filling) { MadeOf(c, it) }
             Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite; contentDescription = told })
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).semantics { contentDescription = t("cases.fuse.tiers") }, Arrangement.spacedBy(S2)) {
-                counts.forEachIndexed { tier, n ->
-                    val on = tier == c.rank
-                    val label = t("cases.fuse.tierSaid", "tier" to Tiers[tier].name, "count" to n)
-                    Row(
-                        Modifier.semantics { selected = on }
-                            .press({ if (!on) onTier(tier) }, choosing && n >= c.takes || on, ground = if (on) look.chipOn else look.fill, role = Role.RadioButton, label = label)
-                            .heightIn(min = Touch).padding(horizontal = S3),
-                        Arrangement.spacedBy(S2), Alignment.CenterVertically,
-                    ) {
-                        Swatch(Tiers[tier])
-                        Say(Tiers[tier].name, style = Small, color = if (on) look.text else look.text2, lines = 1)
-                        Say(n.toString(), style = Small, color = look.text3, lines = 1)
-                    }
-                }
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(S2), itemVerticalAlignment = Alignment.CenterVertically) {
-                for (part in listOf(c.takes to c.rank, 1 to c.rank + 1)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(S2), verticalAlignment = Alignment.CenterVertically) {
-                        Swatch(Tiers[part.second])
-                        Say(pieces(part.first, part.second), style = Small)
-                    }
-                    if (part.second == c.rank) Say(t("cases.fuse.become"), style = Small, color = look.text2)
-                }
-                Say(t("cases.fuse.final"), style = Small, color = look.text2)
-            }
+            Recipe(c, counts, choosing) { if (it != c.rank) onTier(it) }
             if (choosing) FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(S2), Arrangement.spacedBy(S2)) {
                 Button(t("cases.fuse.do"), { onFuse(c) }, Modifier.weight(1.2f), Kind.PRIMARY, enabled = c.full && server.casesOn && server.ready)
-                Button(t("cases.fuse.fill"), { onFill(c) }, Modifier.weight(1f), enabled = !c.full && counts[c.rank] > c.pieces.size)
+                Button(t("cases.fuse.fill"), { onFill(c) }, Modifier.weight(1f).focusRequester(filling), enabled = !c.full && counts[c.rank] > c.pieces.size)
                 Button(t("common.cancel"), onLeave, Modifier.weight(1f), Kind.QUIET)
             } else Button(t(if (c.heat == Heat.ASKING) "cases.fuse.asking" else "cases.fuse.skip"), c::skip, Modifier.fillMaxWidth(), enabled = c.heat != Heat.ASKING)
             if (refusal != null) Say(t(refusal, "max" to 0), Modifier.semantics { liveRegion = LiveRegionMode.Assertive }, Small, look.danger)
@@ -473,28 +467,73 @@ private fun Fusing(
     var origin by remember { mutableStateOf(Offset.Zero) }
     BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { origin = it.boundsInRoot().topLeft }.drawWithContent { drawContent(); flights(c, origin) }) {
         val pinned = maxHeight >= 640.dp && LocalDensity.current.fontScale < 1.5f
+        val shelfAt = rememberLazyGridState()
+        // Where the crucible goes by with the shelf, it is fetched when something happens in it.
+        LaunchedEffect(choosing) { if (!choosing && !pinned) if (calm) shelfAt.scrollToItem(0) else shelfAt.animateScrollToItem(0) }
+        val ground = look.surface
         Column(Modifier.fillMaxSize()) {
             Top()
             // As far down as it stands afterwards, among the rest of the page (`contentPadding`).
             if (pinned) Box(Modifier.fillMaxWidth().padding(horizontal = S4).padding(top = S2), Alignment.TopCenter) { stage() }
             LazyVerticalGrid(
-                GridCells.Adaptive(132.dp), Modifier.fillMaxSize(),
+                GridCells.Adaptive(132.dp),
+                // What goes by under the crucible does not end as if it were cut off.
+                Modifier.fillMaxSize().drawWithContent {
+                    drawContent()
+                    if (pinned && shelfAt.canScrollBackward) drawRect(Brush.verticalGradient(listOf(ground, ground.copy(alpha = 0f)), 0f, S4.toPx()), size = Size(size.width, S4.toPx()))
+                },
+                shelfAt,
                 contentPadding = PaddingValues(S4, S2, S4, S5 + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
                 horizontalArrangement = Arrangement.spacedBy(S2), verticalArrangement = Arrangement.spacedBy(S2),
             ) {
                 if (!pinned) wide("stage") { stage() }
-                wide("hint") { Say(t("cases.fuse.hint"), Modifier.fillMaxWidth(), Small, look.text2) }
+                wide("hint") { Say(t(if (choosing && c.full) "cases.fuse.full" else "cases.fuse.hint"), Modifier.fillMaxWidth(), Small, look.text2) }
                 items(shelf, key = { it.item.id }, contentType = { "item" }) {
                     val id = it.item.id
                     val on = c.holds(id)
                     DisposableEffect(id) { onDispose { places.remove(id) } }
                     Tile(
-                        it, worn = id == worn, chosen = false, taken = on, enabled = choosing && id != worn,
+                        it, worn = id == worn, chosen = false, taken = on, enabled = choosing && id != worn, over = choosing && c.full && !on && id != worn,
                         Modifier.onGloballyPositioned { at -> places[id] = at.boundsInRoot().let { b -> Rect(b.left, b.top, b.right, b.top + b.width * 0.32f) } },
                     ) { onPick(it.item) }
                 }
             }
         }
+    }
+}
+
+/**
+ * The tiers to fuse, with how many there are of each, and what comes of what. It stays as it is
+ * when what came of it is there, so that nothing under the crucible moves; a tier is the way to
+ * the next while it is [live].
+ */
+@Composable
+private fun Recipe(c: Crucible, counts: List<Int>, live: Boolean, onTier: (Int) -> Unit) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(S2)) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).semantics { contentDescription = t("cases.fuse.tiers") }, Arrangement.spacedBy(S2)) {
+        counts.forEachIndexed { tier, n ->
+            val on = tier == c.rank
+            val label = t("cases.fuse.tierSaid", "tier" to Tiers[tier].name, "count" to n)
+            Row(
+                Modifier.semantics { selected = on }
+                    .press({ onTier(tier) }, live && n >= c.takes || on, ground = if (on) look.chipOn else look.fill, role = Role.RadioButton, label = label)
+                    .heightIn(min = Touch).padding(horizontal = S3),
+                Arrangement.spacedBy(S2), Alignment.CenterVertically,
+            ) {
+                Swatch(Tiers[tier])
+                Say(Tiers[tier].name, style = Small, color = if (on) look.text else look.text2, lines = 1)
+                Say(n.toString(), style = Small, color = look.text3, lines = 1)
+            }
+        }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(S2), itemVerticalAlignment = Alignment.CenterVertically) {
+        for (part in listOf(c.takes to c.rank, 1 to c.rank + 1)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(S2), verticalAlignment = Alignment.CenterVertically) {
+                Swatch(Tiers[part.second])
+                Say(pieces(part.first, part.second), style = Small)
+            }
+            if (part.second == c.rank) Say(t("cases.fuse.become"), style = Small, color = look.text2)
+        }
+        Say(t("cases.fuse.final"), style = Small, color = look.text2)
     }
 }
 
@@ -508,8 +547,8 @@ private fun ColumnScope.MadeOf(c: Crucible, made: Art) {
 
 /** What came of it, and what can be done then; what stands under the picture is seen as much as [around] says. */
 @Composable
-private fun Fused(server: Server, c: Crucible, id: String?, more: Boolean, around: () -> Float, onMore: () -> Unit, onDone: () -> Unit) =
-    Column(Modifier.fillMaxWidth().widthIn(max = 560.dp), Arrangement.spacedBy(S3)) {
+private fun Fused(server: Server, c: Crucible, counts: List<Int>, id: String?, more: Boolean, around: () -> Float, onMore: (Int?) -> Unit, onDone: () -> Unit) =
+    Column(Modifier.fillMaxWidth().widthIn(max = 560.dp), Arrangement.spacedBy(S2)) {
         val core = app.core
         val said = c.made?.let { t("cases.fuse.madeSaid", "tier" to it.rank.name, "finish" to factsOf(it).finishName) }.orEmpty()
         CrucibleScene(c, Modifier.semantics { liveRegion = LiveRegionMode.Polite; contentDescription = said }, said = { "" }, onTake = { }) { MadeOf(c, it) }
@@ -519,16 +558,19 @@ private fun Fused(server: Server, c: Crucible, id: String?, more: Boolean, aroun
         LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
         // A tap meant for "Skip" a moment ago is not one for what took its place.
         fun acts(what: () -> Unit) = { if (around() >= 1f) what() }
-        Column(Modifier.graphicsLayer { alpha = around() }.focusRequester(first).focusGroup(), Arrangement.spacedBy(S3)) {
+        // One that nobody sees, as while it is filled: the buttons stand where they stood.
+        Box(Modifier)
+        Recipe(c, counts, more) { acts { if (counts[it] >= c.takes) onMore(it) }() }
+        Column(Modifier.graphicsLayer { alpha = around() }.focusRequester(first).focusGroup(), Arrangement.spacedBy(S2)) {
             if (id != null && cases.worn == id) Say(t("cases.onCard"), Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, Small, look.text2, TextAlign.Center)
             else if (cases.items.any { it.id == id }) Button(t("cases.wear"), acts { core.cases.wear(server.address, id) }, Modifier.fillMaxWidth(), Kind.PRIMARY, enabled = server.ready)
             // One under the other where the writing is large: side by side their words would be cut.
             val wide = Modifier.fillMaxWidth()
             if (LocalDensity.current.fontScale < 1.5f) Row(wide, Arrangement.spacedBy(S2)) {
-                if (more) Button(t("cases.fuse.more"), acts(onMore), Modifier.weight(1f))
+                if (more) Button(t("cases.fuse.more"), acts { onMore(null) }, Modifier.weight(1f))
                 Button(t("common.done"), acts(onDone), Modifier.weight(1f), Kind.QUIET)
             } else {
-                if (more) Button(t("cases.fuse.more"), acts(onMore), wide)
+                if (more) Button(t("cases.fuse.more"), acts { onMore(null) }, wide)
                 Button(t("common.done"), acts(onDone), wide, Kind.QUIET)
             }
         }
@@ -656,21 +698,24 @@ private fun Tiers(held: List<Int>, chosen: Int?, onChoose: (Int?) -> Unit) = Row
 
 /** A small picture, its tier's colour under it, and two lines. Only those in view are there at all. */
 @Composable
-private fun Tile(it: Shelved, worn: Boolean, chosen: Boolean, taken: Boolean = false, enabled: Boolean = true, modifier: Modifier = Modifier, onPick: () -> Unit) {
+private fun Tile(it: Shelved, worn: Boolean, chosen: Boolean, taken: Boolean = false, enabled: Boolean = true, over: Boolean = false, modifier: Modifier = Modifier, onPick: () -> Unit) {
     val finish = it.facts.finishName
     val said = t(
         if (worn) "cases.item.saidWorn" else "cases.item.said",
         "tier" to it.art.rank.name, "finish" to finish, "pattern" to it.facts.pattern, "heat" to it.art.heatText(),
     )
     val ring = if (chosen) look.text else if (worn) look.accent else Color.Transparent
-    Column(modifier.press(onPick, enabled, ground = look.surfaceSide, label = said).border(2.dp, ring, RoundedCornerShape(RadiusS)).semantics { selected = chosen || taken }) {
-        // One that lies in the crucible has left its place here, which stays free for it.
-        val left = if (taken) 0.12f else 1f
+    // The one on the card is barred, and says so: its picture is dimmed and not its words.
+    val barred = worn && !enabled
+    Column(modifier.press(onPick, enabled, ground = look.surfaceSide, label = said, dims = !barred).border(2.dp, ring, RoundedCornerShape(RadiusS)).semantics { selected = chosen || taken }) {
+        // One that lies in the crucible has left its place here, which stays free for it; one that has no place there any more is dimmed.
+        val left = if (taken) 0.12f else if (barred || over) 0.4f else 1f
         SkinBand(it.art, Modifier.fillMaxWidth().aspectRatio(300f / 96).alpha(left), still = true)
         Box(Modifier.fillMaxWidth().height(S1).alpha(left).background(it.art.rank.colour))
         Column(Modifier.padding(horizontal = S2, vertical = S1).alpha(if (taken) 0.55f else 1f).clearAndSetSemantics { }) {
-            Say(finish, style = Small, lines = 1)
-            if (worn) Say(t("cases.item.worn"), style = Small, color = look.accent, lines = 1)
+            Say(finish, style = Small, color = if (over) look.text2 else look.text, lines = 1)
+            // Whole, also where the writing is large.
+            if (worn) Say(t("cases.item.worn"), style = Small, color = look.accent, lines = if (LocalDensity.current.fontScale > 1.2f) 2 else 1)
             else Say(t("cases.item.short", "pattern" to it.facts.pattern, "heat" to it.art.heatText()), style = Small, color = look.text3, lines = 1)
         }
     }

@@ -79,10 +79,11 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   writes there, is offered nothing the server would refuse, and sees everything the moment a
   moderator makes them a member); `node e2e/bots.mjs` (5 steps: only a member the owner marked is
   a robot and offers commands; a press says exactly what is on the button, once and signed; typing
-  `/` lists the commands, and choosing one sends nothing); `node e2e/fuse.mjs` (7 steps: ten items
+  `/` lists the commands, and choosing one sends nothing); `node e2e/fuse.mjs` (10 steps: ten items
   fused into one: too few, picked by pointer and keyboard, one that another window gave away,
   a refusal that lays everything back, what is shown against what the server sent, skipped, with
-  less motion, with cases off; `--shots DIR`); `node e2e/sealed.mjs` (10 steps: a direct
+  less motion, by the keyboard and with a full crucible, in low windows, over a lost connection,
+  with cases off; `--shots DIR`); `node e2e/sealed.mjs` (10 steps: a direct
   message on a server from before they were encrypted, on that server made newer, on it gone
   back, and after a lost connection with the page open, when the server calls the conversation a
   channel: what is said in the head, what is marked, and that no text, file name or file is in a frame
@@ -444,7 +445,8 @@ Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
   fly without a hitch, also with a full shelf and on the slowest computer there is. With the
   sound on: each piece a step higher and never shrill; the air rises and stops with the
   picture; the silence is one; the notes fall on the flash, not beside it. Purple into gold is
-  plainly the largest of them. On the phone every piece is felt lightly, the result more, and it
+  plainly the largest of them, and grey into green is a real strike too. It is dark while it burns
+  in a light theme, and nothing flashes more than once. On the phone every piece is felt lightly, the result more, and it
   does not buzz. TalkBack, NVDA and Orca say how many are chosen and what came of it.
 
 ## Soundboard

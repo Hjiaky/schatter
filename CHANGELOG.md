@@ -23,6 +23,8 @@ the server and gets the same changes as soon as the server is updated.
   is gone for good, so the item on your card cannot be picked. In the
   browser, the app, the Rust client and on Android; the server has to be
   updated first.
+- In a narrow window of the Rust client the filters no longer cover the
+  title of the collection, and the keyboard shows which item it is on.
 
 **Watching on a slow connection**
 - Screens and cameras are sent in more than one size, and you get the one

@@ -21,9 +21,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -36,26 +38,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -72,7 +83,9 @@ import de.schatter.android.ui.theme.*
 import de.schatter.android.ui.voice.firePicture
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -90,11 +103,16 @@ import kotlinx.coroutines.launch
 private const val LEAN = 0.13f
 private const val FLIGHT = 300
 private const val DROP = 108f
+/** How long the light over the crucible takes to go out, and to come back (`DIM` in fuse.ts), in milliseconds; and what it is dark like (`--night`). */
+private const val DIM = 350
+private val NIGHT = Color(0xFF0C0D12)
 
 private val SETTLE: Easing = CubicBezierEasing(0.2f, 0.7f, 0.3f, 1f)
 private val AT_ONCE: Easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
 private val BREATH: Easing = CubicBezierEasing(0.3f, 0f, 0.6f, 1f)
 private val BURST: Easing = CubicBezierEasing(0.1f, 0.7f, 0.3f, 1f)
+private val FLUNG: Easing = CubicBezierEasing(0.12f, 0.6f, 0.35f, 1f)
+private val FADES: Easing = CubicBezierEasing(0.2f, 0.5f, 0.4f, 1f)
 
 /** The crucible at a width, in dp from its middle: its height, where the pieces lie, and the mould. */
 class Rim(width: Float, n: Int) {
@@ -128,7 +146,46 @@ class Rim(width: Float, n: Int) {
         val (x, y) = Offset(seat.x / most.x, seat.y / most.y)
         return Offset(most.x * left * (x * cos(turn) - y * sin(turn)), most.y * left * (x * sin(turn) + y * cos(turn)))
     }
+
+    /**
+     * The [c]th of the three drops of colour that the piece [i] melts to, at [v] of its way, each a
+     * little behind the one before it (`drop` in fuse.ts). They do not become one point, but one
+     * drop that has all of them in it.
+     */
+    fun drop(i: Int, c: Int, v: Float, from: Float): Drop {
+        val lag = c * 0.1f
+        val edge = (i * 3 + c) / (seats.size * 3f) * 2 * PI.toFloat()
+        fun way(v: Float) = ((v - lag) / (1 - lag)).coerceAtLeast(0f)
+        fun at(w: Float): Offset {
+            val out = 13 * w * w * w
+            return drawn(seats[i], w, from) + Offset(out * cos(edge + w * 3), 0.7f * out * sin(edge + w * 3))
+        }
+        val w = way(v)
+        val going = at(way((v + 0.01f).coerceAtMost(1f))) - at(way((v - 0.01f).coerceAtLeast(0f)))
+        return Drop(
+            at(w), atan2(going.y, going.x),
+            // In a narrow crucible they are smaller, as all in it is, and closer: each gives less.
+            (0.42f + 0.5f * sin(PI.toFloat() * (w * 0.86f).coerceAtMost(1f))) * (1 - c * 0.1f) * (0.5f + 0.5f * mould.width / 224),
+            // Thirty of them lie on each other in the end: each gives less, or all is one white spot.
+            0.62f * ((w - 0.08f) / 0.3f).coerceIn(0f, 1f) * (1 - 0.72f * w.pow(5)) * (0.6f + 0.4f * mould.width / 224),
+            sin(PI.toFloat() * w.pow(1.4f)).coerceAtLeast(0f),
+        )
+    }
 }
+
+/** A drop of colour on its way, in dp from the middle: where it is and where it goes (radians), its size, how much of it is seen, and how much of a tail it draws. */
+class Drop(val at: Offset, val angle: Float, val size: Float, val seen: Float, val tail: Float)
+
+/**
+ * How hard it is struck, by the rank of what came of it (`strike` in fuse.ts): how much the
+ * crucible is lit in its colour and for how long (milliseconds), its rings and its sparks. Every
+ * tier has the whole of it, and each more than the one before it.
+ */
+class Strike(val light: Float, val long: Float, val rings: Int, val sparks: Int)
+
+private val STRIKES = listOf(Strike(0.66f, 900f, 1, 18), Strike(0.74f, 1150f, 2, 26), Strike(0.84f, 1500f, 3, 36), Strike(0.96f, 2000f, 4, 52))
+
+fun strike(rank: Int): Strike = STRIKES[rank.coerceIn(1, 4) - 1]
 
 /** A piece in the crucible; [size] is a little more than 1 for a moment after it landed, 0 while it flies there. */
 @Stable
@@ -146,9 +203,9 @@ internal class Flight(val art: Art, val from: Rect, val to: Rect, val lands: Boo
 /** Being filled, the server asked, running together, struck; and what came of it, seen by now and there to be read and acted on. */
 enum class Heat { CHOOSE, ASKING, MELTING, STRUCK, REVEAL }
 
-/** A crucible for [takes] pieces of the tier [rank], as it runs; [CrucibleScene] draws it. */
+/** A crucible for [takes] pieces of the tier [rank], as it runs; [CrucibleScene] draws it. [dark] is what the one before it left. */
 @Stable
-class Crucible(val takes: Int, val rank: Int) {
+class Crucible(val takes: Int, val rank: Int, dark: Float = 0f) {
     var heat by mutableStateOf(Heat.CHOOSE)
         private set
     val slots = mutableStateListOf<Piece?>().apply { repeat(takes) { add(null) } }
@@ -176,6 +233,12 @@ class Crucible(val takes: Int, val rank: Int) {
         private set
     /** Milliseconds since what came of it is shown. */
     internal var shown by mutableFloatStateOf(0f)
+        private set
+    /** How dark it is over the crucible: while it burns the light is out in every theme, as only there colours add up to light. */
+    internal var night by mutableFloatStateOf(dark)
+        private set
+    /** Somebody wanted to put one more into the full crucible: it shakes its head, by so many dp. */
+    internal var shake by mutableFloatStateOf(0f)
         private set
     /** How much is seen of it all: with less motion one picture goes and the other comes. */
     internal var seen by mutableFloatStateOf(1f)
@@ -247,6 +310,19 @@ class Crucible(val takes: Int, val rank: Int) {
         }
     }
 
+    /** The light goes out, or comes back. */
+    suspend fun dim(to: Float, calm: Boolean = false) {
+        if (calm) night = to
+        else if (night != to) animate(night, to, animationSpec = tween((DIM * abs(to - night)).roundToInt(), easing = SETTLE)) { v, _ -> night = v }
+    }
+
+    /** It is full, and somebody wants to put one more in: it says so. */
+    suspend fun nudge(calm: Boolean, haptic: HapticFeedback) {
+        haptic.performHapticFeedback(HapticFeedbackType.Reject)
+        if (calm) return
+        for ((to, ms) in listOf(-5f to 65, 4f to 90, 0f to 105)) animate(shake, to, animationSpec = tween(ms)) { v, _ -> shake = v }
+    }
+
     /** The server has been asked: the pieces lean in, and the fire waits with them. Runs until [run] or [back] take its place. */
     suspend fun ask(calm: Boolean) {
         heat = Heat.ASKING
@@ -254,6 +330,7 @@ class Crucible(val takes: Int, val rank: Int) {
         if (calm) return
         coroutineScope {
             launch { while (true) { delay(180); flicker++ } }
+            launch { dim(1f) }
             animate(1f, 1f - LEAN, animationSpec = tween(1400, easing = AT_ONCE)) { v, _ -> lean = v }
         }
     }
@@ -261,7 +338,10 @@ class Crucible(val takes: Int, val rank: Int) {
     /** It was refused, or nobody answered: every piece goes back to its place. */
     suspend fun back() {
         heat = Heat.CHOOSE
-        if (lean < 1f) animate(lean, 1f, animationSpec = tween(240, easing = SETTLE)) { v, _ -> lean = v }
+        coroutineScope {
+            launch { dim(0f) }
+            if (lean < 1f) animate(lean, 1f, animationSpec = tween(240, easing = SETTLE)) { v, _ -> lean = v }
+        }
     }
 
     /** The server's answer: the pieces run together, and [item] is what comes of them. Done when all of it has been seen. */
@@ -274,6 +354,7 @@ class Crucible(val takes: Int, val rank: Int) {
         heat = Heat.MELTING
         if (calm) {
             animate(1f, 0f, animationSpec = tween(260)) { v, _ -> seen = v }
+            night = 1f
             made = item
             heat = Heat.STRUCK
             haptic.reveal(item.tier)
@@ -281,6 +362,8 @@ class Crucible(val takes: Int, val rank: Int) {
             animate(0f, 1f, animationSpec = tween(520)) { v, _ -> seen = v }
             return@coroutineScope
         }
+        // What the answer cut short while it was waited for.
+        launch { dim(1f) }
         val start = withFrameNanos { it }
         var felt = 0
         while (!skipped) {
@@ -304,7 +387,8 @@ class Crucible(val takes: Int, val rank: Int) {
         heat = Heat.STRUCK
         haptic.reveal(item.tier)
         val since = withFrameNanos { it }
-        val long = maxOf(settles(item.tier, sparks), 1100f + item.tier * 250, 900f + (item.tier - 3) * 700)
+        val hard = strike(item.tier)
+        val long = maxOf(settles(item.tier, sparks), 820f + hard.rings * 250, 760f + item.tier * 130, maxOf(hard.long, stand(item.tier) + 340))
         while (shown < long) {
             shown = withFrameNanos { (it - since) / 1e6f }
             if (shown >= stand(item.tier)) heat = Heat.REVEAL
@@ -359,18 +443,66 @@ private fun DrawScope.drop(colour: Color, core: Float, at: Offset, size: Float, 
     drawCircle(Brush.radialGradient(0f to colour, core to colour, 1f to colour.copy(alpha = 0f), center = at, radius = r), r, at, alpha)
 }
 
+/** A drop that glows, a core and its light round it; and the tail behind the first of a piece. They add up. */
+private fun DrawScope.glow(colour: Color, d: Drop, at: Offset, size: Float, tail: Boolean) {
+    if (d.seen <= 0) return
+    val r = DROP / 2 * size * density
+    if (tail && d.tail > 0.02f) withTransform({
+        translate(at.x, at.y)
+        rotate(d.angle * 180 / PI.toFloat(), Offset.Zero)
+        scale(96f / 18f * d.tail, 1f, Offset.Zero)
+    }) {
+        val h = 18 * size * density
+        drawRect(
+            Brush.radialGradient(0f to colour, 0.45f to colour.copy(alpha = 0.3f), 1f to colour.copy(alpha = 0f), center = Offset.Zero, radius = h.coerceAtLeast(0.5f)),
+            Offset(-h, -h), Size(h, 2 * h), d.seen * d.tail, blendMode = BlendMode.Plus,
+        )
+    }
+    if (r > 0.5f) drawCircle(
+        Brush.radialGradient(0f to colour, 0.14f to colour, 0.3f to colour.copy(alpha = 0.46f), 0.6f to colour.copy(alpha = 0.13f), 1f to colour.copy(alpha = 0f), center = at, radius = r),
+        r, at, d.seen, blendMode = BlendMode.Plus,
+    )
+}
+
+/** Spark [i] of [n] that fly out of the strike (`spark` in fuse.ts), [u] of its way, from the middle [at] of a picture [wide] pixels wide. */
+private fun DrawScope.spark(i: Int, n: Int, ms: Float, rank: Int, colour: Color, at: Offset, wide: Float) {
+    val (a, b) = (i * 0.618034f) % 1 to (i * 0.754878f) % 1
+    val u = part(ms, (760f + rank * 130) * (0.65f + 0.35f * a))
+    if (u >= 1) return
+    val angle = (i + 1.8f * a) / n * 2 * PI.toFloat()
+    // From the edge of the picture, which is wider than high.
+    val edge = 1 / hypot(cos(angle) / 164, sin(angle) / 62)
+    val (near, far) = edge * (0.6f + 0.4f * a) to edge * (1.25f + 0.75f * b) + 40
+    val k = FLUNG.transform(u)
+    val from = near + (far - near) * k
+    val long = 44 * (0.5f + 0.7f * b) * (0.6f - 0.3f * k)
+    val seen = 1 - part(k, 0.5f, 0.5f)
+    fun point(way: Float) = at + Offset(cos(angle), sin(angle)) * (way * wide / 300)
+    drawLine(colour, point(from), point(from + long), 4.dp.toPx(), StrokeCap.Round, alpha = 0.8f * seen)
+    drawLine(Color.White, point(from + 0.55f * long), point(from + long), 3.dp.toPx(), StrokeCap.Round, alpha = seen)
+}
+
 /**
  * The crucible as it is now. A piece in it is taken out by a press ([onTake]); [said] is what is
  * said of one. [about] is what is written under what came of it.
  */
 @Composable
-fun CrucibleScene(crucible: Crucible, modifier: Modifier = Modifier, said: (Piece) -> String, onTake: (Int) -> Unit, about: @Composable ColumnScope.(Art) -> Unit) {
+fun CrucibleScene(crucible: Crucible, modifier: Modifier = Modifier, said: (Piece) -> String, onTake: (Int) -> Unit, onEmpty: FocusRequester? = null, about: @Composable ColumnScope.(Art) -> Unit) {
     val density = LocalDensity.current
+    val l = look
     val shape = RoundedCornerShape(RadiusS)
     val made = crucible.made?.takeIf { crucible.heat == Heat.STRUCK || crucible.heat == Heat.REVEAL }
     LaunchedEffect(crucible.pieces.map { it.art }) { crucible.pieces.forEach { p -> small(p.art, density)?.let { Skins.paint(it) } } }
     BoxWithConstraints(
-        modifier.fillMaxWidth().clip(shape).background(look.surfaceRail)
+        modifier.testTag("crucible").fillMaxWidth().clip(shape).background(look.surfaceRail).drawBehind {
+            val dark = crucible.night
+            if (dark <= 0) return@drawBehind
+            // Tinted a little by what will come of it.
+            val to = Tiers[crucible.made?.tier ?: (crucible.rank + 1)].colour
+            val r = size.height / 2
+            drawRect(lerp(NIGHT, to, 0.07f), alpha = dark)
+            scale(size.width / size.height, 1f, center) { drawCircle(Brush.radialGradient(listOf(lerp(NIGHT, to, 0.2f), lerp(NIGHT, to, 0.07f)), center, r), r, center, dark) }
+        }
             .onGloballyPositioned { crucible.bowl = it.boundsInRoot(); crucible.density = density }
             // A tap on the picture goes past it, as the button under it does, which is the way for a screen reader.
             .pointerInput(crucible) { detectTapGestures { crucible.skip() } }
@@ -379,20 +511,31 @@ fun CrucibleScene(crucible: Crucible, modifier: Modifier = Modifier, said: (Piec
     ) {
         val rim = remember(maxWidth, crucible.takes) { Rim(maxWidth.value, crucible.takes) }
         if (made != null) {
-            Made(crucible, made, rim.height.dp, about)
+            // What is written there is light, in every theme.
+            val lit = remember(l) { Look(l.palette.copy(text = Color.White, text2 = Color.White.copy(alpha = 0.78f), text3 = Color.White.copy(alpha = 0.78f))) }
+            CompositionLocalProvider(LocalLook provides lit) { Made(crucible, made, rim.height.dp, about) }
             return@BoxWithConstraints
         }
         crucible.coming?.let { BandAhead(it, Modifier.padding(horizontal = S4).then(PrizeSize).padding(PRIZE_RIM)) }
         Melting(crucible, rim, Modifier.fillMaxWidth().height(rim.height.dp))
         if (crucible.heat == Heat.CHOOSE) Box(Modifier.size(maxWidth, rim.height.dp)) {
-            crucible.slots.forEachIndexed { i, piece ->
-                if (piece == null) return@forEachIndexed
+            val keys = remember(crucible) { List(crucible.takes) { FocusRequester() } }
+            var on by remember(crucible) { mutableIntStateOf(-1) }
+            // Each by its place: one that goes does not hand the others' places, and the focus, on.
+            crucible.slots.forEachIndexed { i, piece -> if (piece != null) key(i) {
+                // Whoever took it out by the keys goes on from the next piece, and from the last to what [onEmpty] names.
+                val take = {
+                    if (on == i) (1 until crucible.takes).map { (i + it) % crucible.takes }.firstOrNull { crucible.slots[it] != null }
+                        .let { next -> runCatching { (if (next != null) keys[next] else onEmpty)?.requestFocus() } }
+                    onTake(i)
+                }
                 val (w, h) = (rim.tile.width + 4).dp to Touch
                 Box(
                     Modifier.offset(this@BoxWithConstraints.maxWidth / 2 + rim.seats[i].x.dp - w / 2, rim.height.dp / 2 + rim.seats[i].y.dp - h / 2)
-                        .size(w, h).press({ onTake(i) }, pressed = Color.Transparent, label = t("cases.fuse.takeOut", "item" to said(piece))),
+                        .size(w, h).focusRequester(keys[i]).onFocusChanged { if (it.isFocused) on = i else if (on == i) on = -1 }
+                        .press(take, pressed = Color.Transparent, label = t("cases.fuse.takeOut", "item" to said(piece))),
                 )
-            }
+            } }
         }
     }
 }
@@ -427,18 +570,20 @@ private fun Melting(crucible: Crucible, rim: Rim, modifier: Modifier) {
                 val r = 0.96f * mould.height
                 drawCircle(Brush.radialGradient(listOf(to.copy(alpha = 0.62f * (0.12f + 0.88f * warm)), to.copy(alpha = 0f)), center, r), r, center)
             }
-            scale(crucible.jump * (1 - 0.06f * run * run), center) {
+            // What is written on it is light once it is dark.
+            val dark = crucible.night > 0.4f
+            translate(crucible.shake.dp.toPx()) { scale(crucible.jump * (1 - 0.06f * run * run), center) {
                 val edge = 0.1f + 0.9f * warm
                 val corner = center - Offset(mould.width / 2, mould.height / 2)
                 drawRoundRect(to.copy(alpha = 0.22f * edge), corner, mould, round, Stroke(8.dp.toPx()))
                 drawRoundRect(to.copy(alpha = edge), corner, mould, round, Stroke(2.dp.toPx()))
                 if (!melting) {
-                    val fire = letters.measure(firePicture(filled * 2 > n, filled, filled + crucible.flicker), ink.copy(color = if (filled > 0) l.text else l.text3))
+                    val fire = letters.measure(firePicture(filled * 2 > n, filled, filled + crucible.flicker), ink.copy(color = if (dark) Color.White else if (filled > 0) l.text else l.text3))
                     val top = center.y - (fire.size.height + count.size.height) / 2
                     drawText(fire, topLeft = Offset(center.x - fire.size.width / 2, top))
-                    drawText(count, topLeft = Offset(center.x - count.size.width / 2, top + fire.size.height))
+                    drawText(count, if (dark) Color.White else Color.Unspecified, Offset(center.x - count.size.width / 2, top + fire.size.height))
                 }
-            }
+            } }
             if (crucible.heat == Heat.CHOOSE) for (seat in rim.seats) box(seat, 1f).let { drawRoundRect(l.fillHover, it.topLeft, it.size, CornerRadius(RadiusXs.toPx()), alpha = 0.8f) }
             if (!melting) {
                 crucible.slots.forEachIndexed { i, p -> if (p != null && p.size > 0) tile(p.art, box(rim.seats[i] * crucible.lean, p.size)) }
@@ -452,17 +597,13 @@ private fun Melting(crucible: Crucible, rim: Rim, modifier: Modifier) {
                 val v = ((run - late) / (1 - late)).coerceIn(0f, 1f)
                 if (!after) return@forEachIndexed tile(p.art, box(rim.drawn(rim.seats[i], v, crucible.lean), 1 - 0.55f * v), 1 - part(v, 0.35f, 0.4f))
                 p.melted.forEachIndexed { c, colour ->
-                    val lag = c * 0.1f
-                    val w = ((v - lag) / (1 - lag)).coerceAtLeast(0f)
-                    val turn = (i * 3 + c) / (n * 3f) * 2 * PI.toFloat() + w * 3
-                    val r = 13 * w * w * w
-                    val where = rim.drawn(rim.seats[i], w, crucible.lean) + Offset(r * cos(turn), 0.7f * r * sin(turn))
-                    drop(colour, 0.18f, at(where * pull), (0.42f + 0.5f * sin(PI.toFloat() * w * 0.86f)) * (1 - c * 0.1f) * pull, 0.9f * part(w, 0.34f, 0.08f))
+                    val d = rim.drop(i, c, v, crucible.lean)
+                    glow(colour, d, at(d.at * pull), d.size * pull, tail = c == 0)
                 }
             }
             // White hot where all of them meet.
             val core = part(run, 0.38f, 0.62f)
-            drop(Color.White, 0.18f, center, (0.25f + 0.45f * core) * pull, 0.95f * core)
+            glow(Color.White, Drop(Offset.Zero, 0f, 0f, 0.95f * core, 0f), center, (0.25f + 0.5f * core) * pull, tail = false)
         }
     })
 }
@@ -476,12 +617,18 @@ private fun Made(crucible: Crucible, made: Art, least: Dp, about: @Composable Co
     fun up() = if (calm) 1f else SETTLE.transform(part(crucible.shown, 340f, stand(rank)))
     var words by remember { mutableIntStateOf(0) }
     Box(Modifier.fillMaxWidth().heightIn(min = least), Alignment.Center) {
-        if (!calm && rank >= 3) Box(
-            // From purple on the whole crucible is lit, by gold the most.
+        val hard = strike(rank)
+        if (!calm) Box(
+            // The whole crucible is lit in the colour of what came of it: once, and it only fades from there.
             Modifier.matchParentSize().drawBehind {
-                val u = part(crucible.shown, 900f + (rank - 3) * 700)
-                val most = if (rank >= 4) 0.5f else 0.24f
-                drawRect(colour, alpha = if (u < 0.12f) most * u / 0.12f else most * (1 - u) / 0.88f)
+                val ms = crucible.shown
+                val seen = hard.light * if (ms < 70) ms / 70 else 1 - FADES.transform(part(ms, hard.long - 70, 70f))
+                if (seen <= 0) return@drawBehind
+                drawRect(colour, alpha = 0.78f * seen)
+                val r = size.height / 2
+                scale(size.width / size.height, 1f, center) {
+                    drawCircle(Brush.radialGradient(0f to lerp(colour, Color.White, 0.3f), 0.45f to colour, 1f to colour.copy(alpha = 0f), center = center, radius = r), r, center, seen)
+                }
             },
         )
         Column(Modifier.fillMaxWidth().padding(horizontal = S4, vertical = S4), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -495,16 +642,20 @@ private fun Made(crucible: Crucible, made: Art, least: Dp, about: @Composable Co
                         val grown = 0.9f + (1.7f + 1.1f * rank) * k
                         scale(size.width / size.height * grown, grown, center) {
                             val r = size.height / 2
-                            drawCircle(Brush.radialGradient(0f to colour, 0.55f to colour.copy(alpha = 0.4f), 1f to colour.copy(alpha = 0f), center = center, radius = r), r, center, 1 - k)
+                            drawCircle(Brush.radialGradient(0f to Color.White, 0.32f to colour, 0.6f to colour.copy(alpha = 0.4f), 1f to colour.copy(alpha = 0f), center = center, radius = r), r, center, 1 - k)
                         }
                     }
-                    for (i in 0 until rank) {
-                        val u = part(ms, 700f + i * 120, i * 130f)
+                    for (i in 0 until hard.rings) {
+                        val u = part(ms, 820f + i * 120, i * 130f)
                         if (u <= 0 || u >= 1) continue
                         val k = BURST.transform(u)
-                        val grown = size * (0.75f + (0.75f + 0.25f * i) * k)
-                        drawRoundRect(colour, center - Offset(grown.width / 2, grown.height / 2), grown, CornerRadius(RadiusS.toPx()), Stroke(2.dp.toPx()), 0.9f * (1 - k))
+                        val grown = size * (0.75f + (1.35f + 0.2f * i) * k)
+                        val seen = 1 - part(k, 0.7f, 0.3f)
+                        for ((wide, share) in listOf(16.dp to 0.12f, 9.dp to 0.2f, 4.dp to 1f)) {
+                            drawRoundRect(colour, center - Offset(grown.width / 2, grown.height / 2), grown, CornerRadius(RadiusS.toPx()), Stroke(wide.toPx()), share * seen)
+                        }
                     }
+                    for (i in 0 until hard.sparks) spark(i, hard.sparks, ms, rank, colour, center, size.width)
                 },
                 Alignment.Center,
             ) {

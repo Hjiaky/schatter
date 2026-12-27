@@ -162,10 +162,16 @@ impl Rim {
             at: place,
             angle: (b.1 - a.1).atan2(b.0 - a.0),
             size: (0.42 + 0.5 * (std::f32::consts::PI * (w * 0.86).min(1.0)).sin())
-                * (1.0 - c as f32 * 0.1),
+                * (1.0 - c as f32 * 0.1)
+                // In a narrow crucible they are smaller, as all in it is, and
+                // closer: each gives less.
+                * (0.5 + 0.5 * self.mould.0 / 224.0),
             // Thirty of them lie on each other in the end: each gives less,
             // or all is one white spot.
-            seen: 0.62 * ((w - 0.08) / 0.3).clamp(0.0, 1.0) * (1.0 - 0.72 * w.powi(5)),
+            seen: 0.62
+                * ((w - 0.08) / 0.3).clamp(0.0, 1.0)
+                * (1.0 - 0.72 * w.powi(5))
+                * (0.6 + 0.4 * self.mould.0 / 224.0),
             tail: (std::f32::consts::PI * w.powf(1.4)).sin().max(0.0),
         }
     }

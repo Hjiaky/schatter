@@ -1,7 +1,10 @@
 package de.schatter.android.core
 
 import android.os.SystemClock
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
@@ -168,12 +171,14 @@ class Cases internal constructor(private val core: Core) {
 
     private suspend fun asked(server: String, t: String, answered: String, refusals: Map<String, String>, words: String, more: JsonObjectBuilder.() -> Unit): Opened {
         if (core.server(server)?.ready != true) return Opened(null, "$words.silent")
-        val answer = withTimeoutOrNull(10_000) {
-            core.frames.onSubscription { core.ask(server, t, more) }.first {
-                it.server == server &&
-                    ((it.t == answered && readItem(it.frame["item"]) != null) || (it.t == "error" && it.frame.text("ref") == t))
-            }.frame
-        } ?: return Opened(null, "$words.silent")
+        val answers = core.frames.onSubscription { core.ask(server, t, more) }.filter {
+            it.server == server &&
+                ((it.t == answered && readItem(it.frame["item"]) != null) || (it.t == "error" && it.frame.text("ref") == t))
+        }
+        // A new connection answers nothing asked on the old one: nobody waits for it any longer.
+        val gone = core.onlines.filter { it == server }
+        val answer = withTimeoutOrNull(10_000) { merge(answers.map { it.frame }, gone.map { null }).first() }
+            ?: return Opened(null, "$words.silent")
         val item = readItem(answer["item"])
         return if (item != null) Opened(item) else Opened(null, refusals[answer.text("code")] ?: "$words.other")
     }

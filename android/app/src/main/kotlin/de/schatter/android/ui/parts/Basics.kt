@@ -93,12 +93,14 @@ fun Modifier.press(
     label: String? = null,
     role: Role = Role.Button,
     onLong: (() -> Unit)? = null,
+    /** Whether what cannot be pressed is dimmed as a whole; else it says so itself. */
+    dims: Boolean = true,
 ): Modifier {
     val source = remember { MutableInteractionSource() }
     val down by source.collectIsPressedAsState()
     return this
         // The ground fades too, or a button that cannot be pressed looks as if it could.
-        .alpha(if (enabled) 1f else 0.5f)
+        .alpha(if (enabled || !dims) 1f else 0.5f)
         .clip(RoundedCornerShape(radius))
         .background(if (down && enabled) pressed else ground)
         .combinedClickable(source, indication = null, enabled = enabled, role = role, onLongClick = onLong, onClick = onClick)

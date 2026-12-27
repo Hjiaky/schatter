@@ -368,7 +368,7 @@ internal fun Prize(won: Art, shown: () -> Float, sparks: List<Spark>) {
             .graphicsLayer {
                 val rank = won.tier
                 val u = if (calm) 1f else COMES.transform((shown() / (420f + rank * 60)).coerceIn(0f, 1f))
-                val most = 1.06f + rank * 0.02f
+                val most = 1.08f + rank * 0.03f
                 val k = keyed(u, floatArrayOf(0f, 0.55f, 1f), floatArrayOf(0.55f, most, 1f))
                 scaleX = k
                 scaleY = k
