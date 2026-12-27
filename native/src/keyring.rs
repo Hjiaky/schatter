@@ -32,6 +32,8 @@ pub enum Why {
     /// There is none, or none was ever set up.
     None,
     /// It is locked, and the person was not asked or did not unlock it.
+    /// (DPAPI never is: who is logged in has it.)
+    #[cfg_attr(windows, allow(dead_code))]
     Locked,
     /// It did not answer in time.
     Late,
