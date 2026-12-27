@@ -858,6 +858,9 @@ planned above:
   web client first took the loss from the browser's streams; that is also the loss on the way from
   everyone else to the server, and one person's bad line made everybody's pictures small. Now the
   server says it (`line`).
+- **A capture is named or it is not.** The library takes packets with and without a `rid` on one line
+  where the answer had no `a=simulcast`. A client that sent both in turn moved, and told, every viewer
+  a thousand times in a thousand packets. The first packet now says which it is.
 - **VP8's counts are kept per viewer** in `layers::Vp8Counts`, not in `TrackOut` itself.
 - **The native client sends two sizes**, as an encoder on the processor for a third would cost more
   than it gives.

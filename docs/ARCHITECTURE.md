@@ -1621,8 +1621,15 @@ since a decoder that sees them jump waits for pictures that never were. (A
 picture number may have 7 bits, which start over every few seconds; from the
 first change on it goes out in 15, so that it can go on from any other.)
 
-**Bounds.** A viewer is moved once a second at most, and the whole pictures
-asked for to move them are rationed as their own requests are, with a longest
+Whether a capture comes in sizes or as one without a name is said by its
+first packet, and what comes the other way after it is dropped: where an
+answer names no sizes the library takes both on one line, and packets of
+either kind in turn would move every viewer with each.
+
+**Bounds.** A viewer is moved once a second at most, and told so once a second
+at most for each picture (three times at once, as where a share starts again);
+what was held back is said when its time has come, and only the newest of it.
+The whole pictures asked for to move them are rationed as their own requests are, with a longest
 wait of eight seconds, since everyone else who watches pays for them. A size
 has a budget of its own, a quarter (`l`) and a half (`m`) of what the
 operator lets through of one picture and never less than 64 kB/s; all of

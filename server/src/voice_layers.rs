@@ -133,6 +133,7 @@ impl Bench {
             if let Some(moved) = &mut out.moved {
                 *moved -= Duration::from_secs(3);
             }
+            out.says = TokenBucket::new(SHOWN_AT_ONCE, 1.0);
         }
     }
 }
@@ -407,6 +408,103 @@ async fn one_size_is_for_everyone() {
     b.run(200).await;
     assert_eq!(b.passed(0, screen, 1).await, 20);
     assert!(b.shown(2).is_empty());
+}
+
+/// The answer names no layers, and then packets come both under the names and
+/// under none: the library takes both. The first one says how the capture
+/// comes, and the others are not of it; if both were, everyone who watches
+/// would be moved, and told so, with every packet.
+#[tokio::test]
+async fn a_video_comes_in_several_or_in_one() {
+    for named_first in [true, false] {
+        let mut b = Bench::new(2).await;
+        b.clients[0].holds = Some(vec![]);
+        b.shows(Video::Screen, all(Video::Screen));
+        b.run(200).await;
+        let offer = b.clients[0].holds.take().unwrap().remove(0);
+        let plain: String = offer
+            .split_inclusive("\r\n")
+            .filter(|l| !l.starts_with("a=simulcast") && !l.starts_with("a=rid"))
+            .collect();
+        b.answer(0, &plain);
+        b.run(200).await;
+        let mid = b.slot(1, Video::Screen);
+        // Its low one is a stream the server heard of without a name. (The
+        // library's own sender cannot keep two such on one line apart; the
+        // foreign one this is about can.)
+        let (nameless, named) = (88_888.into(), 77_777.into());
+        let mut api = b.clients[0].rtc.direct_api();
+        for (ssrc, layer) in [(nameless, Layer::Low), (named, Layer::High)] {
+            api.declare_stream_tx(ssrc, None, mid, Some(Rid::from(layer.name())));
+        }
+        let mut api = b.peer(1).rtc.direct_api();
+        api.expect_stream_rx(nameless, None, mid, None);
+        b.looks(2, Video::Screen, Layer::High);
+        b.run(200).await;
+        let mut sender = Sender::new(mid);
+        let order = if named_first {
+            [Layer::High, Layer::Low]
+        } else {
+            [Layer::Low, Layer::High]
+        };
+        for layer in order.repeat(300) {
+            sender.send(&mut b, layer, WHOLE);
+            b.step().await;
+        }
+        b.run(50).await;
+        let expected = if named_first {
+            vec![Layer::High]
+        } else {
+            vec![]
+        };
+        assert_eq!(b.shown(2), expected, "the named first: {named_first}");
+        let seen = b.seen(2);
+        assert_eq!(seen.len(), 300);
+        assert!(seen.iter().all(|l| *l == order[0]), "{seen:?}");
+        // The next capture says anew which it is.
+        b.shows(Video::Screen, all(Video::Screen));
+        b.run(300).await;
+        let mid = b.slot(1, Video::Screen);
+        let mut sender = Sender::new(mid);
+        b.film(&mut sender, &[Layer::Low, Layer::High], WHOLE, 5)
+            .await;
+        assert_eq!(b.seen(2), [Layer::High; 5]);
+    }
+}
+
+/// However often a picture changes how it comes, who watches is told so
+/// three times at once and then once a second, and in the end what holds.
+#[tokio::test]
+async fn a_viewer_is_not_told_without_end() {
+    let mut b = Bench::new(2).await;
+    let began = Instant::now();
+    for n in 0..12 {
+        let several = n % 2 == 0;
+        b.shows(
+            Video::Screen,
+            several.then(|| layers::possible(Video::Screen)),
+        );
+        b.run(60).await;
+        let mut sender = Sender::new(b.slot(1, Video::Screen));
+        sender.named = several;
+        if n == 0 {
+            b.looks(2, Video::Screen, Layer::High);
+            b.run(60).await;
+        }
+        b.film(&mut sender, &[Layer::High], WHOLE, 3).await;
+    }
+    let told = b.shown(2).len();
+    let most = 3 + began.elapsed().as_secs() as usize + 1;
+    assert!((3..=most).contains(&told), "{told} of at most {most}");
+    b.said.clear();
+    // Nothing more comes, and what is still to be said is said.
+    b.run(1_800).await;
+    let last = b.said.iter().rev().find_map(|e| match e {
+        Event::Shown { layer, layers, .. } => Some((*layer, *layers)),
+        _ => None,
+    });
+    assert_eq!(last, Some((Layer::High, Layers::HIGH)));
+    assert_eq!(b.shown(2).len(), 1);
 }
 
 /// What a layer may take is counted, and what all of them take together.
