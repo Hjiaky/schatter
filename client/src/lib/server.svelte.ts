@@ -2893,7 +2893,7 @@ export class ServerConn {
         n: safeFileName(file.name),
         s: bytes[i].length,
         h: await sha256Hex(bytes[i] as BufferSource),
-        m: (file.type || 'application/octet-stream').slice(0, 100),
+        m: sentType(file),
         ...(spoiler ? { sp: true as const } : {}),
       })),
     );
@@ -2911,7 +2911,7 @@ export class ServerConn {
     if (talk && goes.reduce((a, b) => a + b.length, 0) > most && files.length) throw new Error(t('chat.eph.tooLarge', { size: formatBytes(most) }));
     const words = talk ? talk.seal('eph', me, id, meta ?? '', text) : text;
     if (words === null) throw new Error(t('chat.message.tooLong'));
-    const outer = talk ? outerFiles(await Promise.all(goes.map(async (b) => ({ s: b.length, h: await sha256Hex(b) })))) : meta;
+    const outer = talk ? outerFiles(await Promise.all(goes.map(async (b) => ({ s: b.length, h: await sha256Hex(b as BufferSource) })))) : meta;
     const sig = sign(this.hooks.identity(), ephemeralPayload(this.info.id, channelId, id, ts, ttl, outer ?? '', words));
     this.ephAdd({
       id,

@@ -64,6 +64,9 @@ try {
   if (theme) await context.addInitScript((id) => localStorage.getItem('schatter.settings') ?? localStorage.setItem('schatter.settings', JSON.stringify({ theme: id })), theme);
   const gus = await enter(context, 'Gus', claimLink);
   const me = await gus.evaluate(() => window.__schatter.identity.pub);
+  // A new server has cases off; Gus owns this one.
+  await gus.evaluate(() => window.__schatter.active.setCases(true));
+  await gus.waitForFunction(() => window.__schatter.active.casesOn);
 
   // Nine of one tier: the button is there, and says what is missing.
   stock(me, 0, 10);

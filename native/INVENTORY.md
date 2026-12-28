@@ -41,7 +41,7 @@ The words in the tables:
 | Sidebar, voice, screens, cameras, soundboard | 209 | 0 | 0 | 0 | 0 | 5 | 214 |
 | People, files, games | 239 | 0 | 0 | 0 | 0 | 0 | 239 |
 | Settings and dialogs | 200 | 1 | 0 | 0 | 0 | 4 | 205 |
-| **In all** | **1161** | **2** | **0** | **0** | **0** | **32** | **1195** |
+| **In all** | **1163** | **2** | **0** | **0** | **0** | **32** | **1197** |
 
 How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens, the small items, the last rows, the four differences closed after them (the archive of conversations a browser kept, counted until then as nothing the native client needs, is taken over now) and the motion of cases and films. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 

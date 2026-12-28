@@ -1120,7 +1120,15 @@ async fn the_collection() {
     .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
 
-    // Three cases from the owner: said at the top of the window.
+    // Three cases from the owner, who switches them on first (a new server
+    // has them off): said at the top of the window.
+    session
+        .act(&Action::Cases {
+            on: Some(true),
+            group: None,
+        })
+        .await
+        .unwrap();
     session
         .act(&Action::CaseGift {
             user: mo.clone(),
@@ -1236,6 +1244,13 @@ async fn a_case_open_and_idle() {
     })
     .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
+    session
+        .act(&Action::Cases {
+            on: Some(true),
+            group: None,
+        })
+        .await
+        .unwrap();
     session
         .act(&Action::CaseGift {
             user: mo.clone(),
