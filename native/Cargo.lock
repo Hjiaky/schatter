@@ -5281,7 +5281,7 @@ dependencies = [
 
 [[package]]
 name = "schatter-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aec3",
  "cpal",
@@ -5322,7 +5322,7 @@ dependencies = [
 
 [[package]]
 name = "schatter-game"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "getrandom 0.4.3",
  "hex",
@@ -5336,14 +5336,14 @@ dependencies = [
 
 [[package]]
 name = "schatter-gate"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "nnnoiseless",
 ]
 
 [[package]]
 name = "schatter-native"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -5430,7 +5430,7 @@ dependencies = [
 
 [[package]]
 name = "schatter-share"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cpal",
  "log",
@@ -5445,7 +5445,7 @@ dependencies = [
 
 [[package]]
 name = "schatter-skin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "image",
  "resvg",
@@ -5453,7 +5453,7 @@ dependencies = [
 
 [[package]]
 name = "schatter-video"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ashpd",
  "fabric_av1",

@@ -3,7 +3,7 @@
 Schatter as a desktop program written in Rust: text, voice and screen
 sharing, without a browser inside. It looks and works like the web client
 (the same themes, layout, words in English and German, and most of its
-features) and talks to the same servers. Version **0.1.0**. What it does and does not do yet is in
+features) and talks to the same servers. Version **0.1.1**. What it does and does not do yet is in
 [RELEASE.md](RELEASE.md), and thing by thing against the Electron client in
 [INVENTORY.md](INVENTORY.md); where it looks other than the web client, and why, in
 [LOOK.md](LOOK.md) (`./compare.sh` photographs both side by side). What a person at a real

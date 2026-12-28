@@ -1,3 +1,16 @@
+# 0.1.1
+
+Everything the server of 2026-12-28 brought, which the patch notes
+([CHANGELOG.md](../CHANGELOG.md), "Unreleased") tell of where they name the
+Rust client: cameras, encrypted direct messages, screens in more than one
+size, a sealed identity, bots, fusing, files for a time only. And a share
+for games that the processor fell short of once gets its size back.
+
+From this version on the program updates itself, to packages the release
+key signed.
+
+What follows was written for 0.1.0.
+
 # 0.1.0
 
 The first release of the native client: Schatter as a program of its own,
