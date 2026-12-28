@@ -185,9 +185,9 @@ a card's place by a test of `crates/video/src/mf.rs` (`cargo test -p
 schatter-video --lib the_systems_encoder`); a Windows Server needs its
 feature "Media Foundation" for that.
 
-**The encoder on the card was never run on a graphics card by its
-author** (`docs/ARCHITECTURE.md` → Known gaps). On a Linux machine with
-one:
+**The encoder on the card has run on one card**, a Radeon RX 9070 with
+Mesa 26.3 (`docs/ARCHITECTURE.md` → Known gaps). On a Linux machine with
+another:
 
 ```bash
 cargo test --locked -p schatter-video --test encoders -- --nocapture
@@ -196,7 +196,7 @@ cargo test --locked --release -p schatter-video --test speed -- --ignored --noca
 
 The first holds the card's stream to what the software encoder's is held
 to (and prints `SKIPPED` where no card encodes); the second prints how
-long a picture takes on each. The first also runs the code that drives
+long a picture takes on each (`--example steady` whether a share keeps its pace). The first also runs the code that drives
 the card against a stand-in for libva (`crates/video/tests/libva_stand_in.c`),
 for which it needs a C compiler and `libva-dev`; that part needs no card,
 and says when it could not be built.

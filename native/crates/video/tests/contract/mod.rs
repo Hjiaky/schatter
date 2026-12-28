@@ -199,8 +199,9 @@ pub fn holds_the_contract(make: Make, holds_rates: bool) {
     }
 
     // The rates are held to their range, and changed while it runs.
+    // (Not smaller: a Radeon RX 9070 encodes nothing 80 wide.)
     {
-        let mut encoder = make(64, 64, 15.0, 2_000_000);
+        let mut encoder = make(128, 128, 15.0, 2_000_000);
         encoder.set_bitrate(1).unwrap();
         assert_eq!(encoder.bitrate(), 50_000);
         encoder.set_bitrate(u32::MAX).unwrap();
@@ -225,7 +226,7 @@ pub fn holds_the_contract(make: Make, holds_rates: bool) {
             if step == 200 {
                 encoder.set_fps(20.0).unwrap();
             }
-            let frame = encoder.encode(&screen(64, 64, step), false).unwrap();
+            let frame = encoder.encode(&screen(128, 128, step), false).unwrap();
             if frame.is_empty() {
                 continue;
             }
@@ -244,12 +245,12 @@ pub fn holds_the_contract(make: Make, holds_rates: bool) {
         // A picture of another size is refused, and the stream goes on.
         assert!(encoder.encode(&screen(32, 32, 0), false).is_err());
         let wrong = I420 {
-            width: 64,
-            height: 64,
+            width: 128,
+            height: 128,
             data: vec![0; 10],
         };
         assert!(encoder.encode_i420(&wrong, false).is_err());
-        let frame = encoder.encode(&screen(64, 64, 300), false).unwrap();
+        let frame = encoder.encode(&screen(128, 128, 300), false).unwrap();
         if !frame.is_empty() {
             is_a_frame_of_the_stream(&frame);
             assert!(decoder.decode(&frame).unwrap().is_some());

@@ -104,6 +104,9 @@ pub struct Rate {
 pub const BUSY: f64 = 0.9;
 pub const BUSY_FOR: u32 = 3;
 pub const SPARE: f64 = 0.5;
+/// The same for the full size: more, since the work grows by less than the
+/// pixels do, and half would keep a share small that has room.
+const SPARE_SIZE: f64 = 0.7;
 pub const SPARE_FOR: u32 = 10;
 pub const SPARE_MOST: u32 = 160;
 /// Pictures a second a processor that falls short is brought to.
@@ -188,7 +191,7 @@ impl Rate {
         let room = match more {
             Some(step) if now < self.fps => each <= time(step) * SPARE,
             // At its full rate: the size, which is 9/4 of the work.
-            _ if self.cpu_held => each * 2.25 <= time(now) * SPARE,
+            _ if self.cpu_held => each * 2.25 <= time(now) * SPARE_SIZE,
             _ => false,
         };
         if !room {
@@ -420,6 +423,36 @@ mod tests {
         let plan = rate.tick(start);
         assert_eq!((plan.fps, plan.held), (60, false));
         assert!(!rate.processor_short());
+    }
+
+    /// Measured on a Radeon RX 9070 (1440p shared at 1080p60): 4.1 ms a
+    /// picture at the floor, 12 at full size. A game that loaded the
+    /// processor for a few seconds left such a share small for good.
+    #[test]
+    fn a_short_load_does_not_leave_a_game_small_for_good() {
+        let start = Instant::now();
+        let mut rate = Rate::new(start, 16_000_000, 60, true, false, None);
+        for _ in 0..BUSY_FOR {
+            rate.worked(20_000);
+        }
+        assert!(rate.tick(start).held);
+        for _ in 0..SPARE_FOR {
+            rate.worked(4_100);
+        }
+        assert!(!rate.tick(start).held);
+        // And full size, at what it takes there, is kept.
+        for _ in 0..SPARE_MOST {
+            rate.worked(12_000);
+        }
+        assert!(!rate.tick(start).held);
+        // One that would only just manage it stays small.
+        for _ in 0..BUSY_FOR {
+            rate.worked(20_000);
+        }
+        for _ in 0..SPARE_MOST {
+            rate.worked(5_900);
+        }
+        assert!(rate.tick(start).held);
     }
 
     const MBIT: u64 = 1_000_000;
