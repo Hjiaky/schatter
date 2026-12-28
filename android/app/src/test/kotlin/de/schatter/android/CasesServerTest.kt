@@ -13,6 +13,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,7 +57,10 @@ class CasesServerTest {
         core.add(link.address, link.invite, link.claim)
         val s = until { it.status == Status.READY && it.info != null && it.cases != null }
         val at = s.address
-        assertTrue(s.casesOn)
+        // A new server has cases off until its owner switches them on.
+        assertFalse(s.casesOn)
+        assertNull(core.act(at, "cases") { put("on", true) })
+        until { it.casesOn }
         assertEquals(0, s.cases?.n)
         assertEquals("cases.refused.none", core.cases.open(at).refused)
 

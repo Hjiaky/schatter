@@ -31,17 +31,17 @@ The words in the tables:
 
 ## Summary
 
-1195 lines in all: 1161 present, 2 partial, none absent, none that differs on purpose, none in work, 32 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The partial lines are the sound of a share on Windows, written and never run there, and who sees a new channel, of which one choice of four waits for its settings. (Before several sizes of a picture, the keyring and the encrypted conversations: 1167 lines, 1134 present. Before cameras: 1153 lines, 1120 present, 1 that differed. Before guest mode and the list of all channels' files, seven lines more: 1114 present, 1 partial. Before the motion of cases and the film's controls, three lines more, and the four differences closed with it: 1110 present, 31 only for a browser. Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1197 lines in all: 1163 present, 2 partial, none absent, none that differs on purpose, none in work, 32 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The partial lines are the sound of a share on Windows, written and never run there, and who sees a new channel, of which one choice of four waits for its settings. (Before several sizes of a picture, the keyring and the encrypted conversations: 1167 lines, 1134 present. Before cameras: 1153 lines, 1120 present, 1 that differed. Before guest mode and the list of all channels' files, seven lines more: 1114 present, 1 partial. Before the motion of cases and the film's controls, three lines more, and the four differences closed with it: 1110 present, 31 only for a browser. Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | differs | in work | n/a | lines |
 |---|---|---|---|---|---|---|---|
 | The Electron shell | 30 | 1 | 0 | 0 | 0 | 7 | 38 |
 | The app and the protocol | 288 | 0 | 0 | 0 | 0 | 16 | 304 |
-| The chat | 195 | 0 | 0 | 0 | 0 | 0 | 195 |
+| The chat | 197 | 0 | 0 | 0 | 0 | 0 | 197 |
 | Sidebar, voice, screens, cameras, soundboard | 209 | 0 | 0 | 0 | 0 | 5 | 214 |
 | People, files, games | 239 | 0 | 0 | 0 | 0 | 0 | 239 |
 | Settings and dialogs | 200 | 1 | 0 | 0 | 0 | 4 | 205 |
-| **In all** | **1161** | **2** | **0** | **0** | **0** | **32** | **1195** |
+| **In all** | **1163** | **2** | **0** | **0** | **0** | **32** | **1197** |
 
 How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens, the small items, the last rows, the four differences closed after them (the archive of conversations a browser kept, counted until then as nothing the native client needs, is taken over now) and the motion of cases and films. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
@@ -752,6 +752,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Ephemeral file chips: name, size, spoiler, remove | Chat.svelte:974-992 | chat.rs:1801-1829 | present | | - |
 | Ephemeral files: count limit, empty file, `chat.eph.tooLarge` for the sum | Chat.svelte:506-524 | chat.rs:2214-2256 | present | | - |
 | Ephemeral attach allowed by `limits.eph_files` and `attach` (always in DMs) | Chat.svelte:481-482 | chat.rs:1398-1401 | present | | - |
+| Photos in ephemeral messages lose their location data; size, hash and duplicates go by what is left | server.svelte.ts (`sendEphemeral`) | net.rs (`ephemeral`), ui/chat.rs (`submit_eph`: `prefs.strip_location`) | present | | - |
 | Ephemeral send (`eph` frames with ttl, no pings) | Chat.svelte:592-608 | chat.rs:2260-2318 | present | | - |
 | Ephemeral refused: text and files come back into the composer, with a notice | Chat.svelte:594-602 | native/src/ui/chat.rs:1905-1926 (`eph_refused`: text and picks come back, only where typed) | present | - | - |
 | Ephemeral text is never kept as a draft | Chat.svelte:432 | chat.rs:364-368, 355-360 | present | | - |
@@ -806,6 +807,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | "Checking…" on the tile while it is fetched | Attachments.svelte:141-142 | native/src/ui/rich.rs:704-710 (`chat.file.checking`), native/src/ui/chat.rs:706-714 (`saving`) | present | - | - |
 | Failure shown under the tile | Attachments.svelte:165 | native/src/ui/rich.rs:763-790 (`Played::Failed` under the tile), native/src/ui/chat.rs:716-745 (`saved`; known reasons in words, others cut) | present | Reasons not in the known list stay English | - |
 | Play button for sound and film up to 64 MB, checked, played inline (`chat.file.play`) | Attachments.svelte:53, 75-80, 128-133, 146-150; files.ts:230-232 | native/src/film/, native/src/ui/film.rs, native/src/ui/rich.rs (`files`) | present | films of H.264, VP8, VP9 and AV1 (HEVC is a download), a sound up to 64 MiB of any length, three files at once (`film::Players`, a track of the mixer each) | - |
+| A sound or film whose type says nothing is played by the ending of its name; sent with its type (`playedType`, `sentType`) | files.ts (`playedType`, `sentType`); Attachments.svelte (`kindOf`) | native/src/fetch.rs (`played_type`, `mime_of`), native/src/ui/chat.rs (`FileView.mime`) | present | native looks at a file's first bytes before its name when it sends | - |
 | A film's controls come and go with the pointer, a menu of speeds (`playbackRate`, pitch kept), full screen, a player's keys (Space, K, ← →, ↑ ↓, M, F) | the browser's `<video controls>` | native/src/ui/film.rs (`controls`, `film_speeds_view`, `film_large`, `player_key`); native/src/film/mod.rs (`show_controls`, `set_rate`), film/stretch.rs | present | hidden controls still take a press; the menu holds the speeds alone (no picture-in-picture, no download); in a message under 400 points wide the volume is its button alone | - |
 
 ### Lightbox.svelte
@@ -857,6 +859,7 @@ Native today: `Dialog::Picture` (dialogs.rs:2917-2946): the name as title, a clo
 | Text with formatting, mentions | Ephemeral.svelte:61-63 | chat.rs:2438-2443 | present | Native also folds long ones | - |
 | File tile: name, progress while arriving/sending, size when there, error | Ephemeral.svelte:75-84 | chat.rs:2446-2474 | present | Percent for the bar | - |
 | File download once whole | Ephemeral.svelte:85-89 | chat.rs:2486-2495, 2365-2382 | present | Asks where to save | - |
+| Sound and film played in the message, the download beside the player; over when the message goes | Ephemeral.svelte (`playing`, `eph-play`) | native/src/ui/chat.rs (`eph_message`, `eph_key`), rich.rs (`play_button`, `player_box`), net.rs (`play_held`), ui.rs (`forget_gone_eph`) | present | - | - |
 | Spoiler cover on a file, click shows | Ephemeral.svelte:67, 92-94 | chat.rs:2182, 2475-2485 | present | | - |
 | Arrived pictures shown inline, click opens the viewer | Ephemeral.svelte:25-34, 70-74, 117-119 | native/src/ui/chat.rs:3565-3620 (`chat-eph-pic-`, 400x300 box, opens the viewer with `Wanted::Eph`) | present | - | - |
 | Own status: `chat.eph.sending`, `chat.eph.sendingFiles`, `chat.eph.reachedNobody`, `chat.eph.reached` | Ephemeral.svelte:101-112 | chat.rs:2185-2198, 2508-2510 | present | | - |
@@ -954,7 +957,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Per-person local mute | none (volume 0 only) | none (volume 0 only) | present | same on both | |
 | Moderator: mute in voice / disconnect from voice | PersonCard.svelte:669-672 | ui/members.rs:1032-1061 (menu and card of the occupant) | present |  |  |
 | Watch / stop watching a screen (button on the occupant, only in the same call) | Sidebar.svelte:505-524; voice.svelte.ts:623-638 | ui/sidebar.rs:583-608; ui.rs:3159 | present |  |  |
-| "Sharing a screen" mark where one cannot watch (not in the call, or oneself) | Sidebar.svelte:525-529 | ui/sidebar.rs:609-619 | present |  |  |
+| "Sharing a screen" mark where one cannot watch (not in the call, or oneself) | Sidebar.svelte:525-529 | ui/sidebar.rs (`quiet_mark`) | present | the same sign as the button above, in size, place and colour; the accent only for a screen that is watched |  |
 | At most nine screens and cameras watched, together | voice.svelte.ts (`mayWatch`, the server's `limits.watched`; no limit where it names none) | ui.rs (`MAX_WATCHED`, 9, and `limits.watched`; notice `voice.camera.most`), net.rs `MAX_DECODERS` | present | each is a decoder thread of its own here, so the nine hold on an older server too | |
 
 ### Sidebar.svelte: voice panel
@@ -1153,7 +1156,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Tone: left / someone left / ended on purpose | voice.svelte.ts:424, 1018, 1064-1068 | ui.rs:1700, 2710-2712, 2738; net.rs:337 | present |  |  |
 | Tone: someone starts sharing | voice.svelte.ts:1069-1072 | ui.rs:2702-2704; net.rs:338 | present |  |  |
 | Tone: poke (knocks twice) | voice.svelte.ts:1884-1885; app.svelte.ts:512 | ui.rs:2598; net.rs:339 | present |  |  |
-| Tones: mute (480→320 Hz), unmute (320→480), deafen (400→220), undeafen (220→400) | voice.svelte.ts:433, 449, 1895-1898 | ui.rs:2741-2744; net.rs:341-348 | present |  |  |
+| Tones: mute, unmute (two dry knocks, falling and rising), deafen, undeafen (a long glide down and up) | tones.ts, voice.svelte.ts `cue`; made of data/tones.json | crates/audio/src/tones.rs, of the same file | present | the same samples, tested on both sides |  |
 | Tones switch and their own volume | voice.svelte.ts:1871, 1901 | ui.rs:2746-2750 (`cue_volume`); ui/settings.rs | present |  |  |
 | Window asks for attention when someone joins/leaves/shares (setting) | voice.svelte.ts:363, 1062-1071; app.svelte.ts:188, 385-392 | attention.rs:1-140 (X11 demands-attention, Wayland xdg-activation, Windows `FlashWindowEx`); ui.rs:2690-2730 (`attend`), 2598, 2620, 3909-3913 | present | verified: join, leave, stream, poke and DM each call `attend`; stops when the window is in front (`fronted`); settings ui/settings.rs:1539-1555 |  |
 | Reasons voice ended on purpose (moved, channel deleted, kicked, timed out, no access) | voice.svelte.ts:50-59, 1010-1020 | net.rs:4376-4397 | present | as a note that stays until clicked |  |

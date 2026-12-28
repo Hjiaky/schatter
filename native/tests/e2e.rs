@@ -1537,7 +1537,10 @@ async fn the_program_from_the_outside() {
         l.starts_with("TRACE gate ") && l.contains("Voice")
     })
     .await;
-    bot.run(Duration::from_millis(400)).await;
+    // The tone that said the microphone is on again is taken out of it, as
+    // an echo would be, and for that moment this one is not steady: the
+    // gate takes some two seconds to know it for what it is again.
+    bot.run(Duration::from_secs(3)).await;
     let before = bot.audio[&track].len();
     bot.run(Duration::from_secs(2)).await;
     assert!(

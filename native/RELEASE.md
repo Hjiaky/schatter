@@ -95,7 +95,8 @@ that leaves open; [TRY.md](TRY.md) is the order in which to look at it.
   message.
 - **Ephemeral messages.** Text and files (8 MB in all) to whoever is
   connected now and may see the channel, in conversations too; pictures
-  among them shown, and opened in the viewer; kept by
+  among them shown, and opened in the viewer, sounds and films played as
+  in any message for as long as theirs is there; kept by
   nobody, here only in memory, and gone when the time the sender chose
   runs out, when dismissed, or when the program ends. Ctrl+E or the timer
   in the line to write in. Files arrive in pieces and are checked against

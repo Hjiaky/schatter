@@ -321,6 +321,9 @@ try {
   // Ten cases for the one who is measured, then the owner goes: one page is left in the browser.
   await olivia.waitForFunction((id) => !!window.__schatter.active.members[id], gusId);
   if (!flag('--rest')) {
+    // A new server has cases off.
+    await olivia.evaluate(() => window.__schatter.active.setCases(true));
+    await olivia.waitForFunction(() => window.__schatter.active.casesOn);
     if (!(await olivia.evaluate((id) => window.__schatter.active.giftCases(id, 10), gusId))) throw new Error('the owner could not give cases');
     await gus.waitForFunction(() => window.__schatter.active.cases.n === 10);
     // The news of them would lie over the window for the whole run.

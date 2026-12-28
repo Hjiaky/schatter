@@ -9,6 +9,7 @@
 
 use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -45,6 +46,26 @@ async fn server_with(
         let _ = server.serve(std::future::pending::<()>()).await;
     });
     (url, claim)
+}
+
+/// Cases on, which a new server has off: asked for by its owner, whose
+/// program keeps its identity in `app` and is not running.
+async fn cases_on(url: &str, app: &std::path::Path) {
+    let owner =
+        Identity::import(&std::fs::read_to_string(app.join("identity.json")).unwrap()).unwrap();
+    let (mut session, _) = Session::connect(&owner, &Options::new(url)).await.unwrap();
+    session
+        .act(&Action::Cases {
+            on: Some(true),
+            group: None,
+        })
+        .await
+        .unwrap();
+    wait(&mut session, "cases on", |f| match f {
+        Frame::Server { server } if server.features.iter().any(|x| x == "cases") => Some(()),
+        _ => None,
+    })
+    .await;
 }
 
 struct App {
@@ -1120,7 +1141,15 @@ async fn the_collection() {
     .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
 
-    // Three cases from the owner: said at the top of the window.
+    // Three cases from the owner, who switches them on first (a new server
+    // has them off): said at the top of the window.
+    session
+        .act(&Action::Cases {
+            on: Some(true),
+            group: None,
+        })
+        .await
+        .unwrap();
     session
         .act(&Action::CaseGift {
             user: mo.clone(),
@@ -1236,6 +1265,13 @@ async fn a_case_open_and_idle() {
     })
     .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
+    session
+        .act(&Action::Cases {
+            on: Some(true),
+            group: None,
+        })
+        .await
+        .unwrap();
     session
         .act(&Action::CaseGift {
             user: mo.clone(),
@@ -1357,6 +1393,7 @@ async fn the_shelf_keeps_its_pictures_while_cases_are_opened() {
     );
     app.expect("in", |l| l.starts_with("TRACE cases n=")).await;
     drop(app);
+    cases_on(&url, &scratch.join("app")).await;
     let wrote = Command::new("python3")
         .arg("-c")
         .arg(
@@ -1444,12 +1481,18 @@ async fn ten_items_are_fused_into_one() {
     std::fs::create_dir_all(&scratch).unwrap();
     let (url, claim) = server(scratch.join("server"), "Harbour").await;
     let claim = claim.unwrap();
+    // In a light theme, whatever the system's is: the crucible is told from
+    // what is round it by how dark it is.
+    let app_dir = scratch.join("app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::write(app_dir.join("settings.json"), r#"{"theme":"moss-light"}"#).unwrap();
     let mut app = App::start(
         &["--address", &url, "--claim", &claim, "--name", "Mo"],
         &scratch.join("app"),
     );
     app.expect("in", |l| l.starts_with("TRACE cases n=")).await;
     drop(app);
+    cases_on(&url, &scratch.join("app")).await;
     let db = scratch.join("server").join("schatter.db");
     let sql = |script: &str| {
         let done = Command::new("python3")
@@ -2074,6 +2117,167 @@ async fn a_film_in_the_chat() {
     app.expect("on", |l| l == "TRACE play playing").await;
     app.expect("over", |l| l == "TRACE play done").await;
     screenshot("film-6-over");
+}
+
+/// The play button on the tile of a sound, the message's last file.
+const SOUND_PLAY: (u32, u32) = (685, 826);
+
+/// A sound whose sender's system knew no type for it: its name says what
+/// it is, so that it has a play button and plays, the download still on
+/// the tile beside its player.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn a_sound_without_a_type_in_the_chat() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-sound-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Reel").await;
+
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    let sound = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/films/tone.flac"
+    ))
+    .unwrap();
+    let hash = upload(&mut session, &url, &general, &sound).await;
+    let meta = serde_json::json!({ "files": [{
+        "h": hash, "n": "tone.flac", "s": sound.len(), "m": "application/octet-stream",
+    }] })
+    .to_string();
+    session.say(&general, "", Some(&meta)).await.unwrap();
+
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    app.expect("online", |l| l.starts_with("TRACE online Reel"))
+        .await;
+    app.expect("ready", |l| l.starts_with("TRACE ready")).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    screenshot("sound-1-tile");
+    click(SOUND_PLAY.0, SOUND_PLAY.1);
+    app.expect("playing", |l| l == "TRACE play playing").await;
+    screenshot("sound-2-playing");
+    app.expect("over", |l| l == "TRACE play done").await;
+}
+
+/// The play button on the tile of a film in an ephemeral message, and the
+/// one of its player that shows it large.
+const EPH_PLAY: (u32, u32) = (685, 826);
+const EPH_LARGE: (u32, u32) = (796, 778);
+
+/// A film in an ephemeral message: played from the bytes that came, large
+/// too, and over with its message when that has had its time, the large
+/// view closed and the window a window again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn a_film_in_an_ephemeral_message() {
+    let _alone = ONE_WINDOW.lock().await;
+    let scratch = std::env::temp_dir().join(format!("schatter-ephfilm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (url, claim) = server(scratch.join("server"), "Reel").await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&url);
+    options.claim = claim;
+    let (mut session, ready) = Session::connect(&olivia, &options).await.unwrap();
+    let general = ready
+        .channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Text)
+        .unwrap()
+        .id
+        .clone();
+    session
+        .act(&Action::InviteCreate {
+            max_uses: None,
+            expires_in: None,
+        })
+        .await
+        .unwrap();
+    let invite = wait(&mut session, "an invite", |f| match f {
+        Frame::Invite { code } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    let mut app = App::start(
+        &["--address", &url, "--invite", &invite, "--name", "Mo"],
+        &scratch.join("app"),
+    );
+    app.expect("online", |l| l.starts_with("TRACE online Reel"))
+        .await;
+    app.expect("ready", |l| l.starts_with("TRACE ready")).await;
+
+    // Sent without a type: played by its name, as in any message.
+    let film = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/films/look.mp4")).unwrap();
+    let file = schatter_core::ephemeral::File {
+        name: "reel.mp4".into(),
+        size: film.len() as u64,
+        hash: schatter_core::ephemeral::hash(&film),
+        mime: "application/octet-stream".into(),
+        spoiler: false,
+    };
+    let eph = schatter_core::new_id().unwrap();
+    let packed = session
+        .pack(&general, &eph, &[file], vec![Arc::new(film.clone())])
+        .unwrap();
+    session
+        .ephemeral_as(&eph, &general, "", &packed, 25)
+        .await
+        .unwrap();
+    wait(&mut session, "it sent", |f| {
+        matches!(f, Frame::EphSent { id, relay: true, .. } if *id == eph).then_some(())
+    })
+    .await;
+    session.eph_piece(&eph, 0, 0, &film).await.unwrap();
+    app.expect("the film whole", |l| {
+        l == format!("TRACE eph-file reel.mp4 {}", film.len())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("eph-1-tile");
+    click(EPH_PLAY.0, EPH_PLAY.1);
+    app.expect("playing", |l| l == "TRACE play playing").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("eph-2-playing");
+    click(EPH_LARGE.0, EPH_LARGE.1);
+    app.expect("large", |l| l == "TRACE dialog film").await;
+    app.expect("full screen", |l| l == "TRACE film full screen")
+        .await;
+    // The view closes and the player ends with the message, each saying so
+    // on its own: in either order.
+    let (window, over) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    app.expect("a window again, and over with its message", |l| {
+        window.set(window.get() || l == "TRACE film window");
+        over.set(over.get() || l == "TRACE play stopped");
+        window.get() && over.get()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("eph-3-gone");
 }
 
 /// Cards: the picture behind one's own, decided here before and brought

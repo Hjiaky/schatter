@@ -328,7 +328,9 @@ sender                     server                          everyone here now
   `schatter-eph-v1\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{ttl}\n{meta}\n{content}`.
   `meta` is empty or `{"files":[{n, s, h, m, sp?}]}` and nothing else, so
   each file is signed by its SHA-256 along with the text. `ttl` is how long
-  the author wants it shown, 10 seconds to a day.
+  the author wants it shown, 10 seconds to a day. Photos lose their
+  location data first, as uploads do, unless the setting is off: the size
+  and the hash that are signed are those of what is sent.
 - The server checks it like a message, and refuses one whose `ts` is more
   than ten minutes from its own clock, and hands it to the connections that
   may see the channel now, except those of people who blocked the author.
@@ -370,7 +372,8 @@ sender                     server                          everyone here now
   hashes, and holds at most 64 MB of incoming files, 128 MB of files in all,
   200 messages and 20 from any one author. It keeps everything in
   the tab's memory, counts the time down, and forgets it when the time is up,
-  when it is dismissed, or when the page is reloaded. A notification for one
+  when it is dismissed, or when the page is reloaded. A sound or film among
+  the files plays from there, and ends with its message. A notification for one
   never says what it says: the system keeps notifications longer.
 - The Rust core checks the same before it passes one on: a signature that
   does not hold is reported as forged, one from another time is dropped
@@ -383,7 +386,10 @@ sender                     server                          everyone here now
   signed sizes and 8 MB, checking each against its hash
   (`ephemeral::Incoming`). The native client holds them in memory like
   the web client (64 MB on their way in, 128 MB of whole files, 200
-  messages a server), counts the time down from when the author signed
+  messages a server), plays a sound or film of theirs from there on the
+  players of the chat (`Cmd::PlayHeld`: a copy of 8 MB at most for each of
+  the three) and ends it with its message, also in the large view, counts
+  the time down from when the author signed
   it, shows each once while it runs even if a server passes it on again,
   writes a file only where the person saves it, and is written in with
   Ctrl+E.
@@ -821,7 +827,11 @@ server → cases {cases, add?, drop?, gained?, by?}
   and `cases_switch` always, so a client learns of the switch from the
   `server` frame, as with tables. Off, nothing is earned, opened or
   given; what people hold and wear stays, and they still choose what to
-  wear and what to throw away. A new server has cases on.
+  wear and what to throw away. A new server has cases off: opening one
+  is a game of chance, so a server has them only when its owner went
+  looking for the switch (meta `cases` is `on`; nothing, or anything
+  else, is off). A server from before this default that never had the
+  switch touched has them off after the update too.
 - **Earning** is counted by the server and by nothing else (`cases.rs`,
   `App::cases_tick`): every 20 seconds it looks who is in which voice
   channel, and whoever counted at the last look and still does is
@@ -2630,7 +2640,13 @@ draw the pictures out of cases as Chromium does
   whole and held to its signed hash (one request at a time and at most two
   under way, those given up on included), a sound (type audio) and a film
   (type video) each up to 64 MiB, the web's `CHECKED_MAX`, and handed
-  over as its bytes. What its sender said chooses how it is played (a
+  over as its bytes. A type that says nothing (none,
+  `application/octet-stream`, `application/ogg`: a system that does not
+  know the ending) is made up for by the ending of the signed name, and a
+  sound's ending wins over a film's type (`.m4a`, `.mka`), in both clients
+  alike (`played_type` in `fetch.rs`, `playedType` in `files.ts`); any
+  other type stays what it is, whatever the name.
+  What its sender said chooses how it is played (a
   sound's pictures, if it has any, are not shown; a film whose pictures
   are not played is refused); the bytes have to be that. Each is played
   by a thread of its player, `film`, that lives while a

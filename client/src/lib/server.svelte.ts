@@ -79,7 +79,7 @@ import {
   type Seal,
   type SealedFile,
 } from './dm';
-import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, ephFiles, filedAs, filesLabel, mediaType, parseMetaFiles, parseTtl, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { CHECKED_MAX, SLOWED, THUMB_MAX, bodyUpTo, ephFiles, filedAs, filesLabel, heldType, mediaType, parseMetaFiles, parseTtl, pictureType, safeFileName, sentType, sha256Hex, stripMetadata, thumbnail } from './files';
 import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem, readTakes } from './cases';
 import { CHANNEL_ID, MSG_ID, USER_ID, readFrame } from './frames';
 import { snippet } from './inbox';
@@ -2867,23 +2867,33 @@ export class ServerConn {
   /**
    * Sends an ephemeral message: to whoever may see the channel and is connected now, stored by
    * nobody. Files go after it in pieces, each when the server says the last was passed on.
+   * Photos go without where they were taken, as uploads do: what is measured, signed, sent and
+   * shown here is what is left of them.
    */
   async sendEphemeral(channelId: string, content: string, files: { file: File; spoiler: boolean }[], ttl: number): Promise<void> {
     const text = content.trim();
     if ((!text && !files.length) || !this.info || !this.me) return;
     const lim = this.info.limits;
     const most = lim?.eph_files ?? 0;
-    const total = files.reduce((a, f) => a + f.file.size, 0);
-    if (files.length && total > most) throw new Error(t('chat.eph.tooLarge', { size: formatBytes(most) }));
+    const tooLarge = () => new Error(t('chat.eph.tooLarge', { size: formatBytes(most) }));
+    // What is too large by itself is not read.
+    if (files.some((f) => f.file.size > most)) throw tooLarge();
     if (lim?.files_per_msg && files.length > lim.files_per_msg) throw new Error(tn('core.msg.filesPerMsg', lim.files_per_msg));
     if (files.some((f) => f.file.size === 0)) throw new Error(t('core.file.empty'));
-    const bytes = await Promise.all(files.map(async (f) => new Uint8Array(await f.file.arrayBuffer())));
+    const strip = this.hooks.stripLocation();
+    const bytes = await Promise.all(
+      files.map(async (f) => {
+        const read = new Uint8Array(await f.file.arrayBuffer());
+        return strip ? stripMetadata(read) : read;
+      }),
+    );
+    if (bytes.reduce((a, b) => a + b.length, 0) > most) throw tooLarge();
     const listed: MetaFile[] = await Promise.all(
       files.map(async ({ file, spoiler }, i) => ({
         n: safeFileName(file.name),
-        s: file.size,
-        h: await sha256Hex(bytes[i]),
-        m: (file.type || 'application/octet-stream').slice(0, 100),
+        s: bytes[i].length,
+        h: await sha256Hex(bytes[i] as BufferSource),
+        m: sentType(file),
         ...(spoiler ? { sp: true as const } : {}),
       })),
     );
@@ -2901,7 +2911,7 @@ export class ServerConn {
     if (talk && goes.reduce((a, b) => a + b.length, 0) > most && files.length) throw new Error(t('chat.eph.tooLarge', { size: formatBytes(most) }));
     const words = talk ? talk.seal('eph', me, id, meta ?? '', text) : text;
     if (words === null) throw new Error(t('chat.message.tooLong'));
-    const outer = talk ? outerFiles(await Promise.all(goes.map(async (b) => ({ s: b.length, h: await sha256Hex(b) })))) : meta;
+    const outer = talk ? outerFiles(await Promise.all(goes.map(async (b) => ({ s: b.length, h: await sha256Hex(b as BufferSource) })))) : meta;
     const sig = sign(this.hooks.identity(), ephemeralPayload(this.info.id, channelId, id, ts, ttl, outer ?? '', words));
     this.ephAdd({
       id,
@@ -2911,7 +2921,7 @@ export class ServerConn {
       at: ts,
       until: ts + ttl * 1000,
       // What we send, we can see: the type comes from the bytes, as for every file shown.
-      files: listed.map((f, i) => ({ ...f, got: 0, url: URL.createObjectURL(new Blob([bytes[i]], { type: pictureType(bytes[i]) })) })),
+      files: listed.map((f, i) => ({ ...f, got: 0, url: URL.createObjectURL(new Blob([bytes[i] as BlobPart], { type: heldType(bytes[i], f) })) })),
       ...(talk ? { seal: 'open' as const } : {}),
       mine: true,
       sending: true,
@@ -3158,7 +3168,7 @@ export class ServerConn {
       f.error = t('core.file.notSigned');
       return;
     }
-    f.url = URL.createObjectURL(new Blob([bytes], { type: pictureType(bytes) }));
+    f.url = URL.createObjectURL(new Blob([bytes], { type: heldType(bytes, f) }));
     this.ephKept += f.s;
     if (item.files.every((x) => x.url || x.error)) {
       this.ephParts.delete(item.id);
@@ -3243,8 +3253,8 @@ export class ServerConn {
 
   /**
    * The same for sound and film, to be played from what was checked and not from the server's
-   * address: under the type its sender signed if that is one of the two, which a player needs
-   * and which makes no page of it.
+   * address: under the type it is played as (`playedType`), which a player needs and which makes no
+   * page of it.
    */
   async checkedMedia(hash: string, name: string, type: string): Promise<string> {
     return URL.createObjectURL(await this.checkedBlob(hash, name, CHECKED_MAX, mediaType(type) ?? undefined));
@@ -3446,7 +3456,7 @@ export class ServerConn {
     const lead = thumb?.blob.size ?? 0;
     if (thumb) await this.transfer(channelId, thumb.blob, thumbHash!, opts.signal, (n) => opts.onProgress(n, total));
     await this.transfer(channelId, new Blob([bytes as BlobPart]), h, opts.signal, (n) => opts.onProgress(lead + n, total));
-    const out: MetaFile = { h, n: safeFileName(file.name), s: bytes.length, m: (file.type || 'application/octet-stream').slice(0, 100) };
+    const out: MetaFile = { h, n: safeFileName(file.name), s: bytes.length, m: sentType(file) };
     if (thumb) Object.assign(out, { w: thumb.w, ht: thumb.h, t: thumbHash });
     if (opts.spoiler) out.sp = true;
     return out;

@@ -20,6 +20,12 @@ the server and gets the same changes as soon as the server is updated.
 - In the Rust client the buttons over narrow screens, such as phones shared
   beside each other, are no longer cut off or over each other.
 
+**Cases**
+- Cases are off on a new server. Opening one is a game of chance, so only
+  an owner who goes looking for it switches them on, in the server's
+  settings. A server whose owner never touched the switch has them off
+  after the update too; what people hold and wear stays.
+
 **Collection**
 - Ten items of one tier can be fused into one of the next: grey into green,
   up to purple into gold. In the collection, "Fuse…" puts a crucible where
@@ -153,14 +159,31 @@ the server and gets the same changes as soon as the server is updated.
 - Ctrl+C copies the text you selected, also when it is all of a message.
   The name and the time are only added where more than one message is
   selected. In the Rust client too.
+- Photos in ephemeral messages lose their location data before they are
+  sent, as uploads do: until now they kept it, whatever the setting said.
+  In the Rust client too.
 - "Copy text" and "Select all" stand first in the menu of a message, in
   both clients.
+- FLAC and AAC files, and MP3 files without tags, now have a play button
+  when they were sent from the Rust client, and an M4A plays as a sound,
+  not as a black film. A sound or film sent without its type is played by
+  the ending of its name, also in messages already sent. In both clients.
+- A sound or film in an ephemeral message plays there too, with the
+  download beside the player, and stops when the message goes. In both
+  clients.
 
 **Screens**
 - A screen you watch can be taken out into a window of its own, made as
   large or small as you like: the button with the arrow on it. That works
   for each screen you watch, and it is then gone from the app. Close the
   window and it is back. In the browser, the app and the Rust client.
+
+**Tones**
+- New tones, each easy to tell from the others. Someone comes or goes: two
+  soft notes, up or down. Someone shares their screen: a short note twice
+  and a higher one after it. A poke: a small bell, struck twice. Your
+  microphone off and on: two dry knocks. Your headphones off and on: one
+  long glide. In the browser, the app, the Rust client and on Android.
 
 **Rust client**
 - Whoever watches your screen sees it as it is now. A share of more than

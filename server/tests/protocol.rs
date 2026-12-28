@@ -8917,6 +8917,11 @@ impl Client {
         }
     }
 
+    /// The owner switches cases on, which a new server has off.
+    async fn cases_on(&mut self) {
+        self.acted(json!({"k": "cases", "on": true})).await;
+    }
+
     /// The owner gives `user` `n` cases.
     async fn give(&mut self, user: &str, n: u32) {
         self.acted(json!({"k": "case_gift", "user": user, "n": n}))
@@ -8992,14 +8997,16 @@ async fn the_picture_behind_a_card_is_checked_and_told_only_when_it_changes() {
     let mut mo = others.pop().unwrap();
     let mut mia = others.pop().unwrap();
 
-    // The server says what it takes, and that it has cards and cases.
+    // The server says what it takes, and that it has cards and could have
+    // cases. Opening one is a game of chance: a new server has them off.
     let limits = &ready["server"]["limits"];
     assert_eq!(limits["card"], 256 * 1024);
     assert_eq!(limits["card_width"], 1536);
     assert_eq!(limits["card_height"], 512);
-    for feature in ["card", "cases", "cases_switch"] {
+    for feature in ["card", "cases_switch"] {
         assert!(lists(&ready["server"], feature), "{feature}");
     }
+    assert!(!lists(&ready["server"], "cases"));
     assert!(ready["me"]["card"].is_null());
 
     // Mia sets one: everyone learns its name and can fetch it. Her avatar
@@ -9094,6 +9101,7 @@ async fn the_picture_behind_a_card_is_checked_and_told_only_when_it_changes() {
 #[tokio::test]
 async fn cases_are_given_by_the_owner_alone_and_told_to_the_receiver_alone() {
     let (server, mut owner, ready, mut others) = server_with(&["Mia", "Mo", "Ada"]).await;
+    owner.cases_on().await;
     let mut ada = others.pop().unwrap();
     let mut mo = others.pop().unwrap();
     let mut mia = others.pop().unwrap();
@@ -9222,6 +9230,7 @@ async fn cases_are_given_by_the_owner_alone_and_told_to_the_receiver_alone() {
 #[tokio::test]
 async fn a_case_gives_what_the_server_rolls_and_only_while_there_is_one() {
     let (server, mut owner, _, mut others) = server_with(&["Mia", "Mo"]).await;
+    owner.cases_on().await;
     let mut mo = others.pop().unwrap();
     let mut mia = others.pop().unwrap();
     let open = json!({"t": "case_open"});
@@ -9338,6 +9347,7 @@ async fn a_case_gives_what_the_server_rolls_and_only_while_there_is_one() {
 #[tokio::test]
 async fn whoever_holds_all_one_can_connects_and_is_told_changes_only() {
     let (server, mut owner, _, mut others) = server_with(&["Mia", "Mo"]).await;
+    owner.cases_on().await;
     let mut mo = others.pop().unwrap();
     let mia = others.pop().unwrap();
     stock(&server, &mia.id, 0, MAX_ITEMS);
@@ -9441,6 +9451,7 @@ async fn whoever_holds_all_one_can_connects_and_is_told_changes_only() {
 #[tokio::test]
 async fn an_item_is_worn_by_its_owner_alone_and_told_when_it_changes() {
     let (server, mut owner, _, mut others) = server_with(&["Mia", "Mo"]).await;
+    owner.cases_on().await;
     let mut mo = others.pop().unwrap();
     let mut mia = others.pop().unwrap();
     owner.give(&mia.id, 2).await;
@@ -9666,6 +9677,7 @@ fn apply(held: &mut Vec<Value>, frame: &Value) {
 #[tokio::test]
 async fn ten_items_of_a_tier_make_one_of_the_next_or_nothing_happens() {
     let (server, mut owner, ready, mut others) = server_with(&["Mia", "Mo", "Ada"]).await;
+    owner.cases_on().await;
     let dir = server.dir.clone();
     let mut ada = others.pop().unwrap();
     let mut mo = others.pop().unwrap();
@@ -9826,7 +9838,8 @@ async fn ten_items_of_a_tier_make_one_of_the_next_or_nothing_happens() {
 /// on every device to what the database holds.
 #[tokio::test]
 async fn the_same_items_are_never_fused_twice() {
-    let (server, _owner, _, mut others) = server_with(&["Mia"]).await;
+    let (server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    owner.cases_on().await;
     let mia = others.pop().unwrap();
     const ROUNDS: usize = 8;
     let ids = stock_of(&server, &mia.id, 1, 2, ROUNDS * 11);
@@ -9891,7 +9904,8 @@ async fn cases_are_switched_and_their_group_named_by_the_owner_alone() {
         ..Default::default()
     };
     let (mut owner, ready) = Client::connect(&server, key.clone(), join).await;
-    assert!(lists(&ready["server"], "cases"));
+    // A new server has no cases until its owner switches them on.
+    assert!(!lists(&ready["server"], "cases") && lists(&ready["server"], "cases_switch"));
     assert!(ready["cases_group"].is_null());
     let code = owner.invite().await;
     let join = async |name| {
@@ -9918,6 +9932,16 @@ async fn cases_are_switched_and_their_group_named_by_the_owner_alone() {
             .map(|g| g["id"].as_str().unwrap().to_owned())
     };
     let friends = group_of(&owner.resynced(|r| group_of(r).is_some()).await).unwrap();
+    // Off, as on a new server: nothing is given. On: everyone learns it.
+    assert_eq!(
+        owner
+            .refused(json!({"k": "case_gift", "user": mia.id, "n": 1}))
+            .await,
+        "cases_off"
+    );
+    owner.cases_on().await;
+    let told = mia.recv_t("server").await["server"].clone();
+    assert!(lists(&told, "cases"), "{told}");
     owner.give(&mia.id, 2).await;
     let item = mia.open_case(json!({"t": "case_open"})).await["item"].clone();
     mia.send(json!({"t": "case_wear", "id": item["id"]})).await;
@@ -10079,6 +10103,7 @@ async fn time_in_voice_is_counted_by_the_server_for_members_only() {
     let lounge = channel_id(&ready, "voice");
     assert_eq!(ready["server"]["limits"]["case_minutes"], 30);
     assert_eq!(ready["server"]["limits"]["cases_daily"], 4);
+    owner.cases_on().await;
     let code = owner.invite().await;
     let join = async |name| {
         let join = Join {

@@ -177,6 +177,8 @@ pub enum Cmd {
         id: String,
         text: String,
         files: Vec<EphPick>,
+        /// Take where a photo was taken out of it before it is sent.
+        strip_location: bool,
         ttl: u32,
     },
     /// Stops sending the files of one of ours.
@@ -287,7 +289,7 @@ pub enum Cmd {
     },
     /// A tone, at a volume of 0 to 1.
     Cue {
-        tone: Tone,
+        tone: schatter_audio::Tone,
         volume: f32,
     },
     /// The sound of a case being opened (`crate::unbox`), played here
@@ -303,6 +305,13 @@ pub enum Cmd {
     PlayFile(Option<PlayFile>),
     /// Stops the file of the chat `id` that plays, or is on its way.
     StopFile(String),
+    /// Plays a sound or a film the window holds (an ephemeral message's,
+    /// checked against its signed hash as it came), under this id.
+    PlayHeld {
+        id: String,
+        film: bool,
+        data: Arc<Vec<u8>>,
+    },
     /// A sound of the soundboard, from the server's files or from one's
     /// own, at a volume of 0 to 1.
     PlaySound {
@@ -406,103 +415,6 @@ impl SoundFrom {
 
 /// Sounds kept decoded at once.
 const DECODED: usize = 16;
-
-/// The tones of voice, as the web client plays them (`cue` in
-/// `voice.svelte.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    Join,
-    Leave,
-    Stream,
-    /// Someone asks for attention: it knocks twice.
-    Poke,
-    /// One's own microphone goes off (falling) and on again (rising), and
-    /// the same for the headphones, so that a key pressed without looking
-    /// is answered.
-    Mute,
-    Unmute,
-    Deafen,
-    Undeafen,
-}
-
-/// The gain of a tone at full volume (the web client's `CUE_PEAK`).
-const CUE_PEAK: f32 = 0.5;
-
-impl Tone {
-    /// The pitch it begins at and ends at, in Hz, and how long it lasts in
-    /// seconds: the web client's table.
-    fn shape(self) -> (f32, f32, f32) {
-        match self {
-            Tone::Join => (520.0, 780.0, 0.16),
-            Tone::Leave => (600.0, 400.0, 0.16),
-            Tone::Stream => (440.0, 880.0, 0.26),
-            Tone::Poke => (880.0, 1175.0, 0.12),
-            Tone::Mute => (480.0, 320.0, 0.11),
-            Tone::Unmute => (320.0, 480.0, 0.11),
-            Tone::Deafen => (400.0, 220.0, 0.16),
-            Tone::Undeafen => (220.0, 400.0, 0.16),
-        }
-    }
-
-    /// The tone at 48 kHz, as the web client's oscillator makes it: a sine
-    /// whose pitch glides exponentially to its end 50 ms before the tone
-    /// does, and a level that rises exponentially to the peak in 15 ms and
-    /// falls exponentially to nothing.
-    pub fn samples(self, volume: f32) -> Vec<f32> {
-        let (from, to, secs) = self.shape();
-        let one = sweep(from, to, secs, volume);
-        if self != Tone::Poke {
-            return one;
-        }
-        // The second knock 0.18 seconds after the first began.
-        let mut twice = one.clone();
-        twice.resize(48_000 * 18 / 100, 0.0);
-        twice.extend(one);
-        twice
-    }
-}
-
-fn sweep(from: f32, to: f32, secs: f32, volume: f32) -> Vec<f32> {
-    let peak = CUE_PEAK
-        * if volume.is_finite() {
-            volume.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-    // Never quite silent, as a ramp to nothing cannot be an exponential.
-    let peak = peak.max(0.0002);
-    const FLOOR: f32 = 0.0001;
-    let rate = 48_000.0f32;
-    let n = (rate * secs) as usize;
-    let (rise, glide) = (0.015f32, secs - 0.05);
-    let mut phase = 0.0f64;
-    (0..n)
-        .map(|i| {
-            let t = i as f32 / rate;
-            let hz = if t >= glide {
-                to
-            } else {
-                from * (to / from).powf(t / glide)
-            };
-            phase += f64::from(std::f32::consts::TAU * hz / rate);
-            let gain = if t < rise {
-                FLOOR * (peak / FLOOR).powf(t / rise)
-            } else {
-                peak * (FLOOR / peak).powf((t - rise) / (secs - rise))
-            };
-            // Wrapped, so that a long run stays exact.
-            phase %= std::f64::consts::TAU;
-            // The web's tone ends at 0.0001 and a little after: the last
-            // samples are not worth keeping.
-            (phase.sin() as f32)
-                * if volume.is_finite() && volume > 0.0 {
-                    gain
-                } else {
-                    0.0
-                }
-        })
-        .collect()
-}
 
 /// What the window asks about cameras ([`Cmd::Camera`]).
 #[derive(Debug)]
@@ -3261,10 +3173,11 @@ impl Worker {
                 id,
                 text,
                 files,
+                strip_location,
                 ttl,
             } => {
                 if let Err(why) = self
-                    .ephemeral(&server, &channel, &id, &text, files, ttl)
+                    .ephemeral(&server, &channel, &id, &text, files, strip_location, ttl)
                     .await
                 {
                     self.tell(Update::EphRefused { server, id, why });
@@ -3498,6 +3411,7 @@ impl Worker {
             Cmd::PlayFile(Some(file)) => self.play_file(file),
             Cmd::PlayFile(None) => self.stop_files(),
             Cmd::StopFile(id) => self.stop_file(&id),
+            Cmd::PlayHeld { id, film, data } => self.play_held(id, film, data),
             Cmd::PlaySound { sound, volume } => self.play_sound(sound, volume),
             Cmd::SoundVolume(volume) => self.sound_volume(volume),
             Cmd::Silenced(silenced) => {
@@ -3920,6 +3834,46 @@ impl Worker {
         }
     }
 
+    /// Before the file `id` is asked for: it starts over, and the one asked
+    /// for longest ago makes way where as many as play are on their way.
+    fn make_way(&mut self, id: &str) {
+        self.stop_file(id);
+        if self.files_asked.len() >= schatter_audio::FILES {
+            let (_, oldest) = self.files_asked[0].clone();
+            self.stop_file(&oldest);
+        }
+    }
+
+    /// The file `id` is on its way to a player, under the number returned.
+    fn file_asked(&mut self, id: &str) -> u64 {
+        self.file_gen = self.file_gen.wrapping_add(1);
+        self.files_asked.push((self.file_gen, id.to_owned()));
+        self.tell(Update::FilePlay {
+            id: id.to_owned(),
+            how: Playing::Checking,
+        });
+        self.file_gen
+    }
+
+    /// Plays a file of an ephemeral message, whose bytes are in memory and
+    /// go nowhere else: 8 MB at most, and as many at once as any
+    /// ([`Self::play_file`]).
+    fn play_held(&mut self, id: String, film: bool, data: Arc<Vec<u8>>) {
+        self.make_way(&id);
+        let gen_ = self.file_asked(&id);
+        let side = self.side_tx.clone();
+        tokio::spawn(async move {
+            // A copy: the player takes a file's bytes apart in place.
+            let bytes = Arc::unwrap_or_clone(data);
+            let media = if film {
+                crate::film::Media::Film(bytes)
+            } else {
+                crate::film::Media::Sound(bytes)
+            };
+            let _ = side.send(Side::FileDecoded(gen_, id, Ok(media))).await;
+        });
+    }
+
     /// Plays a sound or a film of a message: fetched whole, up to
     /// [`film::SOUND_BYTES`] (a film [`film::FILM_BYTES`]), held to the
     /// hash its author signed, then read and decoded on a player's
@@ -3930,11 +3884,7 @@ impl Worker {
     /// over. Never the server's word for what it is: what its sender said
     /// (`film`) chooses the decoder, and the bytes have to be that.
     fn play_file(&mut self, file: PlayFile) {
-        self.stop_file(&file.id);
-        if self.files_asked.len() >= schatter_audio::FILES {
-            let (_, oldest) = self.files_asked[0].clone();
-            self.stop_file(&oldest);
-        }
+        self.make_way(&file.id);
         let failed = |this: &mut Self, why: &str| {
             this.tell(Update::FilePlay {
                 id: file.id.clone(),
@@ -3965,13 +3915,7 @@ impl Worker {
             schatter_core::http::encode(&fetch::safe_name(&file.name)),
             schatter_core::http::encode(&conn.file_key)
         );
-        self.file_gen = self.file_gen.wrapping_add(1);
-        let gen_ = self.file_gen;
-        self.files_asked.push((gen_, file.id.clone()));
-        self.tell(Update::FilePlay {
-            id: file.id.clone(),
-            how: Playing::Checking,
-        });
+        let gen_ = self.file_asked(&file.id);
         let (side, tasks) = (self.side_tx.clone(), self.file_tasks.clone());
         tasks.fetch_add(1, Ordering::Relaxed);
         tokio::spawn(async move {
@@ -4221,7 +4165,10 @@ impl Worker {
     // -------------------------------------------------------- ephemeral
 
     /// Reads the files, sends the message, and keeps the files to go out
-    /// once the server says it passed the message on.
+    /// once the server says it passed the message on. With `strip`, photos
+    /// go without where they were taken, as uploads do: what is measured,
+    /// signed, sent and shown here is what is left of them.
+    #[allow(clippy::too_many_arguments)]
     async fn ephemeral(
         &mut self,
         server: &Key,
@@ -4229,6 +4176,7 @@ impl Worker {
         id: &str,
         text: &str,
         picks: Vec<EphPick>,
+        strip: bool,
         ttl: u32,
     ) -> Result<(), String> {
         let (Some(handle), Some(conn)) = (self.handle(server), self.conns.get(server)) else {
@@ -4236,41 +4184,62 @@ impl Worker {
         };
         let most = conn.limits.eph_files.min(ephemeral::MAX_BYTES);
         let piece = conn.limits.eph_piece.clamp(1024, ephemeral::MAX_PIECE);
-        let mut files = Vec::with_capacity(picks.len());
+        let too_large = || {
+            crate::ui::i18n::tp(
+                "chat.eph.tooLarge",
+                &[("size", &crate::ui::chat::size(most))],
+            )
+        };
+        let mut files: Vec<ephemeral::File> = Vec::with_capacity(picks.len());
         let mut datas = Vec::with_capacity(picks.len());
         let mut total: u64 = 0;
         for pick in picks.into_iter().take(ephemeral::MAX_FILES) {
-            // Its size before its bytes: what is too large is not read.
+            // Its size before its bytes: what is too large by itself is
+            // not read.
             let path = pick.path.clone();
             let size =
                 tokio::task::spawn_blocking(move || std::fs::metadata(&path).map(|m| m.len()))
                     .await
                     .map_err(|e| e.to_string())?
                     .map_err(|e| format!("{}: {e}", cut_name(&pick.name)))?;
-            total = total.saturating_add(size);
-            if total > most {
-                return Err(crate::ui::i18n::tp(
-                    "chat.eph.tooLarge",
-                    &[("size", &crate::ui::chat::size(most))],
-                ));
+            if size > most {
+                return Err(too_large());
             }
-            let path = pick.path.clone();
-            let data = tokio::task::spawn_blocking(move || std::fs::read(&path))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| format!("{}: {e}", cut_name(&pick.name)))?;
-            if data.is_empty() || data.len() as u64 != size {
+            let (path, name) = (pick.path.clone(), pick.name.clone());
+            let (read, data, mime) = tokio::task::spawn_blocking(move || {
+                std::fs::read(&path).map(|data| {
+                    let (read, mime) = (data.len() as u64, fetch::mime_of(&data, &name));
+                    let data = if strip {
+                        fetch::strip_location(&data, &mime)
+                    } else {
+                        data
+                    };
+                    (read, data, mime)
+                })
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{}: {e}", cut_name(&pick.name)))?;
+            if data.is_empty() || read != size {
                 return Err(format!(
                     "{}: {}",
                     cut_name(&pick.name),
                     crate::ui::i18n::t("core.file.empty")
                 ));
             }
+            total = total.saturating_add(data.len() as u64);
+            if total > most {
+                return Err(too_large());
+            }
+            let hash = ephemeral::hash(&data);
+            if files.iter().any(|f| f.hash == hash) {
+                return Err(crate::ui::i18n::t("chat.file.duplicate"));
+            }
             files.push(ephemeral::File {
                 name: ephemeral::file_name(&pick.name),
-                size,
-                hash: ephemeral::hash(&data),
-                mime: fetch::mime_of(&data, &pick.name),
+                size: data.len() as u64,
+                hash,
+                mime,
                 spoiler: pick.spoiler,
             });
             datas.push(Arc::new(data));
@@ -7184,6 +7153,155 @@ mod tests {
         }
     }
 
+    /// A JPEG of `segments` before what is needed of one.
+    fn jpeg(segments: &[(u8, &[u8])]) -> Vec<u8> {
+        let mut out = vec![0xff, 0xd8];
+        for (marker, body) in segments.iter().chain(&[(0xdb, &[9u8, 9][..])]) {
+            out.extend_from_slice(&[0xff, *marker]);
+            out.extend_from_slice(&(body.len() as u16 + 2).to_be_bytes());
+            out.extend_from_slice(body);
+        }
+        out.extend_from_slice(&[0xff, 0xda, 1, 2, 3, 0xff, 0xd9]);
+        out
+    }
+
+    /// A photo in an ephemeral message goes without where it was taken, as
+    /// an upload does, unless that is switched off; and what is signed,
+    /// measured, compared and shown here is what is sent.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ephemeral_photo_goes_without_where_it_was_taken() {
+        let dir = std::env::temp_dir().join(format!("schatter-net-eph-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (url, claim) = open_server(&dir.join("one")).await;
+        let mut options = Options::new(&url);
+        options.claim = claim;
+        let pia = Identity::generate("Pia").unwrap();
+        let (mut pia, _) = Session::connect(&pia, &options).await.unwrap();
+        let store = Arc::new(Store::at(&dir.join("me")).unwrap());
+        let identity = store.identity("Mo").unwrap();
+        // SAFETY: tests of this module set it to the same value.
+        unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
+        let (cmds, mut updates, ends) = ends();
+        start(
+            identity,
+            store,
+            Stage::default(),
+            crate::film::Players::default(),
+            Settings::default(),
+            false,
+            ends,
+        );
+        cmds.send(Cmd::Connect {
+            address: url,
+            invite: None,
+            claim: None,
+            who: None,
+        })
+        .unwrap();
+        let (server, channel, most) = until(&mut updates, "online", |u| match u {
+            Update::Online { server, ready } => {
+                let text = ready
+                    .channels
+                    .iter()
+                    .find(|c| c.kind == schatter_core::wire::ChannelKind::Text);
+                let most = ready.server.limits.eph_files.min(ephemeral::MAX_BYTES);
+                Some((server, text.unwrap().id.clone(), most as usize))
+            }
+            _ => None,
+        })
+        .await;
+
+        let say = |photos: &[&Vec<u8>], strip_location| {
+            let id = schatter_core::new_id().unwrap();
+            let files = photos.iter().enumerate().map(|(n, data)| {
+                let path = dir.join(format!("{id}-{n}.jpg"));
+                std::fs::write(&path, data).unwrap();
+                EphPick {
+                    path,
+                    name: format!("{n}.jpg"),
+                    spoiler: false,
+                }
+            });
+            cmds.send(Cmd::Ephemeral {
+                server: server.clone(),
+                channel: channel.clone(),
+                id: id.clone(),
+                text: "look".into(),
+                files: files.collect(),
+                strip_location,
+                ttl: 60,
+            })
+            .unwrap();
+            id
+        };
+
+        let taken = jpeg(&[(0xe1, b"Exif\0\0GPS 54.32 N 10.13 E")]);
+        for (strip, sent) in [(true, jpeg(&[])), (false, taken.clone())] {
+            let id = say(&[&taken], strip);
+            let own = until(&mut updates, "what is shown of it here", |u| match u {
+                Update::EphOwn { id: i, files, .. } if i == id => Some(files),
+                Update::EphRefused { why, .. } => panic!("refused: {why}"),
+                _ => None,
+            })
+            .await;
+            assert_eq!(*own[0], sent);
+            let mut listed = Vec::new();
+            let mut incoming = None;
+            // A session passes on only what its author signed.
+            let whole = loop {
+                let event = tokio::time::timeout(Duration::from_secs(20), pia.next()).await;
+                match event.expect("it never came").expect("the session ended") {
+                    Event::Frame(Frame::Eph { e }) if e.id == id => {
+                        listed = ephemeral::files(e.meta.as_deref()).unwrap();
+                        incoming = Some(Incoming::new(&listed));
+                    }
+                    Event::Frame(Frame::EphPiece { file, at, data, .. }) => {
+                        let incoming = incoming.as_mut().expect("a piece before its message");
+                        if let Piece::Whole { data, .. } = incoming.take(file, at, &data).unwrap() {
+                            break data;
+                        }
+                    }
+                    _ => {}
+                }
+            };
+            assert_eq!(whole, sent, "strip: {strip}");
+            assert_eq!(whole.windows(3).any(|w| w == b"GPS"), !strip);
+            assert_eq!(listed[0].size, sent.len() as u64);
+            assert_eq!(listed[0].hash, ephemeral::hash(&sent));
+        }
+
+        // Whether it went, or why it did not.
+        let mut went = async |photos: &[&Vec<u8>], strip| {
+            let id = say(photos, strip);
+            until(&mut updates, "whether it went", |u| match u {
+                Update::EphOwn { id: i, .. } if i == id => Some(Ok(())),
+                Update::EphRefused { id: i, why, .. } if i == id => Some(Err(why)),
+                _ => None,
+            })
+            .await
+        };
+        // The same picture twice, once what tells them apart is gone.
+        let again = jpeg(&[(0xe1, b"Exif\0\0GPS 47.55 N 7.59 E")]);
+        assert_eq!(
+            went(&[&taken, &again], true).await,
+            Err(crate::ui::i18n::t("chat.file.duplicate"))
+        );
+        assert_eq!(went(&[&taken, &again], false).await, Ok(()));
+        // Too much together with their location data, and not without it.
+        let large = |id: u8| {
+            let part = vec![id; 60_000];
+            let mut segments: Vec<(u8, &[u8])> = vec![(0xe2, &part); most / 2 / 60_004 - 1];
+            segments.extend([(0xe1, &part[..]); 2]);
+            jpeg(&segments)
+        };
+        let (one, two) = (large(1), large(2));
+        assert!(one.len() <= most && one.len() + two.len() > most);
+        assert!(went(&[&one, &two], false).await.is_err());
+        assert_eq!(went(&[&one, &two], true).await, Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A guest's pictures are not sent, neither the ones chosen before nor
     /// one chosen now: the server would refuse each with a notice. Once
     /// they are a member, on the same connection, both arrive.
@@ -8956,6 +9074,7 @@ mod fix_08 {
                 id: schatter_core::new_id().unwrap(),
                 text: "soon gone".into(),
                 files: Vec::new(),
+                strip_location: true,
                 ttl: ephemeral::MIN_TTL,
             },
             Cmd::LeaveVoice,
