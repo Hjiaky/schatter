@@ -161,7 +161,7 @@ pub fn wheel_factor(dy: f32, pinch: bool) -> f32 {
 
 // ------------------------------------------------------- the viewer
 
-/// How a picture of the viewer is saved.
+/// How a picture of the viewer, or a film shown large, is saved.
 #[derive(Clone, Debug)]
 pub enum Save {
     /// A file on the server, checked against its hash as it comes.
@@ -370,8 +370,13 @@ impl Client {
             return;
         };
         let Some(p) = v.shown() else { return };
-        let name = p.name.clone();
-        match p.save.clone() {
+        let (save, name) = (p.save.clone(), p.name.clone());
+        self.save_as(save, name, tx);
+    }
+
+    /// Saves what `save` says as `name`, where the person says.
+    pub(super) fn save_as(&mut self, save: Save, name: String, tx: &mut Tx) {
+        match save {
             Save::File { server, hash, size } => self.save_file(server, hash, name, size, tx),
             Save::Eph {
                 server,

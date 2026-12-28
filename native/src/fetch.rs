@@ -784,19 +784,30 @@ pub fn mime_of(data: &[u8], name: &str) -> String {
         Some("application/pdf")
     } else if starts(b"OggS") {
         Some("audio/ogg")
-    } else if starts(b"ID3") || starts(b"\xff\xfb") {
-        Some("audio/mpeg")
+    } else if let Some(sound) = bare_sound(data) {
+        Some(sound)
     } else if data.len() > 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WAVE" {
         Some("audio/wav")
     } else if data.len() > 12 && &data[4..8] == b"ftyp" {
-        Some("video/mp4")
+        // The brand: a sound of iTunes, a photo of a phone, else a film.
+        Some(match &data[8..12] {
+            b"M4A " | b"M4B " => "audio/mp4",
+            b"qt  " => "video/quicktime",
+            b"avif" | b"avis" => "image/avif",
+            b"heic" | b"heix" | b"mif1" => "image/heic",
+            _ => "video/mp4",
+        })
     } else if starts(b"\x1a\x45\xdf\xa3") {
         Some("video/webm")
     } else {
         None
     };
+    // A film's container that its name calls a sound (`.m4a`, `.mka`) is one.
     if let Some(mime) = sniffed {
-        return mime.into();
+        return played_type(mime, name).unwrap_or_else(|| mime.into());
+    }
+    if let Some(mime) = played_type("", name) {
+        return mime;
     }
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
@@ -807,6 +818,79 @@ pub fn mime_of(data: &[u8], name: &str) -> String {
         _ => "application/octet-stream",
     }
     .into()
+}
+
+/// A sound that is a stream of frames without a container, by its first
+/// bytes behind any ID3 tags: FLAC, AAC in ADTS or MP3.
+fn bare_sound(data: &[u8]) -> Option<&'static str> {
+    let tags = crate::film::index::after_id3(data);
+    match data.get(tags..).unwrap_or_default() {
+        [b'f', b'L', b'a', b'C', ..] => Some("audio/flac"),
+        // ADTS: twelve bits set and layer 0, a rate there is.
+        [0xff, b, c, ..] if b & 0xf6 == 0xf0 && (c >> 2) & 0x0f < 13 => Some("audio/aac"),
+        // MP3: eleven bits set and layer III, a version, a bit rate and a
+        // rate there are.
+        [0xff, b, c, ..]
+            if b & 0xe6 == 0xe2 && b & 0x18 != 0x08 && c >> 4 != 15 && c & 0x0c != 0x0c =>
+        {
+            Some("audio/mpeg")
+        }
+        _ => data.starts_with(b"ID3").then_some("audio/mpeg"),
+    }
+}
+
+/// The type a file of a message is played as, if it is a sound or a film:
+/// what its sender signed, or by the ending of its name (signed as well)
+/// where the type says nothing, as when a system does not know the ending.
+/// A sound's ending wins over a film's type: `.m4a` and `.mka` are sounds
+/// in a film's container. The web client's `playedType` in `files.ts`, case
+/// for case. It only chooses the player: the bytes have to be what it plays.
+pub fn played_type(mime: &str, name: &str) -> Option<String> {
+    let mime = mime.to_ascii_lowercase();
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let sound = match ext.as_str() {
+        "mp3" => Some("audio/mpeg"),
+        "m4a" | "m4b" => Some("audio/mp4"),
+        "aac" => Some("audio/aac"),
+        "ogg" | "oga" | "opus" => Some("audio/ogg"),
+        "flac" => Some("audio/flac"),
+        "wav" => Some("audio/wav"),
+        "weba" => Some("audio/webm"),
+        "mka" => Some("audio/x-matroska"),
+        _ => None,
+    };
+    let is = |kind: &str| {
+        mime.strip_prefix(kind).is_some_and(|rest| {
+            (1..=60).contains(&rest.len())
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
+        })
+    };
+    if is("audio/") {
+        return Some(mime);
+    }
+    if is("video/") {
+        return Some(sound.map_or(mime, Into::into));
+    }
+    if !matches!(
+        mime.as_str(),
+        "" | "application/octet-stream" | "application/ogg"
+    ) {
+        return None;
+    }
+    sound
+        .or(match ext.as_str() {
+            "mp4" | "m4v" => Some("video/mp4"),
+            "mov" => Some("video/quicktime"),
+            "mkv" => Some("video/x-matroska"),
+            "webm" => Some("video/webm"),
+            _ => None,
+        })
+        .map(Into::into)
 }
 
 /// The file without where a photo was taken: in a JPEG the APP1 (EXIF,
@@ -1256,6 +1340,81 @@ mod tests {
         assert_eq!(mime_of(b"\x89PNG\r\n\x1a\nxxxx", "x"), "image/png");
         assert_eq!(mime_of(b"hello", "notes.txt"), "text/plain");
         assert_eq!(mime_of(b"", "x"), "application/octet-stream");
+    }
+
+    /// Every sound and film the player plays is sent as one, whatever its
+    /// name: a type that said nothing left the tile without its play button.
+    #[test]
+    fn a_sound_and_a_film_are_sent_as_what_they_are() {
+        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/films"));
+        for (file, mime) in [
+            ("tone.flac", "audio/flac"),
+            ("tone.aac", "audio/aac"),
+            ("tone.m4a", "audio/mp4"),
+            ("tone.mp3", "audio/mpeg"),
+            ("tone.ogg", "audio/ogg"),
+            ("tone.opus", "audio/ogg"),
+            ("tone-flac.oga", "audio/ogg"),
+            ("tone.wav", "audio/wav"),
+            ("h264-aac.mp4", "video/mp4"),
+            ("h264-mp3.mov", "video/quicktime"),
+            ("h264-opus.mkv", "video/webm"),
+            ("vp8-vorbis.webm", "video/webm"),
+        ] {
+            let data = std::fs::read(dir.join(file)).unwrap();
+            assert_eq!(mime_of(&data, "x"), mime, "{file} without its name");
+            assert_eq!(mime_of(&data, file), mime, "{file}");
+        }
+        // MP3 without tags, as encoders write it: MPEG-1, 2 and 2.5.
+        for b in [0xfb, 0xfa, 0xf3, 0xf2, 0xe3, 0xe2] {
+            assert_eq!(mime_of(&[0xff, b, 0x90, 0x64], "x"), "audio/mpeg");
+        }
+        // Tags do not hide what is behind them.
+        let tagged = [&b"ID3\x03\0\0\0\0\0\x02..fLaC"[..], &[0; 8]].concat();
+        assert_eq!(mime_of(&tagged, "x"), "audio/flac");
+        // A sound in a film's container, by its name.
+        assert_eq!(
+            mime_of(b"\x1a\x45\xdf\xa3....", "a.mka"),
+            "audio/x-matroska"
+        );
+        // Not sounds or films: UTF-16 text, photos of a phone, a cut head.
+        assert_eq!(mime_of(b"\xff\xfeh\0i\0", "x"), "application/octet-stream");
+        assert_eq!(mime_of(b"\xff\xfb", "x"), "application/octet-stream");
+        assert_eq!(mime_of(b"\0\0\0\x20ftypheic....", "x"), "image/heic");
+        assert_eq!(mime_of(b"\0\0\0\x20ftypavif....", "x"), "image/avif");
+        assert_eq!(mime_of(b"\xff\xd8\xff\xe0....", "photo.mp3"), "image/jpeg");
+    }
+
+    /// The same cases as `client/scripts/files.check.mjs`.
+    #[test]
+    fn a_file_without_a_type_is_played_by_its_name() {
+        for (mime, name, played) in [
+            ("audio/mpeg", "x", Some("audio/mpeg")),
+            ("Video/MP4", "x", Some("video/mp4")),
+            ("application/octet-stream", "song.FLAC", Some("audio/flac")),
+            ("", "song.mp3", Some("audio/mpeg")),
+            ("", "clip.mkv", Some("video/x-matroska")),
+            ("", "clip.mov", Some("video/quicktime")),
+            ("application/ogg", "a.ogg", Some("audio/ogg")),
+            ("video/mp4", "a.m4a", Some("audio/mp4")),
+            ("video/mp4", "a.mp4", Some("video/mp4")),
+            ("audio/mp4", "a.mp4", Some("audio/mp4")),
+            // Another type stays what it is, whatever the name.
+            ("text/html", "a.mp3", None),
+            ("image/png", "a.mp4", None),
+            ("video/mp4; x=<b>", "a.mp4", None),
+            ("video/", "a.mp4", None),
+            ("", "mp3", None),
+            ("", "a.mp3.exe", None),
+            ("", "a.constructor", None),
+            ("", "", None),
+        ] {
+            assert_eq!(
+                played_type(mime, name).as_deref(),
+                played,
+                "{mime:?} {name:?}"
+            );
+        }
     }
 
     #[test]

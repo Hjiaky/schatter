@@ -22,6 +22,7 @@ use super::i18n::{self, t, tp};
 use super::icons::icon;
 use super::parts::{self, Named, small};
 use super::theme::*;
+use super::viewer::Save;
 use super::{Client, Dialog, cut};
 use crate::film::{BAR_H, KNOB, LINE_H, Phase, Player, RATES, Slider, Why, clock};
 
@@ -77,8 +78,8 @@ pub struct FilmView {
     pub id: String,
     pub name: String,
     pub size: u64,
-    pub server: crate::net::Key,
-    pub hash: String,
+    /// How it is saved from the large view.
+    pub save: Save,
 }
 
 /// The words for why a file does not play.
@@ -489,13 +490,11 @@ impl Client {
             return;
         };
         self.close_speeds();
-        self.open(
-            Dialog::Film(FilmView {
-                server,
-                ..view.clone()
-            }),
-            tx,
-        );
+        let mut view = view.clone();
+        if let Save::File { server: of, .. } = &mut view.save {
+            *of = server;
+        }
+        self.open(Dialog::Film(view), tx);
         if matches!(self.dialog, Some(Dialog::Film(_))) && !self.window_full.get() {
             tx.set_full_screen(true);
             self.film_full = true;
@@ -594,7 +593,7 @@ impl Client {
                 .hover_fill(on_media.alpha(0.14))
                 .named(words)
         };
-        let (server, hash, name, size) = (v.server.clone(), v.hash.clone(), v.name.clone(), v.size);
+        let (save, name) = (v.save.clone(), v.name.clone());
         let header = row()
             .center_y()
             .gap(S3)
@@ -619,9 +618,7 @@ impl Client {
                     "download",
                     tp("chat.file.download", &[("name", &v.name)]),
                 )
-                .on_press_tx(move |s: &mut Client, tx| {
-                    s.save_file(server.clone(), hash.clone(), name.clone(), size, tx)
-                }),
+                .on_press_tx(move |s: &mut Client, tx| s.save_as(save.clone(), name.clone(), tx)),
             )
             .child(
                 tool("film-close", "x", t("common.close"))
