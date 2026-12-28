@@ -954,7 +954,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Per-person local mute | none (volume 0 only) | none (volume 0 only) | present | same on both | |
 | Moderator: mute in voice / disconnect from voice | PersonCard.svelte:669-672 | ui/members.rs:1032-1061 (menu and card of the occupant) | present |  |  |
 | Watch / stop watching a screen (button on the occupant, only in the same call) | Sidebar.svelte:505-524; voice.svelte.ts:623-638 | ui/sidebar.rs:583-608; ui.rs:3159 | present |  |  |
-| "Sharing a screen" mark where one cannot watch (not in the call, or oneself) | Sidebar.svelte:525-529 | ui/sidebar.rs:609-619 | present |  |  |
+| "Sharing a screen" mark where one cannot watch (not in the call, or oneself) | Sidebar.svelte:525-529 | ui/sidebar.rs (`quiet_mark`) | present | the same sign as the button above, in size, place and colour; the accent only for a screen that is watched |  |
 | At most nine screens and cameras watched, together | voice.svelte.ts (`mayWatch`, the server's `limits.watched`; no limit where it names none) | ui.rs (`MAX_WATCHED`, 9, and `limits.watched`; notice `voice.camera.most`), net.rs `MAX_DECODERS` | present | each is a decoder thread of its own here, so the nine hold on an older server too | |
 
 ### Sidebar.svelte: voice panel
