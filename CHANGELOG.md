@@ -20,6 +20,12 @@ the server and gets the same changes as soon as the server is updated.
 - In the Rust client the buttons over narrow screens, such as phones shared
   beside each other, are no longer cut off or over each other.
 
+**Cases**
+- Cases are off on a new server. Opening one is a game of chance, so only
+  an owner who goes looking for it switches them on, in the server's
+  settings. A server whose owner never touched the switch has them off
+  after the update too; what people hold and wear stays.
+
 **Collection**
 - Ten items of one tier can be fused into one of the next: grey into green,
   up to purple into gold. In the collection, "Fuse…" puts a crucible where
