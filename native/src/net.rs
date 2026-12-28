@@ -7182,13 +7182,15 @@ mod tests {
         let identity = store.identity("Mo").unwrap();
         // SAFETY: tests of this module set it to the same value.
         unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
-        let (cmds, mut updates) = start(
+        let (cmds, mut updates, ends) = ends();
+        start(
             identity,
             store,
             Stage::default(),
             crate::film::Players::default(),
             Settings::default(),
             false,
+            ends,
         );
         cmds.send(Cmd::Connect {
             address: url,

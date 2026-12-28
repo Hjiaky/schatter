@@ -9,6 +9,7 @@
 
 use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -2212,7 +2213,14 @@ async fn a_film_in_an_ephemeral_message() {
         mime: "application/octet-stream".into(),
         spoiler: false,
     };
-    let eph = session.ephemeral(&general, "", &[file], 25).await.unwrap();
+    let eph = schatter_core::new_id().unwrap();
+    let packed = session
+        .pack(&general, &eph, &[file], vec![Arc::new(film.clone())])
+        .unwrap();
+    session
+        .ephemeral_as(&eph, &general, "", &packed, 25)
+        .await
+        .unwrap();
     wait(&mut session, "it sent", |f| {
         matches!(f, Frame::EphSent { id, relay: true, .. } if *id == eph).then_some(())
     })
