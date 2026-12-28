@@ -110,7 +110,7 @@ class TonesTest {
     @Test fun throughTheCallOrAsANotification() {
         tones.play(Tone.POKE)
         val samples = rung.poll(5, TimeUnit.SECONDS)!!
-        assertEquals("0.3 seconds", 14_400, samples.size)
+        assertEquals("0.58 seconds", 27_841, samples.size)
         assertTrue(samples.maxOf { it.toInt() } in 14_000..16_500)
         assertEquals(emptyList<String>(), sent())
 
@@ -139,7 +139,7 @@ class TonesTest {
         assertEquals(null, rung.poll(300, TimeUnit.MILLISECONDS))
         // One knock for many at once.
         repeat(20) { poke("olivia") }
-        assertEquals(14_400, rung.poll(5, TimeUnit.SECONDS)!!.size)
+        assertEquals(27_841, rung.poll(5, TimeUnit.SECONDS)!!.size)
         assertEquals(null, rung.poll(300, TimeUnit.MILLISECONDS))
     }
 }

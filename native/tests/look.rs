@@ -48,6 +48,26 @@ async fn server_with(
     (url, claim)
 }
 
+/// Cases on, which a new server has off: asked for by its owner, whose
+/// program keeps its identity in `app` and is not running.
+async fn cases_on(url: &str, app: &std::path::Path) {
+    let owner =
+        Identity::import(&std::fs::read_to_string(app.join("identity.json")).unwrap()).unwrap();
+    let (mut session, _) = Session::connect(&owner, &Options::new(url)).await.unwrap();
+    session
+        .act(&Action::Cases {
+            on: Some(true),
+            group: None,
+        })
+        .await
+        .unwrap();
+    wait(&mut session, "cases on", |f| match f {
+        Frame::Server { server } if server.features.iter().any(|x| x == "cases") => Some(()),
+        _ => None,
+    })
+    .await;
+}
+
 struct App {
     child: Child,
     lines: Receiver<String>,
@@ -1373,6 +1393,7 @@ async fn the_shelf_keeps_its_pictures_while_cases_are_opened() {
     );
     app.expect("in", |l| l.starts_with("TRACE cases n=")).await;
     drop(app);
+    cases_on(&url, &scratch.join("app")).await;
     let wrote = Command::new("python3")
         .arg("-c")
         .arg(
@@ -1460,12 +1481,18 @@ async fn ten_items_are_fused_into_one() {
     std::fs::create_dir_all(&scratch).unwrap();
     let (url, claim) = server(scratch.join("server"), "Harbour").await;
     let claim = claim.unwrap();
+    // In a light theme, whatever the system's is: the crucible is told from
+    // what is round it by how dark it is.
+    let app_dir = scratch.join("app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::write(app_dir.join("settings.json"), r#"{"theme":"moss-light"}"#).unwrap();
     let mut app = App::start(
         &["--address", &url, "--claim", &claim, "--name", "Mo"],
         &scratch.join("app"),
     );
     app.expect("in", |l| l.starts_with("TRACE cases n=")).await;
     drop(app);
+    cases_on(&url, &scratch.join("app")).await;
     let db = scratch.join("server").join("schatter.db");
     let sql = |script: &str| {
         let done = Command::new("python3")
