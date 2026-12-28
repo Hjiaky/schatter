@@ -233,7 +233,9 @@ async fn a_bot_is_marked_and_its_commands_say_what_is_on_them() {
 /// Where things are in the window, which `openbox` puts in the middle of a
 /// screen of 1600 by 1000.
 const ROW: (u32, u32) = (1390, 905);
-const MARK: (u32, u32) = (1350, 735);
+/// In the menu of a server without cases, as a new one is: with them one can
+/// be given there, and this stands a row higher.
+const MARK: (u32, u32) = (1350, 771);
 const COMMAND: (u32, u32) = (600, 831);
 const LINE: (u32, u32) = (800, 887);
 const LISTED: (u32, u32) = (480, 846);
