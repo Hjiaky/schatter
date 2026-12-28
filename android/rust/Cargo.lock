@@ -2864,6 +2864,8 @@ dependencies = [
  "aec3",
  "log",
  "opus",
+ "serde",
+ "serde_json",
  "windows",
 ]
 

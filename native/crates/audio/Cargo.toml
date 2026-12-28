@@ -19,6 +19,9 @@ cpal = { version = "0.15", optional = true }
 # WebRTC's echo canceller (AEC3), in Rust: what a browser does to the microphone.
 aec3 = { version = "0.4", default-features = false }
 log = "0.4"
+# What the tones are made of (`tones.rs`).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 # COM held open before cpal is asked (`host` in src/lib.rs): the version
 # Cargo.lock already holds for Rune's crates.

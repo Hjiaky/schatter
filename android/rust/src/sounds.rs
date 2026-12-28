@@ -17,6 +17,7 @@ use std::io::Read;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use schatter_audio::Tone;
 use schatter_core::http::{self, Limits};
 use schatter_sound::{MAX_BYTES, decode};
 use serde::{Deserialize, Serialize};
@@ -80,79 +81,6 @@ pub enum Update {
     Playing { key: Option<String> },
     /// It could not be fetched or is no sound.
     Failed { key: String },
-}
-
-/// The tones of the web client (`cue` in `voice.svelte.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Tone {
-    Join,
-    Leave,
-    /// Someone shares their screen.
-    Stream,
-    /// Someone asks for attention: it knocks twice.
-    Poke,
-    Mute,
-    Unmute,
-    Deafen,
-    Undeafen,
-}
-
-impl Tone {
-    /// The pitch it begins and ends at, in Hz, and its length in seconds.
-    fn shape(self) -> (f32, f32, f32) {
-        match self {
-            Tone::Join => (520.0, 780.0, 0.16),
-            Tone::Leave => (600.0, 400.0, 0.16),
-            Tone::Stream => (440.0, 880.0, 0.26),
-            Tone::Poke => (880.0, 1175.0, 0.12),
-            Tone::Mute => (480.0, 320.0, 0.11),
-            Tone::Unmute => (320.0, 480.0, 0.11),
-            Tone::Deafen => (400.0, 220.0, 0.16),
-            Tone::Undeafen => (220.0, 400.0, 0.16),
-        }
-    }
-
-    /// The tone at 48 kHz, as the web client's oscillator and the native
-    /// client (`Tone::samples` in its `net.rs`) make it: a sine whose pitch
-    /// glides exponentially to its end 50 ms before the tone does, its level
-    /// up to the peak in 15 ms and down to nothing.
-    pub fn samples(self, volume: f32) -> Vec<f32> {
-        /// The gain at full volume, and what stands for silence, which an
-        /// exponential does not reach.
-        const PEAK: f32 = 0.5;
-        const FLOOR: f32 = 0.0001;
-        const RISE: f32 = 0.015;
-        let volume = part(volume);
-        let (from, to, secs) = self.shape();
-        let glide = secs - 0.05;
-        let peak = (PEAK * volume).max(2.0 * FLOOR);
-        let mut phase = 0f64;
-        let one: Vec<f32> = (0..(RATE as f32 * secs) as usize)
-            .map(|i| {
-                let t = i as f32 / RATE as f32;
-                let hz = from * (to / from).powf((t / glide).min(1.0));
-                phase = (phase + std::f64::consts::TAU * f64::from(hz) / RATE as f64)
-                    % std::f64::consts::TAU;
-                let gain = if volume == 0.0 {
-                    0.0
-                } else if t < RISE {
-                    FLOOR * (peak / FLOOR).powf(t / RISE)
-                } else {
-                    peak * (FLOOR / peak).powf((t - RISE) / (secs - RISE))
-                };
-                phase.sin() as f32 * gain
-            })
-            .collect();
-        if self != Tone::Poke {
-            return one;
-        }
-        // The second knock begins 0.18 seconds after the first.
-        let mut twice = one.clone();
-        twice.resize(RATE * 18 / 100, 0.0);
-        twice.extend(one);
-        twice
-    }
 }
 
 /// The answer to `Native.ask("tone", …)`: a tone for when no call plays it,
@@ -489,44 +417,6 @@ mod tests {
 
     fn peak(samples: &[f32]) -> f32 {
         samples.iter().fold(0.0, |m, s| m.max(s.abs()))
-    }
-
-    /// How often it goes up through zero within `samples`, a second.
-    fn pitch(samples: &[f32]) -> f32 {
-        let ups = samples
-            .windows(2)
-            .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
-            .count();
-        ups as f32 * RATE as f32 / samples.len() as f32
-    }
-
-    #[test]
-    fn the_tones_are_those_of_the_web_client() {
-        for (tone, secs, rises) in [
-            (Tone::Join, 0.16, true),
-            (Tone::Leave, 0.16, false),
-            (Tone::Stream, 0.26, true),
-            (Tone::Mute, 0.11, false),
-            (Tone::Unmute, 0.11, true),
-            (Tone::Deafen, 0.16, false),
-            (Tone::Undeafen, 0.16, true),
-            // Twice, the second 0.18 s after the first.
-            (Tone::Poke, 0.12 + 0.18, true),
-        ] {
-            let s = tone.samples(1.0);
-            let length = s.len() as f32 / RATE as f32;
-            assert!((length - secs).abs() < 0.001, "{tone:?} {length}");
-            let peak = peak(&s);
-            assert!((0.45..=0.5).contains(&peak), "{tone:?} {peak}");
-            let one = &s[..(tone.shape().2 * RATE as f32) as usize];
-            let (first, last) = (&one[..one.len() / 3], &one[one.len() * 2 / 3..]);
-            assert_eq!(pitch(last) > pitch(first), rises, "{tone:?}");
-            assert!(s[s.len() - 1].abs() < 0.001, "{tone:?} ends in a click");
-        }
-        assert!((0.27..=0.3).contains(&peak(&Tone::Join.samples(0.6))));
-        assert_eq!(peak(&Tone::Join.samples(0.0)), 0.0);
-        assert_eq!(peak(&Tone::Join.samples(f32::NAN)), 0.0);
-        assert!(peak(&Tone::Join.samples(9.0)) <= 0.5);
     }
 
     #[test]

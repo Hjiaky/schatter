@@ -1,0 +1,65 @@
+{
+  "colours": {
+    "round": [[1, 1], [2, 0.18], [3, 0.06]],
+    "metal": [[1, 1], [2.76, 0.6], [5.4, 0.3]],
+    "wood": [[1, 1], [2.42, 0.5], [4.1, 0.22]],
+    "hollow": [[1, 1], [3, 0.4], [5, 0.2], [7, 0.1]]
+  },
+  "tones": {
+    "join": {
+      "level": 0.45,
+      "notes": [
+        { "at": 0, "colour": "round", "from": 587.3, "to": 587.3, "glide": 0, "rise": 0.008, "decay": 0.07, "length": 0.2, "amp": 0.8 },
+        { "at": 0.11, "colour": "round", "from": 880, "to": 880, "glide": 0, "rise": 0.008, "decay": 0.09, "length": 0.3, "amp": 1 }
+      ]
+    },
+    "leave": {
+      "level": 0.68,
+      "notes": [
+        { "at": 0, "colour": "round", "from": 440, "to": 440, "glide": 0, "rise": 0.012, "decay": 0.09, "length": 0.24, "amp": 0.9 },
+        { "at": 0.15, "colour": "round", "from": 293.7, "to": 293.7, "glide": 0, "rise": 0.012, "decay": 0.12, "length": 0.36, "amp": 1 }
+      ]
+    },
+    "stream": {
+      "level": 0.59,
+      "notes": [
+        { "at": 0, "colour": "round", "from": 659.3, "to": 659.3, "glide": 0, "rise": 0.008, "decay": 0.035, "length": 0.12, "amp": 0.85 },
+        { "at": 0.12, "colour": "round", "from": 659.3, "to": 659.3, "glide": 0, "rise": 0.008, "decay": 0.035, "length": 0.12, "amp": 0.85 },
+        { "at": 0.24, "colour": "round", "from": 987.8, "to": 987.8, "glide": 0, "rise": 0.008, "decay": 0.17, "length": 0.6, "amp": 1 }
+      ]
+    },
+    "poke": {
+      "level": 0.9,
+      "notes": [
+        { "at": 0, "colour": "metal", "from": 1568, "to": 1568, "glide": 0, "rise": 0.002, "decay": 0.05, "length": 0.17, "amp": 1 },
+        { "at": 0.18, "colour": "metal", "from": 1568, "to": 1568, "glide": 0, "rise": 0.002, "decay": 0.09, "length": 0.4, "amp": 1 }
+      ]
+    },
+    "mute": {
+      "level": 1,
+      "notes": [
+        { "at": 0, "colour": "wood", "from": 740, "to": 740, "glide": 0, "rise": 0.001, "decay": 0.011, "length": 0.06, "amp": 0.8 },
+        { "at": 0.065, "colour": "wood", "from": 310, "to": 310, "glide": 0, "rise": 0.001, "decay": 0.018, "length": 0.09, "amp": 1 }
+      ]
+    },
+    "unmute": {
+      "level": 0.95,
+      "notes": [
+        { "at": 0, "colour": "wood", "from": 310, "to": 310, "glide": 0, "rise": 0.001, "decay": 0.018, "length": 0.06, "amp": 1 },
+        { "at": 0.065, "colour": "wood", "from": 740, "to": 740, "glide": 0, "rise": 0.001, "decay": 0.014, "length": 0.09, "amp": 1 }
+      ]
+    },
+    "deafen": {
+      "level": 0.5,
+      "notes": [
+        { "at": 0, "colour": "hollow", "from": 660, "to": 165, "glide": 0.26, "rise": 0.01, "decay": 0.16, "length": 0.36, "amp": 1 }
+      ]
+    },
+    "undeafen": {
+      "level": 0.55,
+      "notes": [
+        { "at": 0, "colour": "hollow", "from": 165, "to": 660, "glide": 0.26, "rise": 0.12, "decay": 0.1, "length": 0.36, "amp": 1 }
+      ]
+    }
+  }
+}

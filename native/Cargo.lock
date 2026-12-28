@@ -5287,6 +5287,8 @@ dependencies = [
  "cpal",
  "log",
  "opus",
+ "serde",
+ "serde_json",
  "windows 0.62.2",
 ]
 
