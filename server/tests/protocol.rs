@@ -9677,6 +9677,7 @@ fn apply(held: &mut Vec<Value>, frame: &Value) {
 #[tokio::test]
 async fn ten_items_of_a_tier_make_one_of_the_next_or_nothing_happens() {
     let (server, mut owner, ready, mut others) = server_with(&["Mia", "Mo", "Ada"]).await;
+    owner.cases_on().await;
     let dir = server.dir.clone();
     let mut ada = others.pop().unwrap();
     let mut mo = others.pop().unwrap();
@@ -9837,7 +9838,8 @@ async fn ten_items_of_a_tier_make_one_of_the_next_or_nothing_happens() {
 /// on every device to what the database holds.
 #[tokio::test]
 async fn the_same_items_are_never_fused_twice() {
-    let (server, _owner, _, mut others) = server_with(&["Mia"]).await;
+    let (server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    owner.cases_on().await;
     let mia = others.pop().unwrap();
     const ROUNDS: usize = 8;
     let ids = stock_of(&server, &mia.id, 1, 2, ROUNDS * 11);
