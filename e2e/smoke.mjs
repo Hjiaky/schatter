@@ -476,6 +476,26 @@ try {
   await olivia.getByTestId('attach-file').setInputFiles(twice);
   await olivia.getByText('That file is already attached.').waitFor();
   await waitFor('one chip for the same file', async () => (await olivia.getByTestId('chip').count()) === 1);
+
+  // That notice fades after five seconds, and the line it stood on goes back to the messages:
+  // they all move down by it. Not under a pointer that rests on one of them and was about to
+  // press something there: the line stays, empty, until the pointer has left the messages.
+  const rested = messageRow(olivia, 'Six parts.');
+  const topOf = (row) => row.evaluate((el) => el.getBoundingClientRect().top);
+  await rested.hover();
+  const restedAt = await topOf(rested);
+  await olivia.getByText('That file is already attached.').waitFor({ state: 'detached' });
+  await olivia.getByTestId('notice-room').waitFor();
+  if ((await topOf(rested)) !== restedAt) {
+    throw new Error(`a notice that faded moved the message under the pointer from ${restedAt} to ${await topOf(rested)}`);
+  }
+  // Its toolbar, there only while the pointer is on the message, can still be pressed.
+  await rested.getByTestId('message-reply').click({ trial: true, timeout: 5000 });
+  await olivia.getByTestId('attach').hover();
+  await olivia.getByTestId('notice-room').waitFor({ state: 'detached' });
+  await waitFor('the messages to take the line back', async () => (await topOf(rested)) > restedAt);
+  step('a notice that fades leaves the messages where they are under a pointer resting on them');
+
   await olivia.getByTestId('composer').fill('Once.');
   await olivia.getByTestId('composer').press('Enter');
   await messageRow(gus, 'Once.').getByTestId('file-tile').waitFor();
@@ -2690,6 +2710,21 @@ try {
   // The mark at his name is no measure: it goes quiet on the server's word that he is muted,
   // whether or not his voice still arrives.
   const fromGus = (ms) => Promise.all([olivia, mei].map((page) => loudness(page, gusId, ms)));
+  // How many packets of his voice have reached each of the two, by the same statistics.
+  const packetsFromGus = () =>
+    Promise.all(
+      [olivia, mei].map((page) =>
+        page.evaluate(async (id) => {
+          const voice = window.__schatter.voice;
+          const track = voice.remotes.get(id)?.stream.getAudioTracks()[0];
+          if (!track || !voice.pc) return null;
+          for (const stat of (await voice.pc.getStats()).values()) {
+            if (stat.type === 'inbound-rtp' && stat.kind === 'audio' && stat.trackIdentifier === track.id) return stat.packetsReceived;
+          }
+          return null;
+        }, gusId),
+      ),
+    );
   const spoken = await waitFor('Gus to be heard before he mutes', async () => {
     const levels = await fromGus(1500);
     return levels.every((level) => level > 0.05) ? levels : null;
@@ -2699,13 +2734,27 @@ try {
     .locator(`[data-testid="voice-user-${gusId}"][data-speaking="false"]`)
     .waitFor();
   if ((await tabIcon(gus)) !== '/favicon.svg') throw new Error('red dot on the tab icon while muted');
-  // A second for what was on its way, then two in which nothing may arrive but silence: his
-  // track is still there and still played, a thousand times quieter than speech at the most.
+  // A second for what was on its way. After it not one packet of his voice may arrive: the
+  // server passes none on from the moment it takes his word that he is muted.
   await olivia.waitForTimeout(1000);
-  const muted = await fromGus(2000);
-  if (muted.includes(null)) throw new Error(`Gus is muted and one of the others no longer plays his track at all, so nothing was measured: ${muted}`);
-  if (muted.some((level) => level > 0.001)) {
-    throw new Error(`Gus is muted and the others still receive sound from him: ${muted} (speaking: ${spoken})`);
+  const gotByThen = await packetsFromGus();
+  // What the others play is silence only once their browsers have let go of him. His voice
+  // ends in mid-word for them, and a browser covers that as it covers packets lost on the
+  // way: it plays out what it holds, draws the last sound on and lets it fade. Where that was
+  // measured it took 0.8 to 1.1 s from his last packet, and longer where a browser held more
+  // of him back because it had been kept waiting. So the two seconds in which his track is
+  // still there, still played and a thousand times quieter than speech at the most begin when
+  // that is over.
+  let muted;
+  for (const start = Date.now(); ; ) {
+    muted = await fromGus(2000);
+    if (muted.includes(null)) throw new Error(`Gus is muted and one of the others no longer plays his track at all, so nothing was measured: ${muted}`);
+    if (muted.every((level) => level <= 0.001)) break;
+    if (Date.now() - start > 10000) throw new Error(`Gus is muted and the others still play sound from him: ${muted} (speaking: ${spoken})`);
+  }
+  const gotByNow = await packetsFromGus();
+  if (gotByThen.includes(null) || gotByNow.some((count, i) => count !== gotByThen[i])) {
+    throw new Error(`Gus is muted and the others still receive his voice: ${gotByThen} packets a second after he muted, ${gotByNow} later`);
   }
   step('muting stops the audio for everyone else');
 
