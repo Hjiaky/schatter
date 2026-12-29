@@ -34,6 +34,11 @@ the server and gets the same changes as soon as the server is updated.
   is gone for good, so the item on your card cannot be picked. In the
   browser, the app, the Rust client and on Android; the server has to be
   updated first.
+- The collection is larger where the window has room for it, with up to six
+  items in a row. In the browser, the app and the Rust client.
+- Picking an item near the end of a long collection no longer moves the
+  items: what you picked is shown beside them, wherever you are. In the Rust
+  client it was out of sight there.
 - In a narrow window of the Rust client the filters no longer cover the
   title of the collection, and the keyboard shows which item it is on.
 
@@ -142,6 +147,9 @@ the server and gets the same changes as soon as the server is updated.
   only the app can open the key it sealed. Your servers come along.
 
 **Members**
+- A person's card no longer has their whole key at its foot. A small button
+  beside the short one copies the whole key. In the browser, the app and the
+  Rust client.
 - Where two people have the same name, the start of their key stands under
   the name and no longer takes its place.
 
@@ -186,11 +194,11 @@ the server and gets the same changes as soon as the server is updated.
   window and it is back. In the browser, the app and the Rust client.
 
 **Tones**
-- New tones, each easy to tell from the others. Someone comes or goes: two
-  soft notes, up or down. Someone shares their screen: a short note twice
-  and a higher one after it. A poke: a small bell, struck twice. Your
-  microphone off and on: two dry knocks. Your headphones off and on: one
-  long glide. In the browser, the app, the Rust client and on Android.
+- New tones, easier to tell from each other. Someone shares their screen: a
+  short note twice and a higher one after it. A poke: a small bell, struck
+  twice. Your microphone off and on: two dry knocks. Your headphones off and
+  on: one long glide. Someone comes or goes: as before. In the browser, the
+  app, the Rust client and on Android.
 
 **Rust client**
 - Whoever watches your screen sees it as it is now. A share of more than

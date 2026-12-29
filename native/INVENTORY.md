@@ -52,7 +52,7 @@ for itself have an Alt+Shift stand-in or none), the choice of speakers
 and the chosen microphone coming back, files attached waiting in their
 channel, menus on a right click (messages, channels, a server in the
 rail), the emoji picker beside its button, a reply starting a group, the
-reply quote's " · ", the key in sixteen signs and whole on the card, the
+reply quote's " · ", the key in sixteen signs on the card, the
 soundboard's question before Delete, its "Plays to everyone in…" and its
 dark writing on pale pads, identity files held back and asked about, and
 the card picture's stand-in said. Left with the native client: several
@@ -645,7 +645,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Games menu button (not in voice channels) | Chat.svelte:717 | chat.rs:1383, 1445 | present | (other slice) | - |
 | A guest is not offered games, attaching, sharing, inviting or new conversations; the lobby's chat opens by itself, its voice does not | Chat.svelte:479, 811; Sidebar.svelte:199, 591; GameMenu.svelte:136 | chat.rs (`may_attach`, `chat`), game.rs, sidebar.rs (`voice_panel`), members.rs (`shared`: `may_reach`), inbox.rs; ui.rs (`after_ready`, `can_invite`) | present | tried in `tests/look.rs` | - |
 | Members toggle (`chat.members.toggle`, tooltip `chat.members`), hidden in DMs | Chat.svelte:718-728 | native/src/ui/chat.rs:2365-2386 (only where `dm_peer` is none; narrow window opens a panel) | present | - | - |
-| "Encrypted" / "Not encrypted" in the head of a conversation, with the reason as tooltip; a press opens the other one's card with the whole key | Chat.svelte (`dm-seal`) | native/src/ui/chat.rs (`chat-dm-seal`) | present | - | - |
+| "Encrypted" / "Not encrypted" in the head of a conversation, with the reason as tooltip; a press opens the other one's card, which has the key | Chat.svelte (`dm-seal`) | native/src/ui/chat.rs (`chat-dm-seal`) | present | - | - |
 | Whom nothing is written to in the clear any more (`schatter.sealed.<server id>`, and the conversations: `schatter.sealed-talks.<server id>`) | dm.ts (`Pins`); server.svelte.ts | native/src/store.rs (`pins`, `sealed-dms`); core/src/dm.rs (`Pins`) | present | One file for all servers | - |
 | Watched screens and a game panel above the messages | Chat.svelte:732-738 | chat.rs:1481-1482, 1500-1501 | present | (other slices) | - |
 
@@ -1265,7 +1265,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Avatar 64 px in the card, speaking ring, dimmed when away | UC:65-67 | native/src/ui/members.rs:485-510 | present | - | - |
 | Name; "(you)" suffix on one's own card | PC:378 (`people.nameYou`); UC:69 | native/src/ui/members.rs:460-468 | present | - | - |
 | Name is selectable text | UC:69 (`selectable`) | native/src/ui/members.rs:537 (`selectable(true)`) | present | - | - |
-| Short key `abcd·efgh` in mono | PC:379; UC:71; util.ts:130 | native/src/ui/members.rs:382-386, 475-481 | present | On purpose other than the web: sixteen hex signs in four groups (`parts::fingerprint`), since eight can be ground out; the whole key also stands at the card's foot as text to select (`card-key-full`) | - |
+| Short key `abcd·efgh` in mono | PC:379; UC:71; util.ts:130 | native/src/ui/members.rs:382-386, 475-481 | present | On purpose other than the web: sixteen hex signs in four groups (`parts::fingerprint`), since eight can be ground out; a button beside it copies the whole key and says so (`card-key-copy`), in both clients, and the whole key is its tooltip | - |
 | Full key as tooltip on the short key | UC:71 `title={fullKey}` | native/src/ui/members.rs:480 (`.help(m.id)`) | present | - | - |
 | Role word in the card (moderator/admin/owner) or "timed out" | PC:386; UC:72 | native/src/ui/members.rs:430-436, 482 | present | - | - |
 | Group swatches in the card, tooltip = group name | PC:387; UC:73-75 | native/src/ui/members.rs:437-445, 483 | present | - | - |
@@ -1523,7 +1523,7 @@ Native has all of it: the UI in `native/src/ui/cases.rs` (dialog, scene, gift, n
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
-| Collection dialog (from own card, from the case news) | Collection.svelte:213; PC:399; Pk:36-39 | native/src/ui/cases.rs:698-706, 1255-1560; native/src/ui/members.rs:526-542 | present | on purpose: as tall as it may be whatever it shows, so its buttons stay under the pointer; its content scrolls inside, the edge faded where more is below | - |
+| Collection dialog (from own card, from the case news) | Collection.svelte:213; PC:399; Pk:36-39 | native/src/ui/cases.rs:698-706, 1255-1560; native/src/ui/members.rs:526-542 | present | on purpose: as tall as it may be whatever it shows, so its buttons stay under the pointer; the items and what stands beside them scroll each by themselves, as in the web client, the edge faded where more is below | - |
 | Open a case (button; "Open another"; asking state; 1 request `case_open`; gives up after a wait) | Collection.svelte:143-164, 233-235 | native/src/ui/cases.rs:724-762, 1328-1332, 622-640 | present | - | - |
 | Opening scene: latch, strip, reveal; sound by tier; calm under less-motion | CaseOpening.svelte:48-90, 181-195; unbox.ts | native/src/ui/cases.rs:189-250, 359-400, 490, 1579-1765; native/src/unbox.rs | present | - | - |
 | The crate squashes unevenly; the strip's mark jumps at each tile; each tile of the strip its own picture | CaseOpening.svelte:92-104, 118-121, 155-160 | native/src/ui/cases.rs (`squash`, `mark_jump`, `strip_asks`, `scene_view`); native/src/unbox.rs (`throw`: the strip thrown when a case is asked for) | present | the crate is made lower by its scale and wider by the room between its letters; the mark's jump is not clipped at the strip's edge, where the web's is; tiles flying past are drawn from a picture a quarter of their size | - |

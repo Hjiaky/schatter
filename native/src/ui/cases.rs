@@ -83,9 +83,15 @@ const LARGE: Shown = shown(300.0, 96.0, false);
 /// The item picked, in its column.
 const PICKED: Shown = shown(SIDE - 2.0 * S3, 88.0, false);
 
-/// The shelf: tiles in a row, the height of a picture on one, and what
-/// stands under it (its tier's colour, two lines) (`ItemGrid.svelte`).
-const COLUMNS: usize = 4;
+/// How large the collection is where the window has room (`.panel.vast` in
+/// `Modal.svelte`).
+pub(super) const DIALOG: (f32, f32) = (1240.0, 960.0);
+
+/// The shelf: the fewest tiles in a row, how wide one is at least, the
+/// height of a picture on one, and what stands under it (its tier's colour,
+/// two lines) (`ItemGrid.svelte`).
+const FEWEST: usize = 4;
+const LEAST: f32 = 132.0;
 const TILE_BAND: f32 = 45.0;
 const UNDER: f32 = 44.0;
 
@@ -100,6 +106,14 @@ const LOW_WINDOW: f32 = 680.0;
 
 /// The right-hand column of the collection.
 const SIDE: f32 = 300.0;
+
+/// How many tiles the shelf has in a row, in a window this wide.
+fn columns(window: f32) -> usize {
+    let dialog = (window - 2.0 * S4).min(DIALOG.0);
+    let shelf = dialog - 2.0 * S5 - SIDE - S5;
+    // (A width that is no number counts as none.)
+    (((shelf + S2) / (LEAST + S2)) as usize).max(FEWEST)
+}
 
 /// The crate, shut and open.
 const CLOSED: [&str; 5] = [
@@ -130,6 +144,8 @@ pub struct CasesUi {
     painter: RefCell<skin::Painter>,
     /// The shelf as last drawn, for the rows built as they come into view.
     shelf: RefCell<Rc<Vec<Shelved>>>,
+    /// Its tiles in a row, as the window has room.
+    columns: std::cell::Cell<usize>,
     /// Goes up with every opening and whenever its dialog goes: the sound
     /// of an opening that is not the last is not played.
     turn: Arc<AtomicU64>,
@@ -1838,10 +1854,13 @@ impl Client {
             );
         }
         if !items.is_empty() {
-            let rows = count.div_ceil(COLUMNS);
+            let in_row = columns(cx.layout_size("schatter").map_or(DIALOG.0, |size| size[0]));
+            self.cases.columns.set(in_row);
+            let rows = count.div_ceil(in_row);
             let version = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
+                in_row.hash(&mut h);
                 for i in self.cases.shelf.borrow().iter() {
                     i.id.hash(&mut h);
                 }
@@ -1871,6 +1890,20 @@ impl Client {
         side = side.child(self.mine_view(&key, held, beside));
         side = side.child(self.how_view(&key, held, &limits, s.has("cases")));
 
+        // The shelf and what stands beside it scroll each by themselves, so
+        // that what is picked is seen from anywhere on the shelf.
+        let scrolled = |key: &'static str| {
+            col()
+                .key(key)
+                .shrink()
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec::default())
+                // What is below the fold (how cases are earned) shows that
+                // it is there.
+                .scroll_edge_fade(24.0)
+                // What the keyboard goes to is clear of where it fades.
+                .scroll_margin(28.0)
+        };
         if let Some(f) = fuse {
             let shelf_part = shelf_part.opacity(f.around(now));
             // Another shelf once it is told what came of it: from its top.
@@ -1879,16 +1912,6 @@ impl Client {
             let low = cx
                 .layout_size("schatter")
                 .is_some_and(|size| size[1] < LOW_WINDOW);
-            let scrolled = |key: &'static str| {
-                col()
-                    .key(key)
-                    .shrink()
-                    .min_h(0.0)
-                    .scroll(rune::ScrollSpec::default())
-                    .scroll_edge_fade(24.0)
-                    // What the keyboard goes to is clear of where it fades.
-                    .scroll_margin(28.0)
-            };
             let main = if low {
                 scrolled(if picking { "fuse-all" } else { "made-all" })
                     .child(col().w_full().gap(S4).child(stage_part).child(shelf_part))
@@ -1923,22 +1946,15 @@ impl Client {
                 row()
                     .key("collection")
                     .gap(S5)
-                    .items_start()
                     .shrink()
                     .min_h(0.0)
-                    .scroll(rune::ScrollSpec::default())
-                    // What is below the fold (how cases are earned) shows
-                    // that it is there.
-                    .scroll_edge_fade(24.0)
                     .child(
-                        col()
+                        scrolled("collection-main")
                             .grow(1.0)
                             .min_w(0.0)
-                            .gap(S5)
-                            .child(stage_part)
-                            .child(shelf_part),
+                            .child(col().w_full().gap(S5).child(stage_part).child(shelf_part)),
                     )
-                    .child(side),
+                    .child(scrolled("collection-side").child(side)),
             )
             .children(list)
     }
@@ -2185,9 +2201,14 @@ impl Client {
         prize
     }
 
+    /// The tiles in a row of the shelf.
+    fn columns(&self) -> usize {
+        self.cases.columns.get().max(FEWEST)
+    }
+
     fn shelf_row_key(&self, i: usize) -> String {
         let shelf = self.cases.shelf.borrow();
-        match shelf.get(i * COLUMNS) {
+        match shelf.get(i.saturating_mul(self.columns())) {
             Some(first) => format!("items-row-{}", first.id),
             None => format!("items-row-at-{i}"),
         }
@@ -2204,8 +2225,8 @@ impl Client {
         let fuse = d.fuse.as_ref().filter(|f| f.picking(Instant::now()));
         let worn = self.held(&key).and_then(|h| h.worn.clone());
         let mut line = row().w_full().gap(S2).pb(S2);
-        let start = i.saturating_mul(COLUMNS);
-        for slot in 0..COLUMNS {
+        let start = i.saturating_mul(self.columns());
+        for slot in 0..self.columns() {
             let Some(item) = shelf.get(start + slot) else {
                 line = line.child(el().grow(1.0).min_w(0.0));
                 continue;
@@ -2334,6 +2355,9 @@ impl Client {
                                 Some(id.clone())
                             };
                             d.discarding = false;
+                            // It stands at the top of the other column; the
+                            // shelf stays where it is.
+                            tx.scroll_to("collection-side", 0.0, 0.0);
                         }
                     });
             if on_card || picked {
@@ -2467,11 +2491,6 @@ impl Client {
                 .and_then(|st| st.members.get(&me).or(Some(&st.me)))
                 .is_some_and(|m| m.card.is_some());
         let wearing = held.worn.is_some();
-        let short = format!(
-            "{}·{}",
-            me.chars().take(4).collect::<String>(),
-            me.chars().skip(4).take(4).collect::<String>()
-        );
         let card =
             parts::float(true, th)
                 .key("collection-card")
@@ -2509,7 +2528,7 @@ impl Client {
                                         .color(th.text)
                                         .truncate(),
                                 )
-                                .child(text(short).font(TEXT_S.mono()).color(th.text_3)),
+                                .child(self.key_line(&me)),
                         ),
                 )
                 .child(
@@ -2714,6 +2733,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_wider_window_has_more_tiles_in_a_row_and_none_too_narrow() {
+        for (window, tiles) in [
+            (1920.0, 6),
+            (1272.0, 6),
+            (1100.0, 5),
+            (900.0, 4),
+            (300.0, 4),
+        ] {
+            assert_eq!(columns(window), tiles, "{window}");
+        }
+        assert_eq!(columns(f32::NAN), 6);
+        assert_eq!(columns(f32::INFINITY), 6);
+        assert_eq!(columns(-1.0), FEWEST);
+    }
 
     #[test]
     fn keyframes_run_between_their_ends_whatever_they_are_given() {

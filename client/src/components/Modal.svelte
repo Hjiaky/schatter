@@ -10,8 +10,9 @@
     wide = false,
     large = false,
     huge = false,
+    vast = false,
     children,
-  }: { title: string; onclose: () => void; /** Escape, or a press beside it, where that is to do something else first. */ onaway?: () => void; wide?: boolean; large?: boolean; huge?: boolean; children: Snippet } = $props();
+  }: { title: string; onclose: () => void; /** Escape, or a press beside it, where that is to do something else first. */ onaway?: () => void; wide?: boolean; large?: boolean; huge?: boolean; /** As large as the window has room for, within reason. */ vast?: boolean; children: Snippet } = $props();
 
   let panel = $state<HTMLDivElement>();
 
@@ -49,7 +50,7 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="backdrop" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && onaway()}>
-  <div class="panel" class:wide class:large class:huge role="dialog" aria-modal="true" aria-label={title} tabindex="-1" bind:this={panel}>
+  <div class="panel" class:wide class:large class:huge class:vast role="dialog" aria-modal="true" aria-label={title} tabindex="-1" bind:this={panel}>
     <header>
       <h2>{title}</h2>
       <button class="icon-btn" aria-label={t('common.close')} onclick={onclose}><Icon name="x" /></button>
@@ -98,6 +99,11 @@
 
   .panel.huge {
     width: min(920px, 100%);
+  }
+
+  .panel.vast {
+    width: min(1240px, 100%);
+    max-height: min(960px, 100%);
   }
 
   header {

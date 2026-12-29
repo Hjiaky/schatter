@@ -400,6 +400,7 @@ impl Client {
             }
         });
         self.menu = None;
+        self.copied = None;
         self.card = Some(Card {
             server: key.to_owned(),
             user: user.to_owned(),
@@ -471,6 +472,45 @@ impl Client {
         self.card_details = false;
     }
 
+    /// A person's key as their card has it (`UserCard.svelte`): sixteen
+    /// signs in four groups, since eight can be ground out, the whole key on
+    /// hover, and a quiet button that copies the whole key and says so.
+    pub(super) fn key_line(&self, user: &str) -> El {
+        let th = &self.th;
+        let done = self.copied.as_deref() == Some("card-key-copy");
+        let (sign, colour, words) = if done {
+            ("check", th.accent, t("common.copied"))
+        } else {
+            ("copy", th.text_3, t("people.copyIdentity"))
+        };
+        let whole = user.to_owned();
+        row()
+            .center_y()
+            .gap(S1)
+            .child(
+                text(parts::fingerprint(user))
+                    .key("card-key")
+                    .font(TEXT_S.mono())
+                    .color(th.text_3)
+                    .nowrap()
+                    .help(user.to_owned()),
+            )
+            .child(
+                parts::icon_btn_sized("card-key-copy", sign, 14.0, colour, th)
+                    .size(24.0, 24.0)
+                    .my(-2.0)
+                    .named(words)
+                    // Not on the way of Tab, which starts at what one does
+                    // with them: the menu has the same.
+                    .tab_index(-1)
+                    .on_press_tx(move |c: &mut Client, tx| {
+                        c.trace(|| "copied key".to_owned());
+                        tx.copy(whole.clone());
+                        c.copied = Some("card-key-copy".into());
+                    }),
+            )
+    }
+
     /// The card that is open, if one is (`PersonCard.svelte` with
     /// `UserCard.svelte`): their picture on a band, name, key, role and
     /// groups, what they are doing, and what one does most with them.
@@ -497,8 +537,6 @@ impl Client {
                 }
             }
         };
-        // Sixteen signs of the key in four groups: eight can be ground out.
-        let short = parts::fingerprint(user);
         let in_voice = state.voice.get(user).and_then(|v| {
             let channel = v.channel.as_deref()?;
             Some((v.clone(), state.channel(channel).map(|c| cut(&c.name, 32))))
@@ -591,15 +629,7 @@ impl Client {
                 row()
                     .center_y()
                     .gap(S2)
-                    .child(
-                        // The whole key on hover, as the web client's card has it.
-                        text(short)
-                            .key("card-key")
-                            .font(TEXT_S.mono())
-                            .color(th.text_3)
-                            .nowrap()
-                            .help(user.to_owned()),
-                    )
+                    .child(self.key_line(user))
                     .children(
                         self.is_bot(key, user)
                             .then(|| small(t("people.bot"), th.text_3).nowrap()),
@@ -816,16 +846,6 @@ impl Client {
                 th,
             ));
         }
-        // The whole key, to be selected and compared, at the foot.
-        body = body.child(parts::selection_with_menu(
-            text(user.to_owned())
-                .font(TEXT_S.mono())
-                .color(th.text_3)
-                .wrap_anywhere()
-                .label(t("settings.identity.pubKey")),
-            "card-key-full",
-            th,
-        ));
         let float = parts::float(true, th)
             .key("person-card")
             .focusable(true)

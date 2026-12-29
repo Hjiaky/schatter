@@ -157,7 +157,7 @@ impl Client {
                 .px(S2)
                 .pb(S2)
                 .cursor(Cursor::Pointer)
-                .help(if folded {
+                .named(if folded {
                     t("sidebar.banner.show")
                 } else {
                     t("sidebar.banner.hide")
