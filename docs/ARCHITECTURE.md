@@ -4396,8 +4396,10 @@ numbers:
     for what shows trays; whether a window hidden under Wayland comes
     back as it went was not.
     The encoder on the graphics card (VA-API, `native/crates/video/src/vaapi.rs`)
-    was never run on a graphics card by its author: the machine it was
-    written on has none. It is written from libva's headers and from how
+    was written on a machine that has no graphics card, and has since run
+    on one alone: a Radeon RX 9070 (Mesa 26.3), which holds the contract of
+    `tests/encoders.rs` and encodes no picture 80 wide or narrower (the
+    processor does those). Intel's was never tried. It is written from libva's headers and from how
     FFmpeg and libva-utils call it, and is tried against a stand-in for
     libva (`tests/libva_stand_in.c`) that holds every call against those
     headers and answers with a stream a decoder takes. That says that
