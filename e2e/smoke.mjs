@@ -17,7 +17,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fan, mix, sentence, typing } from '../client/scripts/sounds.mjs';
-import { askForHandle, chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startServer, step, steps, waitFor } from './common.mjs';
+import { askForHandle, channelMenu, chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startServer, step, steps, waitFor } from './common.mjs';
 
 const shotsAt = process.argv.indexOf('--shots');
 const shots = shotsAt > 0 ? resolve(process.argv[shotsAt + 1]) : null;
@@ -870,8 +870,7 @@ try {
   await olivia.getByTestId('channel-name-input').fill('hideout');
   await olivia.getByTestId('channel-create-submit').click();
   await gus.getByTestId('channel-hideout').waitFor();
-  await olivia.getByTestId('channel-hideout').hover();
-  await olivia.getByTestId('channel-settings-hideout').click();
+  await channelMenu(olivia, 'hideout', 'cm-settings');
   await olivia.getByTestId('visible-to').selectOption('custom');
   await olivia.getByTestId('acl-group-crew').check();
   await olivia.getByTestId('acl-save').click();
@@ -1576,17 +1575,22 @@ try {
   if (mouths.size < 2) throw new Error(`the face of someone speaking does not move: ${[...mouths]}`);
   step('two people in a voice channel hear each other');
 
-  // A voice channel is written in as well. Its row still joins the call; the button beside it
-  // opens what is written there, and says that something there is unread.
+  // A voice channel is written in as well. Its row still joins the call and says that something
+  // there is unread; its menu opens what is written there. A row holds the name and no buttons.
   const viewing = (page) => page.evaluate(() => window.__schatter.active.activeChannel);
   const [oliviaWas, gusWas] = [await viewing(olivia), await viewing(gus)];
-  if ((await gus.getByTestId('open-chat-Lounge').getAttribute('class')).includes('unread')) throw new Error('a voice channel nobody wrote in is unread');
-  await olivia.getByTestId('open-chat-Lounge').click();
+  for (const name of ['general', 'Lounge']) {
+    const row = olivia.locator('.row', { has: olivia.getByTestId(`channel-${name}`) });
+    await row.hover();
+    if ((await row.locator('button').count()) !== 1) throw new Error(`the row of ${name} has buttons beside its name`);
+  }
+  const loungeUnread = gus.locator('.row.unread [data-testid="channel-Lounge"]');
+  if ((await loungeUnread.count()) > 0) throw new Error('a voice channel nobody wrote in is unread');
+  await channelMenu(olivia, 'Lounge', 'cm-chat');
   await olivia.getByTestId('channel-title').filter({ hasText: 'Lounge' }).waitFor();
   await say(olivia, 'Can you hear me now?');
-  const loungeUnread = gus.locator('[data-testid="open-chat-Lounge"].unread');
   await loungeUnread.waitFor();
-  await gus.getByTestId('open-chat-Lounge').click();
+  await channelMenu(gus, 'Lounge', 'cm-chat');
   await messageRow(gus, 'Can you hear me now?').waitFor();
   await loungeUnread.waitFor({ state: 'detached' });
   await say(gus, 'Loud and clear.');
@@ -2096,7 +2100,7 @@ try {
   step('a sound of one\'s own, kept in the browser, plays the same way');
 
   // From the page of the voice channel one sees who is there before joining, and joins.
-  await mei.getByTestId('open-chat-Lounge').click();
+  await channelMenu(mei, 'Lounge', 'cm-chat');
   for (const id of [oliviaId, gusId]) await mei.getByTestId(`stage-user-${id}`).waitFor();
   if ((await mei.locator('[data-testid^="stage-user-"][data-speaking="true"]').count()) > 0) {
     throw new Error('someone outside the call is shown who speaks in it');
@@ -2706,8 +2710,7 @@ try {
   // Listen only.
   // Mei shares; then only the crew may speak in the Lounge, and she is not in it.
   const speakIn = async (testId) => {
-    await olivia.getByTestId('channel-Lounge').hover();
-    await olivia.getByTestId('channel-settings-Lounge').click();
+    await channelMenu(olivia, 'Lounge', 'cm-settings');
     await olivia.getByTestId('acl-change-speak').click();
     if (testId === 'acl-save') await olivia.getByTestId('acl-group-crew').check();
     await olivia.getByTestId(testId).click();
