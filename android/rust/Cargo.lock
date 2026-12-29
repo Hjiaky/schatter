@@ -2859,7 +2859,7 @@ dependencies = [
 
 [[package]]
 name = "schatter-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aec3",
  "log",
@@ -2899,7 +2899,7 @@ dependencies = [
 
 [[package]]
 name = "schatter-gate"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "nnnoiseless",
 ]
@@ -2948,7 +2948,7 @@ dependencies = [
 
 [[package]]
 name = "schatter-skin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "resvg",
 ]
