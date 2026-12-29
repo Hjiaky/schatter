@@ -34,6 +34,11 @@ the server and gets the same changes as soon as the server is updated.
   is gone for good, so the item on your card cannot be picked. In the
   browser, the app, the Rust client and on Android; the server has to be
   updated first.
+- The collection is larger where the window has room for it, with up to six
+  items in a row. In the browser, the app and the Rust client.
+- Picking an item near the end of a long collection no longer moves the
+  items: what you picked is shown beside them, wherever you are. In the Rust
+  client it was out of sight there.
 - In a narrow window of the Rust client the filters no longer cover the
   title of the collection, and the keyboard shows which item it is on.
 

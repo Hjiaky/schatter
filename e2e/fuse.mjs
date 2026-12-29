@@ -83,6 +83,30 @@ try {
   stock(me, 0, 14);
   stock(me, 1, 10);
   await open(gus);
+
+  // At the very bottom, and in the middle: what is picked is shown whole beside the shelf, which stays under the pointer.
+  await gus.setViewportSize({ width: 1100, height: 620 });
+  for (const part of [0.5, 1]) {
+    const moved = await gus.getByTestId('collection').evaluate(async (el, f) => {
+      const settled = () => new Promise((done) => setTimeout(done, 200));
+      const around = el.closest('.scroll');
+      await settled();
+      if (around.scrollHeight - around.clientHeight < 100) return 'there is nothing to scroll';
+      around.scrollTop = (around.scrollHeight - around.clientHeight) * f;
+      await settled();
+      const view = around.getBoundingClientRect();
+      const at = around.scrollTop;
+      const seen = [...el.querySelectorAll('[data-testid="item"][aria-pressed="false"]')].filter((i) => i.getBoundingClientRect().top >= view.top && i.getBoundingClientRect().bottom <= view.bottom);
+      seen.at(-1).click();
+      await settled();
+      if (Math.abs(around.scrollTop - at) > 1) return `the shelf went from ${at} to ${around.scrollTop}`;
+      const picked = el.querySelector('[data-testid="item-picked"]').getBoundingClientRect();
+      return picked.top < view.top || picked.bottom > view.bottom ? 'what is picked is not in view' : null;
+    }, part);
+    if (moved) throw new Error(`an item picked ${part === 1 ? 'at the bottom' : 'halfway'}: ${moved}`);
+  }
+  await gus.setViewportSize({ width: 1100, height: 820 });
+  step('an item picked at the bottom of the shelf is shown beside it, and the shelf stays where it is');
   await gus.getByTestId('fuse-start').click();
   await stage(gus, 'choose').waitFor();
   const grid = gus.getByTestId('items');

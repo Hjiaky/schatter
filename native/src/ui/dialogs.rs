@@ -2260,7 +2260,7 @@ impl Client {
             Dialog::NewDm(q) => (self.new_dm_view(q, cx), 416.),
             Dialog::IdentityExport(d) => (self.export_view(d, cx), 416.),
             Dialog::IdentityUnlock(d) => (self.unlock_view(d, cx), 416.),
-            Dialog::Collection(d) => (self.collection_view(d, cx), 960.),
+            Dialog::Collection(d) => (self.collection_view(d, cx), super::cases::DIALOG.0),
             Dialog::GiftCases(d) => (self.gift_cases_view(d, cx), 416.),
             Dialog::Camera(d) => (self.camera_view(d, cx), 416.),
         };
@@ -2316,7 +2316,11 @@ impl Client {
             let panel = parts::float_r(true, RADIUS_L, th)
                 .w(width)
                 .shrink()
-                .max_h(720.0)
+                .max_h(if matches!(dialog, Dialog::Collection(_)) {
+                    super::cases::DIALOG.1
+                } else {
+                    720.0
+                })
                 .padding(S5)
                 .gap(S4)
                 .child(body);

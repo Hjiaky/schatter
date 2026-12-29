@@ -1424,15 +1424,16 @@ async fn the_shelf_keeps_its_pictures_while_cases_are_opened() {
     // are: how many of its points are the ground a picture not made yet
     // leaves (`surface_rail`), told by the picture before the opening.
     let shot = scratch.join("shelf.png");
-    let look = || {
+    let look_at = |area: &str| {
         let done = Command::new("import")
-            .args(["-window", "root", "-crop", "590x155+342+608", "+repage"])
+            .args(["-window", "root", "-crop", area, "+repage"])
             .arg(&shot)
             .status()
             .unwrap();
         assert!(done.success());
         image::open(&shot).unwrap().to_rgb8()
     };
+    let look = || look_at("870x155+202+554");
     let before = look();
     click(OPEN_CASE.0, OPEN_CASE.1);
     let began = Instant::now();
@@ -1457,6 +1458,32 @@ async fn the_shelf_keeps_its_pictures_while_cases_are_opened() {
     app.expect("what was in it", |l| l.starts_with("TRACE case opened "))
         .await;
     screenshot("shelf-1");
+
+    // At the very bottom of the shelf an item is picked: it is shown beside
+    // the shelf, which stays where it is.
+    xdotool(&["mousemove", "638", "740"]);
+    xdotool(&["click", "--repeat", "60", "--delay", "20", "5"]);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (shelf, beside) = ("870x700+202+170", "300x90+1096+175");
+    let (before, was) = (look_at(shelf), look_at(beside));
+    click(FIRST_TILE.0, 840);
+    xdotool(&["mousemove", "5", "990"]);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let (after, is) = (look_at(shelf), look_at(beside));
+    screenshot("shelf-2-bottom");
+    let others = |a: &image::RgbImage, b: &image::RgbImage| {
+        let other = a
+            .pixels()
+            .zip(b.pixels())
+            .filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 12))
+            .count();
+        other as f32 / (a.width() * a.height()) as f32
+    };
+    // The tile picked is another, and it alone.
+    let (moved, shown) = (others(&before, &after), others(&was, &is));
+    assert!(moved > 0.001, "nothing was picked");
+    assert!(moved < 0.04, "the shelf moved: {moved} of it is another");
+    assert!(shown > 0.3, "what was picked is not beside it: {shown}");
     drop(app);
     let _ = std::fs::remove_dir_all(&scratch);
 }
@@ -1532,7 +1559,7 @@ async fn ten_items_are_fused_into_one() {
 
     // The first tile is worn and is not taken; the second is, and back.
     click(FIRST_TILE.0, FIRST_TILE.1);
-    click(FIRST_TILE.0 + 149, FIRST_TILE.1);
+    click(FIRST_TILE.0 + TILES, FIRST_TILE.1);
     app.expect("one piece", |l| {
         assert_ne!(l, "TRACE fuse pieces 2", "the item on the card was taken");
         l == "TRACE fuse pieces 1"
@@ -1543,7 +1570,7 @@ async fn ten_items_are_fused_into_one() {
     app.expect("taken out", |l| l == "TRACE fuse pieces 0")
         .await;
     for n in 1..=3 {
-        click(FIRST_TILE.0 + 149 * n, FIRST_TILE.1);
+        click(FIRST_TILE.0 + TILES * n, FIRST_TILE.1);
         app.expect("a piece", |l| l == format!("TRACE fuse pieces {n}"))
             .await;
     }
@@ -1579,7 +1606,7 @@ async fn ten_items_are_fused_into_one() {
     xdotool(&["mousemove", "638", "740"]);
     xdotool(&["click", "--repeat", "6", "5"]);
     tokio::time::sleep(Duration::from_millis(900)).await;
-    click(FIRST_TILE.0 + 149, FIRST_TILE.1 + 30);
+    click(FIRST_TILE.0 + TILES, FIRST_TILE.1 + 30);
     app.expect("full", |l| {
         assert!(!l.starts_with("TRACE fuse pieces 11"));
         l == "TRACE fuse is full"
@@ -1661,11 +1688,12 @@ async fn ten_items_are_fused_into_one() {
     let shot = scratch.join("low.png");
     let dark = || {
         let _ = Command::new("import")
-            .args(["-window", "root", "-crop", "600x400+340+170", "+repage"])
+            .args(["-window", "root", "-crop", "870x400+202+170", "+repage"])
             .arg(&shot)
             .status();
         let now = image::open(&shot).unwrap().to_rgb8();
-        now.pixels().filter(|p| p.0.iter().all(|c| *c < 70)).count() as f32 / 240_000.0
+        now.pixels().filter(|p| p.0.iter().all(|c| *c < 70)).count() as f32
+            / (now.width() * now.height()) as f32
     };
     xdotool(&["getactivewindow", "windowsize", "--sync", "1400", "560"]);
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1727,25 +1755,27 @@ async fn ten_items_are_fused_into_one() {
 /// The crucible in the collection: "Fuse…", the first tile of its shelf and
 /// its first place, and its buttons (in English, on the machine's language
 /// as the other tests).
-const FUSE_START: (u32, u32) = (905, 595);
-const FIRST_TILE: (u32, u32) = (414, 690);
-const FIRST_SEAT: (u32, u32) = (708, 254);
-const FUSE_DO: (u32, u32) = (395, 597);
-const FUSE_BLUE: (u32, u32) = (712, 512);
-const FUSE_FILL: (u32, u32) = (502, 597);
+const FUSE_START: (u32, u32) = (1045, 541);
+const FIRST_TILE: (u32, u32) = (274, 636);
+/// From one tile of it to the next.
+const TILES: u32 = 146;
+const FIRST_SEAT: (u32, u32) = (708, 200);
+const FUSE_DO: (u32, u32) = (255, 543);
+const FUSE_BLUE: (u32, u32) = (747, 458);
+const FUSE_FILL: (u32, u32) = (362, 543);
 /// What came of it is acted on where it was fused: nothing has moved.
-const FUSE_WEAR_Y: u32 = 597;
-const FUSE_MORE: (u32, u32) = (520, 597);
+const FUSE_WEAR_Y: u32 = 543;
+const FUSE_MORE: (u32, u32) = (380, 543);
 
 /// "Show collection" in the news of cases, under its words, which do not
 /// leave it room beside them.
 const NEWS_SHOW: (u32, u32) = (826, 160);
-const OPEN_CASE: (u32, u32) = (404, 451);
-const WEAR: (u32, u32) = (1048, 438);
+const OPEN_CASE: (u32, u32) = (264, 397);
+const WEAR: (u32, u32) = (1188, 384);
 /// With an item held: the button that opens a case, and the card in the
 /// right-hand column once a case was opened.
-const OPEN_HELD: (u32, u32) = (404, 451);
-const MINE_CARD: (u32, u32) = (1040, 575);
+const OPEN_HELD: (u32, u32) = (264, 397);
+const MINE_CARD: (u32, u32) = (1180, 521);
 
 /// Half a second of a tone, as a WAV: a sound for the soundboard.
 fn wav() -> Vec<u8> {
