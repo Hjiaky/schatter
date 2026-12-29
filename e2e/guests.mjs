@@ -14,7 +14,7 @@
 import { mkdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { sentence } from '../client/scripts/sounds.mjs';
-import { askForHandle, chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startServer, step, steps, waitFor } from './common.mjs';
+import { askForHandle, channelMenu, chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startServer, step, steps, waitFor } from './common.mjs';
 
 const shots = process.env.SCREENSHOTS && resolve(process.env.SCREENSHOTS);
 if (shots) mkdirSync(shots, { recursive: true });
@@ -98,7 +98,7 @@ try {
   await olivia.getByTestId('channel-general').click();
   await say(olivia, 'The members talk about the harbour.');
   await messageRow(olivia, 'about the harbour').waitFor();
-  await olivia.getByTestId('open-chat-Lobby').click();
+  await channelMenu(olivia, 'Lobby', 'cm-chat');
   await say(olivia, 'Said in the lobby before anyone came.');
   await messageRow(olivia, 'before anyone came').waitFor();
   await olivia.getByTestId('server-menu').click();
@@ -197,8 +197,7 @@ try {
   await olivia.getByTestId('guests-noticeboard').waitFor();
   await gus.getByTestId('channel-noticeboard').waitFor();
   await holdsNothingOf(gus, [...SECRET, 'quarters'], 'after channels were made');
-  await olivia.getByTestId('channel-noticeboard').hover();
-  await olivia.getByTestId('channel-settings-noticeboard').click();
+  await channelMenu(olivia, 'noticeboard', 'cm-settings');
   await waitFor('the choice as made', async () => (await olivia.getByTestId('visible-to').inputValue()) === 'all');
   await shot(olivia, 'visible-to');
   await olivia.getByTestId('visible-to').selectOption('regular');
@@ -209,7 +208,7 @@ try {
   step('a new channel is for members unless it is opened to everyone, and follows when that is changed');
 
   // Made a member, live: with a message half written, and in a call.
-  await gus.getByTestId('open-chat-Lobby').click();
+  await channelMenu(gus, 'Lobby', 'cm-chat');
   await gus.getByTestId('composer').fill('half a thought');
   await role(olivia, gusId, 'make-regular');
   await gus.getByTestId('channel-general').waitFor();
@@ -230,7 +229,7 @@ try {
   await gone(gus, 'channel-general');
   await gus.getByTestId('channel-title').filter({ hasText: /Lobby|noticeboard/ }).waitFor();
   for (const id of ['channel-Lounge', 'channel-quarters', 'attach', 'screen-share']) await gone(gus, id);
-  await gus.getByTestId('open-chat-Lobby').click();
+  await channelMenu(gus, 'Lobby', 'cm-chat');
   await messageRow(gus, 'Take a seat').waitFor();
   await waitFor('what was before to be gone', async () => !(await everything(gus)).includes('before anyone came'));
   const left = await everything(gus);
@@ -256,7 +255,18 @@ try {
   if (wide > 0) throw new Error(`on a phone the page is ${wide} px wider than the screen`);
   await holdsNothingOf(phone, SECRET, 'on a phone');
   await phone.evaluate(() => (window.__schatter.drawer = 'nav'));
-  await phone.getByTestId('open-chat-Lobby').click();
+  // A finger held on the row opens its menu, and joins nothing when it is lifted: here with no
+  // `contextmenu`, as in Safari on an iPhone.
+  const lobby = await phone.getByTestId('channel-Lobby').boundingBox();
+  const finger = await phone.context().newCDPSession(phone);
+  await phone.evaluate(() => addEventListener('contextmenu', (e) => (e.stopImmediatePropagation(), e.preventDefault()), true));
+  const spot = { x: lobby.x + lobby.width / 2, y: lobby.y + lobby.height / 2 };
+  await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [spot] });
+  await phone.getByTestId('channel-menu').waitFor();
+  await finger.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await shot(phone, 'channel-menu-phone');
+  await phone.getByTestId('cm-chat').tap();
+  if ((await phone.evaluate(() => window.__schatter.voice.status)) !== 'idle') throw new Error('holding a voice channel joined it');
   await phone.getByTestId('channel-title').filter({ hasText: 'Lobby' }).waitFor();
   await phone.waitForTimeout(400);
   await shot(phone, 'guest-phone');
@@ -266,8 +276,7 @@ try {
 
   // No channel for guests at all.
   for (const name of ['Lobby', 'noticeboard']) {
-    await olivia.getByTestId(`channel-${name}`).hover();
-    await olivia.getByTestId(`channel-settings-${name}`).click();
+    await channelMenu(olivia, name, 'cm-settings');
     await waitFor('the choice as it stands', async () => (await olivia.getByTestId('visible-to').inputValue()) === 'all');
     await olivia.getByTestId('visible-to').selectOption('regular');
     await gone(olivia, `guests-${name}`);

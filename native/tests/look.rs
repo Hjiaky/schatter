@@ -1022,8 +1022,8 @@ async fn the_window_with_something_in_it() {
     app.expect("the viewer closed", |l| l == "TRACE dialog closed")
         .await;
 
-    // What is written in the voice channel Mo is in: one click on its row
-    // opens it, with who is there around the fire above it.
+    // What is written in the voice channel Mo is in: the first entry of its
+    // menu opens it, as one click on its row does, with who is there around the fire above it.
     let lounge = ready
         .channels
         .iter()
@@ -1032,7 +1032,20 @@ async fn the_window_with_something_in_it() {
         .id
         .clone();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    click(LOUNGE.0, LOUNGE.1);
+    xdotool(&[
+        "mousemove",
+        &LOUNGE.0.to_string(),
+        &LOUNGE.1.to_string(),
+        "click",
+        "3",
+    ]);
+    app.expect("the lounge's menu", |l| {
+        l == format!("TRACE channel menu {lounge}")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-33-voice-menu");
+    click(LOUNGE.0 + 56, LOUNGE.1 + 26);
     app.expect("the lounge's chat", |l| {
         l == format!("TRACE channel {lounge}")
     })
@@ -2565,11 +2578,18 @@ async fn a_guest_in_the_lobby_who_becomes_a_member() {
     .to_string();
     session.say(&general, "", Some(&meta)).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    // Who sees the lobby, in its settings: beside its row when pointed at.
+    // Who sees the lobby, in its settings: in the menu of its row, which
+    // has its messages, its name to copy, settings and delete.
     xdotool(&["mousemove", "240", "311"]);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    screenshot("guest-4-row");
-    click(326, 311);
+    xdotool(&["click", "3"]);
+    app.expect("the lobby's menu", |l| {
+        l == format!("TRACE channel menu {lobby}")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("guest-4-menu");
+    click(296, 409);
     app.expect("the lobby's settings", |l| {
         l == "TRACE dialog channel-settings"
     })

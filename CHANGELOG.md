@@ -155,6 +155,13 @@ the server and gets the same changes as soon as the server is updated.
 - Type `/` to see the commands of the bots in a channel.
 - All of this is in the Rust client too.
 
+**Channels**
+- The names of channels have the whole width of the list: the buttons beside
+  them are gone. Files, settings, delete and the messages of a voice channel
+  are in the menu of a channel, on a right click or with a finger held on
+  it. A voice channel says on its row what is unread in it. In the browser,
+  the app and the Rust client.
+
 **Chat**
 - Ctrl+C copies the text you selected, also when it is all of a message.
   The name and the time are only added where more than one message is

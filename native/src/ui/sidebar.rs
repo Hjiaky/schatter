@@ -217,8 +217,6 @@ impl Client {
         let Some(state) = &s.state else { return list };
         let selected = s.selected.clone();
         let can_manage = s.can_manage();
-        let acl = s.has("acl");
-        let files = s.has("files");
         let marks = s.marks_guests();
         if s.is_guest() {
             list = list.child(
@@ -242,13 +240,12 @@ impl Client {
                     c.mentions,
                     (c.read_seq.is_none_or(|r| r < c.last_seq) && c.last_seq > 0)
                         || s.eph_unseen.contains_key(&c.id),
-                    c.can("manage_messages"),
                     marks && c.guests,
                 )
             })
             .collect();
         // A voice channel's chat, where the server has them: its unread
-        // mark and mentions stand on the button that opens it.
+        // mark and mentions stand on the row, as a text channel's do.
         let voice_text = s.has("voice_text");
         let voice: Vec<_> = state
             .channels_of(ChannelKind::Voice)
@@ -288,50 +285,17 @@ impl Client {
                 th,
             )
         }));
-        for (id, name, restricted, mentions, unread, managed, open) in text {
+        for (id, name, restricted, mentions, unread, open) in text {
             let active = selected.as_deref() == Some(id.as_str());
             let mut row = self
                 .channel_row(key, &id, active, cx)
-                .hover_group()
                 .child(icon(
                     if restricted { "lock" } else { "hash" },
                     16.0,
                     th.text_3,
                 ))
-                .child(row_name(name.clone(), active || unread, th))
+                .child(row_name(name, active || unread, th))
                 .children(open.then(|| guests_mark(th)));
-            // Controls that appear when the row is pointed at (L5).
-            let mut tools = rune::row().group_opacity(0.0, 1.0);
-            if files && managed {
-                let (k, c) = (key.to_owned(), id.clone());
-                tools = tools.child(
-                    parts::icon_btn(format!("files-{id}"), "file", false, th)
-                        .w(28.0)
-                        .h(H_SMALL)
-                        .named(tp("sidebar.channel.files", &[("name", &name)]))
-                        .on_press_tx(move |s: &mut Client, tx| {
-                            let d = FileBrowser::new(k.clone(), Some(c.clone()));
-                            s.open_files(d, tx);
-                        }),
-                );
-            }
-            if can_manage && acl {
-                let (k, c) = (key.to_owned(), id.clone());
-                tools = tools.child(
-                    parts::icon_btn(format!("set-{id}"), "sliders", false, th)
-                        .w(28.0)
-                        .h(H_SMALL)
-                        .named(tp("sidebar.channel.settings", &[("name", &name)]))
-                        .on_press_tx(move |s: &mut Client, tx| {
-                            let d = ChannelSettings::new(s, k.clone(), c.clone());
-                            s.open(Dialog::ChannelSettings(d), tx);
-                        }),
-                );
-            }
-            if can_manage {
-                tools = tools.child(self.delete_channel_btn(key, &id, &name, false, cx));
-            }
-            row = row.child(tools);
             if mentions > 0 {
                 row = row.child(parts::mentions(mentions, th));
             } else if unread && !active {
@@ -362,27 +326,29 @@ impl Client {
         for (id, name, open, chat) in voice {
             let here = self.voice.server.as_deref() == Some(key)
                 && self.voice.channel.as_deref() == Some(id.as_str());
+            let shown = chat.is_some() && selected.as_deref() == Some(id.as_str());
+            let (strong, dot) =
+                chat.map_or((false, false), |(n, unread)| chat_marks(shown, unread, n));
             let (k, c) = (key.to_owned(), id.clone());
             let mut row = rune::row()
                 .key(format!("voice-{id}"))
                 .reachable()
                 // Pressed while one is in it, as the web's `aria-pressed`.
                 .checked(here)
-                .hover_group()
                 .center_y()
                 .gap(S2)
                 .h(H_ROW)
-                // The web's row ends at its controls, each with a margin
-                // of 4 to its right; the chat button keeps one too where
-                // none follow.
-                .pl(S2)
+                .px(S2)
                 .radius(RADIUS_S)
                 .cursor(Cursor::Pointer);
-            row = if here {
+            row = if here || shown {
                 row.fill(th.fill)
             } else {
                 row.hover_fill(th.surface)
             };
+            if shown {
+                row = row.current(rune::Current::Page);
+            }
             {
                 let (k, c) = (k.clone(), c.clone());
                 row = row.on_secondary_press(move |s: &mut Client, p, _tx| {
@@ -391,7 +357,7 @@ impl Client {
             }
             row = row
                 .child(icon("speaker", 16.0, th.text_3))
-                .child(row_name(name.clone(), here, th))
+                .child(row_name(name, here || strong, th))
                 .children(open.then(|| guests_mark(th)));
             row = if chat.is_some() {
                 // As on the web: a click of the mouse opens what is
@@ -424,76 +390,10 @@ impl Client {
                     }
                 })
             };
-            let mut chat_button = None;
-            if let Some((mentions, unread)) = chat {
-                // Its text: always there, since it says what is unread.
-                let open = selected.as_deref() == Some(id.as_str());
-                let (strong, dot) = chat_marks(open, unread, mentions);
-                let c = id.clone();
-                let mut button = rune::row()
-                    .key(format!("voice-chat-{id}"))
-                    .reachable()
-                    .hover_group()
-                    .center()
-                    .gap(S1)
-                    .min_w(28.0)
-                    .h(H_SMALL)
-                    .px(S1)
-                    .radius(RADIUS_S)
-                    .cursor(Cursor::Pointer)
-                    .named(tp("sidebar.channel.chat", &[("name", &name)]))
-                    .mr(S1)
-                    .on_press_tx(move |s: &mut Client, tx| s.open_channel(c.clone(), tx));
-                button = if open {
-                    button.fill(th.fill).current(rune::Current::Page)
-                } else {
-                    button.hover_fill(th.fill)
-                };
-                if mentions > 0 {
-                    button = button.child(parts::mentions(mentions, th));
-                }
-                button = button.child(super::icons::icon_hover(
-                    "chat",
-                    16.0,
-                    if strong { th.text } else { th.text_3 },
-                    th.text,
-                ));
-                if dot {
-                    button = button.child(parts::dot(th).pin(None, Some(3.0), Some(3.0), None));
-                }
-                chat_button = Some(button);
-            }
-            // As on the web: settings and delete, and no files button
-            // (a voice channel's files are in the server's file browser).
-            // They stand before the chat button (the web's stand after
-            // it), so that the chat button keeps its place at the end of
-            // the row whatever one may do there.
-            let mut tools = rune::row()
-                .group_opacity(0.0, 1.0)
-                .gap(S1)
-                .ml(-S1)
-                .pr(if chat_button.is_some() { 0.0 } else { S1 });
-            if can_manage && acl {
-                let (k, c) = (key.to_owned(), id.clone());
-                tools = tools.child(
-                    parts::icon_btn(format!("set-{id}"), "sliders", false, th)
-                        .w(28.0)
-                        .h(H_SMALL)
-                        .named(tp("sidebar.channel.settings", &[("name", &name)]))
-                        .on_press_tx(move |s: &mut Client, tx| {
-                            let d = ChannelSettings::new(s, k.clone(), c.clone());
-                            s.open(Dialog::ChannelSettings(d), tx);
-                        }),
-                );
-            }
-            if can_manage {
-                tools = tools.child(self.delete_channel_btn(key, &id, &name, true, cx));
-                row = row.child(tools);
-            }
-            if let Some(button) = chat_button {
-                row = row.child(button);
-            } else if !can_manage {
-                row = row.pr(S2);
+            if let Some((mentions, _)) = chat.filter(|(n, _)| *n > 0) {
+                row = row.child(parts::mentions(mentions, th));
+            } else if dot {
+                row = row.child(parts::dot(th));
             }
             list = list.child(row);
             list = list.children(self.occupants(key, &id, here, &me, cx));
@@ -523,28 +423,6 @@ impl Client {
         } else {
             row.hover_fill(th.surface)
         }
-    }
-
-    fn delete_channel_btn(
-        &self,
-        key: &str,
-        id: &str,
-        name: &str,
-        voice: bool,
-        _cx: &mut Cx<Client>,
-    ) -> El {
-        // "#general" for a text channel, as the web client asks.
-        let n = format!("{}{name}", if voice { "" } else { "#" });
-        let (k, c) = (key.to_owned(), id.to_owned());
-        // A voice channel's messages go with it, where it has them.
-        let written = self.server(key).is_some_and(|s| s.has("voice_text"));
-        parts::icon_btn(format!("del-{id}"), "trash", false, &self.th)
-            .w(28.0)
-            .h(H_SMALL)
-            .named(tp("sidebar.channel.delete", &[("name", name)]))
-            .on_press_tx(move |s: &mut Client, tx| {
-                s.ask_delete_channel(k.clone(), c.clone(), &n, voice && written, voice, tx)
-            })
     }
 
     /// Asks whether channel `channel` (named `n`, as the question says
@@ -589,8 +467,9 @@ impl Client {
         });
     }
 
-    /// The entries of a channel's menu (`MenuKind::Channel`): what its
-    /// row's buttons do, and to mark it read and copy its name.
+    /// The entries of a channel's menu (`MenuKind::Channel`): everything
+    /// there is to do with it. Its row has the name and what is unread,
+    /// and no buttons.
     pub(super) fn channel_menu(&self, server: &str, channel: &str) -> Vec<El> {
         let th = &self.th;
         let Some(s) = self.server(server) else {
@@ -614,6 +493,16 @@ impl Client {
         };
         let mut out = Vec::new();
         let (k, id) = (server.to_owned(), channel.to_owned());
+        if voice && written {
+            // What is written there, for whom a press of the row joins (a
+            // key, a finger, a pen), as well as for the mouse.
+            let id = id.clone();
+            let label = tp("sidebar.channel.chat", &[("name", &name)]);
+            out.push(
+                item("chat", label, false)
+                    .on_press_tx(move |s: &mut Client, tx| s.open_channel(id.clone(), tx)),
+            );
+        }
         if written && unread {
             let (k, id) = (k.clone(), id.clone());
             out.push(item("read", t("native.menu.markRead"), false).on_press(
@@ -1533,7 +1422,7 @@ mod banner_tests {
     }
 }
 
-/// How a voice channel's chat button tells what is written there: lit
+/// How a voice channel's row tells what is written there: lit
 /// (`strong`) while it is open or has something new, and a dot for what is
 /// unread and not counted as mentions. What is open is being read, as a
 /// text channel's row: no dot there.

@@ -194,7 +194,12 @@ try {
     await offersOnly(olivia, 'the menu of a member', ['make-admin', 'member-copy-id'], [/^presence/, 'member-message', 'member-block', /^member-group-/, /^mod-/, 'make-mod', 'make-bot']);
     await olivia.keyboard.press('Escape');
     for (const [name, page] of [['Olivia', olivia], ['Gus', gus]]) {
-      await offersOnly(page, `the lists of ${name}`, ['channel-general', 'channel-Lounge'], [/^channel-settings-/, /^open-files/, /^open-chat-/, /^dm-/, /^dms-/, /^archive-/]);
+      await offersOnly(page, `the lists of ${name}`, ['channel-general', 'channel-Lounge'], [/^open-files/, /^dm-/, /^dms-/, /^archive-/]);
+    }
+    for (const name of ['general', 'Lounge']) {
+      await olivia.getByTestId(`channel-${name}`).click({ button: 'right' });
+      await offersOnly(olivia, `the menu of ${name}`, ['cm-copy-name', 'cm-delete'], ['cm-chat', 'cm-files', 'cm-settings']);
+      await olivia.keyboard.press('Escape');
     }
     step('nothing is offered for access lists, groups, direct messages, presence, moderation, files, notifications or pictures and sounds of the server');
 
@@ -347,16 +352,16 @@ try {
       react: [/^message-react$/],
       read: [/^menu-notifications$/],
       mention: [/^mention-list$/],
-      acl: [/^menu-groups$/, /^channel-settings-/],
+      acl: [/^menu-groups$/, /^cm-settings$/],
       dm: [/^dm-new$/],
       avatar: [/^icon-file$/],
       sound: [/^sound-slots-/],
-      files: [/^attach$/, /^open-files$/, /^files-all$/],
+      files: [/^attach$/, /^open-files$/, /^files-all$/, /^cm-files$/],
       files_all: [/^files-all$/],
       files_ttl: [/^files-keep$/],
       eph: [/^eph-toggle$/],
       table_switch: [/^tables-switch$/],
-      voice_text: [/^open-chat-/],
+      voice_text: [/^cm-chat$/],
       card: [/^card-picture$/],
       cases_switch: [/^open-collection$/, /^cases-settings$/],
       case_craft: [/^fuse-start$/],
@@ -418,6 +423,13 @@ try {
       await page.getByTestId('server-name').waitFor();
       await add();
       await page.keyboard.press('Escape');
+      // What is done with a text and a voice channel.
+      for (const name of ['general', 'Lounge']) {
+        await page.getByTestId(`channel-${name}`).click({ button: 'right' });
+        await page.getByTestId('channel-menu').waitFor();
+        await add();
+        await page.keyboard.press('Escape');
+      }
       // The file browser, where there is one: closed again, and what it offered noted.
       await page.getByTestId('server-menu').click();
       if (await page.getByTestId('open-files').count()) {
