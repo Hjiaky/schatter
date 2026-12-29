@@ -423,4 +423,7 @@ fn main() {
         eprintln!("no window: {why}");
         std::process::exit(1);
     }
+    // Quit while the screen was shared with its sound.
+    #[cfg(target_os = "linux")]
+    schatter_share::finish(std::time::Duration::from_secs(1));
 }

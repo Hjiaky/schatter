@@ -101,6 +101,32 @@ impl Drop for ShareSound {
     }
 }
 
+/// Held while there is a sink: all have one name, so the last one is taken
+/// away before the next is made.
+static ONE: Mutex<()> = Mutex::new(());
+/// The program ends ([`finish`]).
+static OVER: AtomicBool = AtomicBool::new(false);
+
+/// For the end of the program: no sound is shared from here on, and the
+/// sink is waited for to be taken away, `within` at most. Otherwise it
+/// would stay in the sound system, where it looks like a microphone.
+pub fn finish(within: Duration) {
+    OVER.store(true, Ordering::Relaxed);
+    gone(within);
+}
+
+/// Whether there is no sink any more, `within` at most.
+fn gone(within: Duration) -> bool {
+    let until = Instant::now() + within;
+    while matches!(ONE.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
 /// The sink, and `parec` reading it. Dropping it takes both away.
 struct Sink {
     reader: Option<Child>,
@@ -174,9 +200,6 @@ impl ShareSound {
         pick: Pick,
         frame: impl FnMut(&[f32]) + Send + 'static,
     ) -> Result<Self, String> {
-        /// One after the other: all sinks have one name, so the last one is
-        /// taken away before the next is made.
-        static ONE: Mutex<()> = Mutex::new(());
         let sound = Self {
             stop: Arc::new(AtomicBool::new(false)),
             pick: Arc::new(Mutex::new(pick)),
@@ -195,12 +218,15 @@ impl ShareSound {
                     }
                 };
                 let mut done: HashSet<(u64, u64)> = HashSet::new();
-                while !stop.load(Ordering::Relaxed) {
+                while !stop.load(Ordering::Relaxed) && !OVER.load(Ordering::Relaxed) {
                     again.store(false, Ordering::Relaxed);
                     let pick = pick.lock().unwrap_or_else(PoisonError::into_inner).clone();
                     sweep(sink.tools.as_deref(), &mut done, pick.as_deref());
                     for _ in 0..20 {
-                        if stop.load(Ordering::Relaxed) || again.load(Ordering::Relaxed) {
+                        if [&stop, &again, &OVER]
+                            .iter()
+                            .any(|f| f.load(Ordering::Relaxed))
+                        {
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(100));
@@ -603,6 +629,7 @@ mod tests {
         let _ = player.kill();
         let _ = player.wait();
         drop(sound);
+        assert!(gone(WITHIN), "the sink is left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -628,6 +655,7 @@ mod tests {
         let _ = player.kill();
         let _ = player.wait();
         drop(sound);
+        assert!(gone(WITHIN), "the sink is left");
         let got = frames.lock().unwrap().clone();
         // The left channel: loud, and crossing zero about 2000 times a second.
         let left: Vec<f32> = got.as_chunks::<2>().0.iter().map(|f| f[0]).collect();
