@@ -736,7 +736,15 @@ async fn the_window_with_something_in_it() {
     xdotool(&["mousemove", "230", "192"]);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-10-hover");
-    click(391, 192);
+    // In the channel's menu, below its name to copy.
+    xdotool(&["click", "3"]);
+    app.expect("the channel's menu", |l| {
+        l.starts_with("TRACE channel menu ")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-10b-menu");
+    click(286, 254);
     app.expect("the file browser", |l| l == "TRACE dialog files")
         .await;
     app.expect("the file", |l| l == "TRACE files /harbour.txt")
