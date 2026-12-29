@@ -2434,6 +2434,17 @@ async fn the_cards() {
         passed |= line == "TRACE card passed";
     }
     assert!(!passed, "a card asked for stays when the pointer goes");
+    // The button beside the short key copies the whole one, and says so.
+    click(1229, 258);
+    app.expect("the key copied", |l| l == "TRACE copied key")
+        .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    screenshot("cards-3c-copied");
+    let copied = Command::new("xclip")
+        .args(["-selection", "clipboard", "-o"])
+        .output()
+        .expect("xclip is installed");
+    assert_eq!(String::from_utf8(copied.stdout).unwrap(), olivia.id());
     xdotool(&["key", "Escape"]);
     tokio::time::sleep(Duration::from_millis(300)).await;
 

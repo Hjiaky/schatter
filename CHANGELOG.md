@@ -147,6 +147,9 @@ the server and gets the same changes as soon as the server is updated.
   only the app can open the key it sealed. Your servers come along.
 
 **Members**
+- A person's card no longer has their whole key at its foot. A small button
+  beside the short one copies the whole key. In the browser, the app and the
+  Rust client.
 - Where two people have the same name, the start of their key stands under
   the name and no longer takes its place.
 

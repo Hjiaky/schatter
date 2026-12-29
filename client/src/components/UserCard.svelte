@@ -3,12 +3,14 @@
   // What it says and does is its caller's (PersonCard.svelte, the one card of the app). Behind the top is a picture of their choosing, or
   // the one their key works out to (lib/skin.ts). The picture carries no writing, so no picture
   // can make the card unreadable.
-  import type { Snippet } from 'svelte';
+  import { onDestroy, type Snippet } from 'svelte';
   import type { Tier } from '../lib/skin';
   import SkinBand from './SkinBand.svelte';
   import Avatar from './Avatar.svelte';
   import { cssColour } from '../lib/colour';
   import { t } from '../lib/i18n.svelte';
+  import { copyText } from '../lib/util';
+  import Icon from './Icon.svelte';
 
   let {
     id,
@@ -34,7 +36,7 @@
     name: string;
     /** Their identity key, shortened. */
     key: string;
-    /** The whole key, for whoever rests on the short one. */
+    /** The whole key, for whoever rests on the short one, and to be copied. */
     fullKey?: string;
     /** Their picture. */
     src?: string;
@@ -58,6 +60,21 @@
     extra?: Snippet;
   } = $props();
 
+  // The whole key is copied from beside the short one, and the button says so for a moment.
+  let copied = $state(false);
+  let said: ReturnType<typeof setTimeout> | undefined;
+  async function copy() {
+    if (!fullKey || !(await copyText(fullKey))) return;
+    copied = true;
+    clearTimeout(said);
+    said = setTimeout(() => (copied = false), 1600);
+  }
+  $effect(() => {
+    void fullKey;
+    copied = false;
+  });
+  onDestroy(() => clearTimeout(said));
+
   const picture = $derived(background ? `url(${JSON.stringify(background)})` : undefined);
 </script>
 
@@ -72,7 +89,15 @@
     <div class="who">
       <h3 class="truncate selectable">{name}</h3>
       <p class="hint key">
-        <span class="mono" title={fullKey}>{key}</span>
+        <span class="short">
+          <span class="mono" title={fullKey} data-testid="card-key">{key}</span>
+          {#if fullKey}
+            <!-- Not on the way of Tab, which starts at what one does with them: the menu has the same. -->
+            <button class="copy" tabindex="-1" class:copied data-testid="card-key-copy" aria-label={t(copied ? 'common.copied' : 'people.copyIdentity')} title={t(copied ? 'common.copied' : 'people.copyIdentity')} onclick={copy}>
+              <Icon name={copied ? 'check' : 'copy'} size={14} />
+            </button>
+          {/if}
+        </span>
         {#if bot}<span data-testid="card-bot">{t('people.bot')}</span>{/if}
         {#if role}<span>{role}</span>{/if}
         {#each groups as g (g.name)}
@@ -86,8 +111,6 @@
     <div class="actions">{@render actions()}</div>
   {/if}
   {#if extra}{@render extra()}{/if}
-  <!-- The whole key, to be selected and compared where a short one is not enough. -->
-  {#if fullKey}<p class="hint mono full selectable" data-testid="card-key-full">{fullKey}</p>{/if}
 </article>
 
 <style>
@@ -143,15 +166,43 @@
     line-height: 1.3;
   }
 
-  .full {
-    overflow-wrap: anywhere;
-    font-size: var(--fs-s);
-  }
-
+  /* What does not fit beside the key goes under it; the key itself stays in one line. */
   .key {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--s2);
+    gap: 0 var(--s2);
+  }
+
+  .short {
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    white-space: nowrap;
+  }
+
+  /* Quiet until it is pointed at: the key is what is read here. */
+  .copy {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    margin-block: -2px;
+    border-radius: var(--radius-s);
+    color: var(--text-3);
+    transition:
+      color var(--dur) var(--ease),
+      background var(--dur) var(--ease);
+  }
+
+  .copy:hover {
+    color: var(--text);
+    background: var(--fill);
+  }
+
+  .copy.copied {
+    color: var(--accent);
   }
 
   .mono {

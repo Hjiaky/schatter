@@ -2491,11 +2491,6 @@ impl Client {
                 .and_then(|st| st.members.get(&me).or(Some(&st.me)))
                 .is_some_and(|m| m.card.is_some());
         let wearing = held.worn.is_some();
-        let short = format!(
-            "{}·{}",
-            me.chars().take(4).collect::<String>(),
-            me.chars().skip(4).take(4).collect::<String>()
-        );
         let card =
             parts::float(true, th)
                 .key("collection-card")
@@ -2533,7 +2528,7 @@ impl Client {
                                         .color(th.text)
                                         .truncate(),
                                 )
-                                .child(text(short).font(TEXT_S.mono()).color(th.text_3)),
+                                .child(self.key_line(&me)),
                         ),
                 )
                 .child(
