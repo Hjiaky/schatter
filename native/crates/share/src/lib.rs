@@ -455,7 +455,8 @@ impl Share {
         let _ = programs;
     }
 
-    /// Whether the screen's sound is read.
+    /// Whether the screen's sound is shared too. On Linux its thread runs
+    /// then, and says in the log where there is no sound to be had.
     pub fn has_sound(&self) -> bool {
         self.sound.is_some()
     }

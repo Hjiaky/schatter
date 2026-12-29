@@ -233,5 +233,7 @@ const de: Record<keyof typeof en, string> = {
   'android.eph.noApp': 'Keine App auf diesem Telefon kann das.',
   'android.cases.fewer': 'Eine weniger',
   'android.cases.more': 'Eine mehr',
+  'android.identity.notOpened':
+    'Die für diesen Server gewählte Identität ließ sich nicht öffnen. An ihrer Stelle geht keine andere hin: Öffne sie wieder, oder wähle in den Einstellungen eine andere für diesen Server.',
 };
 export default de;

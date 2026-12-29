@@ -337,7 +337,21 @@ ALTER TABLE users ADD COLUMN dm_enc INTEGER;
 ALTER TABLE users ADD COLUMN dm_ts INTEGER;
 ALTER TABLE users ADD COLUMN dm_sig TEXT;
 "#,
+    // 21: one member can hold many thousand files, or name one thumbnail in
+    // as many: what is asked about them on the way must not read each row.
+    r#"
+CREATE INDEX files_uploader ON files(uploader, hash, thumb);
+CREATE INDEX uploads_user ON uploads(user, hash);
+DROP INDEX files_hash;
+DROP INDEX files_thumb;
+CREATE INDEX files_hash  ON files(hash, channel_id, expires);
+CREATE INDEX files_thumb ON files(thumb, channel_id, expires);
+"#,
 ];
+
+/// What a file counts for at least, against a day, a share and the quota:
+/// an empty-looking one takes a block on the disk and rows here as well.
+pub const FILE_COUNTS_MIN: i64 = 16 * 1024;
 
 /// Access lists as they stood when they were read ([`Db::lists`]), by
 /// channel and permission. For one request, never kept beyond it: what
@@ -610,6 +624,8 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // What was deleted is overwritten, not left in the file to be read.
+        conn.pragma_update(None, "secure_delete", "ON")?;
         migrate(&mut conn, path, MIGRATIONS)?;
         // Every statement of a request, a login and a resync at once. The
         // default is 16, and one login alone runs more different ones.
@@ -623,24 +639,27 @@ impl Db {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Bytes of all complete files, for the storage quota.
+    /// Bytes of all complete files, for the storage quota, each counted
+    /// as [`FILE_COUNTS_MIN`] at least.
     pub fn storage_used(&self) -> Result<i64> {
-        Ok(self
-            .conn()
-            .query_row("SELECT COALESCE(SUM(size), 0) FROM blobs", [], |r| r.get(0))?)
+        Ok(self.conn().query_row(
+            "SELECT COALESCE(SUM(MAX(size, ?1)), 0) FROM blobs",
+            [FILE_COUNTS_MIN],
+            |r| r.get(0),
+        )?)
     }
 
     /// Bytes of the complete files that are `user`'s: uploaded and not yet
-    /// attached, or attached by them, each file once. For their share of
-    /// the room for files.
+    /// attached, or attached by them, each file once and as
+    /// [`FILE_COUNTS_MIN`] at least. For their share of the room for files.
     pub fn storage_of(&self, user: &str) -> Result<i64> {
         Ok(self.conn().query_row(
-            "SELECT COALESCE(SUM(b.size), 0) FROM blobs b
+            "SELECT COALESCE(SUM(MAX(b.size, ?2)), 0) FROM blobs b
              WHERE b.hash IN (
                  SELECT hash FROM uploads WHERE user = ?1
                  UNION SELECT hash FROM files WHERE uploader = ?1
                  UNION SELECT thumb FROM files WHERE uploader = ?1 AND thumb IS NOT NULL)",
-            [user],
+            params![user, FILE_COUNTS_MIN],
             |r| r.get(0),
         )?)
     }
@@ -769,24 +788,12 @@ impl Db {
             .optional()?)
     }
 
-    /// Existing channels with a file whose content or thumbnail this is. A
-    /// row of a deleted channel must never authorise anything.
-    pub fn channels_of_blob(&self, hash: &str) -> Result<Vec<String>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare_cached(
-            "SELECT DISTINCT f.channel_id FROM files f JOIN channels c ON c.id = f.channel_id
-             WHERE (f.hash = ?1 OR f.thumb = ?1) AND (f.expires IS NULL OR f.expires > ?2)",
-        )?;
-        Ok(stmt
-            .query_map(params![hash, now_ms()], |r| r.get(0))?
-            .collect::<Result<_, _>>()?)
-    }
-
     /// The attachments that name `hash` in a channel that exists, newest
     /// first: their channel, the `seq` of their message, and their name
     /// where `hash` is the file itself (`None` where it is the file's
-    /// thumbnail), and when it goes by itself, if it does. None whose time
-    /// is over.
+    /// thumbnail), and when the last of them there goes by itself, if they
+    /// all do. None whose time is over. Of each channel only the newest,
+    /// once as the file and once as a thumbnail: thousands may name it.
     #[allow(clippy::type_complexity)]
     pub fn attachments_of_blob(
         &self,
@@ -794,15 +801,24 @@ impl Db {
     ) -> Result<Vec<(String, i64, Option<String>, Option<i64>)>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
-            "SELECT f.channel_id,
+            "WITH newest AS (
+                 SELECT MAX(rowid) AS row, 1 AS named,
+                        MAX(COALESCE(expires, ?3)) AS kept
+                 FROM files WHERE hash = ?1 AND (expires IS NULL OR expires > ?2)
+                 GROUP BY channel_id
+                 UNION ALL
+                 SELECT MAX(rowid), 0, MAX(COALESCE(expires, ?3))
+                 FROM files WHERE thumb = ?1 AND (expires IS NULL OR expires > ?2)
+                 GROUP BY channel_id)
+             SELECT f.channel_id,
                     COALESCE((SELECT m.seq FROM messages m WHERE m.id = f.msg_id), 0),
-                    CASE WHEN f.hash = ?1 THEN f.name END, f.expires
-             FROM files f JOIN channels c ON c.id = f.channel_id
-             WHERE (f.hash = ?1 OR f.thumb = ?1) AND (f.expires IS NULL OR f.expires > ?2)
+                    CASE WHEN n.named THEN f.name END, NULLIF(n.kept, ?3)
+             FROM newest n JOIN files f ON f.rowid = n.row
+                  JOIN channels c ON c.id = f.channel_id
              ORDER BY f.ts DESC, f.id",
         )?;
         Ok(stmt
-            .query_map(params![hash, now_ms()], |r| {
+            .query_map(params![hash, now_ms(), i64::MAX], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?
             .collect::<Result<_, _>>()?)
@@ -2100,8 +2116,11 @@ impl Db {
     pub fn drop_stale_uploads(&self, before: i64) -> Result<Vec<String>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM uploads WHERE ts < ?1", [before])?;
-        let gone = unused_blobs(&tx)?;
+        let stale: Vec<String> = tx
+            .prepare("DELETE FROM uploads WHERE ts < ?1 RETURNING hash")?
+            .query_map([before], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let gone = unused_blobs(&tx, &stale)?;
         tx.commit()?;
         Ok(gone)
     }
@@ -2128,15 +2147,18 @@ impl Db {
     ) -> Result<(Vec<(String, String)>, Vec<String>)> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let mut of = Vec::new();
+        let (mut of, mut hashes) = (Vec::new(), Vec::new());
         {
             let mut stmt = tx.prepare_cached(
                 "DELETE FROM files WHERE id IN
                    (SELECT id FROM files WHERE expires <= ?1 ORDER BY expires LIMIT ?2)
-                 RETURNING channel_id, msg_id",
+                 RETURNING channel_id, msg_id, hash, thumb",
             )?;
-            for row in stmt.query_map(params![now, most as i64], |r| Ok((r.get(0)?, r.get(1)?)))? {
-                of.push(row?);
+            let mut rows = stmt.query(params![now, most as i64])?;
+            while let Some(r) = rows.next()? {
+                of.push((r.get(0)?, r.get(1)?));
+                hashes.push(r.get(2)?);
+                hashes.extend(r.get::<_, Option<String>>(3)?);
             }
         }
         // Mostly there is none, and then no blob lost its last use.
@@ -2145,7 +2167,7 @@ impl Db {
         }
         of.sort();
         of.dedup();
-        let gone = unused_blobs(&tx)?;
+        let gone = unused_blobs(&tx, &hashes)?;
         tx.commit()?;
         Ok((of, gone))
     }
@@ -2412,16 +2434,28 @@ pub fn drop_files_of_message(tx: &Connection, msg: &str, keep: &[&str]) -> Resul
     let rows: Vec<(String, String)> = stmt
         .query_map([msg], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    // Most messages carry no file, and then no blob lost its last use.
-    if rows.is_empty() {
-        return Ok(Vec::new());
-    }
+    let mut gone = Vec::new();
     for (id, hash) in rows {
         if !keep.contains(&hash.as_str()) {
-            tx.execute("DELETE FROM files WHERE id = ?1", [id])?;
+            gone.extend(delete_file(tx, &id)?);
         }
     }
-    unused_blobs(tx)
+    Ok(gone)
+}
+
+/// Deletes the attachments `which` picks; returns the hashes to unlink
+/// after the commit.
+fn drop_files(tx: &Connection, which: &str, params: impl rusqlite::Params) -> Result<Vec<String>> {
+    let mut hashes = Vec::new();
+    let mut stmt = tx.prepare_cached(&format!(
+        "DELETE FROM files WHERE {which} RETURNING hash, thumb"
+    ))?;
+    let mut rows = stmt.query(params)?;
+    while let Some(r) = rows.next()? {
+        hashes.push(r.get(0)?);
+        hashes.extend(r.get::<_, Option<String>>(1)?);
+    }
+    unused_blobs(tx, &hashes)
 }
 
 const FILE_ENTRY: &str = "SELECT f.id, f.channel_id, f.folder, f.name, f.hash, f.thumb, f.size,
@@ -2455,28 +2489,32 @@ pub fn move_file(tx: &Connection, id: &str, folder: &str, name: &str) -> Result<
 
 /// Removes one attachment; returns the hashes to unlink after the commit.
 pub fn delete_file(tx: &Connection, id: &str) -> Result<Vec<String>> {
-    tx.execute("DELETE FROM files WHERE id = ?1", [id])?;
-    unused_blobs(tx)
+    drop_files(tx, "id = ?1", [id])
 }
 
 /// Removes every attachment of a channel; like [`drop_files_of_message`].
 pub fn drop_files_of_channel(tx: &Connection, channel: &str) -> Result<Vec<String>> {
-    tx.execute("DELETE FROM files WHERE channel_id = ?1", [channel])?;
-    unused_blobs(tx)
+    drop_files(tx, "channel_id = ?1", [channel])
 }
 
-/// Deletes the `blobs` rows nothing names any more and returns their
-/// hashes, for the caller to unlink after the commit.
-pub fn unused_blobs(tx: &Connection) -> Result<Vec<String>> {
-    let mut stmt = tx.prepare(
+/// Deletes those `blobs` rows of `hashes`, which something just stopped
+/// naming, that nothing names any more. Returns their hashes, for the
+/// caller to unlink after the commit.
+fn unused_blobs(tx: &Connection, hashes: &[String]) -> Result<Vec<String>> {
+    let mut stmt = tx.prepare_cached(
         "DELETE FROM blobs
-         WHERE hash NOT IN (SELECT hash FROM files)
-           AND hash NOT IN (SELECT thumb FROM files WHERE thumb IS NOT NULL)
-           AND hash NOT IN (SELECT hash FROM uploads)
-         RETURNING hash",
+         WHERE hash = ?1
+           AND NOT EXISTS (SELECT 1 FROM files WHERE hash = ?1)
+           AND NOT EXISTS (SELECT 1 FROM files WHERE thumb = ?1)
+           AND NOT EXISTS (SELECT 1 FROM uploads WHERE hash = ?1)",
     )?;
-    let hashes = stmt.query_map([], |r| r.get(0))?;
-    Ok(hashes.collect::<rusqlite::Result<_>>()?)
+    let mut gone = Vec::new();
+    for hash in hashes {
+        if stmt.execute([hash])? > 0 {
+            gone.push(hash.clone());
+        }
+    }
+    Ok(gone)
 }
 
 pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
@@ -2924,8 +2962,9 @@ pub fn purge_messages(
         ),
         params![user, since_seq, upto],
     )?;
-    conn.execute(
-        &format!("DELETE FROM files WHERE msg_id IN ({})", theirs("m.id")),
+    let gone = drop_files(
+        conn,
+        &format!("msg_id IN ({})", theirs("m.id")),
         params![user, since_seq, upto],
     )?;
     let purged = conn.execute(
@@ -2941,7 +2980,7 @@ pub fn purge_messages(
         since_seq,
         more,
         purged,
-        gone: unused_blobs(conn)?,
+        gone,
     })
 }
 
@@ -3598,7 +3637,8 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(unused_blobs(&tx).unwrap(), ["D"]);
+        let all = ["A", "B", "C", "D"].map(String::from);
+        assert_eq!(unused_blobs(&tx, &all).unwrap(), ["D"]);
         let left: i64 = tx
             .query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0))
             .unwrap();
@@ -3639,7 +3679,7 @@ mod tests {
     }
 
     #[test]
-    fn channels_of_blob_names_only_channels_that_exist() {
+    fn attachments_of_blob_names_only_channels_that_exist() {
         let db = Db::in_memory().unwrap();
         let conn = db.conn();
         conn.execute(
@@ -3656,10 +3696,93 @@ mod tests {
             .unwrap();
         }
         drop(conn);
-        assert_eq!(db.channels_of_blob("H").unwrap(), ["live"]);
-        assert_eq!(db.channels_of_blob("T").unwrap(), ["live"]);
+        assert_eq!(
+            db.attachments_of_blob("H").unwrap(),
+            [("live".into(), 0, Some("n".into()), None)]
+        );
+        assert_eq!(
+            db.attachments_of_blob("T").unwrap(),
+            [("live".into(), 0, None, None)]
+        );
         conn_delete(&db);
-        assert!(db.channels_of_blob("H").unwrap().is_empty());
+        assert!(db.attachments_of_blob("H").unwrap().is_empty());
+    }
+
+    #[test]
+    fn thousands_of_files_with_one_thumbnail_are_one_row_a_channel() {
+        let db = Db::in_memory().unwrap();
+        let soon = now_ms() + 60_000;
+        {
+            let conn = db.conn();
+            conn.execute_batch(
+                "INSERT INTO channels (id, name, kind, position, created_at) VALUES
+                     ('a', 'a', 'text', 0, 1), ('b', 'b', 'text', 1, 1);",
+            )
+            .unwrap();
+            for n in 0..500i64 {
+                conn.execute(
+                    "INSERT INTO files (id, channel_id, folder, name, hash, thumb, size, uploader, ts, msg_id, expires)
+                     VALUES (?1, ?2, '/', ?1, ?1, 'T', 1, 'u', ?3, 'm', ?4)",
+                    // In `b` all go by themselves, the first of them last.
+                    params![
+                        format!("f{n}"),
+                        if n % 2 == 0 { "a" } else { "b" },
+                        n,
+                        (n % 2 == 1).then_some(soon - n)
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(
+            db.attachments_of_blob("T").unwrap(),
+            [
+                ("b".into(), 0, None, Some(soon - 1)),
+                ("a".into(), 0, None, None)
+            ]
+        );
+    }
+
+    #[test]
+    fn deleted_text_is_not_left_in_the_file() {
+        let dir = std::env::temp_dir().join(format!("schatter-db-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("schatter.db");
+        let db = Db::open(&path).unwrap();
+        let id = |n: i64| format!("message{n:09}");
+        for n in 0..40 {
+            db.insert_message(&NewMessage {
+                id: &id(n),
+                channel: "c",
+                author: "u",
+                content: &format!("{} takeback", "x".repeat(n as usize * 20)),
+                meta: None,
+                reply_to: None,
+                mentions: &[],
+                mention_all: false,
+                ts: n,
+                sig: "s",
+                files: &[],
+            })
+            .unwrap();
+        }
+        for n in 0..40 {
+            db.delete_message(&id(n), "u", n, "s").unwrap();
+        }
+        // Closing writes the journal into the file and removes it.
+        drop(db);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!bytes.windows(8).any(|w| w == b"takeback"));
+    }
+
+    #[test]
+    fn a_file_of_one_byte_does_not_count_as_one() {
+        let db = Db::in_memory().unwrap();
+        db.finish_upload("A", 1, "x/y", "u", 1).unwrap();
+        db.finish_upload("B", 100_000, "x/y", "u", 1).unwrap();
+        assert_eq!(db.storage_of("u").unwrap(), FILE_COUNTS_MIN + 100_000);
+        assert_eq!(db.storage_used().unwrap(), FILE_COUNTS_MIN + 100_000);
     }
 
     fn conn_delete(db: &Db) {

@@ -2436,8 +2436,9 @@ draw the pictures out of cases as Chromium does
   a closed window) ends the share; its last picture is not sent on. On
   Linux the screen's sound comes from a sink of its
   own that every other program is linked into (`pactl`, `pw-link`,
-  `parec`, and `pw-dump`, of which at most 64 MB is read, for five
-  seconds at most), on Windows
+  `parec`, and `pw-dump`; of what a tool prints at most 64 MB is read,
+  and it is waited for five seconds at most, on the sound's own thread),
+  on Windows
   from WASAPI's process loopback, which leaves this program's own sound
   out (Windows 10 2004 and later; before, the loopback of the whole
   output device, as the desktop app has it, the call's voices included),
@@ -2740,7 +2741,9 @@ draw the pictures out of cases as Chromium does
   path there, whatever host it names. An upload resumes where the server
   says it stopped, with at most every piece twice and 8 more sends; a
   photo loses where it was taken (JPEG APP1/APP13 but its orientation,
-  PNG text) if the setting says so.
+  PNG text, and what lies behind the picture: a phone's film of the
+  moment, further pictures) if the setting says so (`strip.rs`, which the
+  Android app takes too).
 - **Cases** (`cases.rs`, `skin.rs`, `unbox.rs`, `ui/cases.rs`) are the web
   client's: the same words, odds, finishes and pictures, worked out from
   the same three numbers bit for bit (`skin.ts` checked against the web's
@@ -3162,7 +3165,7 @@ It holds to the rules of the core, with these ends of its own:
   Windows.Graphics.Capture and the process loopback, which call into
   this program only to set a flag or wake `share-sound`); on Linux `share-list` while the share menu
   asks which programs play sound, one at a time, and `share-dump` under
-  it and under `share-links` for as long as one `pw-dump` is read; while the sound card is open (a call, a test
+  it and under `share-links` for as long as one of the tools runs; while the sound card is open (a call, a test
   of the microphone, a tone or a game's sound),
   `schatter-audio-drain`, `schatter-audio-capture` when the microphone is
   taken, and `schatter-audio-card`, which holds the card's streams and
@@ -3738,7 +3741,8 @@ What the rules above amount to today:
   four tickets open at most, and a share of the room for files
   (`--storage-member-mb`, a tenth of `--storage-quota-gb` but at least
   `--max-upload-mb` unless set; 0 for none): counted from the database at
-  each `file_begin`, each file of theirs once, uploaded and not yet
+  each `file_begin`, each file of theirs once and as 16 kB at least (as
+  for the day and the quota), uploaded and not yet
   attached or attached by them, with their thumbnails and their open
   tickets, so it is theirs however they connect. An upload ticket lasts
   as long as its file takes at 64 kB a second, at least 30 minutes and at
@@ -3791,9 +3795,10 @@ numbers:
 1. A ban holds a key, and keys are free. What keeps a banned person out is
    that a new key needs a new invite, which is why the server records which
    invite each member came through, and that a ban can also refuse, for a
-   day and in memory only, the network addresses the person is connected
-   from when the ban is made: banning someone who is not connected refuses
-   no address. Whoever gets hold of another invite from another address is
+   day (or until it is lifted) and in memory only, newcomers from the
+   network addresses the person is connected from when the ban is made:
+   members there, the owner among them, still get in, and banning someone
+   who is not connected refuses no address. Whoever gets hold of another invite from another address is
    back in.
 2. On `--open` servers that gate does not exist. New identities are
    throttled there (three per address per hour, `--max-joins-per-hour` in
@@ -3803,7 +3808,9 @@ numbers:
    one thread. This is inherent to any UDP service without upstream
    filtering, but per-source limits would raise the bar.
 4. The server key and all messages are in the database in plain text; a
-   backup is as sensitive as the server.
+   backup is as sensitive as the server. What is deleted is overwritten in
+   the file (`secure_delete`), but not what a version from before that
+   deleted: `VACUUM`, with the server stopped, takes that away too.
 5. The database is one connection behind a lock. Reading is cheap but not
    free: enough identities asking for history at once make everyone wait.
    Requests over HTTP are counted per address (1200 at once and as many a

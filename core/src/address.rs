@@ -1,7 +1,12 @@
 //! Where a server is. A server is a key; an address is only a way to reach
 //! it, given by a person, so it is read with care.
 
-use crate::error::{Error, Result};
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use tokio::net::TcpStream;
+
+use crate::error::{Error, Result, brief};
 
 /// A server's address, taken apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,9 +204,65 @@ fn parse_port(text: &str) -> Result<u16> {
     }
 }
 
+impl Address {
+    /// A connection to the first of the host's addresses that answers. The
+    /// next is tried beside the others a moment later: one that swallows
+    /// what it is sent, as broken IPv6 does, must not take up all the time.
+    pub(crate) async fn connect(&self) -> Result<TcpStream> {
+        let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
+        let all: Vec<_> = tokio::net::lookup_host((self.host.as_str(), self.port))
+            .await
+            .map_err(net)?
+            .take(MAX_TRIED)
+            .collect();
+        first_of(&all).await.map_err(net)
+    }
+}
+
+/// Addresses of one name that are tried, and how long after each other.
+const MAX_TRIED: usize = 16;
+const NEXT_AFTER: Duration = Duration::from_millis(250);
+
+async fn first_of(all: &[SocketAddr]) -> std::io::Result<TcpStream> {
+    if all.is_empty() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    let tries = all.iter().zip(0u32..).map(|(at, n)| {
+        Box::pin(async move {
+            tokio::time::sleep(NEXT_AFTER * n).await;
+            TcpStream::connect(at).await
+        })
+    });
+    futures_util::future::select_ok(tries)
+        .await
+        .map(|(tcp, _)| tcp)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Linux lets a connection to a full queue wait: an address that
+    /// swallows what it is sent.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_address_that_does_not_answer_does_not_hold_up_the_next() {
+        let full = tokio::net::TcpSocket::new_v4().unwrap();
+        full.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let full = full.listen(1).unwrap();
+        let hole = full.local_addr().unwrap();
+        let short = Duration::from_millis(200);
+        let mut held = Vec::new();
+        while let Ok(tcp) = tokio::time::timeout(short, TcpStream::connect(hole)).await {
+            held.push(tcp.unwrap());
+        }
+        let good = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let good = good.local_addr().unwrap();
+        let within = Duration::from_secs(3);
+        let tcp = tokio::time::timeout(within, first_of(&[hole, good])).await;
+        assert_eq!(tcp.unwrap().unwrap().peer_addr().unwrap(), good);
+        assert!(first_of(&[]).await.is_err());
+    }
 
     #[test]
     fn addresses_are_read_as_a_browser_reads_them() {
