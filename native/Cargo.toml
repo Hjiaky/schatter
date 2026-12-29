@@ -3,7 +3,7 @@ resolver = "2"
 members = [".", "crates/audio", "crates/video", "crates/share", "crates/gate", "crates/game", "crates/skin"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 # What the dependencies need: Rune (a git dependency, which declares none)
 # uses `if let` guards, stable since 1.95 (1.94 fails); the highest a crate

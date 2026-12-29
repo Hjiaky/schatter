@@ -40,7 +40,7 @@ impl Ring for Dpapi {
 
     fn find(&self, entry: &str, _ask: bool) -> Result<Key, Why> {
         let digits = entry.as_bytes();
-        if digits.len() % 2 != 0 || digits.len() > 2 * MAX {
+        if !digits.len().is_multiple_of(2) || digits.len() > 2 * MAX {
             return Err(Why::Wrong);
         }
         let sealed: Option<Vec<u8>> = digits

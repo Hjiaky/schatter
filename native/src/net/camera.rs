@@ -1131,7 +1131,10 @@ mod tests {
             (false, false, true),
             (true, false, true),
         ] {
-            let mut room = Room::open("voice-elsewhere").await;
+            // A folder of its own each time round: Windows removes none that the
+            // server of the last one still has open.
+            let name = format!("voice-elsewhere-{elsewhere}-{by_hand}-{switched}");
+            let mut room = Room::open(&name).await;
             room.call().await;
             let mine = room.worker.call.as_ref().unwrap().call.mark().id();
             room.worker.calls.by_hand();
@@ -1234,7 +1237,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_refusal_read_before_the_call_is_the_call_s() {
         for ours in [true, false] {
-            let mut room = Room::open("voice-refused-early").await;
+            // A folder of its own each time round: Windows removes none that the
+            // server of the last one still has open.
+            let mut room = Room::open(&format!("voice-refused-early-{ours}")).await;
             room.call().await;
             room.worker.end_call().await;
             room.worker.want_voice = Some((room.key.clone(), room.channel.clone()));
