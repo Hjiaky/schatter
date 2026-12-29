@@ -1072,7 +1072,8 @@ async fn the_program_from_the_outside() {
         .await;
     std::thread::sleep(Duration::from_millis(400));
     screenshot("2h-unread-menu");
-    click(286, 301);
+    // Below the entry that opens what is written there.
+    click(286, 337);
     let read = format!("TRACE read {lounge}");
     app.expect(&mut bot, "the lounge marked read", |l| l == read)
         .await;

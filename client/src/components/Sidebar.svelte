@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import { t, tn } from '../lib/i18n.svelte';
-  import { dismissable } from '../lib/actions';
+  import { dismissable, held } from '../lib/actions';
   import { person } from '../lib/people.svelte';
   import { isolated, type Channel } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
@@ -74,7 +74,7 @@
    * Whether this click joins a voice channel: the second of a double click with a mouse, so that
    * a click that missed its mark puts nobody into a call. The first opens what is written there.
    * A key press (no click counted) and a finger or pen join at once: they have no double click
-   * that is easy to make, and the button beside the row opens the text for them.
+   * that is easy to make, and the channel's menu opens the text for them.
    */
   function joinOn(e: MouseEvent): boolean {
     const pointer = (e as PointerEvent).pointerType;
@@ -86,13 +86,18 @@
     run();
   }
 
-  /** The menu of a channel: what the buttons of its row do, and to mark it read and copy its name. */
+  /** The menu of a channel: everything there is to do with it. Its row has the name and what is unread, and no buttons. */
   let channelMenu = $state<{ conn: ServerConn; id: string; at: Point | null; anchor: HTMLElement } | null>(null);
 
   function openChannelMenu(e: MouseEvent, c: Channel) {
     if (!conn || !ours(e)) return;
     e.preventDefault();
     channelMenu = { conn, id: c.id, at: pointOf(e), anchor: e.currentTarget as HTMLElement };
+  }
+
+  /** A finger that rests on the row opens the menu too, where the browser makes no `contextmenu` of it (Safari on an iPhone). */
+  function holdChannel(node: HTMLElement, id: string) {
+    if (conn) channelMenu = { conn, id, at: null, anchor: node };
   }
 
   function confirmDelete(c: Channel) {
@@ -291,6 +296,7 @@
               aria-current={c.id === conn.activeChannel ? 'page' : undefined}
               onclick={() => app.selectChannel(conn, c.id)}
               oncontextmenu={(e) => openChannelMenu(e, c)}
+              use:held={(node) => holdChannel(node, c.id)}
             >
               <span class="glyph"><Icon name={c.restricted ? 'lock' : 'hash'} size={16} /></span>
               <span class="truncate">{c.name}</span>
@@ -301,31 +307,6 @@
                 </span>
               {:else if conn.isUnread(c)}<span class="dot" aria-label={t('sidebar.unread')}></span>{/if}
             </button>
-            {#if conn.managedChannels.some((x) => x.id === c.id)}
-              <button
-                class="icon-btn reveal"
-                aria-label={t('sidebar.channel.files', { name: c.name })}
-                data-testid="open-files-{c.name}"
-                onclick={() => (app.dialog = { kind: 'files', conn, channel: c.id })}
-              >
-                <Icon name="file" size={16} />
-              </button>
-            {/if}
-            {#if conn.canManage && conn.has('acl')}
-              <button
-                class="icon-btn reveal"
-                aria-label={t('sidebar.channel.settings', { name: c.name })}
-                data-testid="channel-settings-{c.name}"
-                onclick={() => (app.dialog = { kind: 'channel-settings', conn, channel: c.id })}
-              >
-                <Icon name="sliders" size={16} />
-              </button>
-            {/if}
-            {#if conn.canManage}
-              <button class="icon-btn reveal" aria-label={t('sidebar.channel.delete', { name: c.name })} onclick={() => confirmDelete(c)}>
-                <Icon name="trash" size={16} />
-              </button>
-            {/if}
           </div>
         {/each}
       </section>
@@ -345,59 +326,32 @@
         </div>
         {#each conn.voiceChannels as c (c.id)}
           {@const here = voice.isIn(conn, c.id) && voice.status !== 'failed'}
-          <div class="row" class:active={here}>
+          <!-- Its text, where it has one: unread and open are said on the row, as a text channel's are. -->
+          {@const written = conn.hasChat(c)}
+          {@const open = written && c.id === conn.activeChannel}
+          <div class="row" class:active={here || open} class:unread={written && conn.isUnread(c)}>
             <button
               class="channel"
               data-testid="channel-{c.name}"
               aria-pressed={here}
+              aria-current={open ? 'page' : undefined}
               title={here ? undefined : t('sidebar.channel.joinHint')}
               onclick={(e) => {
                 if (joinOn(e)) void voice.join(conn, c.id);
                 else if (conn.hasChat(c)) app.selectChannel(conn, c.id);
               }}
               oncontextmenu={(e) => openChannelMenu(e, c)}
+              use:held={(node) => holdChannel(node, c.id)}
             >
               <span class="glyph"><Icon name="speaker" size={16} /></span>
               <span class="truncate">{c.name}</span>
               {@render forGuests(conn, c)}
+              {#if written && conn.mentions[c.id]}
+                <span class="count" data-testid="mention-badge" aria-label={tn('sidebar.mentions', conn.mentions[c.id])}>
+                  {conn.mentions[c.id]}
+                </span>
+              {:else if written && conn.isUnread(c)}<span class="dot" aria-label={t('sidebar.unread')}></span>{/if}
             </button>
-            {#if conn.hasChat(c)}
-              <!-- Its text: this opens what is written there, as one click of a mouse on the row does. -->
-              {@const open = c.id === conn.activeChannel}
-              <button
-                class="icon-btn chat"
-                class:open
-                class:unread={conn.isUnread(c)}
-                data-testid="open-chat-{c.name}"
-                aria-label={t('sidebar.channel.chat', { name: c.name })}
-                aria-current={open ? 'page' : undefined}
-                title={t('sidebar.channel.chat', { name: c.name })}
-                onclick={() => app.selectChannel(conn, c.id)}
-              >
-                {#if conn.mentions[c.id]}
-                  <span class="count" data-testid="mention-badge" aria-label={tn('sidebar.mentions', conn.mentions[c.id])}>
-                    {conn.mentions[c.id]}
-                  </span>
-                {/if}
-                <Icon name="chat" size={16} />
-                {#if !conn.mentions[c.id] && conn.isUnread(c)}<span class="dot" aria-label={t('sidebar.unread')}></span>{/if}
-              </button>
-            {/if}
-            {#if conn.canManage && conn.has('acl')}
-              <button
-                class="icon-btn reveal"
-                aria-label={t('sidebar.channel.settings', { name: c.name })}
-                data-testid="channel-settings-{c.name}"
-                onclick={() => (app.dialog = { kind: 'channel-settings', conn, channel: c.id })}
-              >
-                <Icon name="sliders" size={16} />
-              </button>
-            {/if}
-            {#if conn.canManage}
-              <button class="icon-btn reveal" aria-label={t('sidebar.channel.delete', { name: c.name })} onclick={() => confirmDelete(c)}>
-                <Icon name="trash" size={16} />
-              </button>
-            {/if}
           </div>
           <ul class="occupants">
             {#each conn.occupants(c.id) as o (o.user)}
@@ -506,6 +460,11 @@
       {@const shown = `${c.kind === 'voice' ? '' : '#'}${c.name}`}
       <ContextMenu at={channelMenu.at} anchor={channelMenu.anchor} label={shown} testid="channel-menu" onclose={() => (channelMenu = null)}>
         {#snippet children(pick)}
+          {#if c.kind === 'voice' && on.hasChat(c)}
+            <button class="menu-item" role="menuitem" data-testid="cm-chat" onclick={() => pick(() => app.selectChannel(on, c.id))}>
+              {t('sidebar.channel.chat', { name: c.name })}
+            </button>
+          {/if}
           {#if on.hasChat(c) && (on.isUnread(c) || !!on.mentions[c.id])}
             <button class="menu-item" role="menuitem" data-testid="cm-read" onclick={() => pick(() => on.markRead(c.id))}>
               {t('sidebar.channel.markRead')}
@@ -977,6 +936,13 @@
     border-radius: var(--radius-s);
   }
 
+  /* A finger held on a channel opens its menu, and marks no text. */
+  .channel {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
   .glyph {
     color: var(--text-3);
   }
@@ -990,40 +956,6 @@
   .count,
   .dot {
     margin-left: auto;
-  }
-
-  /* The text of a voice channel: always there, since it says what is unread. */
-  .chat {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--s1);
-    width: auto;
-    min-width: 28px;
-    height: var(--h-small);
-    margin-right: var(--s1);
-    padding: 0 var(--s1);
-  }
-
-  .chat.open,
-  .chat.unread {
-    color: var(--text);
-  }
-
-  .chat.open {
-    background: var(--fill);
-  }
-
-  .chat .dot {
-    position: absolute;
-    top: 3px;
-    right: 3px;
-    margin: 0;
-  }
-
-  .chat .count {
-    margin: 0;
   }
 
   /* Secondary controls stay out of sight until they are wanted. */

@@ -188,7 +188,7 @@ that leaves open; [TRY.md](TRY.md) is the order in which to look at it.
 - **Voice.** Joining and leaving, mute, deafen, who is in which channel
   and who speaks. A voice channel is written in too, where the server has
   it (`voice_text`): a click on its row opens its messages (a double click
-  joins), a button beside it says what is unread there, and above its
+  joins), its row says what is unread there, and above its
   messages who is in it sits around a fire, and in front of the screens
   they watch, as on the web. A volume per person. The microphone and speakers of
   one's choice, also changed in a call that runs: the call goes on. A

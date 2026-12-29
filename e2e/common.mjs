@@ -154,6 +154,12 @@ export async function say(page, text) {
   await page.getByTestId('composer').press('Enter');
 }
 
+/** What is done with a channel is in the menu of its row: right click it, and pick `entry` (`cm-…`). */
+export async function channelMenu(page, name, entry) {
+  await page.getByTestId(`channel-${name}`).click({ button: 'right' });
+  await page.getByTestId('channel-menu').getByTestId(entry).click();
+}
+
 export const messageRow = (page, text) =>
   page.locator('[data-testid="message"]', { hasText: text }).first();
 
