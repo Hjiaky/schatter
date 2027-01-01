@@ -19,7 +19,7 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   frame read, honest and damaged, is applied to a `State` and every bound the state promises is
   checked, and a frame larger than any server sends is refused or not kept. The core's unit
   tests: 28; `proto`'s: 5.
-- `pnpm --dir client test`: the 32 checks in `client/scripts/` that are not part of `check`, in
+- `pnpm --dir client test`: the 35 checks in `client/scripts/` that are not part of `check`, in
   the order `client/package.json` runs them, among them `markup` (how a message is formatted), `names`
   (which names are refused and why, as the server does), `files` (file names and what is taken
   out of a photo), `desktop` (the offer of the desktop app, its version rules, and which servers
@@ -31,7 +31,9 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   server says of cards, cases and items, read as from a server that lies), `hostile` (the
   connection against a server that hands on what people signed in another shape or another
   place), `hostile-server` (the connection against a server that lies, 59 cases, and
-  what becomes of a message that did not get through), `verify`
+  what becomes of a message that did not get through), `encrypted` (encrypted channels with the real
+  module, a disk that is slow, full or not written to when the window closed, and a server that
+  calls such a channel another, hides it, is set back, or hands on what is old or in the clear), `verify`
   (signatures by the rule `proto::verify` uses, with the small-order, torsion and non-canonical
   vectors), `keyring` (how the desktop app keeps the key over many starts, with a keyring that is
   late, locked, forgets or answers too late, and a storage that remembers all that was written
@@ -94,7 +96,14 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   back, and after a lost connection with the page open, when the server calls the conversation a
   channel: what is said in the head, what is marked, what becomes of a message that was on its way
   as the connection went, and that no text, file name or file is in a frame
-  or in the server's data directory; `SEALED_SHOTS=DIR` keeps pictures). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
+  or in the server's data directory; `SEALED_SHOTS=DIR` keeps pictures); `node e2e/encrypted.mjs` (17 steps: an
+  encrypted channel, with four people on six devices: made and let into with the keyboard alone,
+  who comes sees nothing from before and who goes nothing from after, a second device, two windows
+  of one browser of which the one that led is closed, a page loaded again in the middle of a change,
+  a device removed and used again, a server set back to a backup and repaired, one that lost what
+  happened meanwhile, the owner who is not in it, a browser without Web Locks, and that no text is in a
+  frame or in the server's data directory; `ENCRYPTED_SHOTS=DIR` keeps pictures,
+  `ENCRYPTED_LOUD=1` says how each page stood when it failed). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
   `node e2e/showcase.mjs`, which takes the pictures of the README (`docs/readme`) again.
   `node e2e/perf.mjs` notes what the client costs; see "What the client costs".
 - In `desktop/`, `npm run check` (see "Desktop app") and, after
@@ -116,7 +125,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   browser's module for encrypted channels built from its source and compared with the committed
   one, each side taking what the other made, and the tests of `mls/` optimised, with 200 devices
   where the others have 66), `e2e`
-  (`smoke.mjs`, `older.mjs`, `identity.mjs` and `sealed.mjs` only) and `docker` (the image builds, runs as 10001:10001, and
+  (`smoke.mjs`, `older.mjs`, `identity.mjs`, `sealed.mjs` and `encrypted.mjs` only) and `docker` (the image builds, runs as 10001:10001, and
   turns healthy over HTTP and over self-signed HTTPS).
 - `.github/workflows/audit.yml`, every Monday, by hand, and when a lockfile changes: `cargo
   audit` on `Cargo.lock` and `native/Cargo.lock` (a vulnerability fails it; unsound,

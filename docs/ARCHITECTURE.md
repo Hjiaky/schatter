@@ -3544,11 +3544,44 @@ The web client holds a server to what the Rust core does (see
   off the list. Whose a conversation is stays known for as long as the page is
   open. As in the core one answer decides what goes out, what the head says
   and what is taken for a channel (`peerOf`), and in doubt nothing goes out.
+- Encrypted channels (`client/src/lib/mls/`, only where a server lists `mls`):
+  - The module runs on a worker for as long as a connection lasts, one for
+    each server, and is fetched for the first of them. `exit.ts` is not in it:
+    the last look at each frame (`sendRaw`) has to hold where no such
+    channels are listed too. The same rule as `mls/src/exit.rs`, by the same
+    vectors, and by 6000 damaged frames in `encrypted.check.mjs`.
+  - State and keys lie in IndexedDB, one database for each server and
+    identity, each value sealed with a key that follows from the identity's
+    secret (`shelf.ts`): in the desktop app it is closed where the identity
+    is, with no second key to lose. What a call to the module asks to store
+    is one transaction, and nothing of it is sent before that is on the disk.
+    If it cannot be stored, the worker ends and begins again from what is
+    there, after 5 s and then twice as long each time, five times.
+  - Several windows of a browser are one device. The one that holds a Web Lock
+    has the module; the others ask it over a `BroadcastChannel`. Its lock
+    falls to the next when it goes. A browser without Web Locks, which a page
+    has over HTTPS alone, has no such channels and says so.
+  - It keeps for each channel beside the module's state its name, 200 lines
+    of what happened, and until when it is known, and of one's own devices
+    which were seen. Messages that wait for a key wait 10 s as they arrive,
+    and what is written 2 minutes.
+  - The server counts no mentions there, so the client looks through what is
+    unread: 200 messages a channel and 2000 a connection, one channel after
+    the other. Past that the count has a `+`.
+  - What was written before this device had a key is one line and not a row
+    for each, and no more of it is asked for.
+  - An open channel of this kind that goes, by whatever a server says, is
+    followed by none: whoever was typing would go on in one that is not
+    encrypted. It stays open over a lost connection until `mls_ready` came.
+    The lock in the list stands for these channels alone; one that not
+    everybody sees has another sign.
+  - `mls_gone` ends a channel only with a signature that holds, over an action
+    that says so, and not with one from before this device knew the channel.
 - A server that lets the client in and drops it within 30 s is tried
   again with growing waits, and given up on after 8 rounds, like one that
   cannot be reached.
-- `client/scripts/hostile-server.check.mjs` and
-  `client/scripts/hostile.check.mjs` run the real connection against a
+- `client/scripts/hostile-server.check.mjs`,
+  `client/scripts/encrypted.check.mjs` and `client/scripts/hostile.check.mjs` run the real connection against a
   server that lies.
 
 ### Abuse resistance
