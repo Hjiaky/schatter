@@ -105,8 +105,8 @@ once it has caught up (`Notifier.missedSealed`).
 middle of its work; `EncryptedScreens` draws the screens into `app/screenshots/encrypted-*.png`.
 
 Left open: that one's identity is used on a new device is said in the app and not by a notification. What was
-written while a channel waited for its key is in memory until it goes out, and lost if the system ends the app
-before.
+written while a channel waited for its key is in memory until it goes out or the core gives it up after two
+minutes, and lost if the system ends the app before.
 
 ## Cameras
 

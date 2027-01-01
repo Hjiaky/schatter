@@ -924,6 +924,9 @@ async fn an_encrypted_channel_is_not_talked_out_of_it() {
                             say(&mut ws, json!({"t": "mls_ready", "devices": devices, "channels": []})).await;
                             say(&mut ws, json!({"t": "mls_ready", "devices": [], "channels": []})).await;
                         }
+                        "send" => {
+                            say(&mut ws, json!({"t": "error", "code": "enc_late", "message": "x", "ref": f["id"]})).await;
+                        }
                         "act" if made.is_empty() => {
                             let act: Value = serde_json::from_str(f["act"].as_str().unwrap()).unwrap();
                             made = act["id"].as_str().unwrap().to_owned();
@@ -981,6 +984,18 @@ async fn an_encrypted_channel_is_not_talked_out_of_it() {
     app.wait("it open", |u| is(u, &|x| x["access"]["is"] == "open"))
         .await;
     app.send(json!({"area": "chat", "t": "open", "server": server.url, "channel": c}));
+    // One that is given up says why, and its text stays with the person.
+    app.send(
+        json!({"area": "chat", "t": "say", "server": server.url, "channel": c,
+                    "id": "k".repeat(20), "content": "kept, a secret"}),
+    );
+    let kept = app
+        .wait("that it was given up", |u| {
+            u["t"] == "unsent" && u["messages"][0]["failed"].is_string()
+        })
+        .await;
+    assert_eq!(kept["messages"][0]["failed"], "encrypted.noKeyCame");
+    assert_eq!(kept["messages"][0]["content"], "kept, a secret");
     turns.store(1, Ordering::SeqCst);
     let came = app.wait("the message", |u| u["t"] == "came").await;
     assert_eq!(

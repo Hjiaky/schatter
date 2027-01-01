@@ -421,6 +421,7 @@ impl Worker {
                     "enc_no_device" => "enc_no_device",
                     "enc_no_key" => "encrypted.noEdit",
                     "enc_not_now" => "encrypted.busy",
+                    "enc_late" => "encrypted.noKeyCame",
                     "no_device" => "encrypted.ownGone",
                     "enc_closed" if pressed => "encrypted.busy",
                     "enc_closed" | "enc_invalid" => "encrypted.notNow",
