@@ -91,6 +91,7 @@ node e2e/perf.mjs && node e2e/perf.mjs --desktop   # same needs, and `npm ci` in
 
 # after a change under mls/ or proto/, or to Cargo.lock: the browser's module is the one the source gives
 mls/build.sh && mls/build.sh --check   # needs Rust 1.100.1 with wasm32-wasip1, and `pnpm --dir client install`
+(cd fuzz-mls && cargo check --locked --all-targets)
 
 # after a change under native/src/film/, native/src/leveldb.rs or native/src/idb.rs: their fuzz crate still builds
 (cd fuzz-native && cargo check --locked --all-targets)

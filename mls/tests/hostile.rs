@@ -197,7 +197,7 @@ fn a_restart_by_a_keeper_it_never_heard_of() {
     assert!(
         matches!(
             w.status(2),
-            Some(Status::Open | Status::Unproven { .. } | Status::Waiting)
+            Some(Status::Open | Status::Unproven { .. } | Status::Waiting { .. })
         ),
         "{:?}",
         w.status(2)

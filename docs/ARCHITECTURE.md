@@ -4876,6 +4876,31 @@ numbers:
       after it; one that is set back while the connection is away begins them
       anew.
 
+44. Encrypted channels (see
+    [Encrypted channels](#encrypted-channels-planned-not-served)), as somebody who did not write them
+    left them. The tests named here are in `mls/tests/hostile.rs` and `mls/src/crafted.rs`; those of what
+    is not mended are marked as ignored.
+    - **The same number is not the same group.** A group is named to a client by generation and epoch
+      alone. Where a server was set back and went on with a device that was behind, its epoch has one day
+      the number another device stands at: that one says "open", and what it writes opens for nobody
+      (`the_same_number_is_not_the_same_group`). The frames would have to carry a hash of the group's state.
+    - **What passes by outlives its epoch on a device that was let in.** The private half of the key package
+      is kept for 30 days after it was used. Who takes the device in that time, and has what the server
+      passed on, opens the welcome again, and with it the ephemeral messages since
+      (`what_passed_by_is_gone`).
+    - **One member can empty the log in ten hours, and not in three days.** A joining may have 256 kB, and
+      the server cannot see that it says nothing (`a_joining_of_256_kb`): 64 of them are the 16 MB kept of a
+      channel. Whoever is offline misses what was written meanwhile. The budget would have to count bytes.
+    - **A key to join with that is none.** A member can sign one, and nobody outside can tell. The next
+      device that joins is out of step with everybody, and is the one that is named for it
+      (`a_key_to_join_with_that_is_none`). It mends itself as any other bad commit does.
+    - **20 000 epochs, and a channel is over**, on every device that was in from the start, a restart or not
+      (`Why::Full`). One member with a commit every ten minutes needs 138 days; with the server's help, hours.
+    - **Saying yes names nobody.** `Machine::accept` says yes to whoever is new by then, who need not be whom
+      the person was shown.
+    - A device that joined a group the server made up stays at its number. Where that is far ahead, it follows
+      the real one only after a restart.
+
 ## Encryption
 
 What protects what today, and against whom:

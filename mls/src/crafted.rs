@@ -211,6 +211,68 @@ fn nothing_stands_beside_a_commit() {
     assert_eq!(with(&vec![7; 200_000]), no);
 }
 
+/// The last thing sealed in a commit's path, made longer by `more`. What is
+/// sealed to a member is that member's alone to look at.
+fn padded(content: &[u8], more: usize) -> Vec<u8> {
+    let (_, proposals) = string(content, 0);
+    assert_eq!(content[proposals], 1, "there is a path");
+    let over = |at: usize, n: usize| (0..n).fold(at, |at, _| string(content, at).1);
+    // A leaf that came with a commit: two keys, a credential, what it can do,
+    // the hash of its parent, extensions, a signature.
+    let from = over(over(proposals + 1, 2) + 2, 6);
+    assert_eq!(content[from], 3);
+    let leaf = over(from + 1, 3);
+    let (mut node, end) = string(content, leaf);
+    let first = node;
+    // The last node: its key, and what is sealed for it.
+    loop {
+        let sealed = over(node, 1);
+        let (to, next) = string(content, sealed);
+        if next < end {
+            node = next;
+            continue;
+        }
+        let mut one = to;
+        while over(one, 2) < next {
+            one = over(one, 2);
+        }
+        let text = over(one, 1);
+        let (from, _) = string(content, text);
+        let text = [&content[from..next], &vec![7; more]].concat();
+        let all = [&content[to..over(one, 1)], &behind(&text)].concat();
+        let nodes = [&content[first..sealed], &behind(&all)].concat();
+        return [&content[..leaf], &behind(&nodes)].concat();
+    }
+}
+
+/// A joining can be as large as a commit may be, whatever it is for, and the
+/// server cannot see that it says nothing: 64 of those are the 16 MB it keeps
+/// of a channel. What a member may add is a matter of bytes, not of times.
+#[test]
+fn a_joining_of_256_kb() {
+    let crypto = Arc::new(RustCrypto::default());
+    let (devs, _, srv) = grown(&crypto, 4, 1);
+    let place = srv.out.place().clone();
+    let (_, made) = Member::joining(&crypto, &devs[2].device, place, &srv.state()).unwrap();
+    let context = srv.out.context().unwrap();
+    let (_, id) = string(&made.commit, 4);
+    let end = made.commit.len() - TAG - SIGNATURE;
+    // Behind sender, no data, and the kind.
+    let head = id + 8 + 3;
+    let more = MAX_COMMIT - made.commit.len() - 8;
+    let mut commit = [&made.commit[..head], &padded(&made.commit[head..end], more)].concat();
+    let sig = sign(
+        &devs[2].device,
+        "FramedContentTBS",
+        &[&commit[..], &context].concat(),
+    );
+    commit.extend(behind(&sig));
+    commit.extend_from_slice(&made.commit[made.commit.len() - TAG..]);
+    println!("{} bytes", commit.len());
+    let took = seen(&srv, &crypto, &commit);
+    assert!(took.is_ok(), "{took:?}: the docs say that it is taken");
+}
+
 /// How long a server works on the worst there is. Generous, for a machine
 /// under load and a build without optimisation: what fails here is out by far.
 #[test]
@@ -358,8 +420,8 @@ fn a_key_to_join_with_that_is_none() {
         ..made.clone()
     };
     srv.take(&bad).expect("nobody outside can tell");
-    for i in 0..5 {
-        members[i].take(&made.commit).unwrap();
+    for m in &mut members[..5] {
+        m.take(&made.commit).unwrap();
     }
     members[5].confirm().unwrap();
     one_group(&members, &srv);

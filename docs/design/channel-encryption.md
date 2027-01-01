@@ -235,13 +235,14 @@ commit says so with `mls_bad`, and the channel names who sent it, since a commit
   packages: whoever was in its own last good state, not who is on the server's list, and without whoever it
   saw removed since or the keeper leaves out. Other keepers are named anew. Who is offline finds a welcome.
   Clients take a restart only from somebody who was a keeper in the last state they hold, and only with a
-  higher generation. It need not be the next one: a server that was set back may be behind by more than one.
+  higher generation, by 1000 at most. It need not be the next one: a server that was set back may be behind by more than one.
   Then they follow the new group's commits from its beginning, and go in only where those lead. Text keys
   from before stay. Without a keeper there is no restart, only a new channel.
 
 **Where the server no longer has the commits** since a device's last state, the device cannot follow to what it
 is offered, and a hostile server could say so at any time to show it a group of its own. So the device joins,
-names who is new to it, and writes nothing until its person says that this is right.
+names who is new to it, and writes nothing until its person says that this is right. Until then it lets nobody in
+either, and who is new stays so, however often the server says that commits were lost.
 
 **What is lost.** Whoever joins again never gets the text keys of the epochs in between: messages written
 meanwhile stay closed on that device, for good. Later such keys can be handed on (§7).
@@ -525,7 +526,7 @@ server's check is a courtesy to honest clients, and a hostile server gets past n
 | commits kept | 500, 90 days, 16 MB a channel | a commit is 9 to 20 kB in a settled group |
 | welcomes waiting | one for each device and channel, 90 days; their trees count towards the 16 MB | past that the oldest go, and that device joins by itself |
 | commits that let in, take out or are due | 20 at once and one every 10 seconds, a member | each costs the server about 10 ms at 200 devices, up to 36 ms right after everyone was added, and everyone else as much |
-| commits for joining by oneself or beginning a call | 5 at once and one every 10 minutes, a member | or one member alone pushes the log past 500 and cuts off who is offline: at this rate that takes three days. If a call's is refused, it goes on with the key there is |
+| commits for joining by oneself or beginning a call | 5 at once and one every 10 minutes, a member | or one member alone pushes the log past 500 and cuts off who is offline: at this rate that takes three days, and ten hours with commits of 256 kB, 64 of which are the 16 MB. If a call's is refused, it goes on with the key there is |
 | `mls_device`, `mls_device_del` | 10 at once and 10 a day each, a member, key packages among them | each new device joins groups, each removed one makes others commit |
 | `mls_bad` | 5 at once and one a minute, a member | keepers are told |
 | `mls_group`, `mls_log` | the budget for history, by bytes | a joiner's state is 0.55 MB at 200 |

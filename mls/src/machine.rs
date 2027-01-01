@@ -65,8 +65,9 @@ const MAX_RECENT: usize = 32;
 pub enum Status {
     /// It can be written in.
     Open,
-    /// It is being caught up with, or waits for a keeper.
-    Waiting,
+    /// It is being caught up with. `keeper`: this person is on the server's
+    /// list and not in the group, and a keeper has to let them in.
+    Waiting { keeper: bool },
     /// It can be read, but the server no longer has what happened in
     /// between, and these people are new since. Nothing is written until the
     /// person says that it is well ([`Machine::accept`]).
@@ -102,10 +103,15 @@ pub enum Event {
         status: Status,
         at: Option<At>,
     },
-    /// A line in the channel.
-    Change { channel: String, change: Change },
-    /// The keeper `by` began it anew.
-    Restarted { channel: String, by: String },
+    /// A line in the channel. `at`: the epoch it led to, so it stands before
+    /// the messages of that one.
+    Change {
+        channel: String,
+        at: At,
+        change: Change,
+    },
+    /// The keeper `by` began it anew, at `at`.
+    Restarted { channel: String, at: At, by: String },
     /// Messages written in between stay closed on this device.
     Missed { channel: String },
     /// The server no longer lists an encrypted channel this device has keys
@@ -314,6 +320,8 @@ struct Channel {
     welcome: Option<(At, Vec<u8>, Vec<u8>)>,
     /// The server has no commits that lead on from the last good state.
     cut: bool,
+    /// This person is not in the group that is there.
+    uninvited: bool,
     want: Option<Want>,
     asked: Option<(Ask, i64)>,
     not_before: i64,
@@ -374,7 +382,9 @@ impl Channel {
             return Status::Closed;
         }
         if !self.inside() || self.head.is_some_and(|h| Some(h) != self.at()) {
-            return Status::Waiting;
+            return Status::Waiting {
+                keeper: self.uninvited,
+            };
         }
         match self.strangers.is_empty() {
             true => Status::Open,
@@ -395,6 +405,7 @@ impl Channel {
             self.before = Some((before, now.saturating_add(LIVE_AFTER)));
         }
         self.since = now;
+        self.uninvited = false;
         self.dirty = true;
         self.new_keys = true;
         if self.keys.is_full() {
@@ -1021,6 +1032,10 @@ impl Machine {
         if c.stand() != Some(at) {
             return;
         }
+        let next = At {
+            epoch: at.epoch.saturating_add(1),
+            ..at
+        };
         let change = if let Some(outside) = &mut c.outside {
             match outside.take(&self.crypto, commit, None) {
                 Ok(change) => change,
@@ -1042,6 +1057,7 @@ impl Machine {
                     if gone {
                         out.tell.push(Event::Change {
                             channel: id.to_owned(),
+                            at: next,
                             change,
                         });
                         c.end(now);
@@ -1076,6 +1092,7 @@ impl Machine {
         }
         out.tell.push(Event::Change {
             channel: id.to_owned(),
+            at: next,
             change,
         });
         if out_again {
@@ -1179,10 +1196,13 @@ impl Machine {
             c.broken = Some(Why::Split);
         }
         c.head = c.head.max(c.at());
-        out.tell.push(Event::Change {
-            channel: id.to_owned(),
-            change,
-        });
+        if let Some(at) = c.at() {
+            out.tell.push(Event::Change {
+                channel: id.to_owned(),
+                at,
+                change,
+            });
+        }
     }
 
     /// The server has no further commit after `from`.
@@ -1237,6 +1257,10 @@ impl Machine {
                     c.dirty = true;
                     out.tell.push(Event::Restarted {
                         channel: id.to_owned(),
+                        at: At {
+                            generation: restart.generation,
+                            epoch: 0,
+                        },
                         by: restart.user,
                     });
                     return;
@@ -1342,6 +1366,7 @@ impl Machine {
             && !outside.roster().is_some_and(|r| r.has(&me.user))
         {
             // After a restart: a keeper lets everybody in again.
+            c.uninvited = true;
             return;
         }
         // One of an epoch that is over, or not reached yet, is of no use.
@@ -1373,6 +1398,7 @@ impl Machine {
         if !offered.roster().is_some_and(|r| r.has(&me.user)) {
             // On the server's list, and not in the group: a keeper has to
             // let this person in.
+            c.uninvited = true;
             c.not_before = now.saturating_add(HOUR);
             return;
         }
@@ -1453,6 +1479,7 @@ impl Machine {
         }
         out.tell.push(Event::Change {
             channel: id.to_owned(),
+            at,
             change,
         });
         // What came since; and the server sees that the welcome arrived.
@@ -1826,7 +1853,7 @@ impl Machine {
         let c = self.channels.get_mut(channel).ok_or(NotSealed::Closed)?;
         match c.status() {
             Status::Open => {}
-            Status::Waiting => return Err(NotSealed::Wait),
+            Status::Waiting { .. } => return Err(NotSealed::Wait),
             _ => return Err(NotSealed::Closed),
         }
         if blank(text) || !proto::valid_id(id) {
