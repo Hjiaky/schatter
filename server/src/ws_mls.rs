@@ -29,6 +29,7 @@ const KEYS_MS: i64 = 30 * DAY_MS - 3_600_000;
 /// Bytes of commits in one answer, and of welcomes handed out at once.
 const LOG_PAGE: usize = 384 * 1024;
 const WELCOMES: usize = 3 * 1024 * 1024;
+const READ_BYTES: f64 = 512.0 * 1024.0;
 /// Key packages in one answer: as many as a group holds devices.
 const MAX_PACKAGES: usize = rules::MAX_DEVICES;
 
@@ -234,9 +235,10 @@ impl Conn {
         Ok(leaves.iter().any(|l| l.keeper && l.user == me.id))
     }
 
-    /// Pays for an answer of so many bytes, out of the budget for history.
+    /// Pays for an answer of so many bytes, out of the budget for history:
+    /// of which a page, which may be larger than this, is one.
     fn read_bytes(&self, bytes: usize) -> Reply {
-        match self.budgets.reads.take_n(bytes as f64 / 65_536.0) {
+        match self.budgets.reads.take_n(bytes as f64 / READ_BYTES) {
             true => Ok(()),
             false => Err(Reject::new("rate_limited", "Slow down a little.")),
         }

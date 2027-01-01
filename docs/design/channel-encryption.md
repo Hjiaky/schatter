@@ -1,7 +1,8 @@
 # Design: encrypted channels and calls
 
-Status: decided on 2027-01-01 (§13). Package F of §12 is built, the crate `mls/`; nothing uses it yet and no
-server lists `mls`. Everything is built on the branch `claude/channel-e2ee` until the operator says otherwise.
+Status: decided on 2027-01-01 (§13). Packages F (the crate `mls/`) and S (the server) of §12 are built; a
+server lists `mls` only when it is started with `--trial-encrypted-channels`. Everything is built on the branch
+`claude/channel-e2ee` until the operator says otherwise.
 The frames as they are: [ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-a-trial). Where
 building it showed something to be otherwise than designed, the text here was changed; §10 ("Tried while
 building F") says what. Roadmap step 4 in [ARCHITECTURE.md](../ARCHITECTURE.md#roadmap).
@@ -606,6 +607,11 @@ many people committing at once over a bad line.
   works without a restart in both, which §4.5 had not expected.
 - **The library asks for the keepers' extension** to stand in the group's required capabilities, or it lets
   nobody change it. So that stands in every group, and the rules hold it fixed.
+- **Built with S**, over real connections (`server/tests/protocol/encrypted.rs`): an `acl_set` names who stays, so
+  a device now reads from it who goes, where it had looked for the name of who goes. A signed list of a
+  hundred people is 7 kB, more than an action had room for. A device that was taken out has to be shown by
+  whom, or it takes the channel for one that a server hides: hence the frame `mls_gone`. And a server that says
+  where a group stands to a device that is just reading the log makes it ask twice.
 - **WebAssembly:** 2.0 MB, 672 kB with gzip, more than in E2: it has the whole state machine in it, and keeps
   its checks for overflow. It is built for WASI and needs no tool and no glue of JavaScript's. Built in
   another folder with another home it has the same bytes.
@@ -688,7 +694,7 @@ The server in memory is `schatter_mls::testing`, behind the feature `testing`. S
 | | Package | Holds | Needs |
 |---|---|---|---|
 | **F** | Foundation | the crate `mls/`, with no network, files or clock of its own: device credentials; the rules of §9; **the state machine** (keep, follow, commit, join again, restart), which takes frames and time and gives back frames, keys and what to store; the keys and their names, the edit's key; sealing (moved out of `core/src/dm.rs`, used by both); the exit's list of frames (§4.6); the restart's format; the interface to a store; the WASM build. Also the strings in `proto/`, the frames of §9 in ARCHITECTURE.md, the words in `client/src/locales`, the lock files, CI for the WASM. **Published vectors** for bytes and for the rules: commits with whether each is allowed. A small server in memory, which its own tests need | decisions |
-| **S** | Server | devices, groups, log, welcomes, `mls_due`, the line for joining again, budgets, "see" and "read", `enc: 2` in messages, a schema version | F |
+| **S** | Server. **Built**, for text | devices, groups, log, welcomes, `mls_due`, the line for joining again, budgets, "see" and "read", `enc: 2` in messages, a schema version | F |
 | **C** | Core | the state machine in a session; the exit in `Vault::guard`; `Handle::say` and history as with conversations; a store on disk | F; merged after S |
 | **W** | Web and desktop | the same machine from WASM, in a worker; the exit in `send`; IndexedDB; the interface | F; merged after S |
 | **N** | Native | interface, sealing the store | C |

@@ -340,10 +340,13 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The channels `user` is no longer in, each with the action behind it.
+    /// The channels `user` is no longer in, the last hundred of them, each
+    /// with the action behind it.
     pub fn mls_out_of(&self, user: &str) -> Result<Vec<(String, Option<Act>)>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare_cached("SELECT channel, act FROM mls_out WHERE user = ?1")?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT channel, act FROM mls_out WHERE user = ?1 ORDER BY rowid DESC LIMIT 100",
+        )?;
         let rows = stmt.query_map([user], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let rows: Vec<(String, Option<String>)> = rows.collect::<rusqlite::Result<_>>()?;
         rows.into_iter()

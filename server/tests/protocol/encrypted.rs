@@ -775,7 +775,16 @@ async fn seeing_is_not_reading() {
         .await;
     settle(&mut [olivia]).await;
     assert_eq!(olivia.status(&channel), Some(Status::Closed));
-    drop(server);
+
+    // Who was not here when it happened is shown by whom as they come back:
+    // Mia was taken out before it was deleted.
+    let was = mia.c.key.clone();
+    let mut mia = back(&server, &was, BTreeMap::new()).await;
+    settle(&mut [&mut mia]).await;
+    let gone = mia.took("mls_gone");
+    assert_eq!(gone.len(), 1);
+    assert_eq!(gone[0]["act"]["user"], a.as_str());
+    assert!(gone[0]["act"]["act"].as_str().unwrap().contains("acl_set"));
 }
 
 /// A connection that did not say which device it is, which is every client
