@@ -1953,6 +1953,7 @@ It holds the server to what the server holds clients to:
    and 1500 damaged session descriptions, all from a fixed seed
    (`core/tests/damaged.rs`), and against the real server for every request
    and every answer there is (`core/tests/session.rs`, `voice.rs`).
+   Encrypted channels are tested with a server in memory (`core/tests/channels.rs`).
 
 - **Sealed conversations** (`dm`). A session does all of it, so that a
   program sees texts: what is written into a conversation goes out sealed
@@ -1978,6 +1979,41 @@ It holds the server to what the server holds clients to:
   whatever was made past `say`. A conversation beyond the 10 000 a client
   keeps is not passed on, since what was written into it would go out as into
   a channel.
+- **Encrypted channels** (`enc`, `devices`). A program hands its sessions one `Devices`: what it calls
+  itself, a folder of its own and, where the system keeps one for it, a key of 32 bytes. Without one the
+  session says nothing of a device, and nothing goes into such a channel (`Error::NoDevice`). The session runs
+  the machine of `mls/` and tells of it without MLS: `Frame::Encrypted`, which no server can send, and out of it
+  `State::encrypted` (how a channel stands, who can read it with which devices, the code, who waits),
+  `State::lines`, `State::missing` and `State::devices`.
+  - **Writing** is `say`, `edit` and `ephemeral` as everywhere. What is written while the channel is not ready
+    waits, 256 at most, and goes out in its order; what the server calls stale is sealed and sent again under
+    the same id at the next epoch. Only an echo with this person's own signature counts as sent. What cannot go
+    out is heard as an `error` with its id and a `code` of the session's own (`enc_closed`, `enc_no_key`,
+    `enc_invalid`), a press as `acted` or an `error` (`enc_not_now`, `enc_no_device` besides).
+  - **Reading.** `Message::seal` is never `Plain` there: what came unsealed is `Shut`, and `Message::shut`
+    says why. A message whose key is still to come is held back for up to 30 seconds and then shown as waiting
+    (500 are kept). `State` closes one that stands after a message of a later epoch, whichever page came first.
+  - **Who is called** is set in `Message::ping` after opening, and `@all` from somebody who is neither keeper nor
+    moderator is taken out. For what is unread the session asks for pages by itself after connecting, one at a
+    time, the newest 200 messages of a channel and 2000 in all. These answers are not passed on, and a page the
+    program asks for in that channel meanwhile waits for them, ten seconds at most.
+  - **The exit.** `Handle::request` refuses what may not leave (`Error::Unsealed`), and the task that writes to
+    the connection looks at every frame once more, however it was made.
+  - **The disk.** Each thing is a file, written beside the old one, synced and renamed over it, and only then is
+    anything sent. If that fails nothing is sent, and the channels are `Broken` until the next connection begins
+    again from the disk. Files are sealed with the program's key if it gave one, and those that were not are
+    sealed when they are next opened. One sealed with another key than it gave is left alone
+    (`Trouble::Locked`), one that does not read is put aside as `.bad`, and a device that does not read begins
+    anew with the keys it had. The folder has a lock: a second program gets `Trouble::InUse`.
+  - **What ends a channel.** A signed `mls_gone` that is not from before this person came in closes it; its text
+    keys go after 30 days, if the program connects to that server by then. One's own leaving or deleting
+    removes all of it once the server has confirmed. Anything else that makes it go (a `ready` without it, a
+    `channel_deleted`, the feature no longer listed, no answer to `mls_hello` in 30 seconds) is *missing*, and
+    the keys stay. For a server that is taken off the list a program calls `Devices::forget`.
+  - **Work and threads.** A step that changes a group runs on tokio's blocking threads, one at a time for each
+    session, and no frame is read meanwhile; 64 commits are taken from one answer, and the rest is asked for
+    again. Besides, there are the threads of `rayon` (see "What the library does by itself").
+  - Lines are kept in memory, 100 a channel, and are gone when the program ends.
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
   log of at most 2000 messages per channel, of at most 24 channels as the
