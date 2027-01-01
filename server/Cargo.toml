@@ -13,6 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 schatter-proto = { path = "../proto" }
+# Encrypted channels. Not used yet: it is here so that every lock file with
+# the server in it has it from the start.
+schatter-mls = { path = "../mls" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

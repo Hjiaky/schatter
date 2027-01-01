@@ -123,7 +123,7 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
 
 ## Run it
 
-You need Rust (1.89+), a C compiler, Node.js (22.18+) and pnpm.
+You need Rust (1.94+), a C compiler, Node.js (22.18+) and pnpm.
 
 ```bash
 pnpm --dir client install

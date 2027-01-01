@@ -3,6 +3,7 @@
 
 mod blob;
 pub mod device;
+pub mod exit;
 pub mod group;
 pub mod keys;
 pub mod machine;
@@ -14,6 +15,10 @@ pub mod seal;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
+#[cfg(all(test, feature = "testing"))]
+mod vectors;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
 pub mod wire;
 
 use std::fmt;

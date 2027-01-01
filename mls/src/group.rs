@@ -259,6 +259,12 @@ impl Member {
         made
     }
 
+    /// The library's own, for a test that breaks the rules with it.
+    #[cfg(all(test, feature = "testing"))]
+    pub fn raw(&mut self) -> (&mut MlsGroup, &Provider) {
+        (&mut self.group, &self.provider)
+    }
+
     /// Forgets the commit that was made.
     pub fn cancel(&mut self) -> Result<()> {
         self.group

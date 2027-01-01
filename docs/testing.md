@@ -110,7 +110,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
 
 - `.github/workflows/ci.yml`, on every pull request and every push to `main`: `rust` (`cargo
   fmt --check`, clippy with `-D warnings`, `cargo test --workspace --locked`), `msrv` (`cargo
-  check --workspace --all-targets --locked` with the Rust `rust-version` names, 1.89),
+  check --workspace --all-targets --locked` with the Rust `rust-version` names, 1.94),
   `native-lock` (the same tests with `native/Cargo.lock` put in place of the root lock, and a
   check that no crate moved from native's version), `client` (`check` and `test`), `e2e`
   (`smoke.mjs`, `older.mjs`, `identity.mjs` and `sealed.mjs` only) and `docker` (the image builds, runs as 10001:10001, and

@@ -1,0 +1,861 @@
+{
+ "about": "What may leave a client (docs/design/channel-encryption.md, 4.6): frames as they would be sent, and media once there are encrypted calls. An id of 32 hex digits is an encrypted channel's. mls/src/exit.rs; every client is held to it.",
+ "frames": [
+  {
+   "why": "a sealed message",
+   "leaves": true,
+   "frame": {
+    "t": "send",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "meta": "{\"enc\":2,\"ep\":1,\"g\":1,\"k\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\"}",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "one in the clear",
+   "leaves": false,
+   "frame": {
+    "t": "send",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "hello",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "one in the clear that says it is sealed",
+   "leaves": false,
+   "frame": {
+    "t": "send",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "hello",
+    "meta": "{\"enc\":2,\"ep\":1,\"g\":1,\"k\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\"}",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "a size no seal has",
+   "leaves": false,
+   "frame": {
+    "t": "send",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+    "meta": "{\"enc\":2,\"ep\":1,\"g\":1,\"k\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\"}",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "something beside the seal",
+   "leaves": false,
+   "frame": {
+    "t": "send",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "meta": "{\"enc\":2,\"ep\":1,\"g\":1,\"k\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\",\"at\":[\"x\"]}",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "sealed as a direct message is",
+   "leaves": false,
+   "frame": {
+    "t": "send",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "meta": "{\"enc\":1}",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "a message with a file",
+   "leaves": false,
+   "frame": {
+    "t": "send",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "meta": "{\"enc\":2,\"ep\":1,\"g\":1,\"k\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\",\"files\":[]}",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "an edit sealed as a message",
+   "leaves": false,
+   "frame": {
+    "t": "edit",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "meta": "{\"enc\":2,\"ep\":1,\"g\":1,\"k\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\"}",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "a sealed edit",
+   "leaves": true,
+   "frame": {
+    "t": "edit",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "meta": "{\"enc\":2,\"ep\":3,\"g\":1,\"k\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\",\"oep\":1,\"og\":1}",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "a message sealed as an edit",
+   "leaves": false,
+   "frame": {
+    "t": "send",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "meta": "{\"enc\":2,\"ep\":3,\"g\":1,\"k\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\",\"oep\":1,\"og\":1}",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "an edit in the clear",
+   "leaves": false,
+   "frame": {
+    "t": "edit",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "hello",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "a sealed ephemeral message",
+   "leaves": true,
+   "frame": {
+    "t": "eph",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "meta": "{\"enc\":2,\"ep\":1,\"g\":1,\"k\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\"}",
+    "ttl": 10,
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "an ephemeral message in the clear",
+   "leaves": false,
+   "frame": {
+    "t": "eph",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "hello",
+    "ttl": 10,
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "any other channel",
+   "leaves": true,
+   "frame": {
+    "t": "send",
+    "channel": "abababababababababababab",
+    "content": "hello",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "any other channel, with such an id as text",
+   "leaves": true,
+   "frame": {
+    "t": "send",
+    "channel": "abababababababababababab",
+    "content": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "id": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "a deletion",
+   "leaves": true,
+   "frame": {
+    "t": "delete",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "a reaction",
+   "leaves": true,
+   "frame": {
+    "t": "react",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "emoji": "x",
+    "on": true,
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "history",
+   "leaves": true,
+   "frame": {
+    "t": "history",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "limit": 50
+   }
+  },
+  {
+   "why": "messages by id",
+   "leaves": true,
+   "frame": {
+    "t": "messages_get",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "ids": [
+     "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+    ]
+   }
+  },
+  {
+   "why": "how far it is read",
+   "leaves": true,
+   "frame": {
+    "t": "read",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "seq": 4
+   }
+  },
+  {
+   "why": "how loud it is",
+   "leaves": true,
+   "frame": {
+    "t": "notify_set",
+    "scope": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "level": "all"
+   }
+  },
+  {
+   "why": "who is on the list",
+   "leaves": true,
+   "frame": {
+    "t": "acl_get",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+   }
+  },
+  {
+   "why": "a file",
+   "leaves": false,
+   "frame": {
+    "t": "file_begin",
+    "id": "file0000000000000000",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "size": 4,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "a list of files",
+   "leaves": false,
+   "frame": {
+    "t": "files_list",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+   }
+  },
+  {
+   "why": "a call",
+   "leaves": false,
+   "frame": {
+    "t": "voice_join",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "sdp": "v=0",
+    "call": "call0000000000000000"
+   }
+  },
+  {
+   "why": "a game",
+   "leaves": false,
+   "frame": {
+    "t": "table_join",
+    "id": "table000000000000000",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+   }
+  },
+  {
+   "why": "a kind nobody knows yet",
+   "leaves": false,
+   "frame": {
+    "t": "whiteboard",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+   }
+  },
+  {
+   "why": "a kind nobody knows yet, in a field of its own",
+   "leaves": false,
+   "frame": {
+    "t": "whiteboard",
+    "where": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+   }
+  },
+  {
+   "why": "a kind nobody knows yet, deeper",
+   "leaves": false,
+   "frame": {
+    "t": "whiteboard",
+    "on": [
+     {
+      "where": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+     }
+    ]
+   }
+  },
+  {
+   "why": "another id that looks the same",
+   "leaves": true,
+   "frame": {
+    "t": "eph_piece",
+    "id": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+    "file": 0,
+    "at": 0,
+    "data": "AAAA"
+   }
+  },
+  {
+   "why": "a commit",
+   "leaves": true,
+   "frame": {
+    "t": "mls_commit",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "generation": 1,
+    "epoch": 1,
+    "commit": "AAAA",
+    "info": "AAAA"
+   }
+  },
+  {
+   "why": "a restart",
+   "leaves": true,
+   "frame": {
+    "t": "mls_restart",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "generation": 2,
+    "state": {
+     "info": "AAAA",
+     "tree": "AAAA"
+    },
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "the log",
+   "leaves": true,
+   "frame": {
+    "t": "mls_log",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "generation": 1,
+    "epoch": 1
+   }
+  },
+  {
+   "why": "its turn to join",
+   "leaves": true,
+   "frame": {
+    "t": "mls_group",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+   }
+  },
+  {
+   "why": "key packages",
+   "leaves": true,
+   "frame": {
+    "t": "mls_packages",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "users": [
+     "0000000000000000000000000000000000000000000000000000000000000000"
+    ]
+   }
+  },
+  {
+   "why": "a commit that is no good",
+   "leaves": true,
+   "frame": {
+    "t": "mls_bad",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "generation": 1,
+    "epoch": 1,
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "the statement of a share in the clear, before there are calls",
+   "leaves": false,
+   "frame": {
+    "t": "share_clear",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "data": "AAAA"
+   }
+  },
+  {
+   "why": "who may see it",
+   "leaves": true,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "{\"k\":\"acl_set\",\"channel\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"perm\":\"view\",\"subjects\":[\"u:0000000000000000000000000000000000000000000000000000000000000000\"]}",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "its name",
+   "leaves": true,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "{\"k\":\"channel_update\",\"id\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"name\":\"plans\"}",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "that it goes",
+   "leaves": true,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "{\"k\":\"channel_delete\",\"id\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"}",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "that it is made, encrypted",
+   "leaves": true,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "{\"k\":\"channel_create\",\"name\":\"plans\",\"kind\":\"text\",\"enc\":2,\"id\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"state\":\"0000000000000000000000000000000000000000000000000000000000000000\"}",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "that it is made, and not encrypted",
+   "leaves": false,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "{\"k\":\"channel_create\",\"name\":\"plans\",\"kind\":\"text\",\"id\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"}",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "a file moved there",
+   "leaves": false,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "{\"k\":\"file_move\",\"file\":\"f\",\"to\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"folder\":\"\",\"name\":\"x\"}",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "an action nobody knows yet",
+   "leaves": false,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "{\"k\":\"pin\",\"channel\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"}",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "an action somewhere else",
+   "leaves": true,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "{\"k\":\"pin\",\"channel\":\"abababababababababababab\"}",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "an action that does not read",
+   "leaves": false,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "{",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "the old frame for a deletion",
+   "leaves": false,
+   "frame": {
+    "t": "channel_delete",
+    "id": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+   }
+  },
+  {
+   "why": "a commit with the action behind it",
+   "leaves": true,
+   "frame": {
+    "t": "mls_commit",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "generation": 1,
+    "epoch": 1,
+    "commit": "AAAA",
+    "info": "AAAA",
+    "act": {
+     "id": "act00000000000000000",
+     "ts": 1,
+     "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+     "act": "{\"k\": \"acl_set\", \"channel\": \"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\", \"perm\": \"view\", \"subjects\": []}"
+    }
+   }
+  },
+  {
+   "why": "a commit with another action in it",
+   "leaves": false,
+   "frame": {
+    "t": "mls_commit",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "generation": 1,
+    "epoch": 1,
+    "commit": "AAAA",
+    "info": "AAAA",
+    "act": {
+     "id": "act00000000000000000",
+     "ts": 1,
+     "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+     "act": "{\"k\": \"pin\", \"channel\": \"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"}"
+    }
+   }
+  },
+  {
+   "why": "a kind nobody knows yet, by its id",
+   "leaves": false,
+   "frame": {
+    "t": "whiteboard",
+    "id": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+   }
+  },
+  {
+   "why": "a table of another channel",
+   "leaves": true,
+   "frame": {
+    "t": "table_join",
+    "id": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+    "channel": "abababababababababababab"
+   }
+  }
+ ],
+ "media": [
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "voice",
+   "sealed": true,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "voice",
+   "sealed": true,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "voice",
+   "sealed": true,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "voice",
+   "sealed": true,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "voice",
+   "sealed": false,
+   "chose": true,
+   "leaves": false
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "voice",
+   "sealed": false,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "voice",
+   "sealed": false,
+   "chose": false,
+   "leaves": false
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "voice",
+   "sealed": false,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "camera",
+   "sealed": true,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "camera",
+   "sealed": true,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "camera",
+   "sealed": true,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "camera",
+   "sealed": true,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "camera",
+   "sealed": false,
+   "chose": true,
+   "leaves": false
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "camera",
+   "sealed": false,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "camera",
+   "sealed": false,
+   "chose": false,
+   "leaves": false
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "camera",
+   "sealed": false,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "still",
+   "sealed": true,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "still",
+   "sealed": true,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "still",
+   "sealed": true,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "still",
+   "sealed": true,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "still",
+   "sealed": false,
+   "chose": true,
+   "leaves": false
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "still",
+   "sealed": false,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "still",
+   "sealed": false,
+   "chose": false,
+   "leaves": false
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "still",
+   "sealed": false,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "screen",
+   "sealed": true,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "screen",
+   "sealed": true,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "screen",
+   "sealed": true,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "screen",
+   "sealed": true,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "screen",
+   "sealed": false,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "screen",
+   "sealed": false,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "screen",
+   "sealed": false,
+   "chose": false,
+   "leaves": false
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "screen",
+   "sealed": false,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "screen_sound",
+   "sealed": true,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "screen_sound",
+   "sealed": true,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "screen_sound",
+   "sealed": true,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "screen_sound",
+   "sealed": true,
+   "chose": false,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "screen_sound",
+   "sealed": false,
+   "chose": true,
+   "leaves": false
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "screen_sound",
+   "sealed": false,
+   "chose": true,
+   "leaves": true
+  },
+  {
+   "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+   "what": "screen_sound",
+   "sealed": false,
+   "chose": false,
+   "leaves": false
+  },
+  {
+   "channel": "abababababababababababab",
+   "what": "screen_sound",
+   "sealed": false,
+   "chose": false,
+   "leaves": true
+  }
+ ]
+}

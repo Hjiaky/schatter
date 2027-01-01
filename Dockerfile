@@ -23,6 +23,8 @@ RUN apt-get update \
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY proto/ proto/
+COPY mls/ mls/
+COPY third_party/openmls_sqlite_storage/ third_party/openmls_sqlite_storage/
 COPY core/ core/
 COPY server/ server/
 COPY --from=client /src/client/dist client/dist

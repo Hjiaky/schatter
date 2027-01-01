@@ -34,6 +34,11 @@ libc = "0.2"
 sha2 = "0.11"
 base64 = "0.22"
 
+[patch.crates-io]
+# Never compiled: it keeps a second SQLite out of the lock file
+# (third_party/openmls_sqlite_storage/SCHATTER.md).
+openmls_sqlite_storage = { path = "../third_party/openmls_sqlite_storage" }
+
 [profile.release]
 # As the server's own release profile: an overflow is a panic, which is
 # exactly what the targets look for.

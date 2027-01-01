@@ -123,6 +123,13 @@ impl Device {
         Ok(Self { statement, secret })
     }
 
+    /// The same key under another statement, true or not.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn claiming(mut self, statement: Statement) -> Self {
+        self.statement = statement;
+        self
+    }
+
     pub(crate) fn save(&self, out: &mut crate::blob::Writer) {
         out.bytes(self.secret.as_bytes());
         out.bytes(self.statement.user.as_bytes());

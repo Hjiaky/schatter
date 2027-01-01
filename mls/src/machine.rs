@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use openmls_rust_crypto::RustCrypto;
 use schatter_proto as proto;
 use serde::{Deserialize, Serialize};
@@ -121,7 +123,7 @@ pub enum Event {
 /// What a call gives back. **In this order**: write all of `store` down,
 /// each as one piece and one after the other, then send, then tell. What is
 /// sent before it is stored cannot be made good after a crash.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Out {
     pub store: Vec<Put>,
     pub send: Vec<Request>,
@@ -141,6 +143,17 @@ pub struct Put {
 impl fmt::Debug for Put {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Put({})", self.key)
+    }
+}
+
+/// As JSON the key, and the value in base64 or null.
+impl Serialize for Put {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> std::result::Result<S::Ok, S::Error> {
+        let value = self
+            .value
+            .as_ref()
+            .map(|v| Zeroizing::new(STANDARD.encode(v)));
+        (&self.key, value.as_ref().map(|v| v.as_str())).serialize(to)
     }
 }
 

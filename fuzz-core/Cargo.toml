@@ -25,6 +25,11 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 futures-util = "0.3"
 str0m = { version = "0.25", default-features = false, features = ["rust-crypto"] }
 
+[patch.crates-io]
+# Never compiled: it keeps a second SQLite out of the lock file
+# (third_party/openmls_sqlite_storage/SCHATTER.md).
+openmls_sqlite_storage = { path = "../third_party/openmls_sqlite_storage" }
+
 [profile.release]
 debug = 1
 overflow-checks = true

@@ -58,6 +58,9 @@ tokio-tungstenite = "0.30"
 # As in `native/`: with resvg as released, the pictures out of cases do not
 # come out as the web client's (third_party/resvg/SCHATTER.md).
 resvg = { path = "../../third_party/resvg" }
+# Never compiled: it keeps a second SQLite out of the lock file
+# (third_party/openmls_sqlite_storage/SCHATTER.md).
+openmls_sqlite_storage = { path = "../../third_party/openmls_sqlite_storage" }
 
 [profile.release]
 opt-level = 3

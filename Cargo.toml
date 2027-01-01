@@ -122,3 +122,12 @@ unsafe_code = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+
+# The web client's half of encrypted channels (mls/build.sh): small before
+# fast, and the same bytes wherever it is built.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
