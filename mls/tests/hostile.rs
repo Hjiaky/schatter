@@ -745,3 +745,76 @@ fn a_puppet_seen_before_is_no_acquaintance() {
     on(&mut other, 2);
     assert_eq!(look(&mut w, &mut other), named);
 }
+
+/// A server gives two halves of a group different commits (§3): neither
+/// opens what the other writes, each says that the channel is split, and
+/// being handed the other half's commits brings nobody over.
+#[test]
+fn a_fork_leaks_nothing() {
+    let mut w = World::with(&[1, 2, 3, 4]);
+    let c = w.channel.clone();
+    let backup = w.server.backup(&c);
+    let half = |w: &mut World, here: [usize; 2]| {
+        for at in here {
+            w.online(at);
+        }
+        w.pass(8 * DAY);
+        let _ = w.seal(here[0], What::Message, ID, None, "x");
+        w.settle();
+        w.agree(&here);
+        let said = w.seal(here[0], What::Message, ID, None, "ours").unwrap();
+        let log = Request::MlsLog {
+            channel: w.channel.clone(),
+            generation: 1,
+            epoch: 1,
+        };
+        w.server.take(here[0], log).unwrap();
+        let log = w.server.next(here[0]).unwrap();
+        for at in here {
+            w.offline(at);
+        }
+        (said, log)
+    };
+    for at in 0..4 {
+        w.offline(at);
+    }
+    let (one, first) = half(&mut w, [0, 1]);
+    w.server.restore(backup);
+    let (two, _) = half(&mut w, [2, 3]);
+    assert_ne!(w.code(0), w.code(2));
+    let split = Opened::Shut {
+        why: schatter_mls::machine::Shut::Split,
+    };
+    for (reader, writer, said) in [(2, 0, &one), (3, 0, &one), (0, 2, &two), (1, 2, &two)] {
+        for new in [true, false] {
+            let opened = w.open_as(reader, writer, ID, said, Kind::Message, new);
+            assert_eq!(opened, split, "{reader} of {writer}");
+        }
+    }
+    // The first half's commit, once more at the second one's epoch.
+    let Frame::MlsLog { commits, .. } = first else {
+        panic!("its log")
+    };
+    w.online(3);
+    w.settle();
+    let code = w.code(3);
+    let epoch = w.server.rooms[&c].at().epoch;
+    for epoch in [epoch, epoch - 1] {
+        let commit = commits[0].clone();
+        let frame = Frame::MlsCommit {
+            channel: c.clone(),
+            generation: 1,
+            epoch,
+            commit,
+        };
+        w.server.lie(3, frame);
+        w.settle();
+    }
+    assert!(!matches!(w.status(3), Some(Status::Open)));
+    w.offline(3);
+    w.online(2);
+    w.online(3);
+    w.settle();
+    w.agree(&[2, 3]);
+    assert_eq!(w.code(3), code);
+}
