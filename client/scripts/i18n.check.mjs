@@ -64,10 +64,6 @@ for (const locale of locales) {
 const marks = (text) => [...text.matchAll(/\{\w+\}|<\/?\w+>/g)].map((m) => m[0]).sort().join(' ');
 const COUNTED = /_(zero|one|two|few|many|other)$/;
 
-/** Words that wait for what shows them: encrypted channels are built in packages, and the first
-    brought the words of all (docs/design/channel-encryption.md, §12). Goes with package W. */
-const PLANNED = 'encrypted.';
-
 const keys = new Map(); // key -> file it is defined in
 for (const area of areas) {
   const file = join(src, 'locales', SOURCE, `${area}.ts`);
@@ -123,7 +119,7 @@ const built = [...all.matchAll(/`([a-z][\w.]*[._])\$\{/g)].map((m) => m[1]);
 for (const [key, file] of keys) {
   const name = COUNTED.test(key) ? key.replace(COUNTED, '') : key;
   const used = all.includes(`'${name}'`) || all.includes(`"${name}"`) || built.some((prefix) => key.startsWith(prefix));
-  if (!used && !key.startsWith(PLANNED)) report(file, 0, `'${key}' is used nowhere`);
+  if (!used) report(file, 0, `'${key}' is used nowhere`);
 }
 
 // Words in markup.

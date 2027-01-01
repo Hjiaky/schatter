@@ -1,8 +1,9 @@
 # Design: encrypted channels and calls
 
-Status: decided on 2027-01-01 (§13). Packages F and C of §12 are built, the crate `mls/` and the core's part
-([ARCHITECTURE.md](../ARCHITECTURE.md#the-rust-core)); no client shows it yet and no server lists `mls`. Everything is built on the branch `claude/channel-e2ee` until the operator says otherwise.
-The frames as they are: [ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-planned-not-served). Where
+Status: decided on 2027-01-01 (§13). Packages F (the crate `mls/`), S (the server) and C (the core,
+[ARCHITECTURE.md](../ARCHITECTURE.md#the-rust-core)) of §12 are built; a server lists `mls` only when it is
+started with `--trial-encrypted-channels`. Everything is built on the branch `claude/channel-e2ee` until the
+operator says otherwise. The frames as they are: [ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-a-trial). Where
 building it showed something to be otherwise than designed, the text here was changed; §10 ("Tried while
 building F") says what. Roadmap step 4 in [ARCHITECTURE.md](../ARCHITECTURE.md#roadmap).
 
@@ -696,7 +697,7 @@ The server in memory is `schatter_mls::testing`, behind the feature `testing`. S
 | **F** | Foundation | the crate `mls/`, with no network, files or clock of its own: device credentials; the rules of §9; **the state machine** (keep, follow, commit, join again, restart), which takes frames and time and gives back frames, keys and what to store; the keys and their names, the edit's key; sealing (moved out of `core/src/dm.rs`, used by both); the exit's list of frames (§4.6); the restart's format; the interface to a store; the WASM build. Also the strings in `proto/`, the frames of §9 in ARCHITECTURE.md, the words in `client/src/locales`, the lock files, CI for the WASM. **Published vectors** for bytes and for the rules: commits with whether each is allowed. A small server in memory, which its own tests need | decisions |
 | **S** | Server. **Built**, for text | devices, groups, log, welcomes, `mls_due`, the line for joining again, budgets, "see" and "read", `enc: 2` in messages, a schema version | F |
 | **C** | Core | the state machine in a session; the exit in `Vault::guard`; `Handle::say` and history as with conversations; a store on disk | F; merged after S |
-| **W** | Web and desktop | the same machine from WASM, in a worker; the exit in `send`; IndexedDB; the interface | F; merged after S |
+| **W** | Web and desktop (built) | the same machine from WASM, in a worker; the exit in `send`; IndexedDB; the interface | F; merged after S |
 | **N** | Native | interface, sealing the store | C |
 | **A** | Android | interface, Keystore, its door to the core | C |
 | **H** | Hostile tests, fuzzing | `protocol.rs`, `hostile.rs`, `damaged.rs`, `e2e/hostile.mjs`, the exit in both clients; fuzz targets for commits, welcomes, group infos and sealed messages; a server that forks, holds back, swaps, replays and is set back | F; grows with S, C, W |

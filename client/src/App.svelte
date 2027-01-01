@@ -116,6 +116,9 @@
             {#snippet failed(_e, reset)}{@render broken(reset)}{/snippet}
           </svelte:boundary>
         {/key}
+      {:else if conn?.status === 'ready' && conn.encLeft && !app.dmView}
+        {@const left = conn.encLeft}
+        <p class="dm-pick hint" role="alert" data-testid="encrypted-left">{t(left.id in conn.enc.missing ? 'encrypted.missing' : 'encrypted.left', { name: left.name })}</p>
       {:else if app.dmView}
         <p class="dm-pick hint">{t(app.servers.some((s) => s.dmChannels.length) ? 'sidebar.dm.pick' : 'sidebar.dm.none')}</p>
       {:else}

@@ -313,6 +313,8 @@ export type Action =
   | { k: 'invite_create'; max_uses?: number; expires_in?: number }
   /** `view`: who may see it from the start, as an access list; without it, the default. */
   | { k: 'channel_create'; name: string; kind: ChannelKind; view?: string[] }
+  /** An encrypted one (feature `mls`): `state` is the SHA-256 of its group's first state, which goes beside the action. */
+  | { k: 'channel_create'; name: string; kind: 'text'; enc: 2; id: string; state: string }
   | { k: 'channel_delete'; id: string }
   | { k: 'channel_update'; id: string; name?: string; topic?: string; position?: number }
   | { k: 'acl_set'; channel: string; perm: Perm; subjects: string[] | null }
@@ -336,6 +338,25 @@ export type Action =
   /** `from` is where the file is now: folder and name as one string (`/maps/a.zip`). */
   | { k: 'file_move'; file: string; from: string; folder: string; name: string }
   | { k: 'file_delete'; file: string; name: string };
+
+/** An action with who signed it, as the server passes it on. */
+export interface SignedAct {
+  user: string;
+  id: string;
+  ts: number;
+  act: string;
+  sig: string;
+}
+
+/** One of one's own devices, and when it was last connected, where the server says it. */
+export interface OwnDevice {
+  user: string;
+  key: string;
+  kind: string;
+  ts: number;
+  sig: string;
+  seen?: number;
+}
 
 export interface Channel {
   id: string;
@@ -531,7 +552,10 @@ export type ClientMsg =
   | { t: 'hello'; nonce: string }
   | { t: 'auth'; user: string; sig: string; name: string; host: string; invite?: string; claim?: string }
   | { t: 'send'; channel: string; id: string; ts: number; content: string; meta?: string; sig: string }
-  | { t: 'act'; id: string; ts: number; act: string; sig: string }
+  | { t: 'act'; id: string; ts: number; act: string; sig: string; state?: unknown }
+  /** Encrypted channels (feature `mls`). What the module makes itself goes out as it made it. */
+  | { t: 'mls_hello' | 'mls_device' | 'mls_packages' | 'mls_group' | 'mls_log' | 'mls_commit' | 'mls_restart' | 'mls_bad'; [key: string]: unknown }
+  | { t: 'mls_device_del'; key: string; ts: number; sig: string }
   | { t: 'members_get'; ids: string[] }
   | { t: 'delete'; channel: string; id: string; ts: number; sig: string }
   | { t: 'invite_list' }
@@ -657,6 +681,13 @@ export type ServerMsg =
   | { t: 'dm_settings'; blocked: string[]; dm_open: boolean }
   | { t: 'poke'; from: string; id: string; ts: number; text: string; sig: string }
   | { t: 'poked'; id: string }
+  /** Encrypted channels: read here only as far as the page uses them; the module reads them whole. */
+  | { t: 'mls_ready'; devices: OwnDevice[]; channels: { channel: string }[]; [key: string]: unknown }
+  | { t: 'mls_device'; user: string; key: string; kind: string; ts: number; sig: string; gone?: boolean; [key: string]: unknown }
+  | { t: 'mls_stale'; channel: string; [key: string]: unknown }
+  /** We are not in it any more, or it was deleted: with the action that did it. */
+  | { t: 'mls_gone'; channel: string; act?: SignedAct }
+  | { t: 'mls_state' | 'mls_packages' | 'mls_group' | 'mls_log' | 'mls_commit' | 'mls_welcome' | 'mls_due' | 'mls_restart' | 'mls_bad'; channel: string; [key: string]: unknown }
   | { t: 'member'; member: Member }
   | { t: 'channel'; channel: Channel }
   | { t: 'channel_deleted'; id: string }
@@ -983,6 +1014,9 @@ export const gamePayload = (serverId: string, tableId: string, moduleSha256: str
 
 /** A poke names who it is for, so a server cannot hand it to someone else. */
 /** A member states that they have a client that opens sealed messages up to the form `enc`: `proto::dm_key_payload`. */
+/** An identity vouches for one of its devices, and takes it back: `proto::device_payload`, `device_del_payload`. */
+export const devicePayload = (serverId: string, device: string, kind: string, ts: number) => `schatter-device-v1\n${serverId}\n${device}\n${kind}\n${ts}`;
+export const deviceDelPayload = (serverId: string, device: string, ts: number) => `schatter-device-del-v1\n${serverId}\n${device}\n${ts}`;
 export const dmKeyPayload = (serverId: string, enc: number, ts: number) => `schatter-dmkey-v1\n${serverId}\n${enc}\n${ts}`;
 
 export const pokePayload = (serverId: string, to: string, pokeId: string, ts: number, text: string) =>
