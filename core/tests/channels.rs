@@ -87,6 +87,7 @@ async fn people_write_edit_react_and_delete() {
     ada.page(&c).await;
     let m = ada.message(&c, &first).unwrap();
     assert_eq!((m.seal, m.shut), (Seal::Shut, Some(Shut::NoKey)));
+    assert!(!ada.state.older(&c), "nothing before it is for her");
     assert_eq!(m.content, "");
     mo.people(&c, 3).await;
     let second = mo.session().say(&c, "hello Ada", None).await.unwrap();
@@ -439,7 +440,12 @@ async fn whoever_is_new_after_commits_were_lost_is_named() {
         assert_eq!(mo.refused(&said).await, "enc_closed");
     }
     assert!(!format!("{:?}", server.lock().messages).contains("a secret"));
-    mo.session().accept(&c).await.unwrap();
+    // A yes to others than are there is none.
+    let act = mo.session().accept(&c, &[olivia.id()]).await.unwrap();
+    assert_eq!(mo.refused(&act).await, "enc_not_now");
+    assert!(matches!(mo.of(&c).access, Access::Unproven { .. }));
+    let act = mo.session().accept(&c, &[ada.id()]).await.unwrap();
+    mo.acted(&act).await;
     mo.open(&c).await;
     let said = mo.session().say(&c, "fine", None).await.unwrap();
     ada.reads(&c, &said, "fine").await;

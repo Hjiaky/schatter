@@ -101,7 +101,9 @@ pub(crate) enum Wish {
         channel: String,
     },
     Accept {
+        act: String,
         channel: String,
+        strangers: Vec<String>,
     },
     Forget {
         channel: String,
@@ -821,10 +823,12 @@ impl Enc {
                 }
                 let name = room.more.names.get(&id).cloned();
                 let ended = room.more.ended.get(&id).map(|(_, why)| why.clone());
-                Ok((status, readers, me, repair, name.unwrap_or_default(), ended))
+                let from = room.machine.reads_from(&id);
+                let name = name.unwrap_or_default();
+                Ok((status, readers, me, repair, name, ended, from))
             })
             .await;
-        let Some((status, readers, me, repair, name, ended)) = seen else {
+        let Some((status, readers, me, repair, name, ended, reads_from)) = seen else {
             return;
         };
         if status.is_none() {
@@ -899,6 +903,7 @@ impl Enc {
             code: code.unwrap_or_default(),
             waiting,
             repair,
+            reads_from,
         };
         if self.told.get(&channel) != Some(&now) {
             if now.access == Access::Open && self.counted.insert(channel.clone()) {
@@ -1434,7 +1439,11 @@ impl Enc {
                 false
             }
             Opened::Shut { why } => {
+                let outer = m.meta.as_deref().and_then(Outer::read);
                 close(m, shut_of(why));
+                if why == MlsShut::NoKey {
+                    m.epoch = outer.map(|o| o.of.unwrap_or(o.at));
+                }
                 true
             }
         }
@@ -1787,13 +1796,33 @@ impl Enc {
                 }
                 channel
             }
-            Wish::Accept { channel } => {
+            Wish::Accept {
+                act,
+                channel,
+                strangers,
+            } => {
+                self.look_at(channel.clone()).await;
+                let now = self.told.get(&channel).map(|c| &c.access);
+                let all = match now {
+                    Some(Access::Unproven { strangers: now }) => {
+                        now.iter().all(|u| strangers.contains(u))
+                    }
+                    _ => false,
+                };
+                if !all {
+                    return self.refuse(&act, "enc_not_now", "Somebody else is new as well.");
+                }
                 let id = channel.clone();
                 self.with(move |room| room.note(|more| drop(more.held.remove(&id))))
                     .await;
                 let id = channel.clone();
-                self.step(move |machine, now| ((), machine.accept(&id, now)))
+                let done = self
+                    .step(move |machine, now| ((), machine.accept(&id, now)))
                     .await;
+                match done {
+                    Some(()) => self.tell.push_back(Frame::Acted { id: act }),
+                    None => self.refuse(&act, "enc_closed", "This device cannot keep that."),
+                }
                 channel
             }
             Wish::Forget { channel } => return self.let_go(channel).await,

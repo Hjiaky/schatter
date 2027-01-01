@@ -1140,7 +1140,8 @@ pub struct Message {
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub shut: Option<Shut>,
     /// Of one that was opened there: the stretch of the channel's life it was
-    /// written in, which rises with the order of the messages.
+    /// written in, which rises with the order of the messages. Of one without
+    /// a key ([`Shut::NoKey`]) what its author says it was.
     #[serde(skip)]
     pub epoch: Option<schatter_mls::At>,
 }
@@ -1520,7 +1521,8 @@ pub enum Access {
     },
     /// The server no longer has what happened while this device was away, and
     /// these people are new since. It can be read; nothing is written until
-    /// the person says that this is right ([`crate::Handle::accept`]).
+    /// the person says that this is right ([`crate::Handle::accept`], with
+    /// the names they were shown).
     Unproven {
         strangers: Vec<String>,
     },
@@ -1598,6 +1600,9 @@ pub struct Encrypted {
     pub waiting: Vec<String>,
     /// For a keeper: whom a repair lets in again, oneself included.
     pub repair: Vec<String>,
+    /// From where on this device can read: for [`crate::State::older`].
+    #[serde(skip)]
+    pub reads_from: Option<schatter_mls::At>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2633,6 +2638,7 @@ mod passed_on {
             keeper: true,
             waiting: Vec::new(),
             repair: vec![user.clone()],
+            reads_from: None,
         }));
         let expected = serde_json::json!({"t": "encrypted", "e": "channel", "channel": channel,
             "name": "plans", "access": {"is": "broken", "why": "set_back"}, "missing": false,

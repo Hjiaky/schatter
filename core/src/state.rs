@@ -352,9 +352,16 @@ impl State {
 
     /// Whether asking for older messages of an encrypted channel can still
     /// bring one that this device can read.
-    // shortcut: says yes always, until `Machine::reads_from` is there.
-    pub fn older(&self, _channel: &str) -> bool {
-        true
+    /// Not where the oldest that is known is from before this device's first
+    /// key.
+    pub fn older(&self, channel: &str) -> bool {
+        let from = self.encrypted(channel).and_then(|e| e.reads_from);
+        let Some(log) = self.logs.get(channel) else {
+            return true;
+        };
+        let oldest = log.messages.iter().find(|m| m.verified);
+        let before = oldest.and_then(|m| m.epoch).zip(from);
+        log.more_before && before.is_none_or(|(epoch, from)| epoch >= from)
     }
 
     /// The encrypted channels that are missing ([`Encrypted::missing`]). They
@@ -378,7 +385,7 @@ impl State {
             let known = log.map_or(&[][..], |log| &log.messages).iter();
             // One that began nothing stands where its time does.
             let before = known.filter(|m| match line.epoch {
-                Some(epoch) => m.verified && m.epoch.is_some_and(|e| e < epoch),
+                Some(epoch) => is_read(m) && m.epoch.is_some_and(|e| e < epoch),
                 None => m.at <= line.at,
             });
             line.after = before.map(|m| m.seq).max().unwrap_or(0);
@@ -1007,14 +1014,19 @@ fn is_there(is: &Encrypted) -> bool {
     !is.missing && !matches!(is.access, Access::Closed { .. })
 }
 
+/// Whether the stretch a message of an encrypted channel was written in is
+/// known, and not only what its author says.
+fn is_read(m: &Message) -> bool {
+    m.verified && m.seal == Seal::Open && m.epoch.is_some()
+}
+
 /// Closes what stands in an encrypted channel where it cannot: a message
 /// written in an earlier stretch of its life than one before it was put there
 /// later, by somebody who had an old key (§4.4 of the design). Looked at
 /// anew whenever the log changes, since the older page may come last.
 fn in_order(log: &mut Log) {
-    let sound = |m: &&mut Message| m.verified && m.epoch.is_some();
     let mut highest = None;
-    for m in log.messages.iter_mut().filter(sound) {
+    for m in log.messages.iter_mut().filter(|m| is_read(m)) {
         if m.epoch < highest {
             crate::enc::close(m, Shut::Old);
         } else {
@@ -1399,6 +1411,12 @@ mod tests {
         let mut first = ready(&me);
         first.channels = vec![channel(&c, ChannelKind::Text, 1)];
         let mut state = State::new(first.clone());
+        let at = |epoch| {
+            Some(schatter_mls::At {
+                generation: 1,
+                epoch,
+            })
+        };
         let is = Encrypted {
             channel: c.clone(),
             name: "plans".into(),
@@ -1409,15 +1427,10 @@ mod tests {
             keeper: false,
             waiting: Vec::new(),
             repair: Vec::new(),
+            reads_from: at(1),
         };
         let news = |news| Frame::Encrypted(Box::new(news));
         state.apply(&news(News::Channel(is.clone())));
-        let at = |epoch| {
-            Some(schatter_mls::At {
-                generation: 1,
-                epoch,
-            })
-        };
         let line = |epoch| {
             news(News::Line {
                 channel: c.clone(),
@@ -1459,6 +1472,7 @@ mod tests {
         }
         let after = |state: &State| state.lines(&c).iter().map(|l| l.after).collect::<Vec<_>>();
         assert_eq!(after(&state), [8], "the others stand before what is read");
+        assert!(state.older(&c), "from its second stretch on");
         state.apply(&page(3, false));
         assert_eq!(after(&state), [0, 5, 8]);
         // Told once more it is there once; one that began nothing goes by
@@ -1470,6 +1484,19 @@ mod tests {
             state.apply(&at_time(at));
         }
         assert_eq!(state.lines(&c).len(), MAX_LINES);
+
+        // Before its first key there is nothing it could read, though the
+        // server has more.
+        let mut early = message(&me, &c, 1, "x");
+        crate::enc::close(&mut early, Shut::NoKey);
+        early.epoch = at(0);
+        state.apply(&Frame::History {
+            channel: c.clone(),
+            messages: vec![early],
+            more: true,
+            more_after: false,
+        });
+        assert!(state.log(&c).unwrap().more_before && !state.older(&c));
 
         // The `ready` at the next login cannot name it, and it stays; not one
         // that is closed.
