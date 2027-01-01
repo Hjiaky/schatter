@@ -1998,7 +1998,8 @@ It holds the server to what the server holds clients to:
    and 1500 damaged session descriptions, all from a fixed seed
    (`core/tests/damaged.rs`), and against the real server for every request
    and every answer there is (`core/tests/session.rs`, `voice.rs`).
-   Encrypted channels are tested with a server in memory (`core/tests/channels.rs`).
+   Encrypted channels are tested with the real server (`core/tests/channels_server.rs`) and, where one has to
+   be held back or cut off, with one in memory (`core/tests/channels.rs`).
 
 - **Sealed conversations** (`dm`). A session does all of it, so that a
   program sees texts: what is written into a conversation goes out sealed

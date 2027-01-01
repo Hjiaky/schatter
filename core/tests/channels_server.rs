@@ -203,6 +203,7 @@ async fn a_life_of_a_channel() {
     let order: Vec<&str> = order.map(|m| m.id.as_str()).skip(1).collect();
     assert_eq!(order, ids);
     ada.people(&c, 3).await;
+    olivia.people(&c, 3).await;
     assert_eq!(ada.of(&c).code, olivia.of(&c).code);
 
     // A phone comes by itself, writes, and goes.
