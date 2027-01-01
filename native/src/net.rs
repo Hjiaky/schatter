@@ -2196,7 +2196,7 @@ impl Worker {
         let Some(identity) = identity else {
             conn.close();
             conn.connecting = false;
-            let why = crate::ui::i18n::t("native.identity.notOpened");
+            let why = crate::ui::i18n::t("native.identity.chosenNotOpened");
             let changed = false;
             self.status(server, ConnStatus::Failed { why, changed });
             return;

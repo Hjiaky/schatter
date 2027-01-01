@@ -77,7 +77,8 @@ the server and gets the same changes as soon as the server is updated.
   more in use than before.
 
 **Safety**
-- What is deleted is overwritten in the server's database, not only hidden.
+- What is deleted is overwritten in the server's database, not only hidden. In
+  the journal beside it (`schatter.db-wal`) it can stay a while longer.
   Text deleted before the update may still be in the file: stop the server and
   run `VACUUM` on it once.
 - A ban that also refuses the network address no longer locks out members at

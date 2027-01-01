@@ -381,7 +381,8 @@ sender                     server                          everyone here now
   when one is to be shown, `ttl` from when it was signed and never longer
   than `ttl` from now (`ephemeral::until`), and remembers across sessions
   which were taken, for as long as a server could hand them out again
-  (`ephemeral::Seen`, 4096 at most). It reads the list of files strictly
+  (`ephemeral::Seen`, 4096 at most; past that the author with the most of
+  them loses the one that ends soonest). It reads the list of files strictly
   and puts files together from their pieces, in order, within their
   signed sizes and 8 MB, checking each against its hash
   (`ephemeral::Incoming`). The native client holds them in memory like
@@ -3814,7 +3815,9 @@ numbers:
    filtering, but per-source limits would raise the bar.
 4. The server key and all messages are in the database in plain text; a
    backup is as sensitive as the server. What is deleted is overwritten in
-   the file (`secure_delete`), but not what a version from before that
+   the file (`secure_delete`), though the journal beside it
+   (`schatter.db-wal`) holds it until its room is used again or the server
+   stops, and not what a version from before that
    deleted: `VACUUM`, with the server stopped, takes that away too.
 5. The database is one connection behind a lock. Reading is cheap but not
    free: enough identities asking for history at once make everyone wait.
@@ -3981,6 +3984,10 @@ numbers:
     where everyone online has blocked the author is ended at its first
     piece with `nobody`; an author who sends files there often can tell
     that from recipients who happen to leave.
+    A server that signs some 4096 of them itself, each with a key of its
+    own, can push one out of what a client remembers as shown, and then
+    hand that one out again while its time lasts. Refusing new ones
+    instead would let one member silence everybody's.
 20. A poke is signed but not bound to a time: a server can pass one on
     again later. The web client rings once for an id while the page is
     open, the native client while it runs (of the last 200 ids); after a

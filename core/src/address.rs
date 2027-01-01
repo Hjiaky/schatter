@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use tokio::net::TcpStream;
 
 use crate::error::{Error, Result, brief};
@@ -219,23 +220,30 @@ impl Address {
     }
 }
 
-/// Addresses of one name that are tried, and how long after each other.
+/// Addresses of one name that are tried, and how long after each other
+/// where the one before has not failed by then.
 const MAX_TRIED: usize = 16;
 const NEXT_AFTER: Duration = Duration::from_millis(250);
 
 async fn first_of(all: &[SocketAddr]) -> std::io::Result<TcpStream> {
-    if all.is_empty() {
-        return Err(std::io::ErrorKind::NotFound.into());
+    let mut rest = all.iter();
+    let mut tries = FuturesUnordered::new();
+    let mut why = std::io::ErrorKind::NotFound.into();
+    loop {
+        if let Some(at) = rest.next() {
+            tries.push(TcpStream::connect(*at));
+        } else if tries.is_empty() {
+            return Err(why);
+        }
+        tokio::select! {
+            Some(done) = tries.next() => match done {
+                Ok(tcp) => return Ok(tcp),
+                // The next one at once.
+                Err(e) => why = e,
+            },
+            () = tokio::time::sleep(NEXT_AFTER), if !rest.as_slice().is_empty() => {}
+        }
     }
-    let tries = all.iter().zip(0u32..).map(|(at, n)| {
-        Box::pin(async move {
-            tokio::time::sleep(NEXT_AFTER * n).await;
-            TcpStream::connect(at).await
-        })
-    });
-    futures_util::future::select_ok(tries)
-        .await
-        .map(|(tcp, _)| tcp)
 }
 
 #[cfg(test)]
@@ -262,6 +270,16 @@ mod tests {
         let tcp = tokio::time::timeout(within, first_of(&[hole, good])).await;
         assert_eq!(tcp.unwrap().unwrap().peer_addr().unwrap(), good);
         assert!(first_of(&[]).await.is_err());
+        // One that refuses is not waited for.
+        let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shut = gone.local_addr().unwrap();
+        drop(gone);
+        let good = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let asked = std::time::Instant::now();
+        let all = [shut, shut, good.local_addr().unwrap()];
+        assert!(first_of(&all).await.is_ok());
+        assert!(asked.elapsed() < NEXT_AFTER);
+        assert!(first_of(&[shut, shut]).await.is_err());
     }
 
     #[test]

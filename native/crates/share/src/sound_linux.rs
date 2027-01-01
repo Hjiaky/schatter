@@ -255,8 +255,14 @@ impl Sink {
         if stopped() {
             return Err("not shared any more".into());
         }
+        // Before the sink is there: one that is made after all, later than
+        // it was waited for, is taken away too.
+        let mut sink = Self {
+            reader: None,
+            tools,
+        };
         let made = output(
-            tool(tools.as_deref(), "pactl").args([
+            tool(sink.tools.as_deref(), "pactl").args([
                 "load-module",
                 "module-null-sink",
                 "media.class=Audio/Source/Virtual",
@@ -269,10 +275,6 @@ impl Sink {
         if !made.is_some_and(|(done, _)| done) {
             return Err("no virtual sink for the screen's sound".into());
         }
-        let mut sink = Self {
-            reader: None,
-            tools,
-        };
         let reader = tool(sink.tools.as_deref(), "parec")
             .args([
                 "-d",
