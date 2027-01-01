@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::{App, TestServer, server_with};
-use schatter_core::Devices;
+use schatter_android::encrypted::Kept;
 use serde_json::{Value, json};
 
 const KEY: [u8; 32] = [7; 32];
@@ -25,7 +25,7 @@ fn phone(name: &str, secret: Option<&str>, dir: &Path, key: [u8; 32]) -> App {
         if let Some(secret) = own {
             c.identities[0].secret = secret;
         }
-        c.devices = Some(Devices::new("android", dir, Some(key)));
+        c.devices = Some(Kept::new(dir, key));
     });
     if let Some(secret) = secret {
         app.id = schatter_android::pure::identity_of(secret, name)["id"]
@@ -307,8 +307,16 @@ async fn a_channel_from_its_making_to_its_end() {
         json!({ "area": "server", "t": "act", "server": url, "id": id("bye"),
         "action": { "k": "leave" } }),
     );
+    // An identity that is there is not forgotten; one that was removed is, also
+    // of a server that is off the list.
+    let forget = json!({ "area": "encrypted", "t": "forget_identity", "user": olivia.id });
+    olivia.send(forget.clone());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(hers.exists());
+    olivia.send(json!({ "area": "server", "t": "identities", "identities": [] }));
+    olivia.send(forget);
     let until = std::time::Instant::now() + Duration::from_secs(10);
-    while his.exists() {
+    while his.exists() || hers.exists() {
         assert!(std::time::Instant::now() < until, "it is still there");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

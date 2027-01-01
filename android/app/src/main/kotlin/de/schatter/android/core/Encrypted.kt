@@ -139,6 +139,9 @@ class Encrypteds internal constructor(private val core: Core) {
     /** This phone was taken back from another device: it becomes a new one, and keeps what it can read. */
     fun renew(server: String) = core.send("encrypted", "renew") { put("server", server) }
 
+    /** An identity was removed from this phone: what it could read on any server goes too. After the core was told of those that are left. */
+    fun forgetIdentity(user: String) = core.send("encrypted", "forget_identity") { put("user", user) }
+
     private suspend fun people(server: String, what: String, channel: String, users: List<String>) =
         press(server, what, { put("channel", channel); putJsonArray("users") { users.forEach { add(JsonPrimitive(it)) } } })
 

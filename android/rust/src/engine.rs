@@ -21,8 +21,7 @@ use schatter_core::wire::{
     Storage, VoiceState,
 };
 use schatter_core::{
-    Address, Closed, Devices, Error, Event, Handle, Identity, Options, Pins, Session, State,
-    Timeouts,
+    Address, Closed, Error, Event, Handle, Identity, Options, Pins, Session, State, Timeouts,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -72,7 +71,7 @@ pub struct Config {
     /// what that takes: made with the key, which is in no text. Without it
     /// there are none.
     #[serde(skip)]
-    pub devices: Option<Devices>,
+    pub devices: Option<encrypted::Kept>,
     /// How long a server is waited for; a test waits less.
     #[serde(skip)]
     pub timeouts: Timeouts,
@@ -509,11 +508,11 @@ impl Drop for Conn {
 }
 
 pub(crate) struct Worker {
-    identities: Vec<Identity>,
+    pub(crate) identities: Vec<Identity>,
     timeouts: Timeouts,
     pins: Pins,
     /// One for all servers and for as long as the app runs.
-    pub(crate) devices: Option<Devices>,
+    pub(crate) devices: Option<encrypted::Kept>,
     pub(crate) conns: BTreeMap<String, Conn>,
     kept: Vec<Kept>,
     pub(crate) out: Out,
@@ -808,7 +807,7 @@ impl Worker {
         options.expect_server = conn.pin.clone();
         options.timeouts = self.timeouts;
         options.pins = self.pins.clone();
-        options.devices = self.devices.clone();
+        options.devices = self.devices.as_ref().map(|d| d.devices.clone());
         let generation = conn.generation;
         // Without an identity there is nobody to go: the first one made
         // starts it (`ServerCmd::Identities`).
@@ -819,7 +818,8 @@ impl Worker {
         let key = server.to_owned();
         let renew = self.conns.get_mut(server).and_then(|c| {
             std::mem::take(&mut c.enc.renew).then_some(())?;
-            self.devices.clone().zip(c.pin.clone())
+            let kept = self.devices.as_ref()?;
+            Some((kept.devices.clone(), c.pin.clone()?))
         });
         let task = tokio::spawn(async move {
             if let Some((devices, pin)) = renew {

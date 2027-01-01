@@ -45,13 +45,14 @@ fun AppState.keepIdentity(own: Own): String? {
     return null
 }
 
-/** Forgets an identity and its pictures. Its servers are joined as the first from now on. */
+/** Forgets an identity, its pictures and what it could read in encrypted channels. Its servers are joined as the first from now on. */
 fun AppState.forgetIdentity(id: String) {
     val all = identities.value
     if (store.unreadable || all.none { it.id == id } || all.first().id == id) return
     // First, while the core still has both: it would go on naming the one that is gone.
     for (s in core.servers.value) if (goesTo(s.address)?.id == id) use(s.address, null)
     setIdentities(all.filter { it.id != id })
+    core.encrypted.forgetIdentity(id)
     ownPictures.forget(id)
 }
 

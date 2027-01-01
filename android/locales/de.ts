@@ -195,7 +195,7 @@ const de: Record<keyof typeof en, string> = {
   'android.settings.identity.remove': 'Diese Identität vergessen',
   'android.settings.identity.removeTitle': '„{name}“ vergessen?',
   'android.settings.identity.removeBody':
-    'Schlüssel {short}. Ihre Server werden von nun an als {first} betreten. Ohne exportierte Datei lässt sie sich nicht zurückholen.',
+    'Schlüssel {short}. Ihre Server werden von nun an als {first} betreten. Ohne exportierte Datei lässt sie sich nicht zurückholen. Was sie in verschlüsselten Kanälen lesen konnte, ist auf diesem Telefon dann endgültig weg, auch mit einer solchen Datei.',
   'android.settings.voice.pttHint': 'Andere hören dich nur, solange du die Sprechtaste gedrückt hältst.',
   'android.settings.voice.level':
     'Sprich: Der Balken sollte über die Linie hinausgehen und die Farbe wechseln. Andere Geräusche können das auch, aber nur eine Stimme öffnet das Mikrofon. Es hört nur zu, solange diese Seite offen ist, und nichts wird gesendet.',

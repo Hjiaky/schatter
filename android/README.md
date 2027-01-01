@@ -93,7 +93,8 @@ Keystore's of their own (`schatter-devices`), and go to the core as bytes and in
 - The Keystore **does not answer** now: nothing is touched, there are no encrypted channels until the next
   start, and it is said. Never is the core given a folder without a key: it would write there openly.
 
-A server that is taken off the list leaves what was read there; who leaves the server takes it along.
+A server that is taken off the list leaves what was read there; who leaves the server takes it along, and so
+does removing the identity from the phone.
 What is written in such a channel is in no list on the phone in the clear: the bell's list is kept without
 the words, and drafts are in memory alone.
 
@@ -105,7 +106,7 @@ middle of its work; `EncryptedScreens` draws the screens into `app/screenshots/e
 
 Left open: that one's identity is used on a new device is said in the app and not by a notification. What was
 written while a channel waited for its key is in memory until it goes out, and lost if the system ends the app
-before. Removing an identity from the phone leaves what it kept of its channels, sealed.
+before.
 
 ## Cameras
 

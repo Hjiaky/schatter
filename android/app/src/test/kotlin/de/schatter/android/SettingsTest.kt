@@ -130,6 +130,10 @@ class SettingsTest {
         app.forgetIdentity(gus.id)
         assertEquals(2, app.identities.value.size)
         app.forgetIdentity(other.id)
+        // What it could read goes too, once the core knows that it is gone; of the first one nothing was asked.
+        val told = door.sent.toList()
+        assertEquals(1, told.count { "forget_identity" in it })
+        assertTrue(told.indexOfLast { "\"identities\"" in it } < told.indexOfFirst { "forget_identity" in it && other.id in it })
         assertEquals(listOf(gus.id), app.identities.value.map { it.id })
         assertEquals("", commands("add").last().text("who"))
         assertEquals(gus.id, app.goesTo(Water.URL)?.id)

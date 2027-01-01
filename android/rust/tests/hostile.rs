@@ -958,11 +958,7 @@ async fn an_encrypted_channel_is_not_talked_out_of_it() {
     .await;
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::with("x", |c| {
-        c.devices = Some(schatter_core::Devices::new(
-            "android",
-            dir.path(),
-            Some([7; 32]),
-        ));
+        c.devices = Some(schatter_android::encrypted::Kept::new(dir.path(), [7; 32]));
     });
     add(&app, &server.url);
     // Devices nobody vouched for are none.

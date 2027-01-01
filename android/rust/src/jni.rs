@@ -13,8 +13,7 @@ use jni::sys::{
     jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jobject, jshortArray, jstring,
 };
 
-use schatter_core::Devices;
-
+use crate::encrypted::Kept;
 use crate::engine::{Config, Engine};
 use crate::{pure, skin, sounds, voice};
 
@@ -72,7 +71,7 @@ pub extern "system" fn Java_de_schatter_android_core_Native_start(
     let started = quietly(Err("failed".into()), || {
         let mut config = serde_json::from_str::<Config>(&config).map_err(|e| e.to_string())?;
         if let (Some(folder), Some(key)) = (folder, key) {
-            config.devices = Some(Devices::new("android", folder, Some(key)));
+            config.devices = Some(Kept::new(folder, key));
         }
         Engine::start(config)
     });

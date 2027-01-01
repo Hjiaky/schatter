@@ -194,7 +194,7 @@ export default {
   'android.settings.identity.remove': 'Forget this identity',
   'android.settings.identity.removeTitle': 'Forget “{name}”?',
   'android.settings.identity.removeBody':
-    'Key {short}. Its servers are joined as {first} from now on. Without an exported file it cannot be brought back.',
+    'Key {short}. Its servers are joined as {first} from now on. Without an exported file it cannot be brought back. What it could read in encrypted channels goes from this phone for good, also with one.',
   'android.settings.voice.pttHint': 'Others hear you only while you hold the talk button.',
   'android.settings.voice.level':
     'Speak: the bar should pass the line and change colour. Other sounds may pass it too, but only a voice opens the microphone. It listens only while this page is open, and nothing is sent.',

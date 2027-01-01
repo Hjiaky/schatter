@@ -4,11 +4,11 @@
 //! whenever it changed.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::time::Duration;
 
-use schatter_core::State;
-use schatter_core::wire::{Encrypted, Frame, Gadget, News, Trouble};
-use schatter_core::{Error, Handle};
+use schatter_core::wire::{Access, Encrypted, Frame, Gadget, News, Trouble};
+use schatter_core::{Devices, Error, Handle, State};
 use schatter_proto::is_enc_channel;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -25,6 +25,35 @@ const MAX_GONE: usize = 64;
 /// When a connection begins anew after a device was taken back, so that the
 /// server has done that by then.
 const ANEW: Duration = Duration::from_millis(500);
+
+/// This phone as a device, and the folder it keeps that in.
+#[derive(Debug, Clone)]
+pub struct Kept {
+    pub(crate) devices: Devices,
+    folder: PathBuf,
+}
+
+impl Kept {
+    pub fn new(folder: impl Into<PathBuf>, key: [u8; 32]) -> Self {
+        let folder = folder.into();
+        Self {
+            devices: Devices::new("android", &folder, Some(key)),
+            folder,
+        }
+    }
+
+    /// Deletes what an identity could read, on every server there is
+    /// something of, in the list or not.
+    async fn forget(self, user: String) {
+        let servers = std::fs::read_dir(&self.folder).into_iter().flatten();
+        for server in servers.flatten() {
+            let server = server.file_name().to_string_lossy().into_owned();
+            if let Err(e) = self.devices.forget(&server, &user).await {
+                log::error!("what an identity left could not be deleted: {e}");
+            }
+        }
+    }
+}
 
 /// `id` comes back in the frame `acted`, or as `ref` of an `error`.
 #[derive(Debug, Deserialize)]
@@ -81,6 +110,9 @@ pub enum Cmd {
     /// This phone was taken back from another device: it becomes a new one,
     /// and keeps what it can read.
     Renew { server: String },
+    /// The person removed an identity from the phone, and goes nowhere as
+    /// it any more: what it could read goes too.
+    ForgetIdentity { user: String },
 }
 
 #[derive(Debug, Serialize)]
@@ -167,13 +199,36 @@ impl Conn {
         let gone = &self.gone;
         let devices = state.devices.iter().filter(|d| !gone.contains(&d.key));
         View {
-            channels: bounds::fit(shown, bounds::ENCRYPTED),
+            channels: within(shown, bounds::ENCRYPTED),
             devices: bounds::fit(devices.cloned(), bounds::DEVICES),
             new: std::mem::take(&mut self.new),
             trouble: self.trouble,
             out: self.out,
         }
     }
+}
+
+/// All of them, however much is told of each: one whose people have no room
+/// in `most` bytes is told without them and as waiting, so that nobody takes
+/// it for gone or for one they could look at.
+fn within(all: impl Iterator<Item = Shown>, most: usize) -> Vec<Shown> {
+    let mut left = most;
+    all.map(|mut one| {
+        let bytes = bounds::size(&one);
+        if bytes <= left {
+            left -= bytes;
+            return one;
+        }
+        log::warn!("an encrypted channel of {bytes} bytes is told without its people");
+        one.is.readers.clear();
+        one.is.repair.clear();
+        one.is.waiting.clear();
+        if !matches!(one.is.access, Access::Closed { .. }) {
+            one.is.access = Access::Waiting { keeper: false };
+        }
+        one
+    })
+    .collect()
 }
 
 /// A frame that is about encrypted channels alone, and that Kotlin is told
@@ -274,6 +329,14 @@ impl Worker {
             } => {
                 self.press(&server, id, |h| at_once_of(h.accept(&channel, &users)))
                     .await;
+            }
+            Cmd::ForgetIdentity { user } => {
+                // Still somebody's: not by a word too many.
+                if self.identities.iter().any(|i| i.id() == user) {
+                    log::error!("an identity that is still there is not forgotten");
+                } else if let Some(kept) = self.devices.clone() {
+                    tokio::spawn(kept.forget(user));
+                }
             }
             Cmd::Renew { server } => {
                 if let Some(conn) = self.conns.get_mut(&server) {
@@ -441,5 +504,48 @@ pub(crate) fn lines(state: &State, channel: &str) -> Vec<schatter_core::wire::Li
             lines
         }
         false => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use schatter_core::wire::{Ended, Reader};
+
+    #[test]
+    fn a_channel_without_room_waits_and_is_not_left_out() {
+        let one = |n: usize, access: Access| Shown {
+            is: Encrypted {
+                channel: format!("{n:032x}"),
+                name: "harbour".into(),
+                access,
+                missing: false,
+                readers: vec![
+                    Reader {
+                        user: "a".repeat(64),
+                        keeper: true,
+                        devices: Vec::new(),
+                    };
+                    100
+                ],
+                code: String::new(),
+                keeper: true,
+                waiting: Vec::new(),
+                repair: Vec::new(),
+                reads_from: None,
+            },
+            more: false,
+        };
+        let most = bounds::size(&one(0, Access::Open)) * 2;
+        let closed = Access::Closed {
+            why: Some(Ended::Left),
+        };
+        let all = [Access::Open, Access::Open, Access::Open, closed.clone()];
+        let told = within(all.into_iter().enumerate().map(|(n, a)| one(n, a)), most);
+        let waits = Access::Waiting { keeper: false };
+        let how: Vec<_> = told.iter().map(|c| &c.is.access).collect();
+        assert_eq!(how, [&Access::Open, &Access::Open, &waits, &closed]);
+        assert_eq!(told[1].is.readers.len(), 100);
+        assert!(told[2].is.readers.is_empty());
     }
 }
