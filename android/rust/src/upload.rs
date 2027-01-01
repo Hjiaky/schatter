@@ -421,7 +421,11 @@ impl Job {
                     sha256: part.hash.clone(),
                 })
                 .await
-                .map_err(|_| Fail::Lost("core.conn.notConnected"))?;
+                .map_err(|e| match e {
+                    // Not at another time either, and not in the clear.
+                    schatter_core::Error::Unsealed => Fail::no("encrypted.noFiles"),
+                    _ => Fail::Lost("core.conn.notConnected"),
+                })?;
             match rx.await {
                 Ok(Ok(url)) => Ok(url),
                 Ok(Err(said)) => Err(Fail::no(&said)),

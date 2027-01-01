@@ -19,7 +19,7 @@ const val MAX_DEVICES = 200
 private val KINDS = setOf("web", "desktop", "native", "android", "bot")
 
 /** What a device says it is. */
-fun kindName(kind: String): String = t("encrypted.kind." + if (kind in KINDS) kind else "native")
+fun kindName(kind: String): String = "encrypted.kind.${if (kind in KINDS) kind else "native"}".let { t(it) }
 
 /** What a channel is called, or was: the server's row, or what this phone remembers of an encrypted one. */
 fun Server.nameOfChannel(channel: String): String? =
