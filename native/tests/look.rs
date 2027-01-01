@@ -2890,14 +2890,14 @@ async fn an_invite_ended_a_file_for_an_hour_and_a_quiet_conversation() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("hour-6-menu");
     // Quiet: what they write is counted, and nothing else is told of it.
-    click(350, 293);
+    click(350, 329);
     app.expect("the conversation quiet", |l| l == "TRACE notify none")
         .await;
     xdotool(&["mousemove", "260", "157"]);
     xdotool(&["click", "3"]);
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("hour-7-quiet");
-    click(350, 293);
+    click(350, 329);
     app.expect("the conversation heard again", |l| {
         l == "TRACE notify default"
     })
@@ -2908,7 +2908,7 @@ async fn an_invite_ended_a_file_for_an_hour_and_a_quiet_conversation() {
     xdotool(&["mousemove", "260", "157"]);
     xdotool(&["click", "3"]);
     tokio::time::sleep(Duration::from_millis(800)).await;
-    click(320, 365);
+    click(320, 401);
     wait(&mut kajo, "being an admin", |f| match f {
         Frame::Member { member } if member.name == "Kajo" && member.role == Role::Admin => Some(()),
         _ => None,
