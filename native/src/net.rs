@@ -1796,10 +1796,15 @@ impl Worker {
 
     /// The identity whose key is `id`; the first for any other.
     fn own(&self, id: &str) -> &Own {
-        self.others
-            .iter()
-            .find(|o| o.identity.id() == id)
-            .unwrap_or(&self.first)
+        self.chosen(id).unwrap_or(&self.first)
+    }
+
+    /// The identity `who` ([`Conn::who`]) says: the first where it is
+    /// empty, `None` where it is not here (its file did not open).
+    fn chosen(&self, who: &str) -> Option<&Own> {
+        std::iter::once(&self.first)
+            .chain(&self.others)
+            .find(|o| who.is_empty() || o.identity.id() == who)
     }
 
     fn own_mut(&mut self, id: &str) -> &mut Own {
@@ -1823,7 +1828,7 @@ impl Worker {
     fn servers_of(&self, who: &str) -> Vec<Key> {
         self.conns
             .iter()
-            .filter(|(_, c)| self.own(&c.who).identity.id() == who)
+            .filter(|(_, c)| self.chosen(&c.who).is_some_and(|o| o.identity.id() == who))
             .map(|(k, _)| k.clone())
             .collect()
     }
@@ -2102,13 +2107,13 @@ impl Worker {
             }
         };
         // Who goes: the one asked for, else the one chosen before, else
-        // the first; only one of one's own.
+        // the first. The one chosen before may not be here now: then
+        // nobody goes (`connect`).
         let who = who
-            .or_else(|| self.store.identity_for(&address))
             .filter(|id| self.is_self(id))
+            .or_else(|| self.store.identity_for(&address))
             .unwrap_or_default();
-        let who = self.own(&who).identity.id().to_owned();
-        let first = who == self.first.identity.id();
+        let first = who.is_empty() || who == self.first.identity.id();
         let stored = if first { "" } else { who.as_str() };
         // A call there is the other's: they leave it before they go.
         if self.conns.get(&address).is_some_and(|c| c.who != stored) {
@@ -2177,12 +2182,25 @@ impl Worker {
     /// Connects to a server, in a task of its own: one that is slow to
     /// answer holds up nobody else.
     fn connect(&mut self, server: &str) {
-        let identity = self.own_on(server).identity.clone();
+        let Some(conn) = self.conns.get(server) else {
+            return;
+        };
+        let identity = self.chosen(&conn.who).map(|o| o.identity.clone());
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };
         conn.retry_at = None;
         conn.unreachable = false;
+        // Never another in its place: that would tell the server whose
+        // both are.
+        let Some(identity) = identity else {
+            conn.close();
+            conn.connecting = false;
+            let why = crate::ui::i18n::t("native.identity.chosenNotOpened");
+            let changed = false;
+            self.status(server, ConnStatus::Failed { why, changed });
+            return;
+        };
         if conn.connecting {
             return;
         }
@@ -2920,6 +2938,10 @@ impl Worker {
                         self.others.push(Own::kept(&self.store, identity, false));
                         self.show_own(&id, false, None);
                         self.show_own(&id, true, None);
+                        // Those it was chosen for waited for it.
+                        for server in self.servers_of(&id) {
+                            self.connect(&server);
+                        }
                     }
                     Ok(false) => {}
                     Err(e) => self.tell(Update::Notice(e)),
@@ -4210,7 +4232,7 @@ impl Worker {
                 std::fs::read(&path).map(|data| {
                     let (read, mime) = (data.len() as u64, fetch::mime_of(&data, &name));
                     let data = if strip {
-                        fetch::strip_location(&data, &mime)
+                        crate::strip::stripped_bytes(&data).unwrap_or(data)
                     } else {
                         data
                     };
@@ -7161,7 +7183,7 @@ mod tests {
             out.extend_from_slice(&(body.len() as u16 + 2).to_be_bytes());
             out.extend_from_slice(body);
         }
-        out.extend_from_slice(&[0xff, 0xda, 1, 2, 3, 0xff, 0xd9]);
+        out.extend_from_slice(&[0xff, 0xda, 0, 2, 1, 2, 3, 0xff, 0xd9]);
         out
     }
 
@@ -7519,6 +7541,34 @@ mod tests {
         assert_eq!((back.as_str(), me.as_str()), (two.as_str(), mo.as_str()));
         assert!(store.identities().is_empty());
         assert_eq!(store.identity_for(&two), None);
+        // The one chosen for a server is not here (its file did not open):
+        // nobody goes there, the first least of all.
+        store
+            .set_identity_for(&two, Some(&"ab".repeat(32)))
+            .unwrap();
+        cmds.send(Cmd::Connect {
+            address: two.clone(),
+            invite: None,
+            claim: None,
+            who: None,
+        })
+        .unwrap();
+        until(&mut updates, "that nobody goes", |u| match u {
+            Update::Online { .. } => panic!("somebody else went"),
+            Update::Status {
+                server,
+                status: ConnStatus::Failed { .. },
+            } if server == two => Some(()),
+            _ => None,
+        })
+        .await;
+        cmds.send(Cmd::UseIdentity {
+            server: two.clone(),
+            who: mo.clone(),
+        })
+        .unwrap();
+        let (back, me) = online_as(&mut updates, "the second as the first again").await;
+        assert_eq!((back.as_str(), me.as_str()), (two.as_str(), mo.as_str()));
         // The first is never forgotten.
         cmds.send(Cmd::RemoveIdentity(mo.clone())).unwrap();
         cmds.send(Cmd::AddIdentity(store.identity("").unwrap()))

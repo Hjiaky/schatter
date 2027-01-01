@@ -28,9 +28,9 @@ use std::time::{Duration, Instant};
 use crate::{FRAME, MAX_PROGRAM_NAME, MAX_PROGRAMS, Pick};
 
 const SINK: &str = "schatter_share";
-/// The most of `pw-dump` read, and the longest it is waited for.
+/// The most read of what a tool prints, and the longest it is waited for.
 const MAX_DUMP: usize = 64 << 20;
-const DUMP_WITHIN: Duration = Duration::from_secs(5);
+const WITHIN: Duration = Duration::from_secs(5);
 /// How long what plays is taken as known before it is asked again:
 /// longer than a share's links take from one look to the next.
 const LISTED_FOR: Duration = Duration::from_secs(3);
@@ -85,13 +85,10 @@ pub fn playing() -> Option<Vec<Program>> {
     listed.programs.clone()
 }
 
-/// The sound of the screen while it is shared. Dropping it stops reading,
-/// cuts the links and takes the sink away.
+/// The sound of the screen while it is shared. Dropping it stops the
+/// sound at once; its thread then cuts the links and takes the sink away.
 pub struct ShareSound {
     stop: Arc<AtomicBool>,
-    reader: Option<Child>,
-    /// Where the tools are found; `None` for `PATH`.
-    tools: Option<PathBuf>,
     /// Which programs are heard, where the links' thread reads it.
     pick: Arc<Mutex<Pick>>,
     /// Set for the links' thread to look again now.
@@ -101,6 +98,44 @@ pub struct ShareSound {
 impl Drop for ShareSound {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Held while there is a sink: all have one name, so the last one is taken
+/// away before the next is made.
+static ONE: Mutex<()> = Mutex::new(());
+/// The program ends ([`finish`]).
+static OVER: AtomicBool = AtomicBool::new(false);
+
+/// For the end of the program: no sound is shared from here on, and the
+/// sink is waited for to be taken away, `within` at most. Otherwise it
+/// would stay in the sound system, where it looks like a microphone.
+pub fn finish(within: Duration) {
+    OVER.store(true, Ordering::Relaxed);
+    gone(within);
+}
+
+/// Whether there is no sink any more, `within` at most.
+fn gone(within: Duration) -> bool {
+    let until = Instant::now() + within;
+    while matches!(ONE.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+/// The sink, and `parec` reading it. Dropping it takes both away.
+struct Sink {
+    reader: Option<Child>,
+    /// Where the tools are found; `None` for `PATH`.
+    tools: Option<PathBuf>,
+}
+
+impl Drop for Sink {
+    fn drop(&mut self) {
         if let Some(mut reader) = self.reader.take() {
             let _ = reader.kill();
             let _ = reader.wait();
@@ -119,13 +154,11 @@ fn tool(dir: Option<&Path>, name: &str) -> Command {
 
 /// Takes away what an earlier run left behind, or this one made.
 fn unload(tools: Option<&Path>) {
-    let Ok(out) = tool(tools, "pactl")
-        .args(["list", "short", "modules"])
-        .output()
-    else {
+    let mut list = tool(tools, "pactl");
+    let Some((_, list)) = output(list.args(["list", "short", "modules"]), WITHIN) else {
         return;
     };
-    let list = String::from_utf8_lossy(&out.stdout);
+    let list = String::from_utf8_lossy(&list);
     for line in list
         .lines()
         .filter(|l| l.contains(&format!("sink_name={SINK}")))
@@ -135,15 +168,18 @@ fn unload(tools: Option<&Path>) {
             .next()
             .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
         {
-            let _ = tool(tools, "pactl").args(["unload-module", id]).output();
+            let _ = output(tool(tools, "pactl").args(["unload-module", id]), WITHIN);
         }
     }
 }
 
 impl ShareSound {
     /// Makes the sink, links the programs into it, and calls `frame` with
-    /// every 20 ms of it (interleaved stereo) from a thread of its own.
-    /// With a `pick`, only the programs of those names are linked.
+    /// every 20 ms of it (interleaved stereo), all from threads of its own:
+    /// the sound system may be slow, or never answer, and whoever shares
+    /// does not wait for it. Where there is no sink to be had, `frame` is
+    /// not called. With a `pick`, only the programs of those names are
+    /// linked.
     pub fn start(pick: Pick, frame: impl FnMut(&[f32]) + Send + 'static) -> Result<Self, String> {
         Self::start_with(None, pick, frame)
     }
@@ -158,61 +194,88 @@ impl ShareSound {
         }
     }
 
-    /// As [`ShareSound::start`], with the tools from `tools`. Whatever
-    /// fails once the sink is made takes the sink, the links' thread and
-    /// `parec` away again: the half made is held in a `ShareSound` from
-    /// the start, and dropped on the way out.
+    /// As [`ShareSound::start`], with the tools from `tools`.
     fn start_with(
         tools: Option<PathBuf>,
         pick: Pick,
+        frame: impl FnMut(&[f32]) + Send + 'static,
+    ) -> Result<Self, String> {
+        let sound = Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            pick: Arc::new(Mutex::new(pick)),
+            again: Arc::new(AtomicBool::new(false)),
+        };
+        let (stop, pick, again) = (sound.stop.clone(), sound.pick.clone(), sound.again.clone());
+        std::thread::Builder::new()
+            .name("share-links".into())
+            .spawn(move || {
+                let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+                let sink = match Sink::start(tools, stop.clone(), frame) {
+                    Ok(sink) => sink,
+                    Err(why) => {
+                        log::info!("the screen is shared without its sound: {why}");
+                        return;
+                    }
+                };
+                let mut done: HashSet<(u64, u64)> = HashSet::new();
+                while !stop.load(Ordering::Relaxed) && !OVER.load(Ordering::Relaxed) {
+                    again.store(false, Ordering::Relaxed);
+                    let pick = pick.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                    sweep(sink.tools.as_deref(), &mut done, pick.as_deref());
+                    for _ in 0..20 {
+                        if [&stop, &again, &OVER]
+                            .iter()
+                            .any(|f| f.load(Ordering::Relaxed))
+                        {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(sound)
+    }
+}
+
+impl Sink {
+    /// Whatever fails once the sink is made takes it and `parec` away
+    /// again: the half made is held in a `Sink` from the start, and
+    /// dropped on the way out.
+    fn start(
+        tools: Option<PathBuf>,
+        stop: Arc<AtomicBool>,
         mut frame: impl FnMut(&[f32]) + Send + 'static,
     ) -> Result<Self, String> {
+        let stopped = || stop.load(Ordering::Relaxed);
+        if stopped() {
+            return Err("not shared any more".into());
+        }
         unload(tools.as_deref());
-        let made = tool(tools.as_deref(), "pactl")
-            .args([
+        if stopped() {
+            return Err("not shared any more".into());
+        }
+        // Before the sink is there: one that is made after all, later than
+        // it was waited for, is taken away too.
+        let mut sink = Self {
+            reader: None,
+            tools,
+        };
+        let made = output(
+            tool(sink.tools.as_deref(), "pactl").args([
                 "load-module",
                 "module-null-sink",
                 "media.class=Audio/Source/Virtual",
                 &format!("sink_name={SINK}"),
                 "channel_map=front-left,front-right",
                 "sink_properties=device.description=Schatter-share",
-            ])
-            .output()
-            .map_err(|e| format!("pactl: {e}"))?;
-        if !made.status.success() {
+            ]),
+            WITHIN,
+        );
+        if !made.is_some_and(|(done, _)| done) {
             return Err("no virtual sink for the screen's sound".into());
         }
-        let mut sound = Self {
-            stop: Arc::new(AtomicBool::new(false)),
-            reader: None,
-            tools,
-            pick: Arc::new(Mutex::new(pick)),
-            again: Arc::new(AtomicBool::new(false)),
-        };
-        let stop = sound.stop.clone();
-        {
-            let stop = stop.clone();
-            let (tools, pick, again) =
-                (sound.tools.clone(), sound.pick.clone(), sound.again.clone());
-            std::thread::Builder::new()
-                .name("share-links".into())
-                .spawn(move || {
-                    let mut done: HashSet<(u64, u64)> = HashSet::new();
-                    while !stop.load(Ordering::Relaxed) {
-                        again.store(false, Ordering::Relaxed);
-                        let pick = pick.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                        sweep(tools.as_deref(), &mut done, pick.as_deref());
-                        for _ in 0..20 {
-                            if stop.load(Ordering::Relaxed) || again.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            std::thread::sleep(Duration::from_millis(100));
-                        }
-                    }
-                })
-                .map_err(|e| e.to_string())?;
-        }
-        let reader = tool(sound.tools.as_deref(), "parec")
+        let reader = tool(sink.tools.as_deref(), "parec")
             .args([
                 "-d",
                 SINK,
@@ -226,10 +289,9 @@ impl ShareSound {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("parec: {e}"))?;
-        let reader = sound.reader.insert(reader);
+        let reader = sink.reader.insert(reader);
         let mut out = reader.stdout.take().ok_or("parec gave no output")?;
         {
-            let stop = stop.clone();
             std::thread::Builder::new()
                 .name("share-sound".into())
                 .spawn(move || {
@@ -252,7 +314,7 @@ impl ShareSound {
                 })
                 .map_err(|e| e.to_string())?;
         }
-        Ok(sound)
+        Ok(sink)
     }
 }
 
@@ -265,28 +327,47 @@ fn sweep(tools: Option<&Path>, done: &mut HashSet<(u64, u64)>, pick: Option<&[St
     let Some(dump) = dump else { return };
     let want = links(&dump, std::process::id(), pick);
     for &(out, inp) in want.difference(&done.clone()) {
-        let _ = tool(tools, "pw-link")
-            .args([out.to_string(), inp.to_string()])
-            .output();
+        // No such tool, or it does not answer: not asked for each.
+        if output(
+            tool(tools, "pw-link").args([out.to_string(), inp.to_string()]),
+            WITHIN,
+        )
+        .is_none()
+        {
+            return;
+        }
         done.insert((out, inp));
     }
     for &(out, inp) in done.clone().difference(&want) {
-        let _ = tool(tools, "pw-link")
-            .args(["-d".to_owned(), out.to_string(), inp.to_string()])
-            .output();
+        if output(
+            tool(tools, "pw-link").args(["-d".to_owned(), out.to_string(), inp.to_string()]),
+            WITHIN,
+        )
+        .is_none()
+        {
+            return;
+        }
         done.remove(&(out, inp));
     }
 }
 
-/// What the sound system holds, as `pw-dump` prints it: read on a thread
-/// of its own (`share-dump`), which ends with the tool, and the tool is
-/// ended here when it has printed too much or taken too long.
+/// What the sound system holds, as `pw-dump` prints it.
 fn dump(tools: Option<&Path>) -> Option<serde_json::Value> {
-    dump_within(tools, DUMP_WITHIN)
+    dump_within(tools, WITHIN)
 }
 
 fn dump_within(tools: Option<&Path>, within: Duration) -> Option<serde_json::Value> {
-    let mut child = tool(tools, "pw-dump")
+    let (_, text) = output(&mut tool(tools, "pw-dump"), within)?;
+    serde_json::from_slice(&text).ok()
+}
+
+/// Whether a tool did what it was asked, and what it printed: read on a
+/// thread of its own (`share-dump`), which ends with the tool, and the tool
+/// is ended here when it has printed too much or taken too long, which is
+/// `None`, as is no tool.
+fn output(tool: &mut Command, within: Duration) -> Option<(bool, Vec<u8>)> {
+    let until = Instant::now() + within;
+    let mut child = tool
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -304,9 +385,19 @@ fn dump_within(tools: Option<&Path>, within: Duration) -> Option<serde_json::Val
             .ok()
     });
     let text = reading.and_then(|_| rx.recv_timeout(within).ok().flatten());
-    let _ = child.kill();
-    let _ = child.wait();
-    serde_json::from_slice(&text?).ok()
+    // It has closed what it prints to: it is about to end.
+    let mut ended = None;
+    while text.is_some() && ended.is_none() && Instant::now() < until {
+        ended = child.try_wait().ok()?;
+        if ended.is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    if ended.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    Some((ended?.success(), text?))
 }
 
 /// Whether `c` turns the text after it around, or breaks the line (U+202A
@@ -540,6 +631,7 @@ mod tests {
         let _ = player.kill();
         let _ = player.wait();
         drop(sound);
+        assert!(gone(WITHIN), "the sink is left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -565,6 +657,7 @@ mod tests {
         let _ = player.kill();
         let _ = player.wait();
         drop(sound);
+        assert!(gone(WITHIN), "the sink is left");
         let got = frames.lock().unwrap().clone();
         // The left channel: loud, and crossing zero about 2000 times a second.
         let left: Vec<f32> = got.as_chunks::<2>().0.iter().map(|f| f[0]).collect();
@@ -872,9 +965,19 @@ mod tests {
                 .filter(|name| name.trim() == "share-links")
                 .count()
         };
-        let started = ShareSound::start_with(Some(dir.clone()), None, |_| {});
-        assert!(started.is_err());
-        let said = std::fs::read_to_string(&log).unwrap();
+        let _started = ShareSound::start_with(Some(dir.clone()), None, |_| {}).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let said = loop {
+            let said = std::fs::read_to_string(&log).unwrap_or_default();
+            if said.contains("unload-module") && said.contains("load-module module") {
+                let made = said.find("load-module module-null-sink").unwrap();
+                if said[made..].contains("unload-module") || Instant::now() > deadline {
+                    break said;
+                }
+            }
+            assert!(Instant::now() < deadline, "no sink was made: {said}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
         let made = said.find("load-module module-null-sink").expect(&said);
         assert!(
             said[made..].contains("unload-module 42"),
@@ -885,6 +988,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(threads(), 0, "the links' thread is left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whoever shares carries the calls and every connection on the same
+    /// thread: a sound system that does not answer must not stop it.
+    #[test]
+    fn a_sound_system_that_does_not_answer_holds_nobody_up() {
+        let _alone = one_at_a_time();
+        let dir = std::env::temp_dir().join(format!("schatter-share-hung-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        script(&dir, "pactl", "exec sleep 600");
+        let asked = Instant::now();
+        let sound = ShareSound::start_with(Some(dir.clone()), None, |_| {}).unwrap();
+        // Its thread is waiting for the tool by now.
+        std::thread::sleep(Duration::from_millis(200));
+        drop(sound);
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        // And the tool is given up.
+        let asked = Instant::now();
+        let mut hung = tool(Some(&dir), "pactl");
+        assert!(output(&mut hung, Duration::from_millis(200)).is_none());
+        assert!(asked.elapsed() < Duration::from_secs(2));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

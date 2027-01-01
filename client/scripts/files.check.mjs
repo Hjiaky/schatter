@@ -13,7 +13,7 @@ const app1 = seg(0xe1, [69, 120, 105, 102, 0, 0, 1, 2, 3]);
 const app13 = seg(0xed, [80, 104, 111, 116, 111]);
 const dqt = seg(0xdb, [0, 8, 8, 8]);
 const sos = seg(0xda, [1, 1, 0, 0, 63, 0]);
-const scan = u8(1, 2, 0xff, 0xe1, 3, 0xff, 0xd9); // looks like APP1 but is image data
+const scan = u8(1, 2, 0xff, 0, 0xff, 0xd0, 3, 0xff, 0xd9); // with an escaped 0xff and a restart marker
 const jpeg = (...p) => u8(...p);
 same(stripMetadata(jpeg(soi, app0, app1, app13, dqt, sos, scan)), jpeg(soi, app0, dqt, sos, scan));
 same(stripMetadata(jpeg(soi, app0, dqt, sos, scan)), jpeg(soi, app0, dqt, sos, scan));
@@ -45,6 +45,23 @@ for (const o of [1, 0]) {
 }
 same(stripMetadata(jpeg(soi, app0, seg(0xe1, [69, 120, 105, 102, 0, 0, 77, 77, 0]), dqt, sos, scan)), jpeg(soi, app0, dqt, sos, scan));
 
+// A phone's film of the moment and the pictures behind the picture go, with the list of them; a second scan stays.
+{
+  const more = u8(seg(0xc4, [7, 7]), sos, 4, 5, 0xff, 0xd9);
+  const icc = seg(0xe2, [73, 67, 67, 95]);
+  const picture = u8(sos, 1, 0xff, 0, 2, more);
+  const film = u8([...'ftyp GPS'].map((c) => c.charCodeAt(0)));
+  const mpf = seg(0xe2, [77, 80, 70, 0, 1, 2]);
+  const plain = jpeg(soi, app0, icc, picture);
+  same(stripMetadata(jpeg(soi, app0, app1, icc, mpf, picture, film)), plain);
+  same(stripMetadata(jpeg(soi, app0, app1, icc, mpf, picture, jpeg(soi, app1, picture))), plain);
+  same(stripMetadata(plain), plain);
+  // Damaged behind the first of its data, it still loses the rest.
+  same(stripMetadata(jpeg(soi, app0, app1, sos, 1, 2, 0xff, 0xc4, 0xff, 0xff, film)), jpeg(soi, app0, sos, 1, 2));
+  same(stripMetadata(jpeg(soi, app0, app1, 0xff, 0xda, 0xff, 0xff, film)), jpeg(soi, app0));
+  same(stripMetadata(jpeg(soi, app0, app1, sos, 1, 2, 0xff, 0xc4, 0, 2, film)), jpeg(soi, app0, sos, 1, 2, 0xff, 0xc4, 0, 2));
+}
+
 // A long name is cut between characters.
 const long = safeFileName('a'.repeat(280) + '😀'.repeat(5));
 assert.ok(new TextEncoder().encode(long).length <= 255);
@@ -74,6 +91,7 @@ same(
   stripMetadata(u8(sig, ihdr, chunk('tEXt', [65, 0, 66]), chunk('eXIf', [1, 2]), idat, chunk('zTXt', [1]), chunk('iTXt', [1]), iend)),
   u8(sig, ihdr, idat, iend),
 );
+same(stripMetadata(u8(sig, ihdr, idat, iend, 71, 80, 83)), u8(sig, ihdr, idat, iend));
 const badPng = u8(sig, ihdr, idat).slice(0, -2);
 assert.equal(stripMetadata(badPng), badPng);
 

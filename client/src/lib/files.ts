@@ -51,17 +51,26 @@ function orientationSegment(o: number): Uint8Array {
 function stripJpeg(b: Uint8Array): Uint8Array | null {
   const parts = [b.subarray(0, 2)];
   let turned = false; // the orientation is written back once, where the first Exif segment stood
+  // Damaged from the picture's data on, it is what came before.
+  let shown = false;
+  const broken = () => (shown ? join(parts) : null);
   let i = 2;
   while (i < b.length) {
-    if (b[i] !== 0xff || i + 4 > b.length) return null;
+    if (b[i] !== 0xff) return broken();
+    while (b[i + 1] === 0xff) i++; // fill
     const marker = b[i + 1];
-    if (marker === 0xda) {
-      parts.push(b.subarray(i)); // the picture itself: copied as is
+    if (marker === 0xd9) {
+      // It ends where the picture does: behind it a phone may put a film of the moment or
+      // pictures of its own, which say where they were taken again.
+      parts.push(b.subarray(i, i + 2));
       return join(parts);
     }
+    shown ||= marker === 0xda;
     const end = i + 2 + ((b[i + 2] << 8) | b[i + 3]);
-    if (end > b.length || end < i + 4) return null;
-    if (!JPEG_DROP.has(marker)) parts.push(b.subarray(i, end));
+    if (i + 4 > b.length || end > b.length || end < i + 4) return broken();
+    // APP2 also holds colours; as `MPF` it lists the pictures behind this one.
+    const mpf = marker === 0xe2 && [0x4d, 0x50, 0x46, 0].every((x, n) => b[i + 4 + n] === x);
+    if (!JPEG_DROP.has(marker) && !mpf) parts.push(b.subarray(i, end));
     else if (marker === 0xe1 && !turned) {
       const o = orientation(b.subarray(i + 4, end));
       if (o > 1) {
@@ -70,8 +79,13 @@ function stripJpeg(b: Uint8Array): Uint8Array | null {
       }
     }
     i = end;
+    if (marker === 0xda) {
+      // The picture's data, up to the marker after it.
+      while (i < b.length && !(b[i] === 0xff && i + 1 < b.length && b[i + 1] !== 0 && b[i + 1] !== 0xff && (b[i + 1] < 0xd0 || b[i + 1] > 0xd7))) i++;
+      parts.push(b.subarray(end, i));
+    }
   }
-  return null; // no scan data: not a picture we understand
+  return broken(); // no scan data: not a picture we understand
 }
 
 function stripPng(b: Uint8Array): Uint8Array | null {
@@ -85,6 +99,7 @@ function stripPng(b: Uint8Array): Uint8Array | null {
     const type = String.fromCharCode(b[i + 4], b[i + 5], b[i + 6], b[i + 7]);
     if (!PNG_DROP.has(type)) parts.push(b.subarray(i, end));
     i = end;
+    if (type === 'IEND') break; // and nothing behind it
   }
   return join(parts);
 }
@@ -103,7 +118,7 @@ export function safeFileName(raw: string): string {
   return n && n !== '.' && n !== '..' ? n : 'file';
 }
 
-/** The picture without the places it remembers: JPEG loses APP1 and APP13, PNG its text and Exif chunks. */
+/** The picture without the places it remembers: JPEG loses APP1 and APP13, PNG its text and Exif chunks, both what lies behind the picture. */
 export function stripMetadata(bytes: Uint8Array): Uint8Array {
   if (bytes[0] === 0xff && bytes[1] === 0xd8) return stripJpeg(bytes) ?? bytes;
   if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {

@@ -295,6 +295,8 @@ export class Voice {
   private inputTurn = 0;
   /** Bumped whenever the session is torn down, to cancel stale async work. */
   private gen = 0;
+  /** `gen` as the last microphone test began. */
+  private testGen = -1;
   private rejoinUsed = false;
   private meterTimer: ReturnType<typeof setInterval> | null = null;
   private mutedBeforeDeafen = false;
@@ -896,6 +898,7 @@ export class Voice {
     if (this.stream || this.active) return;
     this.release(false);
     const gen = this.gen;
+    this.testGen = gen;
     let stream: MediaStream | null = null;
     let mic: Mic | null = null;
     try {
@@ -919,8 +922,9 @@ export class Voice {
     }
   }
 
+  /** Also a test whose microphone is still being asked for, but no call begun since. */
   stopTest(): void {
-    if (this.testing) this.release(false);
+    if (this.testing || this.testGen === this.gen) this.release(false);
   }
 
   /** The soundboard can play: we are in a call, heard, and our sound runs through the mixer. */

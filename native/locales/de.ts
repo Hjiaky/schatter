@@ -222,4 +222,6 @@ export default {
     'PNG, JPEG oder GIF. Name und Bild gehören zu dieser Identität: Die Server, auf die sie geht, zeigen sie ihren Mitgliedern.',
   'native.identity.about':
     'Es gibt kein Konto und kein Passwort. Du bist ein <key>Schlüssel</key> auf diesem Gerät, einer je Identität: Server, die denselben Schlüssel sehen, wissen, dass es dieselbe Person ist. Um auf einem anderen Gerät dieselbe Person zu sein, exportiere sie hier und importiere sie dort. Wer die Datei hat, kann du sein, also bewahre sie sicher auf.',
+  'native.identity.chosenNotOpened':
+    'Die für diesen Server gewählte Identität ließ sich nicht öffnen. An ihrer Stelle geht keine andere hin: Öffne sie wieder, oder wähle in den Einstellungen eine andere für diesen Server.',
 };

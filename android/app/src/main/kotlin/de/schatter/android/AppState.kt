@@ -166,10 +166,10 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         core.identities(all)
     }
 
-    /** The identity that goes to a server. */
+    /** The identity that goes to a server; none where the one chosen for it did not open. */
     fun goesTo(address: String): Own? = _identities.value.let { all ->
         val who = kept.firstOrNull { it.address == address }?.who
-        all.firstOrNull { it.id == who } ?: all.firstOrNull()
+        if (who.isNullOrEmpty()) all.firstOrNull() else all.firstOrNull { it.id == who }
     }
 
     /** From now on a server is joined as [who], or as the first identity. A call there ends: it was someone else's. */

@@ -329,11 +329,15 @@ private fun Goes(own: Own, first: Own, servers: List<Server>) {
     Section(t("android.settings.identity.goes")) {
         Column {
             for (s in servers) {
-                val who = app.goesTo(s.address) ?: first
-                val here = who.id == own.id
+                val who = app.goesTo(s.address)
+                val here = who?.id == own.id
                 Toggle(
                     s.name, here, { app.use(s.address, if (it) own.id else null) },
-                    hint = if (here) null else t("android.settings.identity.goesAs", "name" to nameOf(who)),
+                    hint = when {
+                        here -> null
+                        who == null -> t("android.identity.notOpened")
+                        else -> t("android.settings.identity.goesAs", "name" to nameOf(who))
+                    },
                     // Away from the first there is nowhere to go: another is chosen on its own page.
                     enabled = !here || own.id != first.id,
                 )
