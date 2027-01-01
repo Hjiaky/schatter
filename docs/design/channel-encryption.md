@@ -1,8 +1,9 @@
 # Design: encrypted channels and calls
 
-Status: decided on 2027-01-01 (§13). Package F of §12 is built, the crate `mls/`; nothing uses it yet and no
-server lists `mls`. Everything is built on the branch `claude/channel-e2ee` until the operator says otherwise.
-The frames as they are: [ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-planned-not-served). Where
+Status: decided on 2027-01-01 (§13). Packages F (the crate `mls/`) and S (the server) of §12 are built; a
+server lists `mls` only when it is started with `--trial-encrypted-channels`. Everything is built on the branch
+`claude/channel-e2ee` until the operator says otherwise.
+The frames as they are: [ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-a-trial). Where
 building it showed something to be otherwise than designed, the text here was changed; §10 ("Tried while
 building F") says what. Roadmap step 4 in [ARCHITECTURE.md](../ARCHITECTURE.md#roadmap).
 
@@ -235,13 +236,14 @@ commit says so with `mls_bad`, and the channel names who sent it, since a commit
   packages: whoever was in its own last good state, not who is on the server's list, and without whoever it
   saw removed since or the keeper leaves out. Other keepers are named anew. Who is offline finds a welcome.
   Clients take a restart only from somebody who was a keeper in the last state they hold, and only with a
-  higher generation. It need not be the next one: a server that was set back may be behind by more than one.
+  higher generation, by 1000 at most. It need not be the next one: a server that was set back may be behind by more than one.
   Then they follow the new group's commits from its beginning, and go in only where those lead. Text keys
   from before stay. Without a keeper there is no restart, only a new channel.
 
 **Where the server no longer has the commits** since a device's last state, the device cannot follow to what it
 is offered, and a hostile server could say so at any time to show it a group of its own. So the device joins,
-names who is new to it, and writes nothing until its person says that this is right.
+names who is new to it, and writes nothing until its person says that this is right. Until then it lets nobody in
+either, and who is new stays so, however often the server says that commits were lost.
 
 **What is lost.** Whoever joins again never gets the text keys of the epochs in between: messages written
 meanwhile stay closed on that device, for good. Later such keys can be handed on (§7).
@@ -478,7 +480,7 @@ says so. Reading works there.
 
 New frames, all behind the feature `mls`. As they are, with what came while building (`mls_hello`, which says
 which device a connection is, and `mls_packages`), they stand in
-[ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-planned-not-served):
+[ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-a-trial):
 
 | From a client | What | Checked |
 |---|---|---|
@@ -525,7 +527,7 @@ server's check is a courtesy to honest clients, and a hostile server gets past n
 | commits kept | 500, 90 days, 16 MB a channel | a commit is 9 to 20 kB in a settled group |
 | welcomes waiting | one for each device and channel, 90 days; their trees count towards the 16 MB | past that the oldest go, and that device joins by itself |
 | commits that let in, take out or are due | 20 at once and one every 10 seconds, a member | each costs the server about 10 ms at 200 devices, up to 36 ms right after everyone was added, and everyone else as much |
-| commits for joining by oneself or beginning a call | 5 at once and one every 10 minutes, a member | or one member alone pushes the log past 500 and cuts off who is offline: at this rate that takes three days. If a call's is refused, it goes on with the key there is |
+| commits for joining by oneself or beginning a call | 5 at once and one every 10 minutes, a member | or one member alone pushes the log past 500 and cuts off who is offline: at this rate that takes three days, and ten hours with commits of 256 kB, 64 of which are the 16 MB. If a call's is refused, it goes on with the key there is |
 | `mls_device`, `mls_device_del` | 10 at once and 10 a day each, a member, key packages among them | each new device joins groups, each removed one makes others commit |
 | `mls_bad` | 5 at once and one a minute, a member | keepers are told |
 | `mls_group`, `mls_log` | the budget for history, by bytes | a joiner's state is 0.55 MB at 200 |
@@ -606,6 +608,11 @@ many people committing at once over a bad line.
   works without a restart in both, which §4.5 had not expected.
 - **The library asks for the keepers' extension** to stand in the group's required capabilities, or it lets
   nobody change it. So that stands in every group, and the rules hold it fixed.
+- **Built with S**, over real connections (`server/tests/protocol/encrypted.rs`): an `acl_set` names who stays, so
+  a device now reads from it who goes, where it had looked for the name of who goes. A signed list of a
+  hundred people is 7 kB, more than an action had room for. A device that was taken out has to be shown by
+  whom, or it takes the channel for one that a server hides: hence the frame `mls_gone`. And a server that says
+  where a group stands to a device that is just reading the log makes it ask twice.
 - **WebAssembly:** 2.0 MB, 672 kB with gzip, more than in E2: it has the whole state machine in it, and keeps
   its checks for overflow. It is built for WASI and needs no tool and no glue of JavaScript's. Built in
   another folder with another home it has the same bytes.
@@ -688,7 +695,7 @@ The server in memory is `schatter_mls::testing`, behind the feature `testing`. S
 | | Package | Holds | Needs |
 |---|---|---|---|
 | **F** | Foundation | the crate `mls/`, with no network, files or clock of its own: device credentials; the rules of §9; **the state machine** (keep, follow, commit, join again, restart), which takes frames and time and gives back frames, keys and what to store; the keys and their names, the edit's key; sealing (moved out of `core/src/dm.rs`, used by both); the exit's list of frames (§4.6); the restart's format; the interface to a store; the WASM build. Also the strings in `proto/`, the frames of §9 in ARCHITECTURE.md, the words in `client/src/locales`, the lock files, CI for the WASM. **Published vectors** for bytes and for the rules: commits with whether each is allowed. A small server in memory, which its own tests need | decisions |
-| **S** | Server | devices, groups, log, welcomes, `mls_due`, the line for joining again, budgets, "see" and "read", `enc: 2` in messages, a schema version | F |
+| **S** | Server. **Built**, for text | devices, groups, log, welcomes, `mls_due`, the line for joining again, budgets, "see" and "read", `enc: 2` in messages, a schema version | F |
 | **C** | Core | the state machine in a session; the exit in `Vault::guard`; `Handle::say` and history as with conversations; a store on disk | F; merged after S |
 | **W** | Web and desktop (built) | the same machine from WASM, in a worker; the exit in `send`; IndexedDB; the interface | F; merged after S |
 | **N** | Native | interface, sealing the store | C |

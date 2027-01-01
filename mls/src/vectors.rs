@@ -308,8 +308,7 @@ fn write_the_vectors() {
         no,
         &c.join(&new, ours()),
     );
-    // (The library makes no joining that puts anybody else out; it looks for
-    // the place by the device's key.)
+    // (One that puts somebody else out is made by hand: `crafted.rs`.)
     let taken = Device::read(&mut crate::blob::Reader(&saved(&c.members[3].0.device))).unwrap();
     let key = taken.statement.key.clone();
     let said = proto::device_payload(&server(), &key, "native", NOW);

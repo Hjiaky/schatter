@@ -193,14 +193,16 @@ Not in CI: a runner's numbers say little, and the desktop run needs a screen.
 
 The fuzz targets of the December 2026 review live in `fuzz/` (the server), `fuzz-core/` (the
 core) and `fuzz-markup/` (markup in both clients: `rust/` for the native client's,
-`ts/` for the web client's); `attack/` runs hostile clients against a real release server and
+`ts/` for the web client's); `fuzz-mls/` has those of encrypted channels (`mls/`: commits, states, key
+packages, welcomes, disks, messages, and whole sequences of frames); `attack/` runs hostile clients against a real release server and
 measures what an honest member sees meanwhile. Each is a crate of its own with its own lock,
 outside the workspace, so `cargo test --workspace` does not build them. After a change to
-`server/`, `core/` or `proto/` they should still build, on stable:
+`server/`, `core/`, `mls/` or `proto/` they should still build, on stable:
 
 ```sh
 (cd fuzz && cargo check --locked --all-targets)
 (cd fuzz-core && cargo check --locked --all-targets)
+(cd fuzz-mls && cargo check --locked --all-targets)
 (cd fuzz-markup/rust && cargo check --locked --all-targets --features fuzz)
 (cd fuzz-native && cargo check --locked --all-targets)
 (cd attack && cargo check --locked)

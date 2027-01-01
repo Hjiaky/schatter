@@ -14,6 +14,7 @@ pub mod layers;
 pub mod limits;
 pub mod media;
 pub mod proto;
+pub mod rooms;
 pub mod tables;
 pub mod tls;
 pub mod voice;
@@ -36,9 +37,6 @@ use crate::auth::ServerKey;
 use crate::config::Config;
 use crate::db::Db;
 use crate::limits::Limited;
-
-// Encrypted channels: not served yet, and in the lock files already.
-use schatter_mls as _;
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -353,6 +351,35 @@ impl Server {
                 }
             }
         });
+
+        // Whose turn it is in encrypted channels (`rooms.rs`), in turn with
+        // the requests; and once an hour what has had its time there.
+        if app.cfg.trial_encrypted_channels {
+            let turns = app.clone();
+            tokio::spawn(async move {
+                let mut every = tokio::time::interval(rooms::TICK);
+                every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut swept: Option<tokio::time::Instant> = None;
+                loop {
+                    every.tick().await;
+                    let _turn = turns.turn().await;
+                    let sweep = swept.is_none_or(|at| at.elapsed() >= Duration::from_secs(3600));
+                    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if sweep {
+                            turns.mls_sweep(db::now_ms());
+                        } else {
+                            turns.mls_tick();
+                        }
+                    }));
+                    if sweep {
+                        swept = Some(tokio::time::Instant::now());
+                    }
+                    if done.is_err() {
+                        tracing::error!("looking after encrypted channels did not finish");
+                    }
+                }
+            });
+        }
 
         // Files their author wanted gone again go when their time is over,
         // in turn with the requests; also those whose time ended while the

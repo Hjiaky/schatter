@@ -49,6 +49,9 @@ const LIVE_AFTER: i64 = 60 * SECOND;
 const PATIENCE: i64 = 30 * SECOND;
 /// Whoever made a commit that did not win waits up to this before the next.
 const AGAIN: u64 = 2000;
+/// Restarts a group can be ahead by, as the server holds them to as well:
+/// from the last number there is nobody could go on.
+const MAX_AHEAD: u32 = 1000;
 /// Channels a device keeps: those a server may have, and as many that it
 /// no longer lists.
 const MAX_CHANNELS: usize = 100;
@@ -269,6 +272,10 @@ struct Sent {
     hash: String,
     /// The group this device will be in, unless it is in it already.
     group: Option<Member>,
+    /// Whether this device had followed to the group it comes into, and so
+    /// saw everybody come. Noted here, for the program may end before the
+    /// answer.
+    saw: bool,
     fresh: bool,
     when: i64,
 }
@@ -298,9 +305,14 @@ struct Channel {
     owed_devices: BTreeSet<String>,
     /// Who is to be let in again after a restart.
     left: BTreeSet<String>,
+    /// Who went while this device followed from outside, and so after the
+    /// last state it was in: a restart out of that leaves them out.
+    went: BTreeSet<String>,
     strangers: Vec<String>,
     /// Taken out, by somebody else.
     ended: Option<i64>,
+    /// The last epoch before that: a welcome to it is an old one.
+    over: Option<At>,
     sent: Option<Sent>,
 
     // Of this connection, and not stored.
@@ -344,6 +356,22 @@ impl Channel {
     fn began(&self, restart: &crate::wire::Restart) -> bool {
         let sent = self.sent.as_ref();
         sent.is_some_and(|s| Ok(&s.hash) == Founding::hash(&restart.state).as_ref())
+    }
+
+    /// Of `people` in a group this device comes into, those its person has not
+    /// said yes to: who was not in with the last key there is, unless it
+    /// `saw` everybody come, and who was waiting for that yes already.
+    fn new_among(&self, people: BTreeSet<&str>, saw: bool) -> Vec<String> {
+        let known = self.keys.last_people();
+        let known = |p: &str| saw || self.keys.last().is_none() || known.contains(&p);
+        let new = |p: &&str| !known(p) || self.strangers.iter().any(|s| s == p);
+        people.into_iter().filter(new).map(str::to_owned).collect()
+    }
+
+    /// Whether a group of that generation can follow on what there was here.
+    fn can_be(&self, generation: u32) -> bool {
+        let last = self.keys.last().map(|at| at.generation);
+        last.is_none_or(|last| generation <= last.saturating_add(MAX_AHEAD))
     }
 
     fn inside(&self) -> bool {
@@ -394,6 +422,7 @@ impl Channel {
     fn end(&mut self, now: i64) {
         let keys = std::mem::take(&mut self.keys);
         *self = Self {
+            over: keys.last().or(self.over),
             keys,
             ended: Some(now),
             head: self.head,
@@ -419,7 +448,7 @@ impl Channel {
         for time in [self.since, self.fresh, self.ended.unwrap_or(0)] {
             out.num(time.cast_unsigned());
         }
-        for list in [&self.owed, &self.owed_devices, &self.left] {
+        for list in [&self.owed, &self.owed_devices, &self.left, &self.went] {
             out.count(list.len());
             list.iter().for_each(|id| out.bytes(id.as_bytes()));
         }
@@ -427,11 +456,17 @@ impl Channel {
         self.strangers
             .iter()
             .for_each(|id| out.bytes(id.as_bytes()));
+        out.num(self.over.is_some().into());
+        if let Some(over) = self.over {
+            out.num(over.generation.into());
+            out.num(over.epoch);
+        }
         if let Some(sent) = &self.sent {
             out.num(sent.from.generation.into());
             out.num(sent.from.epoch);
             out.bytes(sent.hash.as_bytes());
             out.num(sent.fresh.into());
+            out.num(sent.saw.into());
             option(&mut out, sent.group.as_ref());
         }
         out.done()
@@ -457,7 +492,15 @@ impl Channel {
                 .map(|_| from.text().map(str::to_owned))
                 .collect::<Option<BTreeSet<_>>>()
         };
-        let (owed, owed_devices, left, strangers) = (list()?, list()?, list()?, list()?);
+        let (owed, owed_devices, left) = (list()?, list()?, list()?);
+        let (went, strangers) = (list()?, list()?);
+        let over = match from.num()? {
+            0 => None,
+            _ => Some(At {
+                generation: from.int()?,
+                epoch: from.num()?,
+            }),
+        };
         let sent = match sent {
             false => None,
             true => Some(Sent {
@@ -467,6 +510,7 @@ impl Channel {
                 },
                 hash: from.text()?.to_owned(),
                 fresh: from.num()? != 0,
+                saw: from.num()? != 0,
                 group: option(&mut from)?,
                 when: 0,
             }),
@@ -485,8 +529,10 @@ impl Channel {
             owed,
             owed_devices,
             left,
+            went,
             strangers: strangers.into_iter().collect(),
             ended: ended.then_some(ended_at),
+            over,
             sent,
             ..Self::default()
         })
@@ -725,7 +771,9 @@ impl Machine {
                 if c.before.as_ref().is_some_and(|(_, until)| now >= *until) {
                     c.before = None;
                 }
-                if c.asked.is_some_and(|(_, when)| now >= when + PATIENCE) {
+                if c.asked
+                    .is_some_and(|(_, when)| now >= when.saturating_add(PATIENCE))
+                {
                     c.asked = None;
                 }
             }
@@ -928,6 +976,10 @@ impl Machine {
         if !listed && !self.stale {
             out.send.push(self.stated());
         }
+        // Names a server gave once, of which nothing came.
+        self.channels.retain(|_, c| {
+            c.group.is_some() || c.keys.last().is_some() || c.sent.is_some() || c.ended.is_some()
+        });
         let mut ids = Vec::new();
         for head in heads.into_iter().take(MAX_CHANNELS) {
             ids.push(head.channel.clone());
@@ -1026,8 +1078,8 @@ impl Machine {
                     c.broken = Some(Why::Rules);
                     return;
                 }
-                Err(Fault::Bad) => {
-                    self.lose(id, commit, now, out);
+                Err(why) => {
+                    self.lose(id, commit, why == Fault::Bad, now, out);
                     return;
                 }
             }
@@ -1039,6 +1091,11 @@ impl Machine {
         let me = &self.device.statement;
         let out_again = c.outside.is_some() && change.gone.contains(&me.user);
         let added = change.added.iter().any(|d| d.key == me.key);
+        if c.outside.is_some() {
+            c.went.extend(change.gone.iter().cloned());
+            c.went.retain(|p| !change.let_in.contains(p));
+            c.dirty = true;
+        }
         out.tell.push(Event::Change {
             channel: id.to_owned(),
             at: next,
@@ -1054,7 +1111,9 @@ impl Machine {
 
     /// This device cannot take a commit that the server took. It follows
     /// from outside from here on, out of its last good state.
-    fn lose(&mut self, id: &str, commit: &[u8], now: i64, out: &mut Out) {
+    /// One that takes out this device alone, and not its person, is no `bad`
+    /// one: it comes in again like any other device of theirs.
+    fn lose(&mut self, id: &str, commit: &[u8], bad: bool, now: i64, out: &mut Out) {
         let Some(c) = self.channels.get_mut(id) else {
             return;
         };
@@ -1073,14 +1132,20 @@ impl Machine {
         let Some(c) = self.channels.get_mut(id) else {
             return;
         };
-        // One that is no commit at all is the server's doing.
-        if c.broken.is_none() {
-            out.send.push(Request::MlsBad {
-                channel: id.to_owned(),
-                generation: at.generation,
-                epoch: at.epoch,
-                hash: hash(commit),
-            });
+        // One that is no commit at all is the server's doing, and this device
+        // still stands where it stood.
+        if c.broken.is_some() {
+            c.lost = false;
+            c.outside = None;
+        } else {
+            if bad {
+                out.send.push(Request::MlsBad {
+                    channel: id.to_owned(),
+                    generation: at.generation,
+                    epoch: at.epoch,
+                    hash: hash(commit),
+                });
+            }
             out.tell.push(Event::Missed {
                 channel: id.to_owned(),
             });
@@ -1107,25 +1172,12 @@ impl Machine {
         }
         let change = match sent.group {
             Some(group) => {
-                let people: Vec<String> = group
-                    .roster()
-                    .people()
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect();
-                // Whoever followed from outside has seen everybody come.
-                if c.outside.is_none() && c.keys.last().is_some() {
-                    let known = c.keys.last_people();
-                    c.strangers = people
-                        .iter()
-                        .filter(|p| !known.contains(&p.as_str()))
-                        .cloned()
-                        .collect();
-                }
+                c.strangers = c.new_among(group.roster().people(), sent.saw);
                 c.group = Some(group);
                 c.lost = false;
                 c.cut = false;
                 c.outside = None;
+                c.went.clear();
                 c.offer = None;
                 Change {
                     by: me,
@@ -1172,10 +1224,15 @@ impl Machine {
             return;
         };
         // What was sent from here did not arrive.
-        if let Some(sent) = &c.sent
-            && sent.from == from
-        {
+        let stand = c.stand();
+        let never = |sent: &Sent| {
+            // A group begun anew would stand where this one ends.
+            let begun = sent.group.is_some() && sent.from.epoch == 0;
+            sent.from == from || (begun && restart.is_none() && stand == Some(from))
+        };
+        if c.sent.as_ref().is_some_and(never) {
             c.sent = None;
+            c.left.clear();
             c.dirty = true;
             if let Some(group) = &mut c.group
                 && group.cancel().is_err()
@@ -1195,7 +1252,8 @@ impl Machine {
                 None => c.group.as_ref().map(Member::roster),
             };
             let keeper = roster.is_some_and(|r| r.keepers.contains(&restart.user));
-            let later = c.stand().is_some_and(|s| restart.generation > s.generation);
+            let later = c.stand().is_some_and(|s| restart.generation > s.generation)
+                && c.can_be(restart.generation);
             match Founding::check(&self.crypto, &self.server, id, &restart) {
                 Ok(group) if keeper && later => {
                     c.sent = None;
@@ -1210,10 +1268,15 @@ impl Machine {
                         },
                         by: restart.user,
                     });
+                    return;
                 }
-                _ => c.broken = Some(Why::Rules),
+                // Whoever began it may have been named in what is gone.
+                _ if cut => {}
+                _ => {
+                    c.broken = Some(Why::Rules);
+                    return;
+                }
             }
-            return;
         }
         if cut {
             c.cut = true;
@@ -1321,6 +1384,10 @@ impl Machine {
             });
             return;
         };
+        if !c.can_be(at.generation) {
+            c.broken = Some(Why::Rules);
+            return;
+        }
         let place = match Place::new(&self.server, id, at.generation) {
             Ok(place) => place,
             Err(_) => return,
@@ -1376,6 +1443,10 @@ impl Machine {
                 return;
             }
         }
+        if !c.can_be(at.generation) {
+            c.broken = Some(Why::Rules);
+            return;
+        }
         let Ok(place) = Place::new(&self.server, id, at.generation) else {
             return;
         };
@@ -1393,18 +1464,19 @@ impl Machine {
             c.broken = Some(Why::Split);
             return;
         }
-        if !known && c.keys.last().is_some() {
-            let known = c.keys.last_people();
-            let roster = group.roster();
-            let people = roster.people();
-            let new = people.into_iter().filter(|p| !known.contains(p));
-            c.strangers = new.map(str::to_owned).collect();
+        // Played again: one goes back into no epoch that is over.
+        let here = at_of(&group);
+        if c.over.is_some_and(|over| here <= over) || c.keys.last().is_some_and(|k| here < k) {
+            return;
         }
+        c.strangers = c.new_among(group.roster().people(), known);
         c.group = Some(group);
         c.lost = false;
         c.cut = false;
         c.outside = None;
+        c.went.clear();
         c.ended = None;
+        c.over = None;
         c.sent = None;
         c.fresh = now;
         if c.enter(now).is_err() {
@@ -1576,7 +1648,11 @@ impl Machine {
             .group
             .as_ref()
             .is_some_and(|g| g.roster().keepers.contains(&self.device.statement.user));
-        if !c.inside() || !keeps || matches!(&c.want, Some(w) if !matches!(w, Want::Fresh)) {
+        if !c.inside()
+            || !c.strangers.is_empty()
+            || !keeps
+            || matches!(&c.want, Some(w) if !matches!(w, Want::Fresh))
+        {
             return Err(Error::NotNow);
         }
         c.want = Some(want);
@@ -1625,7 +1701,12 @@ impl Machine {
             return None;
         }
         let people = roster.people().into_iter();
-        let stay = people.filter(|p| !c.owed.contains(*p) && !but.iter().any(|b| b == p));
+        let goes = |p: &str| {
+            c.owed.contains(p)
+                || c.went.contains(p)
+                || c.strangers.iter().chain(but).any(|b| b == p)
+        };
+        let stay = people.filter(|p| !goes(p));
         Some(stay.map(str::to_owned).collect())
     }
 
@@ -1642,6 +1723,9 @@ impl Machine {
         let c = self.channels.get_mut(id).ok_or(Error::Invalid)?;
         let head = c.head.ok_or(Error::NotNow)?;
         let here = c.stand().or(c.at()).ok_or(Error::NotNow)?;
+        if head.generation > here.generation.saturating_add(MAX_AHEAD) {
+            return Err(Error::NotNow);
+        }
         let generation = here
             .generation
             .max(head.generation)
@@ -1668,6 +1752,7 @@ impl Machine {
             },
             hash: said,
             group: Some(group),
+            saw: true,
             fresh: true,
             when: now,
         });
@@ -2011,19 +2096,19 @@ impl Machine {
 }
 
 impl Channel {
-    /// Somebody was taken out at the server. What is signed has to name
-    /// them; what nobody signed (a device away for 90 days) is the server's
+    /// Somebody was taken out at the server. What is signed has to say so
+    /// ([`takes_out`]); what nobody signed (a device away for 90 days) is the server's
     /// word, as the removal itself is.
     fn owe(&mut self, server: &str, users: Vec<String>, devices: Vec<String>, act: Option<&Act>) {
         let Some(group) = &self.group else {
             return;
         };
+        let channel = &group.place.channel;
         let signed = act.is_none_or(|a| {
             let by = a.user.as_deref().unwrap_or_default();
-            let names = |id: &String| id == by || a.act.contains(id.as_str());
             proto::one_line(&a.id)
                 && proto::verify(by, &proto::act_payload(server, &a.id, a.ts, &a.act), &a.sig)
-                && users.iter().all(names)
+                && users.iter().all(|user| takes_out(a, channel, user))
         });
         if !signed {
             return;
@@ -2036,6 +2121,28 @@ impl Channel {
         let devices = devices.into_iter().filter(|d| here.contains(d));
         self.owed_devices.extend(devices.take(MAX_DEVICES));
         self.dirty = true;
+    }
+}
+
+/// Whether the action `act` takes `user` out of `channel`: they left, were
+/// kicked or banned, or are not on the list of who may see it. That list
+/// names who stays.
+fn takes_out(act: &Act, channel: &str, user: &str) -> bool {
+    let Ok(said) = serde_json::from_str::<serde_json::Value>(&act.act) else {
+        return false;
+    };
+    match said["k"].as_str() {
+        Some("leave") => act.user.as_deref() == Some(user),
+        Some("kick" | "ban") => said["user"] == user,
+        Some("acl_set") => {
+            let stays = format!("u:{user}");
+            said["channel"] == channel
+                && said["perm"] == "view"
+                && said["subjects"]
+                    .as_array()
+                    .is_some_and(|list| !list.iter().any(|s| *s == stays))
+        }
+        _ => false,
     }
 }
 
@@ -2094,6 +2201,7 @@ fn send_commit(
         from,
         hash: hash(&made.commit),
         group,
+        saw: c.outside.is_some(),
         fresh,
         when: now,
     });
