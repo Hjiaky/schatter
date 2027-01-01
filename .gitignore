@@ -7,5 +7,5 @@ node_modules
 *.db-wal
 .DS_Store
 
-# The private release key (README.md, "Desktop app: releases").
+# The private release key (docs/releasing.md).
 *.pem

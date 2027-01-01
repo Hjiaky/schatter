@@ -125,7 +125,7 @@ jobs:
       - run: node e2e/identity.mjs
       - run: node e2e/sealed.mjs
 
-  # The image README.md tells operators to build: it builds, starts, and its
+  # The image docs/wiki/Run-a-server.md tells operators to build: it builds, starts, and its
   # HEALTHCHECK turns healthy, over plain HTTP and over built-in HTTPS.
   docker:
     runs-on: ubuntu-latest

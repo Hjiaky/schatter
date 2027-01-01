@@ -4857,8 +4857,10 @@ Roughly in order. Each step is usable on its own.
    though this step did not name them: pictures of members and of the
    server, the soundboard, and who is connected and for how long. Cameras
    are there, each a still until one asks to watch it, and screens and
-   cameras come in the size a viewer has use for. Not built:
-   notifications while no client is open. What was built of which phase is in
+   cameras come in the size a viewer has use for. Not built,
+   and on purpose: notifications while no client is open. A browser is woken
+   only through the push service of its maker (Google, Mozilla, Apple), and
+   nothing here goes through a third party. What was built of which phase is in
    [design/everyday-completeness.md](design/everyday-completeness.md).
 3. **Desktop and mobile apps.** A desktop app for Linux and Windows exists
    (`desktop/`, an Electron shell around the same client): a tray icon,

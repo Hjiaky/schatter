@@ -140,7 +140,7 @@ jobs:
           subject-path: out/Schatter-*
       # The signatures the app asks for before it updates itself. Without the
       # secret the packages go out unsigned: sign them where the key is kept
-      # and add the .sig files to the release (README.md).
+      # and add the .sig files to the release (docs/releasing.md).
       - name: Sign for the updater
         run: |
           if [ -n "$SCHATTER_RELEASE_KEY" ]; then node desktop/sign.mjs sign out/Schatter-*

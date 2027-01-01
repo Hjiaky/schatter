@@ -43,7 +43,7 @@ pnpm --dir client check
 pnpm --dir client test
 ```
 
-The browser tests and what they need are in the [README](README.md#development);
+The browser tests and what they need are in [docs/development.md](docs/development.md);
 the native client has checks of its own, in [native/README.md](native/README.md).
 The same checks run on every pull request.
 
