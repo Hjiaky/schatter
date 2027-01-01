@@ -49,6 +49,8 @@ pub struct Hub {
     pub record: Option<Vec<Value>>,
     /// Who was put out of which channel, to be said at every `mls_hello`.
     ended: Vec<(String, Value)>,
+    /// Says nothing to `mls_hello`.
+    pub mute: bool,
     /// Every page of history is the newest one, and there is always more.
     pub circles: bool,
 }
@@ -78,6 +80,7 @@ impl Shared {
             serves: true,
             record: None,
             ended: Vec::new(),
+            mute: false,
             circles: false,
         }));
         let shared = Self { hub, key, url };
@@ -204,6 +207,10 @@ impl Hub {
         json!({"t": "ready", "me": member(user), "server": self.info(server),
             "channels": [{"id": "general", "name": "general", "kind": "text"}],
             "members": members, "voice": []})
+    }
+
+    pub fn bare_ready(&self, user: &str) -> Value {
+        self.ready(&self.mls.id, user)
     }
 
     /// The same again, with the encrypted channels that are to be read.
@@ -483,6 +490,9 @@ impl Hub {
 
     fn take_mls(&mut self, n: usize, user: &str, t: &str, channel: &str, frame: &Value) {
         if t == "mls_hello" {
+            if self.mute {
+                return;
+            }
             self.lines.get_mut(&n).unwrap().hello = true;
             let here = |id: &str| {
                 let room = self.mls.rooms.get(id);

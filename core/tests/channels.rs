@@ -11,7 +11,7 @@ mod hub;
 use std::time::Duration;
 
 use hub::{Person, Shared, now, two};
-use schatter_core::wire::{Access, Broken, Frame, News, Request, Shut, What};
+use schatter_core::wire::{Access, Broken, Ended, Frame, News, Request, Shut, What};
 use schatter_core::{Devices, Error, Event, Identity, Seal, Session};
 use serde_json::json;
 
@@ -488,6 +488,10 @@ async fn who_goes_and_how() {
     let act = olivia.session().take_out(&c, &[ada.id()]).await.unwrap();
     olivia.acted(&act).await;
     ada.until("closed", |p| p.state.channel(&c).is_none()).await;
+    let why = Some(Ended::TakenOut {
+        by: Some(olivia.id()),
+    });
+    assert_eq!(ada.of(&c).access, Access::Closed { why });
     assert_eq!(ada.state.missing().count(), 0);
     assert_eq!(keys(&ada), 1);
     mo.people(&c, 2).await;
@@ -502,7 +506,10 @@ async fn who_goes_and_how() {
 
     let act = mo.session().leave_channel(&c).await.unwrap();
     mo.acted(&act).await;
-    mo.until("gone", |p| p.state.encrypted(&c).is_none()).await;
+    let left = Access::Closed {
+        why: Some(Ended::Left),
+    };
+    mo.access(&c, left.clone()).await;
     assert_eq!((keys(&mo), mo.state.missing().count()), (0, 0));
     // Somebody was asked to take him out, and did.
     olivia.people(&c, 2).await;
@@ -511,12 +518,50 @@ async fn who_goes_and_how() {
     // Deleted by who made it.
     let delete = schatter_core::wire::Action::ChannelDelete { id: c.clone() };
     olivia.session().act(&delete).await.unwrap();
-    olivia
-        .until("gone", |p| p.state.encrypted(&c).is_none())
-        .await;
-    ada.until("gone", |p| p.state.encrypted(&c).is_none()).await;
+    olivia.access(&c, left).await;
+    let why = Some(Ended::Deleted { by: olivia.id() });
+    let deleted = Access::Closed { why };
+    ada.access(&c, deleted.clone()).await;
+    // Also for a program that was started again since.
+    ada.again(&server, true).await;
+    ada.access(&c, deleted).await;
+    assert!(ada.state.channel(&c).is_none());
     assert_eq!((keys(&olivia), keys(&ada)), (0, 1));
     assert_eq!(ada.state.missing().count(), 0);
+}
+
+/// The channel that is open stays there over a lost connection and every
+/// `ready`, until the server has said which there are: else a program would
+/// open another, and the next line would go there in the clear.
+#[tokio::test]
+async fn an_open_channel_does_not_vanish_while_the_server_has_not_answered() {
+    let server = Shared::start().await;
+    let (_olivia, mut mo, c) = two(&server).await;
+    server.lock().mute = true;
+    mo.again(&server, false).await;
+    for _ in 0..3 {
+        // One as at the login, without it: what a server may say at any time.
+        let ready = server.lock().bare_ready(&mo.id());
+        server.lock().send_to(&mo.id(), &ready);
+    }
+    let end = json!({"t": "poked", "id": "x"});
+    server.lock().send_to(&mo.id(), &end);
+    while !mo.frames.iter().any(|f| matches!(f, Frame::Poked { .. })) {
+        assert!(mo.next().await);
+        assert!(mo.state.channel(&c).is_some(), "the row");
+        let is = mo.of(&c);
+        assert!(!is.missing && !matches!(is.access, Access::Closed { .. }));
+    }
+    // Once it has answered without it, that is said, and it is still known.
+    server.lock().mute = false;
+    server.lock().mls.rooms.clear();
+    mo.again(&server, false).await;
+    mo.until("missing", |p| p.of(&c).missing).await;
+    assert!(mo.state.channel(&c).is_none());
+    assert!(
+        mo.state.encrypted(&"c5".repeat(16)).is_none(),
+        "never there"
+    );
 }
 
 /// Nobody is let in who has no device, and that is said.

@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::identity::{Identity, random_bytes};
-use crate::wire::Trouble;
+use crate::wire::{Ended, Trouble};
 
 /// One program's devices: one for each of its identities on each server.
 /// One of these for the whole program, handed to every session
@@ -151,9 +151,9 @@ pub(crate) struct More {
     pub names: BTreeMap<String, String>,
     /// Since when this person is in each, by this clock.
     pub since: BTreeMap<String, i64>,
-    /// The time of the signed action that last ended each: it, or one before
-    /// it, does not end the channel again.
-    pub ended: BTreeMap<String, i64>,
+    /// How each ended last, and the time of the signed action that did it: it,
+    /// or one before it, does not end the channel again.
+    pub ended: BTreeMap<String, (i64, Ended)>,
     /// Channels that were to be made, until the server is seen to have them.
     pub making: BTreeSet<String>,
     /// One's own devices that the person was told of.

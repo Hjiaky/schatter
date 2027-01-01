@@ -30,8 +30,8 @@ use crate::dm::{self, Seal};
 use crate::identity::Identity;
 use crate::session::now_ms;
 use crate::wire::{
-    Access, Action, Broken, Channel, Encrypted, Frame, Gadget, Line, Member, Message, News, Reader,
-    Ready, Request, Role, Shut, Trouble, What,
+    Access, Action, Broken, Channel, Encrypted, Ended, Frame, Gadget, Line, Member, Message, News,
+    Reader, Ready, Request, Role, Shut, Trouble, What,
 };
 
 /// The feature of a server that has them.
@@ -266,10 +266,11 @@ fn shut_of(why: MlsShut) -> Shut {
     }
 }
 
-/// Whether `act` is somebody's signed word that `channel` is deleted, that
-/// `me` is not on its list, or that they left or were put out of the server.
+/// How `act` ends `channel` for `me`, if it is somebody's signed word that it
+/// does: that it is deleted, that they are not on its list, or that they left
+/// or were put out of the server.
 /// That whoever signed it may do so only the server knows.
-fn ended_by(server: &str, me: &str, channel: &str, act: &Act) -> bool {
+fn ended_by(server: &str, me: &str, channel: &str, act: &Act) -> Option<Ended> {
     let by = act.user.as_deref().unwrap_or_default();
     let payload = proto::act_payload(server, &act.id, act.ts, &act.act);
     if !proto::valid_id(&act.id)
@@ -277,21 +278,26 @@ fn ended_by(server: &str, me: &str, channel: &str, act: &Act) -> bool {
         || !(0..=proto::MAX_TIME_MS).contains(&act.ts)
         || !proto::verify(by, &payload, &act.sig)
     {
-        return false;
+        return None;
     }
-    match serde_json::from_str(&act.act) {
-        Ok(Action::ChannelDelete { id }) => id == channel,
-        Ok(Action::Leave) => by == me,
-        Ok(Action::Kick { user, .. } | Action::Ban { user, .. }) => user == me,
-        Ok(Action::AclSet {
+    let by = by.to_owned();
+    let out = Ended::TakenOut {
+        by: Some(by.clone()),
+    };
+    match serde_json::from_str(&act.act).ok()? {
+        Action::ChannelDelete { id } => (id == channel).then_some(Ended::Deleted { by }),
+        Action::Leave => (by == me).then_some(Ended::Left),
+        Action::Kick { user, .. } | Action::Ban { user, .. } => (user == me).then_some(out),
+        Action::AclSet {
             channel: of,
             perm,
             subjects: Some(subjects),
-        }) => {
+        } => {
             let on = subjects.iter().any(|s| s.strip_prefix("u:") == Some(me));
-            of == channel && perm == "view" && !on
+            let ends = of == channel && perm == "view" && !on;
+            ends.then(|| if by == me { Ended::Left } else { out })
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -338,6 +344,8 @@ pub(crate) struct Enc {
     /// The channels the server lists.
     listed: HashSet<String>,
     missing: HashSet<String>,
+    /// Those this person let go of by a press.
+    let_go_of: HashSet<String>,
     /// Who was in each, as far as this device has followed.
     known: HashMap<String, Known>,
     /// What was last told of each.
@@ -382,6 +390,7 @@ impl Enc {
             tell: VecDeque::new(),
             listed: HashSet::new(),
             missing: HashSet::new(),
+            let_go_of: HashSet::new(),
             known: HashMap::new(),
             told: HashMap::new(),
             own: Vec::new(),
@@ -722,10 +731,11 @@ impl Enc {
                     }
                 })?;
                 let name = room.more.names.get(&id).cloned();
-                Ok((status, readers, me, repair, name.unwrap_or_default()))
+                let ended = room.more.ended.get(&id).map(|(_, why)| why.clone());
+                Ok((status, readers, me, repair, name.unwrap_or_default(), ended))
             })
             .await;
-        let Some((status, readers, me, repair, name)) = seen else {
+        let Some((status, readers, me, repair, name, ended)) = seen else {
             return;
         };
         if status.is_none() {
@@ -736,7 +746,12 @@ impl Enc {
         }
         let missing = self.missing.contains(&channel);
         let access = match status {
-            None | Some(Status::Closed) => Access::Closed,
+            None => Access::Closed {
+                why: self.let_go_of.contains(&channel).then_some(Ended::Left),
+            },
+            Some(Status::Closed) => Access::Closed {
+                why: ended.or(Some(Ended::TakenOut { by: None })),
+            },
             Some(Status::Waiting { keeper }) => Access::Waiting { keeper },
             // The server has not said yet where it stands, or hides it.
             Some(Status::Open) if !listed => Access::Waiting { keeper: false },
@@ -1135,7 +1150,7 @@ impl Enc {
             // By this person's own press: nothing of it is kept.
             self.acts
                 .retain(|_, then| !matches!(then, Then::Forget(channel) if channel == id));
-            return self.forget(id.to_owned()).await;
+            return self.let_go(id.to_owned()).await;
         }
         let channel = id.to_owned();
         let (me, server) = (self.me.id().to_owned(), self.server.clone());
@@ -1148,15 +1163,17 @@ impl Enc {
                 // One that ended already is not missing.
                 let status = room.machine.status(&channel);
                 let there = status.is_some_and(|s| s != Status::Closed);
-                let last = room.more.ended.get(&channel).copied();
-                let act = act.filter(|a| there && a.ts >= since && Some(a.ts) > last);
-                let act = act.filter(|a| ended_by(&server, &me, &channel, a));
-                if let Some(act) = &act {
+                let last = room.more.ended.get(&channel).map(|(ts, _)| *ts);
+                let known = room.machine.status(&channel).is_some();
+                let act = act.filter(|a| known && a.ts >= since && Some(a.ts) > last);
+                let how = act.and_then(|a| Some((a.ts, ended_by(&server, &me, &channel, &a)?)));
+                let signed = how.is_some();
+                if let Some(how) = how {
                     room.note(|more| {
-                        more.ended.insert(channel.clone(), act.ts);
+                        more.ended.insert(channel.clone(), how);
                     })?;
                 }
-                Ok(there.then_some(act.is_some()))
+                Ok(there.then_some(signed))
             })
             .await
             .flatten();
@@ -1178,7 +1195,7 @@ impl Enc {
     async fn acted(&mut self, then: Then) {
         match then {
             Then::Made(_) => {}
-            Then::Forget(channel) => self.forget(channel).await,
+            Then::Forget(channel) => self.let_go(channel).await,
             Then::Leave => {
                 self.slot = None;
                 self.told.clear();
@@ -1187,6 +1204,12 @@ impl Enc {
                 }
             }
         }
+    }
+
+    /// By this person's own press.
+    async fn let_go(&mut self, channel: String) {
+        self.let_go_of.insert(channel.clone());
+        self.forget(channel).await;
     }
 
     async fn forget(&mut self, channel: String) {
@@ -1616,7 +1639,7 @@ impl Enc {
                     .await;
                 channel
             }
-            Wish::Forget { channel } => return self.forget(channel).await,
+            Wish::Forget { channel } => return self.let_go(channel).await,
             Wish::RemoveDevice { key } => {
                 let ts = now_ms();
                 let sig = self

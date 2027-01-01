@@ -252,9 +252,6 @@ impl State {
             .chain(self.dms.iter().map(|d| d.channel.as_str()))
             .collect();
         self.logs.retain(|id, _| known.contains(id.as_str()));
-        // One that is closed and no longer listed is over.
-        self.encrypted
-            .retain(|id, e| e.is.missing || is_there(&e.is) || known.contains(id.as_str()));
         self.guest_changed(was_guest);
     }
 
@@ -342,9 +339,13 @@ impl State {
         Some(self.seals.as_ref().and_then(of).unwrap_or(false))
     }
 
-    /// How an encrypted channel stands. `None` for every other, and where this
-    /// program keeps no keys: then nothing in it can be read or written
-    /// ([`schatter_proto::is_enc_channel`] tells one from the other).
+    /// How an encrypted channel stands, also one that is gone, with the reason
+    /// ([`Access::Closed`], [`Encrypted::missing`]), and over a lost
+    /// connection: it stays until the server has said which there are. `None`
+    /// for one this person was never in, for every other channel, and where
+    /// this program keeps no keys ([`schatter_proto::is_enc_channel`] tells
+    /// one from the other). What a program does when the open one goes: see
+    /// [`Encrypted`].
     pub fn encrypted(&self, channel: &str) -> Option<&Encrypted> {
         self.encrypted.get(channel).map(|e| &e.is)
     }
@@ -394,7 +395,9 @@ impl State {
                     if is.missing {
                         self.channels.retain(|c| c.id != id);
                         self.logs.remove(&id);
-                    } else if !self.channels.iter().any(|c| c.id == id) {
+                    } else if is.access == (Access::Closed { why: None })
+                        && !self.channels.iter().any(|c| c.id == id)
+                    {
                         self.encrypted.remove(&id);
                         changed.channels = true;
                         return changed;
@@ -642,9 +645,6 @@ impl State {
                 let known = self.channels.len();
                 self.channels.retain(|c| c.id != *id);
                 let had_log = self.logs.remove(id).is_some();
-                if self.encrypted.get(id).is_some_and(|e| !is_there(&e.is)) {
-                    self.encrypted.remove(id);
-                }
                 let gone: Vec<String> = self
                     .voice
                     .values()
@@ -996,7 +996,7 @@ impl State {
 /// Whether an encrypted channel has its place in the list: one that is closed
 /// or missing has not.
 fn is_there(is: &Encrypted) -> bool {
-    !is.missing && is.access != Access::Closed
+    !is.missing && !matches!(is.access, Access::Closed { .. })
 }
 
 /// Closes what stands in an encrypted channel where it cannot: a message
@@ -1459,10 +1459,11 @@ mod tests {
         state.apply(&news(trouble));
         let why = Broken::Storage;
         assert_eq!(state.encrypted(&c).unwrap().access, Access::Broken { why });
-        let access = Access::Closed;
+        let why = Some(crate::wire::Ended::Left);
+        let access = Access::Closed { why };
         state.apply(&news(News::Channel(Encrypted { access, ..is })));
         state.apply(&Frame::Ready(Box::new(first)));
-        assert!(state.channel(&c).is_none() && state.encrypted(&c).is_none());
+        assert!(state.channel(&c).is_none() && state.encrypted(&c).is_some());
     }
 
     #[test]

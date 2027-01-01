@@ -6249,7 +6249,7 @@ mod channels {
         .await;
         mo.session().forget_channel(&c).await.unwrap();
         mo.until("let go", |p| p.state.missing().count() == 0).await;
-        assert!(mo.state.encrypted(&c).is_none());
+        assert!(matches!(mo.of(&c).access, Access::Closed { why: Some(_) }));
     }
 
     /// The action that took somebody out does not do so again once they were

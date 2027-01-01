@@ -1524,13 +1524,31 @@ pub enum Access {
     Unproven {
         strangers: Vec<String>,
     },
-    /// This person is not in it, or not any more.
-    Closed,
+    /// This person is not in it any more, and why. `None`: nothing is known
+    /// of them having been in.
+    Closed {
+        why: Option<Ended>,
+    },
     /// Nothing is written until a keeper repairs it
     /// ([`crate::Handle::restart`]).
     Broken {
         why: Broken,
     },
+}
+
+/// How a channel ended for this person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "how", rename_all = "snake_case")]
+pub enum Ended {
+    /// `by` signed it, if that came along.
+    TakenOut {
+        by: Option<String>,
+    },
+    Deleted {
+        by: String,
+    },
+    /// By their own press, here or on another device.
+    Left,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1549,6 +1567,13 @@ pub enum Broken {
 }
 
 /// An encrypted channel as it is now.
+///
+/// **Nothing takes the place of one that vanished by itself.** Where the one
+/// that is open goes away, a program shows that and why, and has no field to
+/// write in until the person picks a channel. Otherwise a server could choose
+/// the moment in which the next line goes into another one, in the clear. Its
+/// row may be gone from [`crate::State::channels`]: what counts is
+/// [`crate::State::encrypted`], which has it for as long as the program runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Encrypted {
     pub channel: String,

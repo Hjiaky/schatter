@@ -2013,6 +2013,13 @@ It holds the server to what the server holds clients to:
   - **Work and threads.** A step that changes a group runs on tokio's blocking threads, one at a time for each
     session, and no frame is read meanwhile; 64 commits are taken from one answer, and the rest is asked for
     again. Besides, there are the threads of `rayon` (see "What the library does by itself").
+  - **Nothing takes the place of a vanished encrypted channel by itself.** Where the open one goes away (deleted,
+    taken out, left out of a `ready`, or only the connection is lost), a client shows that and why, and has no
+    message field until the person picks a channel. Otherwise a server could choose the moment in which the next
+    line goes into another channel in the clear, and the exit would not stop it: the frame is an honest one.
+    So `State` keeps the channel over a lost connection and every `ready` until `mls_ready` has answered (or 30
+    seconds went by), and afterwards `State::encrypted` still has it, as there, missing, or closed with how and
+    by whom. Only one the person was never in is not there at all.
   - Lines are kept in memory, 100 a channel, and are gone when the program ends.
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
