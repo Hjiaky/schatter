@@ -23,6 +23,10 @@ pub struct Saved {
     pub server_id: String,
     #[serde(default)]
     pub name: String,
+    /// It was let in on that key's word for its certificate, which is then
+    /// the only one that counts (`Options::by_key`).
+    #[serde(default)]
+    pub by_key: bool,
 }
 
 /// `server.json`: every server ever reached with its key, the servers in
@@ -59,6 +63,7 @@ impl Servers {
                 address: s.address.clone(),
                 server_id: s.server_id.clone(),
                 name: saved_name(&s.name),
+                by_key: s.by_key,
             })
             .collect();
         let over = known.len().saturating_sub(MAX_KNOWN);
@@ -936,6 +941,13 @@ impl Store {
             .into_iter()
             .find(|s| s.address == address)
             .map(|s| s.server_id))
+    }
+
+    /// Whether the server at `address` was let in on its key's word.
+    pub fn by_key(&self, address: &str) -> bool {
+        let _held = self.lock_servers();
+        self.servers()
+            .is_ok_and(|s| s.known.iter().any(|s| s.address == address && s.by_key))
     }
 
     /// Keeps a server that was reached, and makes it the one to go to.
@@ -2173,6 +2185,7 @@ mod tests {
             address: canonical("https://Chat.Example.org:443/").unwrap(),
             server_id: "ab".repeat(32),
             name: "Harbour".into(),
+            by_key: false,
         };
         assert_eq!(a.address, "https://chat.example.org");
         store.save_server(&a).unwrap();
@@ -2204,6 +2217,7 @@ mod tests {
             address: canonical("http://127.0.0.1:4747").unwrap(),
             server_id: "cd".repeat(32),
             name: "Home".into(),
+            by_key: false,
         };
         store.save_server(&b).unwrap();
         assert_eq!(store.list().len(), 2);
@@ -2330,6 +2344,7 @@ mod tests {
             address: "https://b.org".into(),
             server_id: "cd".repeat(32),
             name: "B".into(),
+            by_key: false,
         };
         store.save_server(&b).unwrap();
         store.set_active("https://b.org").unwrap();
@@ -2453,6 +2468,7 @@ mod tests {
                     address: format!("https://s{n}.example.org"),
                     server_id: "ab".repeat(32),
                     name: String::new(),
+                    by_key: false,
                 })
                 .unwrap();
         }
@@ -2473,11 +2489,13 @@ mod tests {
             address: "https://a.example.org".into(),
             server_id: "a".repeat(64),
             name: "A".into(),
+            by_key: false,
         };
         let b = Saved {
             address: "https://b.example.org".into(),
             server_id: "b".repeat(64),
             name: format!("\u{7}{}", "B".repeat(1 << 20)),
+            by_key: false,
         };
         store.save_server(&a).unwrap();
         store.save_server(&b).unwrap();
@@ -2593,6 +2611,7 @@ mod tests {
             address: "https://a.org".into(),
             server_id: "ab".repeat(32),
             name: "A".into(),
+            by_key: false,
         };
         store.save_server(&a).unwrap();
         let path = dir.join("server.json");

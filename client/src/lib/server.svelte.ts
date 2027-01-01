@@ -400,6 +400,8 @@ const MAX_POKES_SEEN = 200;
 const POKE_TEXT_OK = /^[^\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]*$/u;
 
 const PINS_KEY = 'schatter.pins';
+/** The servers of these whose own key vouches for their certificate, which then is the only word that counts (the desktop app alone: a browser asks its authorities). */
+const BY_KEY_KEY = 'schatter.by-key';
 /**
  * Messages one channel's log holds at most (fix-10: R16-3). Past it the end the person is not
  * looking at goes, and is marked as there to fetch again (`more`, `moreAfter`).
@@ -596,6 +598,10 @@ export class ServerConn {
   /** How many entries each list in `KEPT` has: counting 200 000 keys on every frame would cost more than the frame. */
   private held: Record<Kept, number> = { members: 0, formerNames: 0, formerBots: 0, voice: 0, presence: 0, memberInfo: 0 };
   private ws: WebSocket | null = null;
+  /** The app's look at the server's certificate that the next connection waits for. */
+  private looking: Promise<unknown> | null = null;
+  /** The key of a server no authority vouches for, while the person is asked whether it is the right one (`new_server`). */
+  newId = '';
   private phase: 'hello' | 'auth' | 'ready' = 'hello';
   private clientNonce = '';
   /**
@@ -988,6 +994,32 @@ export class ServerConn {
     this.phase = 'hello';
     // Also a server that was on the list before the rule was: asked here, where every attempt starts.
     const refused = refusedHere(this.base);
+    const bridge = typeof window === 'undefined' ? undefined : window.schatterDesktop;
+    if (refused || !bridge?.lookAt || !this.base.startsWith('https:')) {
+      this.openSocket(refused);
+      return;
+    }
+    const pin = loadJson<Record<string, string>>(PINS_KEY, {})[this.base] ?? null;
+    const byKey = loadJson<Record<string, boolean>>(BY_KEY_KEY, {})[this.base] === true;
+    const look = (this.looking = bridge
+      .lookAt(this.base, pin, byKey, this.failures > 0)
+      .catch(() => ({ state: byKey ? ('away' as const) : ('go' as const) })));
+    void look.then((found) => {
+      if (this.looking !== look || this.disposed) return;
+      this.looking = null;
+      if (found.state === 'go') this.openSocket(null);
+      else if (found.state === 'away') this.onClosed();
+      else if (found.state === 'none') this.fatal('identity_changed', t('core.conn.notVouched'));
+      else if (found.state === 'changed') this.fatal('identity_changed', t('core.conn.identityChanged'));
+      else if (found.state === 'new') {
+        this.newId = found.id;
+        this.fatal('new_server', t('core.conn.newServer', { name: this.name }));
+      }
+    });
+  }
+
+  /** The connection itself, once nothing speaks against the server's certificate that the app can tell. */
+  private openSocket(refused: ReturnType<typeof refusedHere>): void {
     let ws: WebSocket;
     try {
       if (refused) throw new Error(refused);
@@ -1049,11 +1081,31 @@ export class ServerConn {
     this.reconnect();
   }
 
+  /** Keeps whether this server's own key vouches for its certificate. */
+  private saveByKey(on: boolean): void {
+    const all = loadJson<Record<string, boolean>>(BY_KEY_KEY, {});
+    if ((all[this.base] === true) === on) return;
+    if (on) all[this.base] = true;
+    else delete all[this.base];
+    saveJson(BY_KEY_KEY, all);
+  }
+
+  /** The person says that `newId` is the key of this server, which no authority vouches for. */
+  takeKey(): void {
+    if (!this.newId) return;
+    const pins = loadJson<Record<string, string>>(PINS_KEY, {});
+    pins[this.base] = this.newId;
+    saveJson(PINS_KEY, pins);
+    this.saveByKey(true);
+    this.reconnect();
+  }
+
   /** Accept a changed server identity (the user explicitly chose to). */
   trustNewIdentity(): void {
     const pins = loadJson<Record<string, string>>(PINS_KEY, {});
     delete pins[this.base];
     saveJson(PINS_KEY, pins);
+    this.saveByKey(false);
     this.reconnect();
   }
 
@@ -1071,6 +1123,7 @@ export class ServerConn {
   }
 
   private closeSocket(): void {
+    this.looking = null;
     this.clearAttemptTimer();
     const ws = this.ws;
     this.ws = null;
@@ -2151,6 +2204,7 @@ export class ServerConn {
       pins[this.base] = proven;
       saveJson(PINS_KEY, pins);
     }
+    if (!resync && this.base.startsWith('https:') && typeof window !== 'undefined') void window.schatterDesktop?.tookKey?.(this.base).then((took) => took && this.saveByKey(true));
 
     // Written by somebody else, or to another server: none of theirs.
     const unsent = resync || this.peersOf === `${proven} ${msg.me.id}` ? this.unsent() : {};
@@ -3725,6 +3779,7 @@ export class ServerConn {
       delete pins[this.base];
       saveJson(PINS_KEY, pins);
     }
+    this.saveByKey(false);
   }
 
   markRead(channelId: string): void {

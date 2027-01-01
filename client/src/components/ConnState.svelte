@@ -47,7 +47,10 @@
     </form>
   {:else if conn.status === 'error'}
     <p data-testid="conn-error">{conn.error}</p>
-    {#if conn.errorCode === 'identity_changed'}
+    {#if conn.errorCode === 'new_server'}
+      <p class="id">{t('core.conn.newServerId', { id: conn.newId })}</p>
+      <button class="btn primary" data-testid="conn-take-key" onclick={() => conn.takeKey()}>{t('sidebar.conn.takeKey')}</button>
+    {:else if conn.errorCode === 'identity_changed'}
       <button class="btn danger" onclick={() => conn.trustNewIdentity()}>{t('sidebar.conn.trustIdentity')}</button>
     {:else}
       <button class="btn" data-testid="conn-retry" onclick={() => conn.reconnect()}>{t('sidebar.conn.tryAgain')}</button>
@@ -100,6 +103,12 @@
 
   p {
     max-width: 44ch;
+  }
+
+  .id {
+    overflow-wrap: anywhere;
+    user-select: text;
+    color: var(--text);
   }
 
   form {

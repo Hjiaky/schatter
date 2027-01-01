@@ -664,6 +664,7 @@ fn status_word(status: &ConnStatus) -> String {
         ConnStatus::Unreachable => "unreachable".into(),
         ConnStatus::NeedsInvite { invalid: true } => "invite invalid".into(),
         ConnStatus::NeedsInvite { invalid: false } => "invite needed".into(),
+        ConnStatus::NewServer { .. } => "new server".into(),
         ConnStatus::Failed { changed: true, .. } => "changed".into(),
         ConnStatus::Failed { why, .. } => format!("refused {why}"),
     }
@@ -6485,6 +6486,7 @@ mod tests {
             }),
             "refused No."
         );
+        assert_eq!(status_word(&NewServer { id: "ab".into() }), "new server");
     }
 
     #[test]

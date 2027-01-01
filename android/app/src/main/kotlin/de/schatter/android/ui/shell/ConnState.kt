@@ -98,9 +98,14 @@ internal fun ConnState(server: Server?) {
             }
             Status.UNREACHABLE, Status.FAILED -> if (server.changed) Changed(server) else {
                 Said(why(server))
+                val id = server.detail.takeIf { server.why == "core.conn.newServer" }
+                if (id != null) {
+                    Say(t("core.conn.newServerId", "id" to id), Modifier.widthIn(max = 420.dp), align = TextAlign.Center)
+                    Button(t("sidebar.conn.takeKey"), { app.core.retry(server.address, id = id) }, kind = Kind.PRIMARY)
+                }
                 // Its own words, of which only this much is taken.
                 if (server.why == "core.conn.rejectedLogin") server.detail?.let { Say(it.take(300), Modifier.widthIn(max = 420.dp), Small, look.text3, TextAlign.Center, lines = 5) }
-                Button(t("sidebar.conn.tryAgain"), again)
+                if (id == null) Button(t("sidebar.conn.tryAgain"), again)
             }
             Status.READY -> if (server.isGuest) Said(t("sidebar.conn.guestWait")) else {
                 Said(t("sidebar.conn.noChannels"))

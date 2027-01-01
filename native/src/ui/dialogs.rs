@@ -5138,6 +5138,35 @@ impl Client {
                     )
                     .child(remove())
             }
+            ConnStatus::NewServer { id } => {
+                let (server, shown) = (key.clone(), id.clone());
+                center
+                    .child(
+                        parts::words(tp("core.conn.newServer", &[("name", &name)]), th.text_2)
+                            .wrap()
+                            .max_w(480.0),
+                    )
+                    .child(
+                        parts::words(tp("core.conn.newServerId", &[("id", &shown)]), th.text)
+                            .wrap()
+                            .max_w(480.0),
+                    )
+                    .child(
+                        parts::btn(
+                            "dlg-conn-take-key",
+                            t("sidebar.conn.takeKey"),
+                            Kind::Primary,
+                            th,
+                        )
+                        .on_press(move |s: &mut Client| {
+                            s.send(Cmd::TakeKey {
+                                server: server.clone(),
+                                id: id.clone(),
+                            });
+                        }),
+                    )
+                    .child(remove())
+            }
             ConnStatus::Failed { why, changed } => {
                 let k2 = key.clone();
                 let mut tries = row().gap(S2).child(retry(
@@ -5163,18 +5192,7 @@ impl Client {
                     );
                 }
                 center
-                    .child(
-                        parts::words(
-                            if changed {
-                                t("core.conn.identityChanged")
-                            } else {
-                                cut(&why, 300)
-                            },
-                            th.danger,
-                        )
-                        .wrap()
-                        .max_w(480.0),
-                    )
+                    .child(parts::words(cut(&why, 300), th.danger).wrap().max_w(480.0))
                     .child(tries)
                     .child(remove())
             }

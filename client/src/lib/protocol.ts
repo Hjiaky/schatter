@@ -1086,6 +1086,18 @@ export interface DesktopBridge {
   renewStorage?(all: Record<string, string>): Promise<boolean>;
   storageLeft?: Record<string, string> | false | null;
   storageKept?(): Promise<void>;
+  /**
+   * Before a connection to `base` (HTTPS), whose key was `id` at the last visit: what its own key
+   * says of its certificate, which a page cannot see. `byKey`: that let it in before, and nothing
+   * else does now. `look`: also where the computer's authorities were enough so far, since an
+   * attempt failed. `go`: connect, and the app takes the certificate or Chromium decides; `new`: no
+   * authority vouches for it, and whether `id` is its key the person is asked; `changed`: another
+   * key does; `none`: no key does any more; `away`: it does not answer. Absent in an app older than
+   * that, as is the next.
+   */
+  lookAt?(base: string, id: string | null, byKey: boolean, look: boolean): Promise<{ state: 'go' | 'changed' | 'none' | 'away' } | { state: 'new'; id: string }>;
+  /** Whether the server at `base` was let in on its own key's word. */
+  tookKey?(base: string): Promise<boolean>;
   setVoiceState(s: 'off' | 'live' | 'muted' | 'deaf'): void;
   setUnread(n: number): void;
   /** Resolves to the names of the keys that could not be registered. */

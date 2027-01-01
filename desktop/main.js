@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { keyring, since } from './keyring.js';
 import { keyOf, talkKey } from './talk.js';
 import { download, intact, newer, offerOk, placeAppImage, signedText } from './update.js';
+import { tlsPayload, Vouched } from './vouch.js';
 
 const ORIGIN = 'app://schatter';
 // What a run in development takes from outside: `--auto` and `--probe-lock` for this
@@ -22,6 +23,7 @@ if (!dev && ['remote-debugging-port', 'remote-debugging-pipe'].some((s) => app.c
   console.error('Schatter does not start with remote debugging.');
   process.exit(1);
 }
+const vouched = new Vouched();
 const auto = dev && process.argv.includes('--auto');
 const probe = dev && process.argv.includes('--probe-lock');
 const root = path.resolve(
@@ -553,6 +555,11 @@ function start() {
         return new Response('not found', { status: 404 });
       }
     });
+
+    // Servers no authority vouches for, for all that goes over this session (`net.fetch` too).
+    ses.setCertificateVerifyProc((request, answer) => void vouched.judge(request, answer));
+    ipc.handle('server-look', (_e, base, id, byKey, look) => vouched.lookAt(base, id ?? null, byKey, look));
+    ipc.handle('server-took-key', (_e, base) => vouched.tookKey(base));
 
     ses.setPermissionRequestHandler((wc, permission, cb, details) => cb(permitIn(wc, permission, details.requestingUrl, details)));
     ses.setPermissionCheckHandler((wc, permission, origin, details) => permitIn(wc, permission, origin, details));
@@ -1303,6 +1310,61 @@ async function runChecks(win) {
     // The page is still the page: what it kept is there, and it answers.
     const alive = await run(`[document.querySelector('#app')?.children.length > 0, typeof schatterDesktop.setVoiceState]`);
     return seen.join() === '1,1,1,2,2,2' && alive[0] && alive[1] === 'function' ? '' : `trims ${seen}, page ${alive}`;
+  });
+  // Chromium takes a server's certificate on its key's word, for the page's connections and the
+  // app's own, and another's for none (what is taken for a word: vouch.check.mjs).
+  await check('vouch', async () => {
+    const { createHash, generateKeyPairSync, sign, X509Certificate } = await import('node:crypto');
+    const https = await import('node:https');
+    const person = () => {
+      const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+      return { id: publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex'), privateKey };
+    };
+    const [its, other] = [person(), person()];
+    const pair = (n) => ({ key: fs.readFileSync(path.join(process.env.SCHATTER_CERTS, `${n}-key.pem`)), cert: fs.readFileSync(path.join(process.env.SCHATTER_CERTS, `${n}-cert.pem`)) });
+    const heard = [];
+    let show;
+    const server = https.createServer(pair(1), (req, res) => {
+      const nonce = new URL(req.url, 'https://x').searchParams.get('nonce');
+      if (!req.url.startsWith('/api/tls?')) heard.push(req.url);
+      const text = tlsPayload(nonce, createHash('sha256').update(new X509Certificate(show.cert).raw).digest('hex'));
+      res.writeHead(200, { 'access-control-allow-origin': '*', connection: 'close' });
+      res.end(JSON.stringify({ server: show.who.id, sig: sign(null, Buffer.from(text), show.who.privateKey).toString('hex') }));
+    });
+    server.on('upgrade', (req, socket) => {
+      const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+      socket.write(`HTTP/1.1 101 x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    });
+    const now = (n, who) => server.setSecureContext((show = { ...pair(n), who }));
+    now(1, its);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `https://127.0.0.1:${server.address().port}`;
+    const page = (js) => run(`(async () => { try { return await (${js}); } catch { return 'no'; } })()`);
+    const look = async (id, byKey) => JSON.stringify(await page(`schatterDesktop.lookAt('${base}', ${JSON.stringify(id)}, ${byKey}, false)`));
+    const got = (to) => page(`fetch('${base}/${to}', { signal: AbortSignal.timeout(1500) }).then((r) => r.status)`);
+    try {
+      if ((await look(null, false)) !== `{"state":"new","id":"${its.id}"}`) return 'a new server was not asked about';
+      if ((await got('early')) !== 'no') return 'reached before its key was taken';
+      if ((await look(its.id, true)) !== '{"state":"go"}') return 'its key was not taken';
+      if ((await got('f')) !== 200) return 'the page does not reach it';
+      const socket = await page(`new Promise((ok, no) => { const ws = new WebSocket('${base.replace('https', 'wss')}/ws'); ws.onopen = () => (ws.close(), ok('open')); ws.onerror = no; })`);
+      if (socket !== 'open') return 'no WebSocket to it';
+      if ((await net.fetch(`${base}/desktop/x`)).status !== 200) return 'the app itself does not reach it';
+      if (!(await page(`schatterDesktop.tookKey('${base}')`))) return 'it is not said whose word it was';
+      heard.length = 0;
+      // Someone else there, who passes for nobody: not for the page, not for the app.
+      now(2, other);
+      if ((await got('secret')) !== 'no') return 'another server was reached by the page';
+      if ((await net.fetch(`${base}/desktop/x`, { signal: AbortSignal.timeout(1500) }).catch(() => 'no')) !== 'no') return 'another server was reached by the app';
+      if (heard.length) return `another server heard ${heard}`;
+      if ((await look(its.id, true)) !== '{"state":"changed"}') return 'another server is not said to be one';
+      // A refusal is not remembered against a server the person takes after all.
+      if ((await look(other.id, true)) !== '{"state":"go"}' || (await got('f')) !== 200) return 'a server taken later stays refused';
+      return '';
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
   await check('update', async () => {
     const { createHash, generateKeyPairSync, sign } = await import('node:crypto');

@@ -77,6 +77,9 @@ pub struct Found {
     pub servers: Vec<(String, String)>,
     /// The key each server had on the first visit.
     pub pins: Vec<(String, String)>,
+    /// Those let in on their key's word for their certificate
+    /// (`schatter.by-key`), which stays the only one that counts.
+    pub by_key: Vec<String>,
     pub active: Option<String>,
     pub settings: Option<Value>,
     pub avatar: Option<Vec<u8>>,
@@ -209,6 +212,13 @@ pub fn find(dir: &Path) -> Result<Found, String> {
                 found.pins.push((address, id.to_owned()));
             }
         }
+    }
+    if let Some(Ok(Value::Object(by_key))) = value("schatter.by-key") {
+        found.by_key = by_key
+            .keys()
+            .take(256)
+            .filter_map(|base| address(base))
+            .collect();
     }
     if let Some(Ok(Value::String(active))) = value("schatter.active") {
         found.active = address(&active);
@@ -349,6 +359,7 @@ fn take_servers(store: &Store, found: &Found) -> Result<Vec<Taken>, String> {
             address: address.clone(),
             server_id: id.clone(),
             name: names(address),
+            by_key: found.by_key.contains(address),
         })
         .collect();
     let servers = store.take_over_servers(&found.servers, &known, found.active.as_deref())?;

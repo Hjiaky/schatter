@@ -160,3 +160,56 @@ async fn a_server_with_another_key_is_not_let_in() {
         }
     }
 }
+
+/// A server no authority vouches for is not gone to before the person took
+/// its key; then it is, and that its key's word let it in is told, to be
+/// kept. With that kept, another server there is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_no_authority_vouches_for_waits_for_the_persons_word() {
+    let server = server_with(&["--open", "--tls-self-signed"]).await;
+    let address = server.url.replace("http://", "https://");
+    let own = schatter_android::pure::identity_new("Olivia");
+    let start = |kept: Value| {
+        schatter_android::Engine::start(
+            serde_json::from_value(json!({
+                "identities": [{ "secret": own["secret"], "name": "Olivia" }],
+                "servers": [kept],
+                "cache": "/nonexistent",
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let wait = |engine: &schatter_android::Engine, t: &str, status: &str| -> Value {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            assert!(std::time::Instant::now() < until, "no {t} {status}");
+            let Some(text) = engine.next(std::time::Duration::from_millis(100)) else {
+                continue;
+            };
+            let update: Value = serde_json::from_str(&text).unwrap();
+            if update["t"] == t && (status.is_empty() || update["status"] == status) {
+                return update;
+            }
+            assert_ne!(update["status"], "ready");
+        }
+    };
+    let engine = start(json!({ "address": address }));
+    let asked = wait(&engine, "status", "failed");
+    assert_eq!(asked["why"], "core.conn.newServer");
+    assert_eq!(asked["changed"], false);
+    let id = asked["detail"].clone();
+    engine.send(
+        serde_json::from_value(
+            json!({ "area": "server", "t": "retry", "server": address, "id": id }),
+        )
+        .unwrap(),
+    );
+    let online = wait(&engine, "online", "");
+    assert_eq!(online["id"], id);
+    assert_eq!(online["by_key"], true);
+
+    let kept = json!({ "address": address, "pin": "ab".repeat(32), "by_key": true });
+    let refused = wait(&start(kept), "status", "failed");
+    assert_eq!(refused["why"], "core.conn.identityChanged");
+}
