@@ -69,8 +69,34 @@ the server and gets the same changes as soon as the server is updated.
   them, and the message says that they expired. Whoever opened a file
   before may have kept it. In the browser, the app, the Rust client and on
   Android; the server has to be updated first.
+- A photo sent without where it was taken now also loses what a phone puts
+  behind it: a film of the moment or further pictures, which say it again. In
+  the browser, the app and the Rust client; Android did so already.
+- For the server's operator: a file counts as 16 kB at least against the day,
+  a member's share and the quota, so a server with very many small ones shows
+  more in use than before.
+
+**Safety**
+- What is deleted is overwritten in the server's database, not only hidden. In
+  the journal beside it (`schatter.db-wal`) it can stay a while longer.
+  Text deleted before the update may still be in the file: stop the server and
+  run `VACUUM` on it once.
+- A ban that also refuses the network address no longer locks out members at
+  that address, and lifting the ban lifts that too.
+- One member can no longer slow the server down for everyone with very many
+  tiny files, or keep others' ephemeral messages from being shown.
+- A server's sound is played only if it is the one the server lists, so that
+  no server decides what another's button plays. In the browser and the app.
+- A microphone test stopped while the browser still asked for the microphone
+  no longer begins. In the browser and the app.
 
 **Connection**
+- A server whose name has several addresses is reached if one of them
+  answers. Before, broken IPv6 kept the Rust client and Android out.
+- In the browser, a server added in one tab no longer vanishes when another
+  tab hears from its servers.
+- An edit the connection broke off under comes back into the message box. In
+  the browser and the app.
 - A server that was away for longer than a minute and a half, for an
   update say, comes back by itself: it is tried every few minutes, and at
   once when you look at the window. Before, the app stayed offline until
@@ -111,6 +137,9 @@ the server and gets the same changes as soon as the server is updated.
   care of it. Older messages stay as they were and are marked "not
   encrypted". On a device with an older Schatter, encrypted messages show
   up as gibberish: update it.
+- Going back to a server no longer marks a direct message there as read that
+  you have not seen, nor does a channel hidden behind the direct messages. In
+  the browser and the app; for ephemeral messages in the Rust client too.
 - In the Rust client, what you type after opening another conversation from
   the bell goes into that one. Now and then it went to the bell instead.
 - One conversation can be muted, from the menu of the person it is with.
@@ -127,6 +156,9 @@ the server and gets the same changes as soon as the server is updated.
   client; a browser cannot do it.
 
 **Your identity**
+- Where the identity you chose for a server cannot be opened, nobody goes there,
+  and it says why. Before, your first identity went in its place, and the server
+  learned whose both are. In the Rust client and on Android.
 - The file you export can have a password on it, and does unless you choose
   otherwise. Without the password nobody can open it, you included: there is
   no way back from a forgotten one. Files without a password still work. In
@@ -201,6 +233,8 @@ the server and gets the same changes as soon as the server is updated.
   app, the Rust client and on Android.
 
 **Rust client**
+- On Linux a sound system that does not answer no longer stops calls and
+  connections when a screen is shared with its sound.
 - Whoever watches your screen sees it as it is now. A share of more than
   some six megabits a second fell further and further behind, after some
   minutes by a minute. What the connection does not carry is left out, not

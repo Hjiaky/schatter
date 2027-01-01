@@ -403,7 +403,7 @@ async fn a_call_says_why_it_ended() {
     let server = server().await;
     let (mut olivia, mut gus, den) = two(&server).await;
     // A channel there is none of: the server's own words.
-    gus.enter(&server, &"ab".repeat(16));
+    gus.enter(&server, &"ab".repeat(12));
     let call = gus.call("a refusal", |u| u["status"] == "idle").await;
     assert_eq!(call["why"], "voice.err.setup");
     assert!(call["detail"].as_str().is_some_and(|d| !d.is_empty()));
