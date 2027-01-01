@@ -543,6 +543,8 @@ export class ServerConn {
   /** An edit the server refused: the message and the text, for the composer to take back. */
   editRefused = $state<{ channel: string; id: string; content: string } | null>(null);
   private edits = new Map<string, string>();
+  /** Edits sent on a connection that ended before it answered: given back with the message, if they were not made. */
+  private lostEdits: { channel: string; id: string; content: string }[] = [];
   // What moderators can look up; filled on request.
   invites = $state<InviteInfo[]>([]);
   bans = $state<Ban[]>([]);
@@ -1158,6 +1160,11 @@ export class ServerConn {
     this.encChain.clear();
     for (const w of [...this.encWaits.values()]) w.done();
     this.failPending(t('core.conn.lostMessage'));
+    for (const [id, content] of this.edits) {
+      const channel = this.channelOf(id);
+      if (channel) this.lostEdits.push({ channel, id, content });
+    }
+    this.edits.clear();
     this.ephBrokeOff();
     if (wasReady) this.hooks.onDisconnected(this);
     if (this.disposed || this.status === 'needs_invite' || this.status === 'error') return;
@@ -2049,6 +2056,7 @@ export class ServerConn {
         break;
       case 'history':
         this.onHistory(msg.channel, msg.messages, msg.more, msg.more_after ?? false);
+        this.returnEdit(msg.channel);
         break;
       case 'read': {
         // Of a channel there is: a place kept per name a server makes up would be kept without end.
@@ -2426,7 +2434,7 @@ export class ServerConn {
           // The edit was not made: the text goes back to where it was typed.
           const content = this.edits.get(msg.ref)!;
           this.edits.delete(msg.ref);
-          const channel = Object.keys(this.logs).find((c) => this.logs[c].items.some((x) => x.id === msg.ref));
+          const channel = this.channelOf(msg.ref);
           if (channel) this.editRefused = { channel, id: msg.ref, content };
         }
         if (msg.ref && msg.ref === this.inviteAct) {
@@ -3183,6 +3191,21 @@ export class ServerConn {
     }
   }
 
+  /** The channel in whose loaded part this message is. */
+  private channelOf(id: string): string | undefined {
+    return Object.keys(this.logs).find((c) => this.logs[c].items.some((x) => x.id === id));
+  }
+
+  /** An edit nobody answered goes back into the composer, unless the message reads that way now. */
+  private returnEdit(channel: string): void {
+    const at = this.lostEdits.findIndex((e) => e.channel === channel && this.logs[channel]?.items.some((x) => x.id === e.id));
+    if (at < 0) return;
+    const [lost] = this.lostEdits.splice(at, 1);
+    if (this.logs[channel].items.find((x) => x.id === lost.id)?.content === lost.content) return;
+    this.editRefused = lost;
+    this.notice = t('core.conn.lostMessage');
+  }
+
   private onHistory(channel: string, all: Message[], more: boolean, moreAfter: boolean): void {
     this.onPage(channel, all, more, moreAfter);
     const log = this.logs[channel];
@@ -3723,6 +3746,16 @@ export class ServerConn {
     for (const w of [...this.ephWaits.values()]) w.fail(new Error(t('core.conn.brokeOff')));
   }
 
+  /** Forgets one shown message for the next: the first to run out of the author with the most, so that nobody's flood costs the others theirs. */
+  private ephForget(): void {
+    const of = new Map<string, number>();
+    const authorOf = (key: string) => key.slice(0, key.indexOf(' '));
+    for (const key of this.ephSeen.keys()) of.set(authorOf(key), (of.get(authorOf(key)) ?? 0) + 1);
+    const [most] = [...of].reduce((a, b) => (b[1] > a[1] ? b : a));
+    const theirs = [...this.ephSeen].filter(([key]) => authorOf(key) === most);
+    this.ephSeen.delete(theirs.reduce((a, b) => (b[1] < a[1] ? b : a))[0]);
+  }
+
   private onEph(e: Ephemeral): void {
     const info = this.info;
     if (!info || !this.me || typeof e !== 'object' || e === null) return;
@@ -3750,7 +3783,7 @@ export class ServerConn {
     if (this.ephSeen.has(once)) return;
     if (this.ephSeen.size >= EPH_SEEN_MAX) {
       for (const [key, until] of this.ephSeen) if (until < now) this.ephSeen.delete(key);
-      if (this.ephSeen.size >= EPH_SEEN_MAX) return;
+      if (this.ephSeen.size >= EPH_SEEN_MAX) this.ephForget();
     }
     const held = Object.values(this.ephemeral).flat();
     if (held.length >= EPH_ITEMS_MAX || held.filter((x) => x.author === e.author && !x.mine).length >= EPH_AUTHOR_MAX) return;

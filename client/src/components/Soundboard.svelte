@@ -1,10 +1,11 @@
 <script lang="ts">
   import { dismissable } from '../lib/actions';
   import { app } from '../lib/app.svelte';
+  import { bodyUpTo, sha256Hex } from '../lib/files';
   import { t } from '../lib/i18n.svelte';
   import { limitOf, type Role, type Sound } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
-  import type { LocalSound } from '../lib/sounds.svelte';
+  import { MAX_LOCAL_SOUND, type LocalSound } from '../lib/sounds.svelte';
   import { cleanName, nameError } from '../lib/util';
   import Icon from './Icon.svelte';
   import { cssColour, inkOn } from '../lib/colour';
@@ -65,8 +66,10 @@
 
   const fetchSound = (s: Sound) => async () => {
     const response = await fetch(`${conn.base}/api/file/${s.file}`);
-    if (!response.ok) throw new Error('gone');
-    return response.arrayBuffer();
+    const bytes = response.ok ? await bodyUpTo(response, MAX_LOCAL_SOUND) : null;
+    // The same key is the same sound on every server, so no server says what another's button plays.
+    if (!bytes || (await sha256Hex(bytes as BufferSource)) !== s.file) throw new Error('not this sound');
+    return bytes.buffer as ArrayBuffer;
   };
 
   async function addMine(e: Event) {
