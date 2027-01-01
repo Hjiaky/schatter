@@ -1,12 +1,15 @@
 # Design: encrypted channels and calls
 
-Status: proposal, 2027-01-01. Nothing of it is built. It waits for the decisions in §13; then the
+Status: proposal, 2027-01-01. Nothing of it is built. It waits for the decisions still open in §13; then the
 packages in §12 can start. Roadmap step 4 in [ARCHITECTURE.md](../ARCHITECTURE.md#roadmap).
 
 Decided by the operator on 2027-01-01 and taken as given here:
 
 - Encryption is chosen when a channel is made, and can never be turned off for that channel.
 - New members do not see messages from before they joined; the server cannot search there.
+- Whoever shares a screen in an encrypted call may choose, for that share, to send it unencrypted. Sealed
+  is the default. So "never turned off" holds for text, voice, cameras and the sound of a share, and not
+  for the picture of a screen whose sharer chose otherwise (§8).
 
 ## 1. The design in short
 
@@ -40,7 +43,7 @@ is for. What we lose is in §3, what the alternative costs in §13, decision 1.
 | Who | Channels today | Encrypted channel |
 |---|---|---|
 | Whoever reads the database, a backup or the disk | reads everything | who, when, which of nine sizes |
-| The operator, or someone who took the server over, watching | reads and hears everything | the same, and who is in a call, who talks when, how large pictures are |
+| The operator, or someone who took the server over, watching | reads and hears everything | the same, and who is in a call, who talks when, how large pictures are; and the picture of a screen shared "not encrypted" |
 | Such a server, lying | can withhold and reorder, not forge | the same; can also keep people out, cut a group in two that no longer hear each other, and show a *newcomer* a false group (§3) |
 | Members not let in; admins and the owner among them | admins read everything | the name of the channel and who is in it |
 | Someone who was let in later | reads everything from before | nothing from before |
@@ -248,7 +251,8 @@ client, from stage 1, looks at each frame last of all, where it leaves (`Vault::
 in the web client): a frame that names a 32-digit id goes out only if its kind is on a short list, and
 where it carries content, only sealed. What is not on the list does not go: in stage 1 no file, no game,
 no title, and no joining of a call. Later, media leaves only through SFrame, and comes in only so. There is
-one exception, if the operator wants it: a share that its sharer chose to send in the clear (§8).
+one exception: the picture of a screen that its sharer chose, by a press, to send in the clear (§8). The rule
+in F is worded with it from the start.
 
 **A channel that goes missing.** A server can still show *another* channel with the same name, and its
 head does not say "Encrypted". So a device remembers the encrypted channels it holds state for. If one is
@@ -414,23 +418,30 @@ bit rate (`cbr=1`). Pauses stay pauses.
 
 **Cost.** About 28 bytes a frame, so 11 kbit/s on each voice, next to nothing on pictures.
 
-**Codecs.** VP8 and nothing else: one clear byte, no escaping, every step tried. H.264 would need more (E6).
+**Codecs.** Sealed pictures are VP8 and nothing else: one clear byte, no escaping, every step tried. H.264
+would need more (E6).
 
-**A share in the clear (proposed, open; decision 8).** Whoever shares a screen chooses for that share.
-Sealed is the default. In the clear it may use what today's streaming uses, H.264 and the graphics card,
-and the server can see and hear it. Only the screen and its sound have that choice; voice and cameras
-never do.
+**A share in the clear.** Whoever shares a screen can choose "not encrypted" for it, and then it may use
+what today's streaming uses, H.264 and the graphics card. That is a stopgap until sealed H.264 exists.
 
-- The choice is the sharer's press, and a server cannot make it up. Their identity signs
-  `schatter-share-clear-v1\n{server_id}\n{channel_id}\n{generation}\n{epoch}\n{key id of their voice in this call}\n{number of the share}`.
-  A receiver shows unsealed pictures only from a sharer whose statement holds for the call they are in, and
-  only with a higher number than the last. For the sharer's own client the press is the one exception at
-  the exit (§4.6). If the epoch changes meanwhile, it signs anew.
-- Everybody sees "not encrypted" on the tile for as long as it lasts, the sharer too.
-- What it cannot do: the pictures themselves are not signed. While such a share runs, and after it until
-  the sharer leaves the call, a server could show others under the sharer's name, always with that mark.
-- It softens "can never be turned off for that channel", for one share at a time. In ordinary channels
-  there is no such choice, since they have no group and so no key.
+- **Only the picture of a screen**, for one share. Voice, cameras and the sound of the share stay sealed.
+  The choice is never remembered, there is no setting for it, and nothing a server sends makes it or
+  suggests it. It is the one exception at the exit (§4.6), and only the sharer's press opens it.
+- **A statement** says so to the others: signed by the sharer's identity and sealed with the live key,
+  `schatter-share-clear-v1\n{server_id}\n{channel_id}\n{generation}\n{epoch}\n{key id of their voice}\n{ts}`.
+  The key id names the call. It is sent again every 20 seconds and when the epoch changes. A receiver
+  draws unsealed pictures of that person only for 60 seconds after one that holds, by its own clock, and
+  takes only one with a later `ts` than the last.
+- **Two paths.** "Encrypted" stands only on pictures that opened under the sharer's key id. An unsealed one
+  is never drawn there, only on a tile that says "Not encrypted: the server can see this picture and could
+  replace it", for the sharer too.
+- **What is left.** That sentence is meant as it stands: the pictures are not signed. A server can show
+  others under that name while the share runs and up to a minute after it, and for somebody new in the call
+  as long as it has recorded statements to play, always under that mark.
+
+**To be measured**, to tune this stage and not as a condition for it: VP8 on the processor at 1080p60,
+1080p30 and 720p60 beside a running game, in Electron and the native client; the same in two sizes; a
+change of key during a share; what sealed H.264 still lacks after E6 and E7.
 
 | Claim | Verified 2027-01-01 | Only assumed |
 |---|---|---|
@@ -457,10 +468,11 @@ New frames, all behind the feature `mls`:
 | `mls_log {channel, from}` | the commits since an epoch, in pages | may read it |
 | `mls_commit {channel, generation, epoch, commit, info, welcome?, act?}` | the next epoch | below |
 | `mls_restart {channel, generation, info, sig}` | a new group for the channel (§4.5) | by a keeper of the group there is, generation one higher |
+| `share_clear {channel, data}` | the sealed statement of a share in the clear (§8), passed on to the call | size, shares a screen there, 5 at once and one every 10 seconds |
 | `mls_bad {channel, generation, epoch, hash}` | "I cannot take this commit" | the hash is of a commit it keeps; once a device and commit; shown to keepers |
 
 To clients: `mls_commit`, `mls_welcome`, `mls_due` (with the signed action behind it), `mls_stale`,
-`mls_device` (to one's own devices). `channel_create` gets `enc: 2`, the id, and the first group state, in
+`mls_device` (to one's own devices), `share_clear`. `channel_create` gets `enc: 2`, the id, and the first group state, in
 one signed action.
 
 **The server follows each group from outside** (OpenMLS's `PublicGroup`): members' public keys, no
@@ -554,7 +566,7 @@ none, and heard nothing. One clear byte of an ordinary VP8 picture was as good a
 
 **E6. H.264**, page to page. With 3 clear bytes and escaping: 140 of 140 (Chromium), 141 of 141
 (Electron). Without escaping: 138 of 139, and 55 of 138 in Electron, as chance had it. With only the
-header byte clear: 2 of 139. So both are needed. Not planned (§8), kept for whoever asks again.
+header byte clear: 2 of 139. So both are needed. Not in the first calls (§8).
 
 **E7. The core and the server with H.264 shaped like that**: 22 of 22 pictures, byte for byte.
 
@@ -656,7 +668,8 @@ against C's interface and are merged after it. The server lists the feature `mls
    reactions, deletions, mentions, ephemeral text, restart. This is the smallest that is useful alone.
    An encrypted voice channel cannot be made yet, since a channel could not change later.
 2. **Files**, then handing on history and missed keys.
-3. **Calls.** Encrypted voice channels: voice, screens, cameras, stills.
+3. **Calls.** Encrypted voice channels, in one piece: voice, cameras, stills, screens in VP8, and the share
+   in the clear. Voice without screens is not worth a stage.
 4. Games, and direct messages with `enc: 2`.
 
 ## 13. Decisions for the operator
@@ -687,11 +700,8 @@ against C's interface and are merged after it. The server lists the feature `mls
    key of its calls; a member together with a hostile server could listen unseen. b) Every call has keys
    of its own, made anew as people come and go; whoever listens is shown, but joining takes longer and
    more can go wrong. **Recommended: a, and b later if it is missed.**
-8. **Sharing a screen in an encrypted call** (can wait too). Sealed always means VP8, where the processor
-   does the work. a) Sealed unless the sharer chooses "not encrypted" for that one share: can be smoother and
-   cheaper for games, marked for everybody, and the server can watch it. b) Always sealed; "encrypted"
-   then has no exception. Both are more modest than sealed H.264, which is not proposed. **Recommended:
-   a**, if "never turned off" may have this one exception, which only you can say; otherwise b.
+8. **Sharing a screen unencrypted in an encrypted call.** Decided: the sharer's choice, for each share,
+   sealed by default (§8).
 9. **Reactions.** a) Visible to the server, as in direct messages. b) Hidden too; the server could not
    count them, and every client would have to. **Recommended: a.**
 10. **Size.** 100 people with 200 devices for each encrypted channel. More is possible and needs another
