@@ -48,21 +48,76 @@ fn people_come_write_and_go() {
     w.rest();
     w.agree(&[0, 1, 2, 3, late, second]);
     // Taken out by the server's word: nobody writes until it is done.
+    let c = w.channel.clone();
     let act = w.act(1, &[1, 2, 3]);
-    let mut act = act;
-    act.act = act.act.replace("subjects", "was");
-    act.sig = sign(
-        1,
-        &schatter_proto::act_payload(&w.server.id, &act.id, act.ts, &act.act),
-    );
-    w.server.remove(&w.channel.clone(), &user(4), Some(act));
+    w.server.remove(&c, &user(4), Some(act));
     w.settle();
     w.rest();
+    assert!(!w.server.rooms[&c].group.roster().unwrap().has(&user(4)));
     w.agree(&[0, 1, 2, 3, second]);
     // The server tells them nothing more; the client has the signed action.
     let out = w.devs[late].machine.ended(&w.channel.clone(), w.now);
     w.done(late, out);
     assert_eq!(w.status(late), Some(Status::Closed));
+}
+
+/// What is signed has to say that somebody goes, or nobody is taken out.
+#[test]
+fn a_removal_says_who_goes() {
+    let mut w = World::with(&[1, 2, 3, 4, 5]);
+    let c = w.channel.clone();
+    let mut said = |by: u8, act: serde_json::Value| {
+        let (id, act) = ("act00000000000000000x".to_owned(), act.to_string());
+        let payload = schatter_proto::act_payload(&w.server.id, &id, w.now, &act);
+        let (user, ts, sig) = (Some(user(by)), w.now, sign(by, &payload));
+        let act = Some(schatter_mls::wire::Act {
+            user,
+            id,
+            ts,
+            act,
+            sig,
+        });
+        for device in 0..5 {
+            let (channel, users, act) = (c.clone(), vec![self::user(3)], act.clone());
+            let due = Frame::MlsDue {
+                channel,
+                users,
+                devices: vec![],
+                act,
+            };
+            w.server.lie(device, due);
+        }
+        // The server's own list has to say so too, or it takes no commit.
+        w.server
+            .rooms
+            .get_mut(&c)
+            .unwrap()
+            .list
+            .remove(&self::user(3));
+        w.settle();
+        w.rest();
+        w.server.rooms[&c]
+            .group
+            .roster()
+            .unwrap()
+            .has(&self::user(3))
+    };
+    let list = |channel: &str, perm: &str, people: &[u8]| {
+        let people: Vec<String> = people.iter().map(|p| format!("u:{}", user(*p))).collect();
+        serde_json::json!({"k": "acl_set", "channel": channel, "perm": perm, "subjects": people})
+    };
+    let here = "c4".repeat(16);
+    for act in [
+        list(&here, "view", &[1, 2, 3, 4, 5]),
+        list(&"c5".repeat(16), "view", &[1, 2, 4, 5]),
+        list(&here, "send", &[1, 2, 4, 5]),
+        serde_json::json!({"k": "kick", "user": user(4)}),
+        serde_json::json!({"k": "leave"}),
+        serde_json::json!({"k": "role", "user": user(3), "role": "member"}),
+    ] {
+        assert!(said(1, act.clone()), "{act}");
+    }
+    assert!(!said(3, serde_json::json!({"k": "leave"})));
 }
 
 #[test]

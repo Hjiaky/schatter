@@ -2,7 +2,7 @@
 
 Status: decided on 2027-01-01 (§13). Package F of §12 is built, the crate `mls/`; nothing uses it yet and no
 server lists `mls`. Everything is built on the branch `claude/channel-e2ee` until the operator says otherwise.
-The frames as they are: [ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-planned-not-served). Where
+The frames as they are: [ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-a-trial). Where
 building it showed something to be otherwise than designed, the text here was changed; §10 ("Tried while
 building F") says what. Roadmap step 4 in [ARCHITECTURE.md](../ARCHITECTURE.md#roadmap).
 
@@ -478,7 +478,7 @@ says so. Reading works there.
 
 New frames, all behind the feature `mls`. As they are, with what came while building (`mls_hello`, which says
 which device a connection is, and `mls_packages`), they stand in
-[ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-planned-not-served):
+[ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-a-trial):
 
 | From a client | What | Checked |
 |---|---|---|

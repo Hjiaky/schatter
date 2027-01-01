@@ -1978,19 +1978,19 @@ impl Machine {
 }
 
 impl Channel {
-    /// Somebody was taken out at the server. What is signed has to name
-    /// them; what nobody signed (a device away for 90 days) is the server's
+    /// Somebody was taken out at the server. What is signed has to say so
+    /// ([`takes_out`]); what nobody signed (a device away for 90 days) is the server's
     /// word, as the removal itself is.
     fn owe(&mut self, server: &str, users: Vec<String>, devices: Vec<String>, act: Option<&Act>) {
         let Some(group) = &self.group else {
             return;
         };
+        let channel = &group.place.channel;
         let signed = act.is_none_or(|a| {
             let by = a.user.as_deref().unwrap_or_default();
-            let names = |id: &String| id == by || a.act.contains(id.as_str());
             proto::one_line(&a.id)
                 && proto::verify(by, &proto::act_payload(server, &a.id, a.ts, &a.act), &a.sig)
-                && users.iter().all(names)
+                && users.iter().all(|user| takes_out(a, channel, user))
         });
         if !signed {
             return;
@@ -2003,6 +2003,28 @@ impl Channel {
         let devices = devices.into_iter().filter(|d| here.contains(d));
         self.owed_devices.extend(devices.take(MAX_DEVICES));
         self.dirty = true;
+    }
+}
+
+/// Whether the action `act` takes `user` out of `channel`: they left, were
+/// kicked or banned, or are not on the list of who may see it. That list
+/// names who stays.
+fn takes_out(act: &Act, channel: &str, user: &str) -> bool {
+    let Ok(said) = serde_json::from_str::<serde_json::Value>(&act.act) else {
+        return false;
+    };
+    match said["k"].as_str() {
+        Some("leave") => act.user.as_deref() == Some(user),
+        Some("kick" | "ban") => said["user"] == user,
+        Some("acl_set") => {
+            let stays = format!("u:{user}");
+            said["channel"] == channel
+                && said["perm"] == "view"
+                && said["subjects"]
+                    .as_array()
+                    .is_some_and(|list| !list.iter().any(|s| *s == stays))
+        }
+        _ => false,
     }
 }
 

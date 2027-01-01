@@ -448,12 +448,14 @@ time, can read everything the two wrote that they have a copy of. And who
 writes to whom, when, which of nine sizes, what answers what, reactions and
 how far each has read stay visible to the server.
 
-### Encrypted channels (planned, not served)
+### Encrypted channels (a trial)
 
-**No server lists `mls` yet, and nothing below is answered.** What exists is the crate `mls/`
+**A server lists `mls` only when it is started with `--trial-encrypted-channels`**, off by default, until
+every client here can open such channels. Without it every frame below is refused as `unsupported`, no
+encrypted channel can be made, and nobody is told of those there are. All of it is built on the crate `mls/`
 (`schatter-mls`): the groups, the rules, what a device does, the sealing, what may leave a client, a
-server in memory for tests, and the same built for the browser. Server and clients are built on it in
-turn. Why it is as it is: [design/channel-encryption.md](design/channel-encryption.md).
+server in memory for tests, and the same built for the browser. Text only, so far: no files, games, voice
+or titles. Why it is as it is: [design/channel-encryption.md](design/channel-encryption.md).
 
 An encrypted channel is an MLS group (RFC 9420, suite `0x0011`: X25519 with ML-KEM-768, AES-256-GCM,
 SHA-384, Ed25519) whose members are **devices**. Each epoch of the group gives the key its messages are
@@ -467,7 +469,7 @@ All bytes are base64 in its one spelling. *generation* counts the groups a chann
 
 | From a client | |
 |---|---|
-| `mls_hello {key}` | after `ready`: which of its person's devices this connection is. Answered with `mls_ready`, and the welcomes that wait. Until then the connection is told nothing of encrypted channels |
+| `mls_hello {key}` | once, after the first `ready`: which of its person's devices this connection is. Answered with `ready` again if there are encrypted channels to see, `mls_gone` for each one is no longer in, `mls_ready`, and the welcomes that wait, in this order. Until then the connection is told nothing of encrypted channels. A second one is refused, so that whoever says it at every `ready` does not go in a circle |
 | `mls_device {key, kind, ts, sig, package}` | states a device (`schatter-device-v1`), or replaces its key package |
 | `mls_device_del {key, ts, sig}` | takes one of one's own back (`schatter-device-del-v1`); the same statement is not taken again |
 | `mls_packages {channel, users}` | the key packages of people a keeper is about to let in |
@@ -479,7 +481,7 @@ All bytes are base64 in its one spelling. *generation* counts the groups a chann
 
 | From the server | |
 |---|---|
-| `mls_ready {devices, channels}` | one's own devices, each with the SHA-256 of the key package the server has; for each encrypted channel one may read `{channel, generation, epoch, welcome?}` |
+| `mls_ready {devices, channels}` | one's own devices, each with the SHA-256 of the key package the server has and when it was last here (`seen`); for each encrypted channel one may read `{channel, generation, epoch, welcome?}` |
 | `mls_state {channel, generation, epoch, welcome?}` | the same of a channel that came |
 | `mls_device {user, key, kind, ts, sig, package, gone?}` | to one's other devices |
 | `mls_packages {channel, packages: [{user, package}]}` | |
@@ -491,6 +493,20 @@ All bytes are base64 in its one spelling. *generation* counts the groups a chann
 | `mls_stale {channel, generation, epoch}` | a commit or a message was made under another epoch than this |
 | `mls_restart {channel, user, generation, state, sig}` | a keeper began the group anew |
 | `mls_bad {channel, generation, epoch, hash, user}` | to keepers |
+| `mls_gone {channel, act?}` | one is no longer in this channel, or it was deleted: the signed action behind it (`acl_set`, `kick`, `ban`, `leave`, `channel_delete`). As it happens, and after each `mls_hello` for 90 days. A client checks the signature and what it says, and then counts the channel as ended (`Machine::ended`) and not as missing |
+
+**When something is refused.** A commit or a restart is refused with an `error` whose `ref` is the channel's
+id (`Machine::refused`); every other frame with the frame's name as `ref`. A commit for another epoch than
+the current one is answered with `mls_stale` alone. A message, an edit or an ephemeral message that is
+written under another epoch, or while somebody is still to be taken out, gets `mls_stale` and then an `error`
+with the code `mls_stale` and the message's id: it is sealed anew at the next change of the channel's status,
+without a word to the person.
+
+**Seeing and reading.** Whoever is on the channel's list reads it. Owner and admins who are not on it have
+its row in `ready`, with an empty `can`, no `last_seq` and no `read_seq`, and nothing else of it. The list is
+`acl_set` of `view`, people alone (`u:{id}`), never empty. Somebody new comes onto it only with a keeper's commit
+or restart; taken off by an `act` as well, of a keeper, an admin or the owner. Keepers may ask for it
+(`acl_get`). Such an `act` may have 8192 bytes, since a hundred people do not fit 4096.
 
 A channel is made by `channel_create` with `"enc":2`, `id` and `state` (the SHA-256 of the group's public
 state, `Founding::hash`) in the signed action, and the state itself beside it in the frame.
