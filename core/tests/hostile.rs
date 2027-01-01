@@ -6226,7 +6226,7 @@ mod channels {
         }
         mo.again(&server, false).await;
         mo.access(&c, named()).await;
-        mo.session().accept(&c).await.unwrap();
+        mo.session().accept(&c, &[eve.id()]).await.unwrap();
         mo.open(&c).await;
         let said = mo.session().say(&c, "fine", None).await.unwrap();
         eve.reads(&c, &said, "fine").await;
