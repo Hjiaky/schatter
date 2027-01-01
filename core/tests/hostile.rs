@@ -6024,3 +6024,355 @@ mod sealed {
         }
     }
 }
+
+/// Encrypted channels, with a server that lies about them. The honest ones
+/// are in `channels.rs`.
+#[path = "common/hub.rs"]
+mod hub;
+
+mod channels {
+    use std::time::Duration;
+
+    use super::hub::{Person, Shared, now, two};
+    use schatter_core::wire::{Access, Broken, Frame, Request, Shut};
+    use schatter_core::{Event, Seal};
+    use serde_json::{Value, json};
+
+    /// What `user` is sent, and then something that is heard after it.
+    async fn lied(server: &Shared, p: &mut Person, frames: &[Value]) {
+        for frame in frames {
+            server.lock().send_to(&p.id(), frame);
+        }
+        let mark = schatter_core::new_id().unwrap();
+        let poked = json!({"t": "poked", "id": mark});
+        server.lock().send_to(&p.id(), &poked);
+        let what = frames.first().map(Value::to_string).unwrap_or_default();
+        let heard = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match p.session.as_mut().unwrap().next().await.unwrap() {
+                    Event::Frame(Frame::Poked { id }) if id == mark => return,
+                    Event::Frame(frame) => {
+                        p.state.apply(&frame);
+                        p.frames.push(frame);
+                    }
+                    Event::Closed(why) => panic!("{why:?}"),
+                    _ => {}
+                }
+            }
+        });
+        heard.await.unwrap_or_else(|_| panic!("it hung on {what}"));
+    }
+
+    /// Whatever a server calls it, an id of 32 digits is an encrypted
+    /// channel, and what comes there in the clear is not shown.
+    #[tokio::test]
+    async fn words_in_the_clear_are_not_shown() {
+        let server = Shared::start().await;
+        let (mut olivia, mut mo, c) = two(&server).await;
+        let real = olivia.session().say(&c, "real", None).await.unwrap();
+        mo.reads(&c, &real, "real").await;
+        let id = "msg00000000000000009";
+        let (ts, key) = (now(), server.key.id());
+        let sig = |of: &str| olivia.me.sign(of);
+        // She signed each of these. Only that they were sealed is missing.
+        let m = json!({"t": "message", "m": {"seq": 90, "id": id, "channel": c,
+            "author": olivia.id(), "content": "clear", "ts": ts, "at": ts,
+            "sig": sig(&schatter_proto::message_payload(key, &c, id, ts, "clear"))}});
+        let edit = json!({"t": "edited", "channel": c, "id": real, "content": "clear",
+            "edit": {"ts": ts + 1000, "sig":
+                sig(&schatter_proto::edit_payload(key, &c, &real, ts + 1000, "", "clear"))}});
+        let eph = json!({"t": "eph", "e": {"id": id, "channel": c, "author": olivia.id(),
+            "content": "clear", "ts": ts, "at": ts, "ttl": 60,
+            "sig": sig(&schatter_proto::ephemeral_payload(key, &c, id, ts, 60, "", "clear"))}});
+        let mut page = m.clone();
+        page["m"]["id"] = json!("msg00000000000000008");
+        let page = json!({"t": "history", "channel": c, "messages": [page["m"]]});
+        let row = json!({"t": "channel", "channel": {"id": c, "name": "open to all",
+            "kind": "text", "last_seq": 1, "can": ["send"]}});
+        lied(&server, &mut mo, &[row, m, edit, eph, page]).await;
+        assert!(!format!("{:?}", mo.state).contains("clear"));
+        let m = mo
+            .message(&c, id)
+            .unwrap_or_else(|| panic!("{:#?}", mo.frames));
+        assert_eq!((m.seal, m.shut), (Seal::Shut, Some(Shut::Form)));
+        assert!(mo.frames.iter().any(|f| matches!(f, Frame::Eph { e }
+            if e.seal == Seal::Shut && e.content.is_empty())));
+        // Nor is anything written there in the clear after all that.
+        mo.session().say(&c, "a secret", None).await.unwrap();
+        lied(&server, &mut mo, &[]).await;
+        olivia
+            .until("it", |p| {
+                p.state.log(&c).is_some_and(|l| l.messages.len() == 2)
+            })
+            .await;
+        assert!(!format!("{:?}", server.lock().heard).contains("a secret"));
+    }
+
+    /// Words put between others later, under a key that was over: closed
+    /// where a message before them is of a later stretch, whichever page came
+    /// first. And a new one under an old key is not new.
+    #[tokio::test]
+    async fn a_message_put_in_later_is_closed() {
+        let server = Shared::start().await;
+        let (mut olivia, mut mo, c) = two(&server).await;
+        let old = olivia.session().say(&c, "old", None).await.unwrap();
+        mo.reads(&c, &old, "old").await;
+        let both = [olivia.id(), mo.id()];
+        let act = olivia.session().name_keepers(&c, &both).await.unwrap();
+        olivia.acted(&act).await;
+        mo.until("the keeper", |p| p.of(&c).keeper).await;
+        let new = olivia.session().say(&c, "new", None).await.unwrap();
+        mo.reads(&c, &new, "new").await;
+        let (mut first, second) = {
+            let hub = server.lock();
+            (hub.messages[0].clone(), hub.messages[1].clone())
+        };
+        mo.state.clear_log(&c);
+        // The old one, as if it had been written after the new one.
+        first["seq"] = json!(50);
+        let page = |m: &Value| json!({"t": "history", "channel": c, "messages": [m], "more": true});
+        lied(&server, &mut mo, &[page(&first)]).await;
+        assert_eq!(mo.message(&c, &old).unwrap().seal, Seal::Open);
+        lied(&server, &mut mo, &[page(&second)]).await;
+        let m = mo.message(&c, &old).unwrap();
+        assert_eq!((m.shut, m.content.as_str()), (Some(Shut::Old), ""));
+        assert_eq!(mo.message(&c, &new).unwrap().content, "new");
+        // Handed out again as a new one.
+        mo.state.clear_log(&c);
+        lied(&server, &mut mo, &[json!({"t": "message", "m": first})]).await;
+        assert_eq!(mo.message(&c, &old).unwrap().shut, Some(Shut::Old));
+        // Under another name, or in another channel, it does not open.
+        for (key, value) in [("author", mo.id()), ("id", "msg00000000000000007".into())] {
+            let mut m = second.clone();
+            m[key] = json!(value);
+            lied(&server, &mut mo, &[page(&m)]).await;
+            let m = mo.message(&c, m["id"].as_str().unwrap()).unwrap();
+            assert_eq!(m.shut, Some(Shut::Damaged), "{key}");
+        }
+    }
+
+    /// A channel that is gone without a signed word of who ended it is
+    /// missing, and its keys stay; an older word of somebody's is none.
+    #[tokio::test]
+    async fn a_channel_that_goes_missing_is_said_to() {
+        let server = Shared::start().await;
+        let (olivia, mut mo, c) = two(&server).await;
+        let said = olivia.session().say(&c, "kept", None).await.unwrap();
+        mo.reads(&c, &said, "kept").await;
+        let (key, id) = (server.key.id(), "act0000000000000001");
+        let act = |ts: i64, text: Value| {
+            let text = text.to_string();
+            let sig = olivia
+                .me
+                .sign(&schatter_proto::act_payload(key, id, ts, &text));
+            json!({"user": olivia.id(), "id": id, "ts": ts, "act": text, "sig": sig})
+        };
+        let list = |people: &[String]| {
+            let people: Vec<String> = people.iter().map(|u| format!("u:{u}")).collect();
+            json!({"k": "acl_set", "channel": c, "perm": "view", "subjects": people})
+        };
+        let hour = 60 * 60 * 1000;
+        let mut forged = act(now(), json!({"k": "channel_delete", "id": c}));
+        forged["sig"] = json!("00".repeat(64));
+        let listed = server.lock().heard.len();
+        assert!(listed > 0);
+        for lie in [
+            Value::Null,
+            forged,
+            // From before he came: every list of then lacks him.
+            act(now() - hour, list(&[olivia.id()])),
+            act(now(), list(&[olivia.id(), mo.id()])),
+            act(now(), json!({"k": "channel_delete", "id": "c5".repeat(16)})),
+            act(now(), json!({"k": "channel_update", "id": c, "name": "x"})),
+            act(now(), json!({"k": "leave"})),
+            act(now(), json!({"k": "kick", "user": olivia.id()})),
+        ] {
+            let gone = json!({"t": "mls_gone", "channel": c, "act": lie});
+            lied(&server, &mut mo, &[gone]).await;
+            let missing: Vec<_> = mo.state.missing().cloned().collect();
+            assert_eq!(missing.len(), 1, "{lie}");
+            assert_eq!(missing[0].name, "plans");
+            assert!(mo.state.channel(&c).is_none());
+            // What is written there now goes nowhere.
+            let said = mo.session().say(&c, "x", None).await.unwrap();
+            assert_eq!(mo.refused(&said).await, "enc_closed");
+            // It is there again after all.
+            mo.again(&server, false).await;
+            mo.open(&c).await;
+            assert_eq!(mo.state.missing().count(), 0);
+        }
+        // A `ready` without it, and a server that lists no such thing any
+        // more, also after the program was started again.
+        let me = mo.id();
+        let ready = json!({"t": "ready", "me": {"id": me, "name": "x", "role": "member"},
+            "server": {"id": key, "name": "Hub", "features": ["mls"]}, "channels": []});
+        lied(&server, &mut mo, &[ready]).await;
+        assert_eq!(mo.state.missing().count(), 1);
+        server.lock().serves = false;
+        mo.again(&server, true).await;
+        mo.until("missing", |p| p.state.missing().count() == 1)
+            .await;
+        server.lock().serves = true;
+        mo.again(&server, true).await;
+        mo.open(&c).await;
+        mo.page(&c).await;
+        mo.reads(&c, &said, "kept").await;
+        // Let go of by its person, it is no longer said.
+        lied(
+            &server,
+            &mut mo,
+            &[json!({"t": "channel_deleted", "id": c})],
+        )
+        .await;
+        mo.session().forget_channel(&c).await.unwrap();
+        mo.until("let go", |p| p.state.missing().count() == 0).await;
+        assert!(mo.state.encrypted(&c).is_none());
+    }
+
+    /// A server that answers everything written with "too late", names epochs
+    /// that never come and gives the same page for ever is asked so often and
+    /// no more.
+    #[tokio::test]
+    async fn a_server_cannot_make_a_client_go_in_circles() {
+        let server = Shared::start().await;
+        let (mut olivia, mut mo, c) = two(&server).await;
+        let first = olivia.session().say(&c, "x", None).await.unwrap();
+        mo.reads(&c, &first, "x").await;
+        // It is read up to there, and the pages lead nowhere.
+        let read = Request::Read {
+            channel: c.clone(),
+            seq: 1,
+        };
+        mo.session().request(read).await.unwrap();
+        mo.until("read", |p| {
+            p.frames.iter().any(|f| matches!(f, Frame::Read { .. }))
+        })
+        .await;
+        drop(mo.session.take());
+        for _ in 0..3 {
+            first_reads(&mut olivia, &c).await;
+        }
+        server.lock().circles = true;
+        server.lock().heard.clear();
+        mo.again(&server, false).await;
+        mo.open(&c).await;
+        let stale =
+            |epoch: u64| json!({"t": "mls_stale", "channel": c, "generation": 1, "epoch": epoch});
+        for n in 0..50 {
+            lied(&server, &mut mo, &[stale(9 + n)]).await;
+        }
+        mo.session().say(&c, "late", None).await.unwrap();
+        for n in 0..50 {
+            lied(&server, &mut mo, &[stale(n)]).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let hub = server.lock();
+        let count = |t: &str| hub.heard.iter().filter(|f| f["t"] == *t).count();
+        assert!(count("history") <= 4, "{}", count("history"));
+        assert!(count("mls_log") <= 60, "{}", count("mls_log"));
+        assert!(count("send") <= 2, "{}", count("send"));
+        drop(hub);
+        assert!(!format!("{:?}", server.lock().heard).contains("late\""));
+    }
+
+    async fn first_reads(olivia: &mut Person, c: &str) {
+        let id = olivia.session().say(c, "y", None).await.unwrap();
+        olivia.reads(c, &id, "y").await;
+    }
+
+    /// Changes nobody may make, and bytes that are none: nothing is written
+    /// under what they lead to, and the session goes on.
+    #[tokio::test]
+    async fn a_change_that_is_none_closes_the_channel_and_no_more() {
+        let server = Shared::start().await;
+        let (_olivia, mut mo, c) = two(&server).await;
+        let epoch = server.lock().mls.rooms[&c].at().epoch;
+        let commit = json!({"t": "mls_commit", "channel": c, "generation": 1, "epoch": epoch,
+            "commit": "AAECAwQF"});
+        lied(&server, &mut mo, &[commit]).await;
+        mo.until("broken", |p| {
+            matches!(
+                p.of(&c).access,
+                Access::Broken {
+                    why: Broken::Split | Broken::Rules
+                } | Access::Waiting { .. }
+            )
+        })
+        .await;
+        let _ = mo.session().say(&c, "a secret", None).await;
+        lied(&server, &mut mo, &[]).await;
+        assert!(server.lock().messages.is_empty());
+        // A connection later it is as it was.
+        mo.again(&server, false).await;
+        mo.open(&c).await;
+        let said = mo.session().say(&c, "fine", None).await.unwrap();
+        mo.reads(&c, &said, "fine").await;
+    }
+
+    /// Every frame of an honest life, damaged and out of place, thousands of
+    /// them, and channels by the hundred: the session stays, what it holds
+    /// has an end, and nothing it then says is in the clear.
+    #[tokio::test]
+    async fn damaged_frames_of_groups_end_nothing() {
+        let server = Shared::start().await;
+        server.lock().record = Some(Vec::new());
+        let (mut olivia, mut mo, c) = two(&server).await;
+        mo.again(&server, true).await;
+        mo.open(&c).await;
+        for p in [&mut olivia, &mut mo] {
+            first_reads(p, &c).await;
+        }
+        let honest = server.lock().record.take().unwrap();
+        let kinds: std::collections::BTreeSet<&str> =
+            honest.iter().filter_map(|f| f["t"].as_str()).collect();
+        assert!(kinds.len() >= 6, "{kinds:?}");
+        let mut seed = 0x5eed_u64;
+        let mut below = |n: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % n.max(1)
+        };
+        let mut lies = Vec::new();
+        for n in 0..3000 {
+            let mut frame = honest[below(honest.len())].clone();
+            // Every tenth as it was: an honest frame at another time.
+            if n % 10 != 0 {
+                let Value::Object(map) = &mut frame else {
+                    continue;
+                };
+                let keys: Vec<String> = map.keys().filter(|k| *k != "t").cloned().collect();
+                let key = &keys[below(keys.len())];
+                let value = map.get_mut(key).unwrap();
+                *value = match (&*value, below(4)) {
+                    (Value::String(text), 0..3) if !text.is_empty() => {
+                        let at = below(text.len());
+                        let with = ["A", "", "=", "zz"][below(4)];
+                        let (left, right) = text.split_at(at);
+                        json!(format!("{left}{with}{}", right.get(1..).unwrap_or("")))
+                    }
+                    (Value::Number(_), k) => json!([0_u64, 1, 2, u64::from(u32::MAX)][k]),
+                    (_, 0) => json!([]),
+                    (_, 1) => json!({}),
+                    (value, _) => value.clone(),
+                };
+            }
+            lies.push(frame);
+        }
+        for some in lies.chunks(50) {
+            lied(&server, &mut mo, some).await;
+        }
+        let rows: Vec<Value> = (0..300)
+            .map(|n| json!({"t": "mls_state", "channel": format!("{n:032x}"), "generation": 1, "epoch": 0}))
+            .collect();
+        lied(&server, &mut mo, &rows).await;
+        let _ = mo.session().say(&c, "a secret", None).await;
+        lied(&server, &mut mo, &[]).await;
+        assert!(!format!("{:?}", server.lock().heard).contains("a secret"));
+        // And after all of it an honest connection brings it back.
+        mo.again(&server, false).await;
+        mo.open(&c).await;
+        let said = mo.session().say(&c, "fine", None).await.unwrap();
+        olivia.reads(&c, &said, "fine").await;
+    }
+}

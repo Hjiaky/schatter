@@ -416,7 +416,7 @@ fn frame_field(frame: &Frame, key: &str) -> Option<String> {
         | (Frame::FileChanged { channel, .. }, "channel")
         | (Frame::Reaction { channel, .. }, "channel")
         | (Frame::Read { channel, .. }, "channel") => Some(channel.clone()),
-        (Frame::ChannelDeleted { id, .. }, "id") => Some(id.clone()),
+        (Frame::ChannelDeleted { id }, "id") => Some(id.clone()),
         (Frame::Channel { channel }, "id") => Some(channel.id.clone()),
         (Frame::Dm { dm }, "channel") => Some(dm.channel.clone()),
         _ => None,

@@ -970,7 +970,7 @@ impl Worker {
                     d.read_seq = d.read_seq.max(chat.read.get(&d.channel).copied());
                 }
             }
-            Frame::ChannelDeleted { id, .. } => {
+            Frame::ChannelDeleted { id } => {
                 chat.fetches.remove(id);
                 chat.owed.remove(id);
                 chat.read.remove(id);

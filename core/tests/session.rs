@@ -449,7 +449,7 @@ async fn every_frame_both_ways() {
         .await
         .unwrap();
     wait(&mut mo_session, |f| {
-        matches!(f, Frame::ChannelDeleted { id, .. } if *id == plans.id).then_some(())
+        matches!(f, Frame::ChannelDeleted { id } if *id == plans.id).then_some(())
     })
     .await;
 

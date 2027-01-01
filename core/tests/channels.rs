@@ -219,6 +219,13 @@ async fn a_second_device_comes_by_itself_and_goes() {
         kind: "android".into(),
     };
     assert!(olivia.lines(&c).contains(&device));
+    assert!(
+        phone
+            .state
+            .devices
+            .iter()
+            .any(|d| !d.here && d.seen == Some(1234))
+    );
     let id = phone
         .session()
         .say(&c, "from the phone", None)

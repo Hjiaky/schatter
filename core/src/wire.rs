@@ -1593,6 +1593,9 @@ pub struct Gadget {
     pub ts: i64,
     /// It is this one.
     pub here: bool,
+    /// Of one's own: when the server last saw it, if it says so (unix ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen: Option<i64>,
 }
 
 /// A line in the channel between the messages, made by this device.
@@ -1600,9 +1603,13 @@ pub struct Gadget {
 pub struct Line {
     /// When this device learned of it (unix ms).
     pub at: i64,
-    /// It comes after the message with this `seq`, the newest known then.
-    /// Filled in by [`crate::State`].
+    /// It stands after the message with this `seq`, or before all where that
+    /// is 0. Filled in by [`crate::State::lines`].
     pub after: i64,
+    /// The stretch of the channel's life it began: it stands before the
+    /// messages of that one.
+    #[serde(skip)]
+    pub epoch: Option<schatter_mls::At>,
     #[serde(flatten)]
     pub what: What,
 }
@@ -1861,12 +1868,8 @@ pub enum Frame {
     Channel {
         channel: Channel,
     },
-    /// `act`: of an encrypted channel, the signed action behind it: that it
-    /// was deleted, or this person taken out.
     ChannelDeleted {
         id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        act: Option<schatter_mls::wire::Act>,
     },
     Server {
         server: ServerInfo,
@@ -2038,7 +2041,19 @@ pub enum Frame {
     /// A frame that keeps the groups of encrypted channels going. A session
     /// takes it and never passes it on.
     #[serde(skip)]
-    Mls(Box<schatter_mls::wire::Frame>),
+    Mls {
+        frame: Box<schatter_mls::wire::Frame>,
+        /// When the server last saw each of the devices it lists, by key.
+        seen: Vec<(String, i64)>,
+    },
+    /// This person is no longer in an encrypted channel, or it was deleted,
+    /// with the signed action behind it. Taken by the session as well.
+    #[serde(skip_serializing)]
+    MlsGone {
+        channel: String,
+        #[serde(default)]
+        act: Option<schatter_mls::wire::Act>,
+    },
     /// A frame of a type this version does not know. Skipped, not an
     /// error: the protocol grows.
     #[serde(other)]
@@ -2050,6 +2065,23 @@ pub enum Frame {
 const MAX_GROUP_ACT: usize = 64 * 1024;
 /// Commits taken out of one page of a log: the rest is asked for again.
 const MAX_COMMITS: usize = 64;
+
+/// What an `mls_ready` says of its devices beside what the groups need.
+fn last_seen(text: &str) -> Vec<(String, i64)> {
+    #[derive(Deserialize)]
+    struct Device {
+        key: String,
+        #[serde(default)]
+        seen: Option<i64>,
+    }
+    #[derive(Deserialize)]
+    struct Devices {
+        devices: Vec<Device>,
+    }
+    let all = serde_json::from_str::<Devices>(text).map_or(Vec::new(), |all| all.devices);
+    let all = all.into_iter().take(MAX_LISTED);
+    all.filter_map(|d| Some((d.key, d.seen?))).collect()
+}
 
 fn mls_fits(frame: &schatter_mls::wire::Frame) -> bool {
     use schatter_mls::rules::{MAX_DEVICES, MAX_PEOPLE};
@@ -2107,10 +2139,16 @@ impl Frame {
         match &mut frame {
             Frame::Unknown => {
                 if let Ok(mut mls) = serde_json::from_str(text) {
-                    if let schatter_mls::wire::Frame::MlsLog { commits, .. } = &mut mls {
-                        commits.truncate(MAX_COMMITS);
+                    let mut seen = Vec::new();
+                    match &mut mls {
+                        schatter_mls::wire::Frame::MlsLog { commits, .. } => {
+                            commits.truncate(MAX_COMMITS);
+                        }
+                        schatter_mls::wire::Frame::MlsReady { .. } => seen = last_seen(text),
+                        _ => {}
                     }
-                    frame = Frame::Mls(Box::new(mls));
+                    let mls = Box::new(mls);
+                    frame = Frame::Mls { frame: mls, seen };
                 }
             }
             Frame::Message { m } => m.mend(),
@@ -2165,9 +2203,11 @@ impl Frame {
                         .iter()
                         .all(|(k, v)| id_fits(k) && list_fits(v, MAX_LISTING, MAX_ID))
             }
-            Frame::Read { channel, .. } => id_fits(channel),
-            Frame::ChannelDeleted { id, act } => id_fits(id) && act.as_ref().is_none_or(act_fits),
-            Frame::Mls(frame) => mls_fits(frame),
+            Frame::Read { channel, .. } | Frame::ChannelDeleted { id: channel } => id_fits(channel),
+            Frame::Mls { frame, .. } => mls_fits(frame),
+            Frame::MlsGone { channel, act } => {
+                id_fits(channel) && act.as_ref().is_none_or(act_fits)
+            }
             Frame::Notify { scope, level } => {
                 id_fits(scope) && level.as_deref().is_none_or(id_fits)
             }

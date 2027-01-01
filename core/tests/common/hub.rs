@@ -45,6 +45,10 @@ pub struct Hub {
     pub cut: Option<bool>,
     /// Whether it lists the feature.
     pub serves: bool,
+    /// Every frame of the groups' that went out, if that is wanted.
+    pub record: Option<Vec<Value>>,
+    /// Who was put out of which channel, to be said at every `mls_hello`.
+    ended: Vec<(String, Value)>,
     /// Every page of history is the newest one, and there is always more.
     pub circles: bool,
 }
@@ -72,6 +76,8 @@ impl Shared {
             heard: Vec::new(),
             cut: None,
             serves: true,
+            record: None,
+            ended: Vec::new(),
             circles: false,
         }));
         let shared = Self { hub, key, url };
@@ -200,6 +206,19 @@ impl Hub {
             "members": members, "voice": []})
     }
 
+    /// The same again, with the encrypted channels that are to be read.
+    fn ready_again(&mut self, n: usize) {
+        let user = self.lines[&n].user.clone();
+        let mut ready = self.ready(&self.mls.id, &user);
+        let rooms = self.mls.rooms.iter();
+        let rooms = rooms.filter(|(_, r)| r.list.contains(&user));
+        for (id, _) in rooms {
+            let row = self.row(id, &user)["channel"].clone();
+            ready["channels"].as_array_mut().unwrap().push(row);
+        }
+        self.send(n, ready);
+    }
+
     pub fn make_mod(&mut self, user: &str) {
         self.mods.insert(user.to_owned());
     }
@@ -267,12 +286,19 @@ impl Hub {
     pub fn flush(&mut self) {
         for n in self.lines.keys().copied().collect::<Vec<_>>() {
             while let Some(frame) = self.mls.next(n) {
-                if let Mls::MlsState(head) = &frame {
-                    let user = self.lines[&n].user.clone();
-                    let row = self.row(&head.channel, &user);
-                    self.send(n, row);
+                if matches!(frame, Mls::MlsState(_)) {
+                    self.ready_again(n);
                 }
-                self.send(n, serde_json::to_value(frame).unwrap());
+                let mut frame = serde_json::to_value(frame).unwrap();
+                if frame["t"] == "mls_ready" {
+                    for device in frame["devices"].as_array_mut().unwrap() {
+                        device["seen"] = json!(1234);
+                    }
+                }
+                if let Some(record) = &mut self.record {
+                    record.push(frame.clone());
+                }
+                self.send(n, frame);
             }
         }
     }
@@ -301,12 +327,13 @@ impl Hub {
     /// Everyone off the list hears so, with the action behind it.
     fn gone(&mut self, channel: &str, before: &[String], act: &Value) {
         let now = self.on_list(channel);
-        let mut frame = json!({"t": "channel_deleted", "id": channel});
-        if !act.is_null() {
-            frame["act"] = act.clone();
-        }
         for user in before.iter().filter(|u| !now.contains(u)) {
-            self.send_to(user, &frame);
+            let frame = json!({"t": "mls_gone", "channel": channel, "act": act});
+            self.ended.push((user.clone(), frame.clone()));
+            for n in self.lines_of(user) {
+                self.send(n, frame.clone());
+                self.ready_again(n);
+            }
         }
     }
 
@@ -361,7 +388,10 @@ impl Hub {
                 let meta = text(frame, "meta");
                 match self.mls.say(n, &channel, &meta) {
                     Ok(()) => {}
-                    Err(Refusal::Stale) => return,
+                    Err(Refusal::Stale) => {
+                        self.flush();
+                        return self.refuse(n, &id, "mls_stale");
+                    }
                     Err(_) => return self.refuse(n, &id, "forbidden"),
                 }
                 match t.as_str() {
@@ -447,11 +477,16 @@ impl Hub {
     fn take_mls(&mut self, n: usize, user: &str, t: &str, channel: &str, frame: &Value) {
         if t == "mls_hello" {
             self.lines.get_mut(&n).unwrap().hello = true;
-            let rooms = self.mls.rooms.iter();
-            let rooms = rooms.filter(|(_, r)| r.list.contains(user));
-            for channel in rooms.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
-                let row = self.row(&channel, user);
-                self.send(n, row);
+            let here = |id: &str| {
+                let room = self.mls.rooms.get(id);
+                room.is_some_and(|r| r.list.contains(user))
+            };
+            let ended = self.ended.iter().filter(|(u, _)| u == user);
+            let ended = ended.filter(|(_, f)| !here(f["channel"].as_str().unwrap()));
+            let ended: Vec<Value> = ended.map(|(_, f)| f.clone()).collect();
+            self.ready_again(n);
+            for frame in ended {
+                self.send(n, frame);
             }
         }
         let commits = matches!(t, "mls_commit" | "mls_restart");
@@ -477,7 +512,8 @@ impl Hub {
                 self.gone(channel, &before, &act);
             }
             Err(Refusal::Stale) => {}
-            Err(_) => self.refuse(n, channel, "forbidden"),
+            Err(_) if commits => self.refuse(n, channel, "forbidden"),
+            Err(_) => self.refuse(n, t, "forbidden"),
         }
     }
 }
@@ -643,8 +679,8 @@ impl Person {
     }
 
     pub fn lines(&self, channel: &str) -> Vec<What> {
-        let lines = self.state.lines(channel).iter();
-        lines.map(|l| l.what.clone()).collect()
+        let lines = self.state.lines(channel).into_iter();
+        lines.map(|l| l.what).collect()
     }
 
     pub async fn people(&mut self, channel: &str, devices: usize) {

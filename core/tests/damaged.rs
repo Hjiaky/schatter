@@ -212,7 +212,7 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"mls_bad","channel":"{enc}","generation":1,"epoch":3,"hash":"{user}","user":"{user}"}}"##
         ),
-        format!(r##"{{"t":"channel_deleted","id":"{enc}","act":{act}}}"##),
+        format!(r##"{{"t":"mls_gone","channel":"{enc}","act":{act}}}"##),
         // One of them in the clear, and one sealed.
         format!(
             r##"{{"t":"channel","channel":{{"id":"{enc}","name":"plans","kind":"text","last_seq":4}}}}"##
@@ -338,7 +338,7 @@ fn too_large() -> Vec<String> {
             r##"{{"t":"mls_due","channel":"c","users":[],"devices":[],"act":{{"id":"a","ts":1,"act":"{big}","sig":""}}}}"##
         ),
         format!(
-            r##"{{"t":"channel_deleted","id":"c","act":{{"id":"a","ts":1,"act":"{big}","sig":""}}}}"##
+            r##"{{"t":"mls_gone","channel":"c","act":{{"id":"a","ts":1,"act":"{big}","sig":""}}}}"##
         ),
         format!(
             r##"{{"t":"mls_packages","channel":"c","packages":[{}]}}"##,
@@ -568,6 +568,7 @@ fn every_kind_of_frame_is_read() {
         "mls_stale",
         "mls_restart",
         "mls_bad",
+        "mls_gone",
     ] {
         assert!(kinds.iter().any(|k| k == kind), "no line for {kind}");
     }

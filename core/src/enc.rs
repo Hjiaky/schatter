@@ -266,9 +266,9 @@ fn shut_of(why: MlsShut) -> Shut {
     }
 }
 
-/// Whether `act` is somebody's signed word that `channel` is deleted, or that
-/// `me` is not on its list. That whoever signed it may do so only the server
-/// knows.
+/// Whether `act` is somebody's signed word that `channel` is deleted, that
+/// `me` is not on its list, or that they left or were put out of the server.
+/// That whoever signed it may do so only the server knows.
 fn ended_by(server: &str, me: &str, channel: &str, act: &Act) -> bool {
     let by = act.user.as_deref().unwrap_or_default();
     let payload = proto::act_payload(server, &act.id, act.ts, &act.act);
@@ -281,6 +281,8 @@ fn ended_by(server: &str, me: &str, channel: &str, act: &Act) -> bool {
     }
     match serde_json::from_str(&act.act) {
         Ok(Action::ChannelDelete { id }) => id == channel,
+        Ok(Action::Leave) => by == me,
+        Ok(Action::Kick { user, .. } | Action::Ban { user, .. }) => user == me,
         Ok(Action::AclSet {
             channel: of,
             perm,
@@ -336,8 +338,6 @@ pub(crate) struct Enc {
     /// The channels the server lists.
     listed: HashSet<String>,
     missing: HashSet<String>,
-    /// Those that wait for a keeper.
-    keeper: HashSet<String>,
     /// Who was in each, as far as this device has followed.
     known: HashMap<String, Known>,
     /// What was last told of each.
@@ -382,7 +382,6 @@ impl Enc {
             tell: VecDeque::new(),
             listed: HashSet::new(),
             missing: HashSet::new(),
-            keeper: HashSet::new(),
             known: HashMap::new(),
             told: HashMap::new(),
             own: Vec::new(),
@@ -572,11 +571,15 @@ impl Enc {
                 }
                 self.again = 0;
             }
-            Told::Change { channel, change } => {
+            Told::Change {
+                channel,
+                at,
+                change,
+            } => {
                 let mine = self.own.iter().any(|d| d.here && d.key == change.by.key);
                 let known = self.known.entry(channel.clone()).or_default();
                 for what in known.lines(&change, mine) {
-                    self.line(&channel, what);
+                    self.line(&channel, Some(at), what);
                 }
                 if mine
                     && self
@@ -588,11 +591,10 @@ impl Enc {
                     self.tell.push_back(Frame::Acted { id: press.act });
                 }
             }
-            Told::Restarted { channel, by } => {
-                self.keeper.insert(channel.clone());
-                self.line(&channel, What::Restarted { by });
+            Told::Restarted { channel, at, by } => {
+                self.line(&channel, Some(at), What::Restarted { by });
             }
-            Told::Missed { channel } => self.line(&channel, What::Missed),
+            Told::Missed { channel } => self.line(&channel, None, What::Missed),
             Told::Missing { channel } => {
                 self.listed.remove(&channel);
                 self.missing.insert(channel);
@@ -611,7 +613,7 @@ impl Enc {
                 }
                 self.news(News::NoDevice { channel, users });
             }
-            Told::Bad { channel, user, by } => self.line(&channel, What::Bad { user, by }),
+            Told::Bad { channel, user, by } => self.line(&channel, None, What::Bad { user, by }),
             Told::Device { device, gone } => {
                 let known = self.own.iter().any(|d| d.key == device.key);
                 self.own.retain(|d| d.key != device.key);
@@ -619,6 +621,7 @@ impl Enc {
                 if !gone && self.own.len() < 64 {
                     self.own.push(Gadget {
                         here: false,
+                        seen: None,
                         key: device.key,
                         kind: device.kind,
                         ts: device.ts,
@@ -636,12 +639,13 @@ impl Enc {
         }
     }
 
-    fn line(&mut self, channel: &str, what: What) {
+    fn line(&mut self, channel: &str, epoch: Option<At>, what: What) {
         self.news(News::Line {
             channel: channel.to_owned(),
             line: Line {
                 at: now_ms(),
                 after: 0,
+                epoch,
                 what,
             },
         });
@@ -740,17 +744,11 @@ impl Enc {
             }
         }
         let missing = self.missing.contains(&channel);
-        if !matches!(status, Some(Status::Waiting)) {
-            self.keeper.remove(&channel);
-        }
-        let waits = Access::Waiting {
-            keeper: self.keeper.contains(&channel),
-        };
         let access = match status {
             None | Some(Status::Closed) => Access::Closed,
-            Some(Status::Waiting) => waits,
+            Some(Status::Waiting { keeper }) => Access::Waiting { keeper },
             // The server has not said yet where it stands, or hides it.
-            Some(Status::Open) if !listed => waits,
+            Some(Status::Open) if !listed => Access::Waiting { keeper: false },
             Some(Status::Open) => Access::Open,
             Some(Status::Unproven { strangers }) => Access::Unproven { strangers },
             Some(Status::Broken { why }) => Access::Broken {
@@ -780,6 +778,7 @@ impl Enc {
                             kind: d.kind.clone(),
                             ts: d.ts,
                             here: d.key == me.key,
+                            seen: None,
                         })
                         .collect(),
                 })
@@ -870,9 +869,16 @@ impl Enc {
     /// on, if it is.
     pub async fn heard(&mut self, mut frame: Frame) -> Option<Frame> {
         match &mut frame {
-            Frame::Mls(_) => {
-                let Frame::Mls(mls) = frame else { return None };
-                self.mls(*mls).await;
+            Frame::Mls { .. } => {
+                if let Frame::Mls { frame, seen } = frame {
+                    self.mls(*frame, &seen).await;
+                }
+                return None;
+            }
+            Frame::MlsGone { channel, act } => {
+                if proto::is_enc_channel(channel) {
+                    self.gone(&std::mem::take(channel), act.take()).await;
+                }
                 return None;
             }
             Frame::Ready(ready) => {
@@ -880,19 +886,9 @@ impl Enc {
                 let here: HashSet<&str> = ready.channels.iter().map(|c| c.id.as_str()).collect();
                 let gone = self.listed.iter().filter(|c| !here.contains(c.as_str()));
                 let gone: Vec<String> = gone.cloned().collect();
-                let came: Vec<String> = here
-                    .iter()
-                    .filter(|c| self.missing.contains(**c))
-                    .map(|c| (*c).to_owned())
-                    .collect();
                 for channel in gone {
                     self.listed.remove(&channel);
                     self.missing.insert(channel.clone());
-                    self.look_at(channel).await;
-                }
-                for channel in came {
-                    self.missing.remove(&channel);
-                    self.listed.insert(channel.clone());
                     self.look_at(channel).await;
                 }
             }
@@ -903,9 +899,8 @@ impl Enc {
                     self.look_at(channel.id.clone()).await;
                 }
             }
-            Frame::ChannelDeleted { id, act } if proto::is_enc_channel(id) => {
-                let (id, act) = (id.clone(), act.clone());
-                self.deleted(&id, act).await;
+            Frame::ChannelDeleted { id } if proto::is_enc_channel(id) => {
+                self.gone(&id.clone(), None).await;
             }
             Frame::Read { channel, seq } => self.read(channel, *seq),
             Frame::Acl { channel, lists } if proto::is_enc_channel(channel) => {
@@ -1014,7 +1009,7 @@ impl Enc {
         Some(frame)
     }
 
-    async fn mls(&mut self, frame: Mls) {
+    async fn mls(&mut self, frame: Mls, seen: &[(String, i64)]) {
         let mut about = None;
         match &frame {
             Mls::MlsReady { devices, channels } => {
@@ -1028,7 +1023,7 @@ impl Enc {
                     .collect();
                 self.missing.retain(|c| !said.contains(c));
                 self.listed = said;
-                self.devices_are(devices).await;
+                self.devices_are(devices, seen).await;
             }
             Mls::MlsState(head) => {
                 if !proto::is_enc_channel(&head.channel)
@@ -1056,19 +1051,9 @@ impl Enc {
             }
             Mls::MlsDevice { .. } => {}
         }
-        let offered = matches!(frame, Mls::MlsGroup { .. });
         let whole = matches!(frame, Mls::MlsReady { .. });
-        let before = self.send.len();
         self.step(move |machine, now| ((), machine.take(frame, now)))
             .await;
-        // It was this device's turn to come in, and it did not: whoever it
-        // belongs to is not in the group.
-        if offered
-            && self.send.len() == before
-            && let Some(channel) = &about
-        {
-            self.keeper.insert(channel.clone());
-        }
         if whole {
             self.half_made().await;
             self.again = 0;
@@ -1097,13 +1082,14 @@ impl Enc {
 
     /// One's own devices, as the server lists them: those whose statement
     /// holds.
-    async fn devices_are(&mut self, devices: &[schatter_mls::wire::Own]) {
+    async fn devices_are(&mut self, devices: &[schatter_mls::wire::Own], seen: &[(String, i64)]) {
         let (me, server) = (self.me.id().to_owned(), self.server.clone());
         let theirs: Vec<_> = devices
             .iter()
             .map(|d| d.device.clone())
             .filter(|d| d.user == me && d.holds(&server))
             .collect();
+        let seen: HashMap<String, i64> = seen.iter().cloned().collect();
         let told = self
             .with(move |room| {
                 let here = room.machine.device().clone();
@@ -1112,10 +1098,12 @@ impl Enc {
                     kind: here.kind,
                     ts: here.ts,
                     here: true,
+                    seen: None,
                 }];
                 for d in theirs {
                     if all.iter().all(|a| a.key != d.key) {
                         all.push(Gadget {
+                            seen: seen.get(&d.key).copied(),
                             key: d.key,
                             kind: d.kind,
                             ts: d.ts,
@@ -1142,7 +1130,7 @@ impl Enc {
 
     /// The server says that an encrypted channel is gone. Believed where a
     /// signed action says so.
-    async fn deleted(&mut self, id: &str, act: Option<Act>) {
+    async fn gone(&mut self, id: &str, act: Option<Act>) {
         self.listed.remove(id);
         self.rows.remove(id);
         self.lists.remove(id);
@@ -1164,7 +1152,9 @@ impl Enc {
                 // list of then lacks them.
                 let since = room.more.since.get(&channel).copied();
                 let since = since.unwrap_or(0).saturating_sub(SLACK);
-                let there = room.machine.status(&channel).is_some();
+                // One that ended already is not missing.
+                let status = room.machine.status(&channel);
+                let there = status.is_some_and(|s| s != Status::Closed);
                 let holds =
                     act.is_some_and(|a| a.ts >= since && ended_by(&server, &me, &channel, &a));
                 Ok(there.then_some(holds))
@@ -1175,6 +1165,7 @@ impl Enc {
         match signed {
             None => {}
             Some(true) => {
+                self.missing.remove(&channel);
                 self.step(move |machine, now| ((), machine.ended(&channel, now)))
                     .await;
             }
@@ -1236,6 +1227,11 @@ impl Enc {
                 .await;
             self.look_at(id).await;
             return Some(frame);
+        }
+        // Of what goes on between the groups and the server a person hears
+        // nothing. That a device is one too many they do.
+        if id.starts_with("mls_") && !id.starts_with("mls_device") {
+            return None;
         }
         if let Some(at) = self.unsent.iter().position(|u| u.id == id) {
             if code == "mls_stale" {

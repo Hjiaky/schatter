@@ -252,6 +252,9 @@ impl State {
             .chain(self.dms.iter().map(|d| d.channel.as_str()))
             .collect();
         self.logs.retain(|id, _| known.contains(id.as_str()));
+        // One that is closed and no longer listed is over.
+        self.encrypted
+            .retain(|id, e| e.is.missing || is_there(&e.is) || known.contains(id.as_str()));
         self.guest_changed(was_guest);
     }
 
@@ -354,8 +357,23 @@ impl State {
 
     /// The lines between the messages of an encrypted channel, oldest first:
     /// who came, went, or uses a new device, since the program was started.
-    pub fn lines(&self, channel: &str) -> &[Line] {
-        self.encrypted.get(channel).map_or(&[], |e| &e.lines)
+    /// One that belongs before what is known of the log is left out until
+    /// that is read.
+    pub fn lines(&self, channel: &str) -> Vec<Line> {
+        let Some(kept) = self.encrypted.get(channel) else {
+            return Vec::new();
+        };
+        let log = self.logs.get(channel);
+        let more = log.is_some_and(|l| l.more_before);
+        let all = kept.lines.iter().cloned().map(|mut line| {
+            if let (Some(epoch), Some(log)) = (line.epoch, log) {
+                let before = log.messages.iter().filter(|m| m.epoch < Some(epoch));
+                let before = before.filter(|m| m.epoch.is_some() && m.verified);
+                line.after = before.map(|m| m.seq).max().unwrap_or(0);
+            }
+            line
+        });
+        all.filter(|l| l.after > 0 || !more).collect()
     }
 
     /// Whether there may be more mentions in an encrypted channel than its
@@ -609,11 +627,14 @@ impl State {
                 changed.channels = true;
             }
             Frame::Encrypted(news) => return self.news(news),
-            Frame::ChannelDeleted { id, .. } => {
+            Frame::ChannelDeleted { id } => {
                 // One nobody here has changes nothing, and says so.
                 let known = self.channels.len();
                 self.channels.retain(|c| c.id != *id);
                 let had_log = self.logs.remove(id).is_some();
+                if self.encrypted.get(id).is_some_and(|e| !is_there(&e.is)) {
+                    self.encrypted.remove(id);
+                }
                 let gone: Vec<String> = self
                     .voice
                     .values()
@@ -1647,7 +1668,6 @@ mod tests {
 
         state.apply(&Frame::ChannelDeleted {
             id: "general".into(),
-            act: None,
         });
         assert!(state.log("general").is_none());
     }
