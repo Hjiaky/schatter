@@ -96,7 +96,10 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   back, and after a lost connection with the page open, when the server calls the conversation a
   channel: what is said in the head, what is marked, what becomes of a message that was on its way
   as the connection went, and that no text, file name or file is in a frame
-  or in the server's data directory; `SEALED_SHOTS=DIR` keeps pictures); `node e2e/encrypted.mjs` (18 steps: an
+  or in the server's data directory; `SEALED_SHOTS=DIR` keeps pictures); `node e2e/hostile-encrypted.mjs` (5 steps: an encrypted
+  channel with a lying layer before one browser: what was not sealed, a channel that is said to be
+  another thing, changes that are none, and a log that is lost again and again while somebody new is
+  there); `node e2e/encrypted.mjs` (18 steps: an
   encrypted channel, with four people on six devices: made and let into with the keyboard alone,
   who comes sees nothing from before and who goes nothing from after, a second device, two windows
   of one browser of which the one that led is closed, a page loaded again in the middle of a change,
