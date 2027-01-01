@@ -3,7 +3,8 @@
 </p>
 
 Schatter is voice and text chat for communities: self-hosted, free software,
-no third party involved anywhere. One binary holds the server, the voice
+no third party involved anywhere, unless the operator and you both ask for
+notifications through your browser's push service. One binary holds the server, the voice
 engine and the web client, and there are no accounts: your identity is a key
 made on your own device.
 
@@ -119,7 +120,11 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   [android/README.md](android/README.md).
 - **English and German.**
 - **Nothing phones home.** No telemetry, CDN, external fonts or external
-  STUN/TURN servers.
+  STUN/TURN servers. One exception, off by default: a server started with
+  `--web-push` lets each person have their browser notified while no Schatter
+  is open. A browser takes that only from its maker's push service (Google,
+  Mozilla, Apple, Microsoft), which learns that it was sent something and
+  when, and by which server, never what or from whom.
 
 ## Run it
 
@@ -205,6 +210,7 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--storage-member-mb` | `SCHATTER_STORAGE_MEMBER_MB` | a tenth of `--storage-quota-gb`, at least `--max-upload-mb` | Room for the files of one member: what they uploaded and attached, and what they are uploading (`0` = no share, so one member can fill the room for everyone) |
 | `--no-uploads` | `SCHATTER_NO_UPLOADS` | off | Refuse all file uploads |
 | `--no-tables` | `SCHATTER_NO_TABLES` | off | Keep tables (the games) off whatever the server's setting says; nobody can switch them on while it is given |
+| `--web-push` | `SCHATTER_WEB_PUSH` | off | Let members switch on notifications that reach their browser while no Schatter is open, through the push service of the browser's maker. Needs HTTPS, and the server must be able to reach these services |
 | `--text-daily-kb` | `SCHATTER_TEXT_DAILY_KB` | `5000` | Most text one member may write per day (UTC), in kB: messages and edits (`0` = no limit) |
 | `--max-bans` | `SCHATTER_MAX_BANS` | `10000` | Most bans in force at one time (`0` = no limit) |
 
@@ -467,7 +473,8 @@ lies: `node e2e/hostile.mjs` (what nobody signed is not used),
 page draw) and `node e2e/voice-local.mjs` (what the browser's voice keeps
 running, and what it takes from a server). `node e2e/bots.mjs` goes through
 what bots can and cannot do, `node e2e/fuse.mjs` through fusing ten items
-into one, `node e2e/camera.mjs` through what a camera shows, and to whom. What each test covers, and what CI
+into one, `node e2e/camera.mjs` through what a camera shows, and to whom,
+`node e2e/push.mjs` through notifications with no client open. What each test covers, and what CI
 runs, is in [docs/testing.md](docs/testing.md).
 
 ## How it works

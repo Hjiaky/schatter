@@ -55,7 +55,8 @@ the core reads messages with `native/`'s parser. So they cannot fall behind.
 
 ## Notifications without a push service
 
-Schatter has no push server and uses nobody else's, so a phone hears of a
+The app uses no push service, its maker's or anyone's (the web client can,
+where a server is started with `--web-push`), so a phone hears of a
 message only while it is connected. The person chooses (behind the bell, and
 told once when they come back to something that was said to them meanwhile):
 

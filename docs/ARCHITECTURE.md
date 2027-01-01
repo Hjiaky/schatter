@@ -3,7 +3,9 @@
 Schatter aims to combine what makes TeamSpeak good (own your server, own your
 identity, voice that is simply there and fast) with what makes Discord good
 (text, history, many communities in one client, joining by link) — as free
-software, with no third party anywhere, and a path towards working even when
+software, with no third party anywhere (one exception, off until asked for
+twice: [Notifications with no client open](#notifications-with-no-client-open)),
+and a path towards working even when
 the network is hostile.
 
 This document describes what exists today, why it is shaped the way it is, and
@@ -26,7 +28,10 @@ where it is going. Sections marked **planned** are not implemented.
    messages next to it), listening on one port number (TCP for the app, UDP
    for voice).
 5. **Nothing phones home.** No telemetry, no CDN, no external fonts, no STUN
-   or TURN service operated by someone else.
+   or TURN service operated by someone else. The one thing that reaches
+   someone else's service is a notification with no client open, which only
+   exists where the operator switched it on and for who switched it on in
+   their browser.
 6. **The server trusts no client.** The code is public, so the client in this
    repository is one of many, and some of the others will be wrong or
    hostile. Whatever arrives is checked, bounded and paid for on the server,
@@ -394,6 +399,71 @@ sender                     server                          everyone here now
   writes a file only where the person saves it, and is written in with
   Ctrl+E.
 
+### Notifications with no client open
+
+A browser wakes up for its maker's push service and for nobody else, so this
+takes someone else's service (Web Push, feature `push`). It is off unless the
+server is started with `--web-push`, and then off for everyone who does not
+switch it on in their browser (Settings, Messages). Without the flag nothing
+of it is there: the feature is not listed, both requests are refused, the
+page names no manifest and its worker is not served, and nothing goes out.
+
+- **What the service learns**: that this browser was sent one, when, and by
+  which server (its address and its key for this). Not who wrote, where, or
+  what. The payload is `{"channel_id": …}` encrypted to the browser (RFC
+  8291), always filled up to one length, since a conversation's id is longer
+  than a channel's. `Topic` and `Urgency` are the same for all. `Topic` also
+  makes a service keep only the newest for a browser that is off, for a day.
+- **Who gets one** (`App::push_wanted`) is asked of the database when the
+  message is stored and again at the moment of sending: whom an open client
+  would notify (the levels of channel and server, mentions, conversations,
+  blocks, what a guest may see, who may view the channel), who has not read
+  it, and who has **no client connected**, on any device. One every 30
+  seconds and member (`Budgets::pushes`); what comes meanwhile is told of
+  with the next, by the newest of it that still counts. What is waiting is
+  not kept over a restart. Ephemeral messages and pokes only reach who is
+  connected; reactions are a setting of the client the server does not know.
+- **`push_subscribe {endpoint, p256dh, auth}`** is answered only if refused
+  (`ref: "push_subscribe"`), **`push_unsubscribe {endpoint}`** not at all.
+  Eight browsers a member, the oldest go. An endpoint that is another
+  member's is neither taken over nor taken away. They go when the member
+  leaves or is removed, and when the push service answers 404 or 410.
+- **Where requests go** (`push.rs`): an endpoint is a URL a client names and
+  the server then calls. It must be `https://`, then exactly
+  `fcm.googleapis.com`, `jmt17.google.com` (Chrome before its stable
+  release), `updates.push.services.mozilla.com` or a name under
+  `push.apple.com` or `notify.windows.com`, with no port, user or other
+  spelling, then a path of printable ASCII, 1024 bytes in all. Checked when
+  it is stored and again when it is used. Of the addresses the name resolves
+  to only public ones are connected to, and the certificate has to be that
+  name's. Ten seconds for all of it, 32 members at a time, 256 bytes of the
+  answer at most, no redirect, no second try. The log names the host, never
+  the endpoint. A browser whose push service is another is refused and told.
+- **The server's key** for this (VAPID, RFC 8292) is made at the first start
+  with the flag, kept in `meta` (`push_key`), and named in the server's info
+  (`push`). The token says the public address, if there is one: Apple asks
+  for it.
+- **The worker** (`client/public/sw.js`) is registered once somebody switches
+  this on, and unregistered when they switch it off, switch on do not
+  disturb, take another identity, or the server no longer does it. It has no
+  `fetch` handler and is registered for `/push/`, where no page is: it
+  controls no page, so it cannot keep an old client alive. It shows "New
+  message on ‹server›" from words the page left it and asks nobody anything.
+- **Which server**: a worker belongs to the address its page came from, and
+  so this covers that one server, whatever others are in the client; the
+  settings say so by name. The client never takes `push` from another one.
+  For another server it is switched on at that server's own page.
+- **What it widens**: the server a page comes from can already run what it
+  likes in it. Where this is switched on, it can also run its worker while no
+  page is open, briefly, each time a push arrives. A worker cannot read
+  `localStorage`, where the identity is.
+- **On phones** the page can be added to the Home Screen
+  (`app.webmanifest`, linked by the server with the flag only). An iPhone
+  takes Web Push from there and not from a tab, and only after a tap on the
+  setting. There is a copy of the client there with data of its own, so the
+  identity has to be imported. Where only a worker may show a notification,
+  an open page uses this one for the ordinary ones too.
+
 ### Direct messages, encrypted
 
 What two people write to each other is sealed on the one's device and
@@ -639,7 +709,8 @@ stored. Version 17 brings `users.join_seq` (see [Guests](#guests)); for
 people who were there already it is worked out from when they joined.
 Version 18 brings `users.bot` (see [Bots](#bots)), version 19 when a file
 goes by itself (`files.expires`), and version 20 who stated that they can open
-sealed messages (`users.dm_enc`, `dm_ts`, `dm_sig`).
+sealed messages (`users.dm_enc`, `dm_ts`, `dm_sig`). Version 21 brings the
+browsers to notify with no client open (`push_subs`).
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -4802,6 +4873,26 @@ numbers:
       more than that ends a call whose connection breaks in the two minutes
       after it; one that is set back while the connection is away begins them
       anew.
+44. Notifications with no client open (see
+    [there](#notifications-with-no-client-open)) leave these open.
+    - Nothing was ever sent to a real push service, and it was not tried in
+      Firefox, Safari or on an iPhone. The hosts are Apple's by its own
+      documentation; those of Google, Mozilla and Microsoft are from
+      published code and reports, as their pages could not be read.
+    - A phone that puts the page to sleep does not close its connection. Until
+      the server notices, after 90 seconds at most, the member counts as
+      connected, and what is written in that time is told of by nobody.
+    - A computer left on with Schatter open keeps the phone quiet.
+    - A browser that changes its subscription by itself
+      (`pushsubscriptionchange`) says so the next time the page is opened.
+    - Do not disturb, switched on while the server is out of reach, holds the
+      push service back only from the next connection on.
+    - Taking another identity ends the subscription in the browser; the
+      server forgets it at the next message it would have told of.
+    - What is behind a push that is on its way is not taken back when the
+      message is read or deleted.
+    - The server needs to get out to these hosts directly; it knows no proxy.
+      A network that reaches IPv4 only through NAT64 is refused.
 
 ## Encryption
 
@@ -4856,8 +4947,9 @@ Roughly in order. Each step is usable on its own.
    though this step did not name them: pictures of members and of the
    server, the soundboard, and who is connected and for how long. Cameras
    are there, each a still until one asks to watch it, and screens and
-   cameras come in the size a viewer has use for. Not built:
-   notifications while no client is open. What was built of which phase is in
+   cameras come in the size a viewer has use for. Notifications while no
+   client is open are there where the operator wants them
+   ([Notifications with no client open](#notifications-with-no-client-open)). What was built of which phase is in
    [design/everyday-completeness.md](design/everyday-completeness.md).
 3. **Desktop and mobile apps.** A desktop app for Linux and Windows exists
    (`desktop/`, an Electron shell around the same client): a tray icon,

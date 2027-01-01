@@ -5,6 +5,14 @@ the server and gets the same changes as soon as the server is updated.
 
 ## Unreleased
 
+**Notifications while Schatter is closed**
+- In the browser, a server whose operator allows it can notify you while no
+  Schatter is open: Settings, Messages. It says "New message on" and the
+  server's name, and nothing else. It goes through the push service of your
+  browser's maker, which learns that and when, but not what. It covers the
+  server the page comes from. On an iPhone, add the page to the Home Screen
+  first. Whoever runs a server switches it on with `--web-push`.
+
 **Cameras**
 - You can turn your camera on in a voice channel, also while you share your
   screen. You see the picture first, and nobody else does until you say so.

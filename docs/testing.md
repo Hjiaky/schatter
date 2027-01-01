@@ -85,7 +85,11 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   writes there, is offered nothing the server would refuse, and sees everything the moment a
   moderator makes them a member); `node e2e/bots.mjs` (5 steps: only a member the owner marked is
   a robot and offers commands; a press says exactly what is on the button, once and signed; typing
-  `/` lists the commands, and choosing one sends nothing); `node e2e/fuse.mjs` (12 steps: ten items
+  `/` lists the commands, and choosing one sends nothing); `node e2e/push.mjs` (7 steps: without
+  `--web-push` nothing of it is there; with it a worker that controls no page, what it shows and
+  where a tap leads, do not disturb, switched off, a push service that is refused. The browser's
+  subscription is stood in for, and the worker is handed its push by the debugger: what the server
+  sends, to a stand-in over TLS, is in `server/tests/protocol.rs`); `node e2e/fuse.mjs` (12 steps: ten items
   fused into one: an item picked at the end of the shelf moves nothing, too few, picked by pointer and keyboard, one that another window gave away,
   a refusal that lays everything back, what is shown against what the server sent, skipped, with
   less motion, by the keyboard and with a full crucible, in low windows, by a double click, over a lost connection,
@@ -143,7 +147,7 @@ names the version. They also need the client and the server built (`pnpm --dir c
   card's encoder may do wrong is done by a stand-in on both systems
   (`crates/video/src/card_stand_in.rs`).
 
-Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `keyring.mjs`, `guests.mjs`, `bots.mjs`, `fuse.mjs`, `camera.mjs` and `simulcast.mjs`; `desktop/check.mjs
+Not in CI: `e2e/hostile.mjs`, `render.mjs`, `voice-local.mjs`, `talk.mjs`, `keyring.mjs`, `guests.mjs`, `bots.mjs`, `fuse.mjs`, `camera.mjs`, `push.mjs` and `simulcast.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
 
 ## What the client costs
@@ -545,6 +549,22 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
   count, a mention does. Set to "nothing": neither does.
 - [ ] **System notification.** B allows notifications, puts the tab in the background. A mentions
   B: the operating system shows a notification; clicking it opens the channel. Never tested.
+- [ ] **Notification with no Schatter open.** Needs a server with `--web-push` over HTTPS at its
+  public address, and sends to the real push services, which no test ever did. In each of Chrome,
+  Firefox, Edge, Safari on a Mac and Chrome on Android: Settings → Messages, notifications on,
+  then "Also notify me about … while no Schatter is open"; no red line appears. Close every
+  Schatter of B's, on all devices. A mentions B: within seconds "New message on ‹server›" and no
+  more; a click opens the channel. (Chrome and Edge on a computer must still be running.) Ten
+  mentions in a row make one notification, and one more half a minute later. A plain message, one
+  in a channel set to "nothing" and one from someone blocked make none. With B connected anywhere
+  there is none. Switched off, there is none. The server's log has no line "the push service".
+- [ ] **The same on an iPhone** (iOS 16.4 or later). In a Safari tab the switch is greyed out and the
+  line below it says what to do. Share → Add to Home Screen: the name and the icon are right. Opened from
+  there: import the identity, switch notifications on (the system asks), then the switch for no
+  Schatter open. Leave the app and lock the phone; wait two minutes. A mentions B: a notification
+  on the locked screen; a tap opens the app at the channel. Do not disturb on: none. Off: again.
+  After three notifications they still come (an iPhone takes the permission away from a page that
+  shows none).
 - [ ] **Formatting.** `**bold**`, `*italic*`, `` `code` ``, a fenced code block, a `> quote`, a
   `||spoiler||`, a link. Each looks right; the spoiler shows its text when pressed; the link
   opens in a new tab. There are no lists: a line that starts with `-` stays as typed.

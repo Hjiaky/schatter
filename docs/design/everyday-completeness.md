@@ -15,7 +15,7 @@ where the code was known to have gone another way; it was not rewritten after th
 | 6 | Direct messages (§8) | built | `dm` | The client asks the server for a conversation instead of computing its id (§8.2). |
 | 7 | Camera (§9) | built | `camera` | Where it differs from §9: [§9.4](#94-as-built). Android watches and does not send. |
 | 8 | Simulcast (§10) | built | `simulcast` | The spike (§10.4) carried in Chromium, for cameras and screens. What differs from §10: [§10.5](#105-as-built). The server's own estimate (§10.3, 3) is not built. |
-| 9 | Web Push (second half of §5.4) | not built | | Not part of step 2 ([decision 1](#decisions)). |
+| 9 | Web Push (second half of §5.4) | built | `push` | Off without `--web-push`. What differs from §5.4 stands at its end; how it works is in [ARCHITECTURE.md](../ARCHITECTURE.md#notifications-with-no-client-open). |
 
 Checked on 2026-11-23 against `FEATURES`, the frames and the actions in `server/src/proto.rs` and
 against what the client does with them. "Built" means that the feature is offered by the server
@@ -430,9 +430,12 @@ service (Mozilla, Google, Apple). The design keeps what leaks to a minimum:
   already in the dependency tree; a minimal HTTP client is not and would be added.
 - Client: a service worker (also what makes the app installable as a PWA).
 
-It is **not built in step 2** ([decision 1](#decisions)). The desktop and
-mobile apps of step 3 solve the same problem differently (a connection of their own), and
-mobile push there has the same third-party question.
+It was not part of step 2 and was built in January 2027 ([decision 1](#decisions)). The desktop
+and mobile apps of step 3 solve the same problem differently (a connection of their own). What
+differs from the above: the payload is the channel's id alone, filled up to one length, since a
+worker belongs to one server and reads no `seq`; `push_subs` has one row an endpoint and no
+time; a member has eight browsers at most; the crypto is `aws-lc-rs`, which TLS brought, and the
+HTTP client is a request written by hand; nothing is sent to who has a client connected.
 
 ## 6. Files and images
 
@@ -915,7 +918,7 @@ Sizes are relative: S ≈ a focused session, M ≈ several, L ≈ a project of i
 | 6 | Direct messages | §8 | M | 0, 3; 5 for the audience machinery |
 | 7 | Camera | §9: one layer, click to watch, stills | M | — |
 | 8 | Simulcast for cameras and screens, client fallback, then server estimate | §10 | L | 7, simulcast spike |
-| 9 | Web Push — **not in step 2** ([decision 1](#decisions)) | §5.4 second half | M | 3 |
+| 9 | Web Push — later than step 2 ([decision 1](#decisions)) | §5.4 second half | M | 3 |
 
 Why this order: 1 first because the public instance cannot remove anyone today. 2 and 3 are
 what people miss in every conversation. 4 is the largest single piece of daily value but also
@@ -1000,6 +1003,10 @@ Taken by the operator on 2026-11-16.
 1. **Web Push (§5.4): not in step 2.** In-app notifications only (phase 3). Phase 9 stays
    specified and is decided again with step 3's apps, where background delivery has to be
    solved anyway.
+   **Replaced on 2027-01-01: build it**, off by default and opted into twice, by the operator
+   (`--web-push`) and by each person for each browser. The push service may learn that a browser
+   was sent a ping and when, never any content. There will be no iPhone app for now, so the web
+   app added to an iPhone's Home Screen is to get these notifications too.
 2. **Edit history (§4.1): none kept.** Latest text plus the "edited" mark and time.
 3. **Admins see every channel (§7.1): yes, and the interface says so.**
 4. **Authority and audiences (§3.1, §7.3): fixed ladder owner > admin > mod > member, plus
@@ -1174,8 +1181,9 @@ CREATE TABLE blocks     (user TEXT, blocked TEXT, PRIMARY KEY (user, blocked)) W
 ALTER TABLE users ADD COLUMN dm_policy TEXT NOT NULL DEFAULT 'everyone';
 
 -- phase 9
-CREATE TABLE push_subs (user TEXT, endpoint TEXT, p256dh TEXT NOT NULL, auth TEXT NOT NULL,
-                        created_at INTEGER NOT NULL, PRIMARY KEY (user, endpoint)) WITHOUT ROWID;
+CREATE TABLE push_subs (endpoint TEXT PRIMARY KEY, user TEXT NOT NULL, p256dh TEXT NOT NULL,
+                        auth TEXT NOT NULL);
+CREATE INDEX push_subs_by_user ON push_subs (user);
 ```
 
 ### Limits

@@ -236,7 +236,7 @@ export default {
     'Which messages count (every one, only mentions, none) is chosen per server and per channel: the server\'s menu, Notifications. This switch is for this device only.',
   'settings.messages.push': 'Also notify me about {server} while no Schatter is open',
   'settings.messages.pushHint':
-    'Covers only {host}, where this page comes from: for another server, switch it on at that server\'s own address. It goes through the push service of your browser\'s maker (Google, Mozilla, Apple or Microsoft), which learns that this browser was sent something and when, but not what. The notification says only that there is a new message. None comes while any of your devices is connected.',
+    'Covers only {host}, where this page comes from: for another server, switch it on at that server\'s own address. It goes through the push service of your browser\'s maker (Google, Mozilla, Apple or Microsoft), which learns that this browser was sent something, when and by which server, but not what. The notification says only that there is a new message. None comes while any of your devices is connected.',
   'settings.messages.pushUnable':
     'This browser cannot do that here. On an iPhone or iPad, first add this page to the Home Screen and open it from there. It keeps its own data: import your identity there.',
   'settings.messages.pushProblem': 'This could not be set up: {reason}',
