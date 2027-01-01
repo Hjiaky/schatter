@@ -1843,6 +1843,14 @@ impl Enc {
         if !list.iter().any(|u| u == me) {
             return self.refuse(&act, "enc_not_now", "You are not in this channel.");
         }
+        // A list that lacks somebody who is in would take them out with this
+        // person's signature.
+        let inside = self.told.get(&channel).map(|c| &c.readers);
+        let whole =
+            inside.is_some_and(|r| !r.is_empty() && r.iter().all(|r| list.contains(&r.user)));
+        if !whole {
+            return self.refuse(&act, "enc_not_now", "Try again in a moment.");
+        }
         let others: Vec<String> = list.iter().filter(|u| *u != me).cloned().collect();
         let signed = self.sign_list(&act, &channel, &others);
         self.acts.insert(act, Then::Forget(channel));

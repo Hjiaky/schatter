@@ -2054,8 +2054,8 @@ It holds the server to what the server holds clients to:
   - **The disk.** Each thing is a file, written beside the old one, synced and renamed over it, and only then is
     anything sent. If that fails nothing is sent, and the channels are `Broken` until the next connection begins
     again from the disk. Files are sealed with the program's key if it gave one, and those that were not are
-    sealed when they are next opened. One sealed with another key than it gave is left alone
-    (`Trouble::Locked`), one that does not read is put aside as `.bad`, and a device that does not read begins
+    sealed when they are next opened. Unless a sealed file opens with the key it gave,
+    nothing in the folder is touched (`Trouble::Locked`); one that does not read beside those that do is put aside as `.bad`, and a device that does not read begins
     anew with the keys it had. The folder has a lock: a second program gets `Trouble::InUse`.
   - **What ends a channel.** A signed `mls_gone` that is not from before this person came in closes it; its text
     keys go after 30 days, if the program connects to that server by then. One's own leaving or deleting
