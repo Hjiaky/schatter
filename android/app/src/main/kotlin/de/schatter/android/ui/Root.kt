@@ -29,6 +29,7 @@ import de.schatter.android.AppState
 import de.schatter.android.ui.cards.CaseNews
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.people.PokeNotes
+import de.schatter.android.ui.settings.DeviceNews
 import de.schatter.android.ui.setup.Welcome
 import de.schatter.android.ui.shell.Shell
 import de.schatter.android.ui.theme.Radius
@@ -61,9 +62,11 @@ fun Root(state: AppState) {
                     ) { Page(page) }
                 }
                 for ((at, sheet) in nav.sheets.withIndex()) key(at, sheet) { SheetOf(sheet) }
-                PokeNotes()
-                // They have one place: someone who asks for one comes before what can wait.
-                if (state.pokes.notes.isEmpty()) CaseNews(Modifier.align(Alignment.TopCenter))
+                // They have one place: a stranger's device comes first, and someone who asks for one before what can wait.
+                if (!DeviceNews()) {
+                    PokeNotes()
+                    if (state.pokes.notes.isEmpty()) CaseNews(Modifier.align(Alignment.TopCenter))
+                }
                 Remark(nav)
             }
         }

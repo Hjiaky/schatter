@@ -32,8 +32,11 @@ pub const WAITING: usize = 16 * 1024 * 1024;
 pub const LOG: usize = 4 * 1024 * 1024;
 
 const MEMBERS: usize = 3 * 1024 * 1024;
-const LIST: usize = 1024 * 1024;
+pub(crate) const LIST: usize = 1024 * 1024;
 const SHORT: usize = 256 * 1024;
+/// Of all encrypted channels, with who is in each: a hundred full ones.
+pub(crate) const ENCRYPTED: usize = MEMBERS;
+pub(crate) const DEVICES: usize = SHORT;
 /// Entries of a list that comes with a login: as `wire::MAX_LISTING`.
 const ENTRIES: usize = 4096;
 /// The largest number Kotlin's `Int` holds.
@@ -153,6 +156,7 @@ pub(crate) fn view(state: &State, dirty: Changed, mentions: &BTreeMap<String, u3
             .into_iter()
             .collect()
         }),
+        encrypted: None,
         voice: (all || dirty.voice).then(|| fit(state.voice.values().cloned(), SHORT * 2)),
     }
 }

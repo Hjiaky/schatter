@@ -234,5 +234,14 @@ const de: Record<keyof typeof en, string> = {
   'android.eph.noApp': 'Keine App auf diesem Telefon kann das.',
   'android.cases.fewer': 'Eine weniger',
   'android.cases.more': 'Eine mehr',
+
+  // Encrypted channels
+  'android.encrypted.again':
+    'Verschlüsselte Kanäle gehen gerade nicht auf: Dieses Telefon hat den Schlüssel dafür nicht herausgegeben. Beende die App und starte sie neu. Alles andere geht wie sonst.',
+  'android.encrypted.storage':
+    'Verschlüsselte Kanäle gehen hier nicht auf: Auf diesem Telefon ließ sich nichts speichern. Schaff etwas Platz und starte die App neu.',
+  'android.encrypted.lost': 'Dieses Telefon ist in deinen verschlüsselten Kanälen ein neues Gerät',
+  'android.encrypted.lostWhy':
+    'Android hat den Schlüssel zu dem, was du dort lesen konntest, nicht mehr. Was vorher geschrieben wurde, bleibt auf diesem Telefon verschlossen. Deine anderen Geräte behalten es.',
 };
 export default de;

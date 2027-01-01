@@ -16,6 +16,7 @@ import de.schatter.android.core.Message
 import de.schatter.android.core.Role
 import de.schatter.android.core.Server
 import de.schatter.android.core.WireJson
+import de.schatter.android.core.isEncrypted
 import de.schatter.android.core.text
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.t
@@ -397,6 +398,8 @@ class Composers(context: Context, scope: CoroutineScope, internal val core: Core
     }
 
     internal fun keep(composing: Composing, draft: Draft) {
+        // Here it would lie open: what is written for an encrypted channel waits in memory alone.
+        if (isEncrypted(composing.channel)) return
         val key = DRAFT + composing.server + "\n" + composing.channel
         if (draft.text.isBlank()) {
             if (prefs.contains(key)) prefs.edit().remove(key).apply()

@@ -3,8 +3,10 @@ package de.schatter.android.platform
 import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import de.schatter.android.core.DeviceKey
 import de.schatter.android.core.Kept
 import de.schatter.android.core.Own
 import de.schatter.android.core.WireJson
@@ -19,6 +21,8 @@ import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.security.KeyStore
 import java.security.KeyStoreException
+import java.security.SecureRandom
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -28,18 +32,22 @@ import javax.crypto.spec.GCMParameterSpec
 interface Seal {
     fun seal(text: String): String
     fun open(sealed: String): String
+    /** The same with a key of its own. */
+    fun apart(name: String): Seal = this
 }
 
 /** With a key that lives in the Android Keystore and never leaves it. */
-class KeystoreSeal : Seal {
+class KeystoreSeal(private val alias: String = ALIAS) : Seal {
+    override fun apart(name: String): Seal = KeystoreSeal(name)
+
     private fun kept(): SecretKey? =
-        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(ALIAS, null) as? SecretKey
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(alias, null) as? SecretKey
 
     private fun key(): SecretKey {
         kept()?.let { return it }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
@@ -57,7 +65,7 @@ class KeystoreSeal : Seal {
     override fun open(sealed: String): String {
         val raw = Base64.decode(sealed, Base64.NO_WRAP)
         // Never with a key made for it: a new one opens nothing, and takes the old one's place.
-        val key = kept() ?: throw KeyStoreException("no key")
+        val key = kept() ?: throw NoKey()
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, raw, 0, 12))
         return String(c.doFinal(raw, 12, raw.size - 12))
@@ -68,6 +76,9 @@ class KeystoreSeal : Seal {
         const val ALIAS = "schatter-identity"
     }
 }
+
+/** The Keystore answers, and has no such key (any more). */
+class NoKey : KeyStoreException("no key")
 
 /**
  * What the app keeps on the phone, under the names it has had since 0.1, so that an update finds
@@ -179,6 +190,53 @@ class Store(private val context: Context, private val seal: Seal = KeystoreSeal(
         return true
     }
 
+    // ------------------------------------------------------- encrypted channels
+
+    /** Where this phone keeps what it is in encrypted channels. Android takes it into no backup and to no other phone. */
+    private val devices get() = File(context.noBackupFilesDir, "devices")
+
+    /**
+     * What this phone was in encrypted channels, and could read there, is lost: the Keystore no longer
+     * has the key to it. Said until the person has put the word away.
+     */
+    var devicesLost: Boolean
+        get() = prefs.getBoolean("devices.lost", false)
+        set(v) = prefs.edit().putBoolean("devices.lost", v).apply()
+
+    /**
+     * The key for that, sealed with one of the Keystore's. One that is lost for good is followed by a
+     * new one, in an empty folder: the phone is a new device then, and comes back into the channels
+     * as such. Null where the Keystore does not answer now, or nothing can be written: then there are
+     * no encrypted channels until the next start, and never ones whose keys lie open.
+     */
+    @Synchronized
+    fun deviceKey(): DeviceKey? {
+        val own = seal.apart("schatter-devices")
+        val kept = prefs.getString("devices.key", null)
+        if (kept != null) try {
+            val key = Base64.decode(own.open(kept), Base64.NO_WRAP)
+            require(key.size == KEY)
+            return DeviceKey(devices.path, key)
+        } catch (e: Exception) {
+            val gone = e is NoKey || e is AEADBadTagException || e is KeyPermanentlyInvalidatedException ||
+                // What was kept is no key: nothing opens it on another day either.
+                e is IllegalArgumentException || e is IndexOutOfBoundsException
+            if (!gone) return null
+        }
+        return try {
+            val key = ByteArray(KEY).also(SecureRandom()::nextBytes)
+            val had = kept != null || devices.exists()
+            val sealed = own.seal(Base64.encodeToString(key, Base64.NO_WRAP))
+            check(own.open(sealed) == Base64.encodeToString(key, Base64.NO_WRAP))
+            // Nothing opens what is there without the key that is gone.
+            check(!devices.exists() || devices.deleteRecursively())
+            check(prefs.edit().putString("devices.key", sealed).putBoolean("devices.lost", had).commit())
+            DeviceKey(devices.path, key)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     // ---------------------------------------------------------------- servers
 
     /**
@@ -239,6 +297,9 @@ class Store(private val context: Context, private val seal: Seal = KeystoreSeal(
 
     fun lastChannel(server: String): String? = prefs.getString("channel.$server", null)
     fun setLastChannel(server: String, channel: String) = prefs.edit().putString("channel.$server", channel).apply()
+    /** What the channel opened last was called, for when an encrypted one is no longer there. */
+    fun lastName(server: String): String? = prefs.getString("channel.name.$server", null)
+    fun setLastName(server: String, name: String) = prefs.edit().putString("channel.name.$server", name).apply()
 
     // ---------------------------------------------------------------- settings
 
@@ -259,5 +320,7 @@ class Store(private val context: Context, private val seal: Seal = KeystoreSeal(
 
     private companion object {
         const val FILE = "schatter"
+        /** Bytes of a key. */
+        const val KEY = 32
     }
 }

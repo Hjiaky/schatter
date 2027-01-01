@@ -114,6 +114,7 @@ internal fun ProfilePage(id: String?) {
         Section { PictureChoice(own, on) }
         CardChoice(own, on)
         IdentityFile(own, identities.size > 1)
+        on.filter { it.has("mls") }.let { all -> for (s in all) DevicesSection(s, all.size > 1) }
         if (identities.size > 1) Goes(own, identities.first(), servers)
         if (id == null) Identities(own, identities, servers)
         else if (own.id != identities.first().id) Forget(own, identities.first())

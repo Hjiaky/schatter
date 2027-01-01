@@ -45,6 +45,7 @@ import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.Sheet
 import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.shell.managesFiles
+import de.schatter.android.ui.shutText
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import de.schatter.android.ui.tn
@@ -145,7 +146,7 @@ private fun Head(server: Server, m: Message) {
             Say(name, style = BodyStrong, lines = 1)
             Say(Times.full(m.at), style = Small, color = look.text3)
             if (m.seal == Seal.PLAIN && m.channel in server.sealed) Say(t("chat.sealed.clearWhy"), style = Small, color = look.text3)
-            if (m.seal == Seal.SHUT) Say(t("chat.sealed.shutWhy"), style = Small, color = look.text3)
+            if (m.seal == Seal.SHUT) Say(if (m.shut == null) t("chat.sealed.shutWhy") else shutText(m.shut), style = Small, color = look.text3)
             m.edit?.let { Say(t("chat.editedAt", "time" to Times.full(it.ts)), style = Small, color = look.text3) }
         }
         Icon("right", size = 16.dp, color = look.text3)

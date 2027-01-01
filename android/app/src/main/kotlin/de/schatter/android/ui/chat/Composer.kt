@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -99,18 +100,25 @@ import de.schatter.android.core.Limits
 import de.schatter.android.core.Message
 import de.schatter.android.core.Node
 import de.schatter.android.core.Server
+import de.schatter.android.core.isEncrypted
 import de.schatter.android.core.isGone
+import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Place
+import de.schatter.android.ui.Standing
+import de.schatter.android.ui.Stands
 import de.schatter.android.ui.Words
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Avatar
+import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Chips
 import de.schatter.android.ui.parts.Icon
 import de.schatter.android.ui.parts.IconButton
 import de.schatter.android.ui.parts.Label
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.press
+import de.schatter.android.ui.server.mends
 import de.schatter.android.ui.shell.dmHindrance
+import de.schatter.android.ui.standing
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.Body
 import de.schatter.android.ui.theme.DUR
@@ -164,19 +172,56 @@ fun Composer(server: Server, channel: String) {
         if (until != null) { delay(until - System.currentTimeMillis() + 500); now = System.currentTimeMillis() }
     }
     val peer = server.dm(channel)?.peer
+    // How an encrypted channel stands, and that nothing can be written there, is said in place of the field.
+    val stands = if (isEncrypted(channel)) server.standing(channel) else null
     val shut = when {
         until != null -> t("chat.timedOut", "until" to DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Words.locale).format(Date(until)))
         peer != null && server.isGone(peer) -> dmHindrance(server, channel)
-        !server.can("send", channel) -> t("chat.readOnly")
+        !server.can("send", channel) -> if (stands?.writes == false) "" else t("chat.readOnly")
         else -> null
     }
     Column(Modifier.fillMaxWidth().padding(top = S2)) {
-        if (shut != null) Note(shut, until != null)
+        stands?.text?.let { HowItStands(server, channel, stands) }
+        if (!shut.isNullOrEmpty()) Note(shut, until != null)
         // Whom one has blocked can still be written to, and who took nothing may take the next.
         if (shut == null) dmHindrance(server, channel)?.let { Note(it) }
         if (server.isGuest && peer == null) Note(t("chat.guest.note"))
         if (shut == null) key(composing) { Writing(server, composing, server.dm(channel) != null) }
     }
+}
+
+/** Why an encrypted channel cannot be written in, and what there is to do about it. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HowItStands(server: Server, channel: String, stands: Standing) {
+    val app = app
+    val readers = { app.nav.to(Place.Readers(server.address, channel)) }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = S2).padding(bottom = S2).clip(RoundedCornerShape(Radius)).background(look.surfaceSide)
+            .padding(horizontal = S4, vertical = S3).testTag("encrypted-state"),
+        Arrangement.spacedBy(S2),
+    ) {
+        Say(stands.text ?: "", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = look.text2)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(S2), verticalArrangement = Arrangement.spacedBy(S2)) {
+            when {
+                stands.how == Stands.UNPROVEN -> {
+                    Button(t("encrypted.readers"), readers)
+                    Button(t("encrypted.strangersFine"), { app.core.encrypted.accept(server.address, channel) }, kind = de.schatter.android.ui.parts.Kind.PRIMARY)
+                }
+                stands.how == Stands.BROKEN && mends(server, channel) -> Button(t("encrypted.repair"), readers)
+                stands.how == Stands.OFF && server.enc.out != null -> Button(t("encrypted.own"), { app.nav.to(Place.Settings("profile")) })
+            }
+        }
+    }
+}
+
+/** Whoever pastes a file into an encrypted channel is told that there are none yet. */
+private class NoFiles(private val nav: Nav) : Waiting {
+    override val any = false
+    override val underway = false
+    override fun done() = emptyList<kotlinx.serialization.json.JsonObject>()
+    override fun add(uris: List<android.net.Uri>) { nav.remark = "encrypted.noFiles" }
+    override fun clear() = Unit
 }
 
 /** A line above the composer, or in its place: why something is as it is. */
@@ -244,6 +289,7 @@ private fun Writing(server: Server, composing: Composing, dm: Boolean) {
     val length = remember(text, composing.picks) { lengthOf(composing.resolved().content) }
     val left = limits.contentMax - length
     val files = composing.files
+    val noFiles = remember(channel) { if (isEncrypted(channel)) NoFiles(app.nav) else null }
     val editing = composing.editing != null
     val something = text.isNotBlank() || (!editing && files?.any == true)
     val waits = !editing && files?.underway == true
@@ -333,7 +379,7 @@ private fun Writing(server: Server, composing: Composing, dm: Boolean) {
                 if (!open && mayAttach) attach()
                 Line(
                     composing, focus, source, ::key, lines = if (tall) 8 else 3,
-                    most = limits.contentMax, take = files.takeIf { mayAttach },
+                    most = limits.contentMax, take = files.takeIf { mayAttach } ?: noFiles,
                     label = t("chat.composer.placeholder", "label" to (server.channel(channel)?.let { "#${it.name}" } ?: server.dm(channel)?.let { server.nameOf(it.peer) } ?: "")),
                     inset = if (!open && mayAttach) 0.dp else S4,
                     onTap = { if (emoji) write() },

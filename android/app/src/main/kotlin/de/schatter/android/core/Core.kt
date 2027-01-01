@@ -100,13 +100,18 @@ class Core(private val door: Door = NativeDoor) {
     val uploads = Uploads(this)
     val ephemeral = Ephemerals(this, door)
     val cases = Cases(this)
+    val encrypted = Encrypteds(this)
 
     fun server(address: String): Server? = _servers.value.firstOrNull { it.address == address }
 
     // --------------------------------------------------------------- running
 
-    /** [servers]: address, key and whose identity goes there, as they were kept. [keep]: a folder for what the core keeps itself. */
-    fun start(identities: List<Own>, servers: List<Kept>, cache: String, keep: String? = null): String? {
+    /**
+     * [servers]: address, key and whose identity goes there, as they were kept. [keep]: a folder for
+     * what the core keeps itself; [device]: one for what this phone is in encrypted channels, and the
+     * key it is sealed with.
+     */
+    fun start(identities: List<Own>, servers: List<Kept>, cache: String, keep: String? = null, device: DeviceKey? = null): String? {
         _servers.value = servers.map { Server(it.address, savedName = it.name) }
         val wrong = door.start(
             buildJsonObject {
@@ -119,6 +124,7 @@ class Core(private val door: Door = NativeDoor) {
                 put("cache", cache)
                 put("keep", keep)
             }.toString(),
+            device,
         )
         if (wrong != null) return wrong
         running = true
@@ -197,7 +203,7 @@ class Core(private val door: Door = NativeDoor) {
                     members = u.read<List<Member>>("members")?.associateBy(Member::id) ?: it.members,
                     former = u.read("former") ?: it.former,
                     voice = u.read<List<VoiceState>>("voice")?.associateBy(VoiceState::user) ?: it.voice,
-                )
+                ).with(u.read<EncState>("encrypted"))
             }.also { if (u["voice"] != null && server == _call.value.server) dropStills() }
             "server.removed" -> {
                 _servers.update { all -> all.filter { it.address != server } }
@@ -216,6 +222,7 @@ class Core(private val door: Door = NativeDoor) {
                     moreBefore = u.flag("more_before"),
                     moreAfter = u.flag("more_after"),
                     loaded = u.flag("loaded"),
+                    lines = u.read("lines") ?: emptyList(),
                 )
                 change(server) { it.with(channel, log, log.messages) }
             }
@@ -225,7 +232,7 @@ class Core(private val door: Door = NativeDoor) {
                 val next = server(server ?: return)?.logs?.get(channel)
                     ?.changed(u.read<Set<String>>("gone").orEmpty(), u.read("at") ?: emptyList(), fresh, u["total"]?.jsonPrimitive?.intOrNull ?: -1)
                     ?: return chat.anew(server, channel)
-                change(server) { it.with(channel, Log(next, u.flag("more_before"), u.flag("more_after"), u.flag("loaded")), fresh) }
+                change(server) { it.with(channel, Log(next, u.flag("more_before"), u.flag("more_after"), u.flag("loaded"), u.read("lines") ?: emptyList()), fresh) }
             }
             "chat.unsent" -> change(server) { it.copy(unsent = u.read("messages") ?: emptyList()) }
             "chat.came" -> {
@@ -234,6 +241,7 @@ class Core(private val door: Door = NativeDoor) {
                 change(server) { if (message.channel in it.undelivered) it.copy(undelivered = it.undelivered - message.channel) else it }
                 _came.tryEmit(Came(server ?: return, message))
             }
+            "encrypted.made" -> _frames.tryEmit(ServerFrame(server ?: return, JsonObject(u + ("t" to JsonPrimitive(Encrypteds.MADE)))))
             "upload.progress", "upload.done", "upload.failed" -> uploads.take(u)
             "voice.call" -> {
                 val before = _call.value
@@ -268,6 +276,16 @@ class Core(private val door: Door = NativeDoor) {
         val voice = server(call.server)?.voice.orEmpty()
         _stills.update { all -> all.filterKeys { voice[it]?.let { v -> v.camera && v.channel == call.channel } == true } }
     }
+
+    private fun Server.with(enc: EncState?): Server {
+        if (enc == null) return this
+        val there = enc.devices.associateBy(Gadget::key)
+        val fresh = freshDevices.map(Gadget::key) + enc.new
+        return copy(enc = enc, freshDevices = fresh.distinct().mapNotNull { there[it] }.filter { !it.here })
+    }
+
+    /** The word that there is a new device of one's own was read. */
+    fun sawDevice(server: String, key: String) = change(server) { it.copy(freshDevices = it.freshDevices.filter { d -> d.key != key }) }
 
     /** With [log] for [channel]. Of the logs of channels that were on the screen the last few are held. */
     private fun Server.with(channel: String, log: Log, fresh: List<Message>): Server {

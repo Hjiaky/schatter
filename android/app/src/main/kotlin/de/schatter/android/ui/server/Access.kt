@@ -22,6 +22,7 @@ import de.schatter.android.core.ChannelKind
 import de.schatter.android.core.Core
 import de.schatter.android.core.Group
 import de.schatter.android.core.Server
+import de.schatter.android.core.isEncrypted
 import de.schatter.android.core.text
 import de.schatter.android.ui.parts.Avatar
 import de.schatter.android.ui.parts.Button
@@ -68,7 +69,9 @@ val Perms = listOf(
 
 /** Those that apply to [channel]; to a voice channel that is written in, a text channel's as well. Null: all. */
 fun permsOf(server: Server, channel: Channel?): List<Perm> = Perms.filter { p ->
-    channel == null || channel.kind in p.kinds || (channel.kind == ChannelKind.VOICE && server.has("voice_text") && ChannelKind.TEXT in p.kinds)
+    // Who reads an encrypted channel is decided in it, by its keepers, and not by a list here; files are not taken there.
+    !(channel != null && isEncrypted(channel.id) && p.id in listOf("view", "attach", "mention_everyone")) &&
+    (    channel == null || channel.kind in p.kinds || (channel.kind == ChannelKind.VOICE && server.has("voice_text") && ChannelKind.TEXT in p.kinds))
 }
 
 /** Who may, by what: the lists that are set for a channel, or for all of them (`""`). */

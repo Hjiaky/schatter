@@ -8,7 +8,7 @@ internal object Native {
         if (built != null) System.load(built) else System.loadLibrary("schatter_android")
     }
 
-    @JvmStatic external fun start(config: String): String?
+    @JvmStatic external fun start(config: String, folder: String?, key: ByteArray?): String?
     @JvmStatic external fun stop()
     @JvmStatic external fun send(cmd: String): String?
     @JvmStatic external fun next(millis: Int): String?
@@ -30,10 +30,13 @@ internal object Native {
  */
 class ScreenPicture(val user: String, val mime: String, val key: Boolean, val data: ByteArray)
 
+/** Where this phone keeps what it is in encrypted channels, and the 32 bytes that is sealed with. */
+class DeviceKey(val folder: String, val key: ByteArray)
+
 /** What [Core] needs of the Rust side; a test of a screen puts updates of its own in. */
 interface Door {
-    /** Null, or what went wrong. */
-    fun start(config: String): String?
+    /** Null, or what went wrong. Without [device] this phone is in no encrypted channel. */
+    fun start(config: String, device: DeviceKey? = null): String?
     fun stop()
     fun send(cmd: String): String?
     /** The next update, or null if none came within [millis]. */
@@ -50,7 +53,7 @@ interface Door {
 }
 
 object NativeDoor : Door {
-    override fun start(config: String) = Native.start(config)
+    override fun start(config: String, device: DeviceKey?) = Native.start(config, device?.folder, device?.key)
     override fun stop() = Native.stop()
     override fun send(cmd: String) = Native.send(cmd)
     override fun next(millis: Int) = Native.next(millis)

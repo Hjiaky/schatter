@@ -93,6 +93,12 @@ fn has_chat(state: &State, c: &Channel) -> bool {
     c.kind != ChannelKind::Voice || state.server.has("voice_text")
 }
 
+/// Whether this person reads in a channel: an encrypted one is also listed
+/// to admins who are not in it.
+pub(crate) fn reads(c: &Channel) -> bool {
+    !schatter_proto::is_enc_channel(&c.id) || c.can.iter().any(|can| can == "view")
+}
+
 /// Where reading starts in a channel the server has no position for.
 fn settle(state: &mut State, id: &str) -> Option<Request> {
     let at = state.channels.iter().position(|c| c.id == id)?;
@@ -102,7 +108,7 @@ fn settle(state: &mut State, id: &str) -> Option<Request> {
         return None;
     }
     c.read_seq = Some(c.last_seq);
-    tell.then(|| Request::Read {
+    (tell && reads(c)).then(|| Request::Read {
         channel: c.id.clone(),
         seq: c.last_seq,
     })

@@ -13,6 +13,8 @@ use jni::sys::{
     jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jobject, jshortArray, jstring,
 };
 
+use schatter_core::Devices;
+
 use crate::engine::{Config, Engine};
 use crate::{pure, skin, sounds, voice};
 
@@ -44,11 +46,16 @@ fn quietly<T>(or: T, f: impl FnOnce() -> T) -> T {
 }
 
 /// Starts the engine, in place of one that runs. Null, or what went wrong.
+/// `folder` and the 32 bytes of `key` are where this phone keeps what it is
+/// in encrypted channels, and what that is sealed with; without them it is in
+/// none.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_de_schatter_android_core_Native_start(
     mut env: JNIEnv,
     _: JClass,
     config: JString,
+    folder: JString,
+    key: JByteArray,
 ) -> jstring {
     #[cfg(target_os = "android")]
     android_logger::init_once(
@@ -57,10 +64,17 @@ pub extern "system" fn Java_de_schatter_android_core_Native_start(
             .with_tag("schatter"),
     );
     let config = read(&mut env, &config).unwrap_or_default();
+    let folder = read(&mut env, &folder);
+    let key = (!key.is_null())
+        .then(|| env.convert_byte_array(&key).ok())
+        .flatten()
+        .and_then(|key| <[u8; 32]>::try_from(key).ok());
     let started = quietly(Err("failed".into()), || {
-        serde_json::from_str::<Config>(&config)
-            .map_err(|e| e.to_string())
-            .and_then(Engine::start)
+        let mut config = serde_json::from_str::<Config>(&config).map_err(|e| e.to_string())?;
+        if let (Some(folder), Some(key)) = (folder, key) {
+            config.devices = Some(Devices::new("android", folder, Some(key)));
+        }
+        Engine::start(config)
     });
     match started {
         Ok(engine) => {

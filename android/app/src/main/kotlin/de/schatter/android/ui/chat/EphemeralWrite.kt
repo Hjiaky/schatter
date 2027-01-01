@@ -41,6 +41,7 @@ import de.schatter.android.core.EphPick
 import de.schatter.android.core.EphRefused
 import de.schatter.android.core.Limits
 import de.schatter.android.core.Server
+import de.schatter.android.core.isEncrypted
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Field
@@ -89,7 +90,9 @@ private var writing: Writing? = null
 
 /** Whether one may write one here at all, and add files to it. */
 internal fun mayWriteEphemeral(server: Server, channel: String): Boolean =
-    server.ready && server.has("eph") && server.can("send", channel) && (server.me?.mutedUntil ?: 0) <= System.currentTimeMillis()
+    server.ready && server.has("eph") && server.can("send", channel) &&
+        // One that waits for a key would go out at a time nobody thinks of it any more.
+        (!isEncrypted(channel) || server.encrypted(channel)?.access?.open == true) && (server.me?.mutedUntil ?: 0) <= System.currentTimeMillis()
 
 internal fun mayAttachEphemeral(server: Server, channel: String): Boolean =
     (server.info?.limits?.ephFiles ?: 0) > 0 && !server.isGuest && (server.dm(channel) != null || server.can("attach", channel))
@@ -113,7 +116,7 @@ fun BoxScope.EphemeralSheet(server: String, channel: String) {
                 return@SheetBody Say(t(if (on?.ready == true) "chat.readOnly" else "core.conn.notConnected"), color = look.text2)
             }
             val dm = on.dm(channel) != null
-            Say(t(if (channel in on.sealed) "chat.eph.modeSealed" else if (dm) "chat.eph.modeDm" else "chat.eph.mode"), style = Small, color = look.text2)
+            Say(t(if (isEncrypted(channel)) "encrypted.eph" else if (channel in on.sealed) "chat.eph.modeSealed" else if (dm) "chat.eph.modeDm" else "chat.eph.mode"), style = Small, color = look.text2)
             val label = on.channel(channel)?.let { "#${it.name}" } ?: on.dm(channel)?.let { on.nameOf(it.peer) } ?: ""
             val most = on.info?.limits?.contentMax ?: 4000
             NothingLearned {

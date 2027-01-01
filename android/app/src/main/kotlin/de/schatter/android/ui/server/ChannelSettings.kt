@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import de.schatter.android.core.Channel
 import de.schatter.android.core.ChannelKind
 import de.schatter.android.core.Server
+import de.schatter.android.core.isEncrypted
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.atMost
@@ -23,16 +24,22 @@ import de.schatter.android.ui.cleanName
 import de.schatter.android.ui.nameError
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Field
+import de.schatter.android.ui.parts.Hint
 import de.schatter.android.ui.parts.Kind
 import de.schatter.android.ui.parts.Line
 import de.schatter.android.ui.parts.PageFrame
+import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.Section
 import de.schatter.android.ui.parts.Segments
+import de.schatter.android.ui.parts.Toggle
 import de.schatter.android.ui.parts.TwoButtons
 import de.schatter.android.ui.parts.Wrong
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.S2
 import de.schatter.android.ui.theme.S3
+import de.schatter.android.ui.theme.Small
+import de.schatter.android.ui.theme.look
+import de.schatter.android.ui.troubleText
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -88,7 +95,9 @@ private fun Channel(server: Server, channel: Channel?) {
         PageFrame(if (channel != null) t("dialogs.channel.title", "name" to channel.name) else t("dialogs.accessDefaults")) {
             if (channel != null) Details(server, channel)
             // Where the server knows guest mode, who sees a channel is one choice above the lists.
-            val simple = channel != null && server.has("guests")
+            val encrypted = isEncrypted(id)
+            val simple = channel != null && server.has("guests") && !encrypted
+            if (encrypted) Line(t("encrypted.readers"), { app.nav.to(Place.Readers(server.address, id)) }, t("encrypted.keeperWhy"))
             val known = lists != null && (channel == null || fallback != null)
             if (acl && known) {
                 val free = server.ready && !access.busy
@@ -196,6 +205,11 @@ private fun NewChannel(server: Server, first: ChannelKind) {
     var picking by rememberSaveable { mutableStateOf(false) }
     var fallback by remember { mutableStateOf<Lists>(emptyMap()) }
     val guests = server.has("guests")
+    // Chosen here, and never again.
+    var encrypt by rememberSaveable { mutableStateOf(false) }
+    val offers = kind == ChannelKind.TEXT && server.has("mls") && server.has("act")
+    val can = server.enc.trouble == null && server.enc.devices.isNotEmpty()
+    val encrypting = encrypt && offers && can
     LaunchedEffect(server.ready) { if (guests && server.ready) app.core.lists(server.address, "")?.let { fallback = it } }
 
     if (picking) return SubjectPicker(server, t("dialogs.visible.label"), named, { picking = false }, asking, canReset = false) {
@@ -214,7 +228,8 @@ private fun NewChannel(server: Server, first: ChannelKind) {
                 t("common.create"),
                 {
                     asking.run(app.nav::back) {
-                        app.core.act(server.address, "channel_create") {
+                        if (encrypting) app.makeEncrypted(server.address, next)
+                        else app.core.act(server.address, "channel_create") {
                             put("name", next)
                             put("kind", if (kind == ChannelKind.VOICE) "voice" else "text")
                             visible?.let { subjectsFor(it, named) }?.let { put("view", subjects(it)) }
@@ -232,7 +247,12 @@ private fun NewChannel(server: Server, first: ChannelKind) {
             Field(name, { name = it.take(256) }, label = t("common.name"))
             wrong?.let { Wrong(it) }
         }
-        if (guests) {
+        if (offers) Section(null) {
+            Toggle(t("encrypted.make") + " (${t("encrypted.trial")})", encrypting, { encrypt = it }, enabled = can)
+            server.enc.trouble?.let { Hint(troubleText(it)) }
+            if (encrypting) for (key in listOf("makeWhy", "makePrice", "makeNotYet", "trialWhy", "makeThen")) Say(t("encrypted.$key"), style = Small, color = look.text2)
+        }
+        if (guests && !encrypting) {
             val base = fallback["view"].orEmpty()
             VisibleTo(server, visible ?: visibleOf(null, base, server.guestMode), base, named, true) {
                 if (it == Visible.CUSTOM) picking = true else visible = it

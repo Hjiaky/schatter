@@ -647,6 +647,7 @@ impl Worker {
         }
         let seal = match state.seals(channel) {
             Some(true) => Seal::Open,
+            _ if schatter_proto::is_enc_channel(channel) => Seal::Open,
             _ => Seal::Plain,
         };
 
@@ -732,7 +733,7 @@ impl Worker {
             if let Err(e) = sent {
                 let why = match e {
                     schatter_core::Error::InDoubt => "chat.sealed.doubt".to_owned(),
-                    e => e.to_string(),
+                    e => crate::encrypted::why(&e),
                 };
                 let _ = tx.send(Event::Failed { server, id, why }).await;
             }

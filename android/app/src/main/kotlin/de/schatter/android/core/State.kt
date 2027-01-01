@@ -29,6 +29,8 @@ data class Log(
     val moreAfter: Boolean = false,
     /** Whether a page has come: before that, empty says nothing. */
     val loaded: Boolean = false,
+    /** Of an encrypted channel: what happened in it, the oldest first. */
+    val lines: List<Line> = emptyList(),
 ) {
     /**
      * The messages after an update that says only what changed (`Changes` in android/rust/src/chat.rs):
@@ -80,6 +82,10 @@ data class Server(
     val dms: List<Dm> = emptyList(),
     /** The conversations in which what is written goes out sealed, by channel. */
     val sealed: Set<String> = emptySet(),
+    /** The encrypted channels. */
+    val enc: EncState = EncState(),
+    /** Devices of one's own that are new and were not put away yet: [Core.sawDevice]. */
+    val freshDevices: List<Gadget> = emptyList(),
     /** How many messages wait in conversations, by channel. */
     val dmMentions: Map<String, Int> = emptyMap(),
     val groups: List<Group> = emptyList(),
@@ -116,7 +122,23 @@ data class Server(
     fun isBot(user: String) = members[user]?.bot == true
 
     /** Whether one may do [perm] in a channel. One the server says nothing of is allowed, as in the web client. */
-    fun can(perm: String, channel: String): Boolean = channel(channel)?.can?.let { it.isEmpty() || perm in it } ?: true
+    fun can(perm: String, channel: String): Boolean =
+        if (isEncrypted(channel)) canIn(perm, channel) else channel(channel)?.can?.let { it.isEmpty() || perm in it } ?: true
+
+    /** In an encrypted channel, where no word counts as none, and nothing is done that cannot go there. */
+    private fun canIn(perm: String, channel: String): Boolean {
+        val said = channel(channel)?.can.orEmpty()
+        return when (perm) {
+            "send", "react" -> perm in said && encrypted(channel)?.access?.writes == true && enc.trouble == null && enc.out != "removed" && has("mls")
+            // The server cannot look: who may call everybody the others decide, by this.
+            "mention_everyone" -> encrypted(channel)?.keeper == true || atLeast(Role.MOD)
+            "attach" -> false
+            else -> perm in said
+        }
+    }
+
+    /** An encrypted channel this person is or was in, also one the server no longer lists. */
+    fun encrypted(channel: String): EncChannel? = enc.channels.firstOrNull { it.channel == channel }
 
     /** Whether a channel is written in: a voice channel is where the server lists `voice_text`. */
     fun hasChat(c: Channel) = c.kind != ChannelKind.VOICE || has("voice_text")

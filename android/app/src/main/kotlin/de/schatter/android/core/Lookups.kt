@@ -20,7 +20,7 @@ import kotlinx.serialization.json.putJsonArray
 
 /** What is known of the message another one answers. */
 sealed interface Original {
-    data class Said(val author: String, val blocks: List<Node>, val meta: String?, val shut: Boolean = false) : Original
+    data class Said(val author: String, val blocks: List<Node>, val meta: String?, val shut: Boolean = false, val why: Shut? = null) : Original
     /** The server sent something its author did not sign. */
     data object Unsigned : Original
     data object Gone : Original
@@ -117,12 +117,14 @@ class Lookups(private val core: Core, private val scope: CoroutineScope) {
         val open = { id: String -> asked[Key(server, id)] == channel && Key(server, id) !in originals }
         val wanted = (frame["messages"] as? JsonArray).orEmpty().filter { it is JsonObject && it.text("id")?.let(open) == true }.take(50)
         val read = withContext(Dispatchers.Default) {
+            // One whose key is on the way is not known yet.
             wanted.mapNotNull { m ->
-                runCatching { WireJson.decodeFromJsonElement<Message>(m) }.getOrNull()?.let {
-                    it.id to if (it.verified) Original.Said(it.author, core.markup(it.content), it.meta, it.seal == Seal.SHUT) else Original.Unsigned
+                runCatching { WireJson.decodeFromJsonElement<Message>(m) }.getOrNull()?.takeIf { it.shut != Shut.WAIT }?.let {
+                    it.id to if (it.verified) Original.Said(it.author, core.markup(it.content), it.meta, it.seal == Seal.SHUT, it.shut) else Original.Unsigned
                 }
             }
         }
+        for (m in wanted) (m as JsonObject).text("id")?.let { id -> if (read.none { it.first == id }) asked.remove(Key(server, id)) }
         for ((id, original) in read) if (open(id)) originals[Key(server, id)] = original
         for (gone in (frame["gone"] as? JsonArray).orEmpty()) {
             val id = (gone as? JsonPrimitive)?.contentOrNull ?: continue

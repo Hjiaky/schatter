@@ -30,13 +30,17 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -49,16 +53,19 @@ import de.schatter.android.core.ChannelKind
 import de.schatter.android.core.Role
 import de.schatter.android.core.Server
 import de.schatter.android.core.VoiceState
+import de.schatter.android.core.isEncrypted
 import de.schatter.android.ui.Nav.Drawer
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.Words
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Avatar
 import de.schatter.android.ui.parts.Bar
+import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Count
 import de.schatter.android.ui.parts.Dot
 import de.schatter.android.ui.parts.Icon
 import de.schatter.android.ui.parts.IconButton
+import de.schatter.android.ui.parts.Kind
 import de.schatter.android.ui.parts.Label
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.picture
@@ -132,6 +139,15 @@ private fun Channels(server: Server) {
                 }
             }
         }
+        for (gone in server.enc.channels.filter { it.missing }) item("missing ${gone.channel}") {
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = S1).clip(RoundedCornerShape(RadiusS)).background(look.dangerSoft).padding(S3).testTag("encrypted-missing"),
+                Arrangement.spacedBy(S2),
+            ) {
+                Say(t("encrypted.missing", "name" to gone.name.ifEmpty { gone.channel.take(8) }), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Small)
+                Button(t("encrypted.missingForget"), { askForget(app, server, gone) }, kind = Kind.QUIET)
+            }
+        }
         section(server, ChannelKind.TEXT, text, moving) { c -> TextRow(server, c, text, moving) }
         section(server, ChannelKind.VOICE, voice, moving, below = { c ->
             // While one is carried the people are out of the way.
@@ -175,7 +191,12 @@ private fun LazyListScope.section(
 
 @Composable
 private fun LazyItemScope.TextRow(server: Server, c: Channel, same: List<Channel>, moving: Moving) =
-    ChannelRow(server, c, same, moving) { Icon(if (c.restricted) "lock" else "hash", size = 18.dp, color = look.text3) }
+    ChannelRow(server, c, same, moving) {
+        // The lock stands for an encrypted channel alone, by its id: whatever else a server says of a channel looks otherwise.
+        val lock = t("encrypted.lock")
+        if (isEncrypted(c.id)) Icon("lock", Modifier.semantics { contentDescription = lock }, 18.dp, look.accent)
+        else Icon(if (c.restricted) "eye-off" else "hash", size = 18.dp, color = look.text3)
+    }
 
 @Composable
 private fun LazyItemScope.VoiceRow(server: Server, c: Channel, same: List<Channel>, moving: Moving, call: CallState) {
@@ -230,7 +251,7 @@ private fun LazyItemScope.ChannelRow(server: Server, c: Channel, same: List<Chan
                 Icon("users", Modifier.semantics { contentDescription = hint }, 14.dp, look.text3)
             }
         }
-        if (mentions > 0) Count(mentions) else if (new) Dot()
+        if (mentions > 0) Count(mentions, more = server.encrypted(c.id)?.more == true) else if (new) Dot()
     }
 }
 
