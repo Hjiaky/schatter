@@ -21,6 +21,8 @@
 </script>
 
 <script lang="ts">
+  import { app } from '../lib/app.svelte';
+  import { isEncrypted } from '../lib/mls/exit';
   import { limitOf } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { t } from '../lib/i18n.svelte';
@@ -53,7 +55,7 @@
   });
 
   // Where the server knows guest mode, who sees a channel is one choice above the lists.
-  const simple = $derived(!!ch && conn.has('guests'));
+  const simple = $derived(!!ch && conn.has('guests') && !isEncrypted(channel));
   const visible = $derived(visibleOf(lists.view, conn.acl['']?.view, conn.guestMode));
 
   function choose(v: Visible, control: HTMLSelectElement) {
@@ -66,8 +68,10 @@
     settle(control, () => visible);
   }
 
+  /** Who reads an encrypted channel is decided in it, by its keepers, and not by a list here; files are not taken there. */
+  const encrypted = $derived(isEncrypted(channel));
   const perms = $derived(
-    PERMS.filter((p) => !(simple && p.perm === 'view')).filter((p) => !ch || p.kinds.includes(ch.kind) || (ch.kind === 'voice' && conn.hasChat(ch) && p.kinds.includes('text'))),
+    PERMS.filter((p) => !encrypted || !['view', 'attach', 'mention_everyone'].includes(p.perm)).filter((p) => !(simple && p.perm === 'view')).filter((p) => !ch || p.kinds.includes(ch.kind) || (ch.kind === 'voice' && conn.hasChat(ch) && p.kinds.includes('text'))),
   );
 
   function summary(p: (typeof PERMS)[number]): string {
@@ -160,6 +164,16 @@
       </div>
     {/if}
     {#if editing === 'view'}{@render picker()}{/if}
+  {/if}
+
+  {#if encrypted}
+    <div class="perm">
+      <div class="what">
+        <span>{t('encrypted.readers')}</span>
+        <span class="hint">{t('encrypted.keeperWhy')}</span>
+      </div>
+      <button class="btn" data-testid="settings-readers" onclick={() => (app.dialog = { kind: 'readers', conn, channel })}>{t('dialogs.acl.change')}</button>
+    </div>
   {/if}
 
   <p class="label head">{t('dialogs.acl.heading')}</p>

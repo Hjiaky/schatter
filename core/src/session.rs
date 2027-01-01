@@ -407,8 +407,9 @@ impl Handle {
     /// ([`crate::dm`]). So do an edit and an ephemeral message.
     ///
     /// Into an encrypted channel it always goes sealed, and waits for that
-    /// where the channel is not ready ([`crate::enc`]): whether it went out is
-    /// heard as of every message. So do the other two.
+    /// where the channel is not ready ([`crate::enc`]), two minutes at most:
+    /// whether it went out is heard as of every message, with the code
+    /// `enc_late` where it did not for that. So do the other two.
     pub async fn say(&self, channel: &str, content: &str, meta: Option<&str>) -> Result<String> {
         let id = new_id()?;
         self.say_as(&id, channel, content, meta).await?;
@@ -781,6 +782,7 @@ impl Handle {
             text: text.to_owned(),
             what,
             sent: None,
+            since: now_ms(),
         }))
         .await
     }
@@ -869,11 +871,17 @@ impl Handle {
 
     /// The person has looked at who is new
     /// ([`crate::wire::Access::Unproven`]) and says that it is right.
-    pub async fn accept(&self, channel: &str) -> Result<()> {
+    /// `strangers`: those they were shown. Where somebody else has come since,
+    /// this is refused (`enc_not_now`), and they have to look again.
+    pub async fn accept(&self, channel: &str, strangers: &[String]) -> Result<String> {
+        let strangers = people(strangers)?;
         let id = channel.to_owned();
-        self.press(channel, |_| Wish::Accept { channel: id })
-            .await
-            .map(drop)
+        self.press(channel, |act| Wish::Accept {
+            act,
+            channel: id,
+            strangers,
+        })
+        .await
     }
 
     /// Lets go of a channel that is missing or closed, with all that could be

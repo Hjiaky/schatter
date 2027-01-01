@@ -27,7 +27,7 @@ use crate::group::{Fault, Founding, Made, Member, Outside, Place, Wish};
 use crate::keys::{At, Keyring, Now, edit_key};
 use crate::message::{self, Outer, What};
 use crate::rules::{self, Change, MAX_ADDED, MAX_DEVICES, MAX_PEOPLE, Roster};
-use crate::seal::{NONCE, blank};
+use crate::seal::{NONCE, blank, fits};
 use crate::store::{Provider, Shelf};
 use crate::wire::{Act, Bytes64, Frame, Head, Own, Package, Request, State, hash, unpack};
 use crate::{Error, MAX_COMMIT, MAX_TREE, MAX_WELCOME, Result};
@@ -309,6 +309,9 @@ struct Channel {
     /// last state it was in: a restart out of that leaves them out.
     went: BTreeSet<String>,
     strangers: Vec<String>,
+    /// Who was in when this device last had nobody waiting for a yes: whom
+    /// its person knows of. What a server shows meanwhile adds nobody.
+    vouched: BTreeSet<String>,
     /// Taken out, by somebody else.
     ended: Option<i64>,
     /// The last epoch before that: a welcome to it is an old one.
@@ -362,9 +365,10 @@ impl Channel {
     /// said yes to: who was not in with the last key there is, unless it
     /// `saw` everybody come, and who was waiting for that yes already.
     fn new_among(&self, people: BTreeSet<&str>, saw: bool) -> Vec<String> {
-        let known = self.keys.last_people();
-        let known = |p: &str| saw || self.keys.last().is_none() || known.contains(&p);
-        let new = |p: &&str| !known(p) || self.strangers.iter().any(|s| s == p);
+        let first = self.keys.last().is_none();
+        let known = |p: &str| first || self.vouched.contains(p);
+        let waits = |p: &str| self.strangers.iter().any(|s| s == p);
+        let new = |p: &&str| waits(p) || !(saw || known(p));
         people.into_iter().filter(new).map(str::to_owned).collect()
     }
 
@@ -408,6 +412,10 @@ impl Channel {
         if let Some(before) = self.now.replace(keys) {
             self.before = Some((before, now.saturating_add(LIVE_AFTER)));
         }
+        if self.strangers.is_empty() {
+            let people = group.roster();
+            self.vouched = people.people().into_iter().map(str::to_owned).collect();
+        }
         self.since = now;
         self.uninvited = false;
         self.dirty = true;
@@ -422,6 +430,8 @@ impl Channel {
     fn end(&mut self, now: i64) {
         let keys = std::mem::take(&mut self.keys);
         *self = Self {
+            strangers: std::mem::take(&mut self.strangers),
+            vouched: std::mem::take(&mut self.vouched),
             over: keys.last().or(self.over),
             keys,
             ended: Some(now),
@@ -430,6 +440,20 @@ impl Channel {
             dirty: true,
             ..Self::default()
         };
+    }
+
+    /// For a new device in the place of the one that was here: what can be
+    /// read stays, and so does who has to be looked at before anything is
+    /// written. To begin anew is no way around that yes.
+    fn inherited(self) -> Self {
+        Self {
+            over: self.keys.last().max(self.over),
+            keys: self.keys,
+            strangers: self.strangers,
+            vouched: self.vouched,
+            dirty: true,
+            ..Self::default()
+        }
     }
 
     fn save(&self) -> Zeroizing<Vec<u8>> {
@@ -448,7 +472,14 @@ impl Channel {
         for time in [self.since, self.fresh, self.ended.unwrap_or(0)] {
             out.num(time.cast_unsigned());
         }
-        for list in [&self.owed, &self.owed_devices, &self.left, &self.went] {
+        let lists = [
+            &self.owed,
+            &self.owed_devices,
+            &self.left,
+            &self.went,
+            &self.vouched,
+        ];
+        for list in lists {
             out.count(list.len());
             list.iter().for_each(|id| out.bytes(id.as_bytes()));
         }
@@ -493,7 +524,7 @@ impl Channel {
                 .collect::<Option<BTreeSet<_>>>()
         };
         let (owed, owed_devices, left) = (list()?, list()?, list()?);
-        let (went, strangers) = (list()?, list()?);
+        let (went, vouched, strangers) = (list()?, list()?, list()?);
         let over = match from.num()? {
             0 => None,
             _ => Some(At {
@@ -531,6 +562,7 @@ impl Channel {
             left,
             went,
             strangers: strangers.into_iter().collect(),
+            vouched,
             ended: ended.then_some(ended_at),
             over,
             sent,
@@ -621,7 +653,8 @@ impl Machine {
     ///
     /// A channel whose state does not read is joined again; its keys count
     /// by themselves. An error where the device itself does not read: to go
-    /// on is to begin as a new one, with nothing stored.
+    /// on is to begin as a new one, with all that is stored but the device.
+    /// The same takes the place of one that its person removed.
     pub fn open(
         server: &str,
         user: &str,
@@ -652,11 +685,39 @@ impl Machine {
             }
         }
         for (id, value) in keys {
-            if let Some(keys) = Keyring::read(&value) {
-                channels.entry(id).or_default().keys = keys;
+            let Some(keys) = Keyring::read(&value) else {
+                continue;
+            };
+            // One epoch alone without the rest is a start that was cut short:
+            // nobody was to be looked at yet.
+            if channels.contains_key(&id) || keys.first() == keys.last() {
+                let c = channels.entry(id).or_default();
+                if c.vouched.is_empty() {
+                    let all = keys.last_people().into_iter();
+                    c.vouched = all.map(str::to_owned).collect();
+                }
+                c.keys = keys;
+                continue;
             }
+            // What was beside the keys is gone, and with it who was still to
+            // be looked at: then it is everybody.
+            let all = keys.last_people().into_iter().filter(|p| *p != user);
+            let strangers = all.map(str::to_owned).collect();
+            let left = Channel {
+                strangers,
+                vouched: [user.to_owned()].into(),
+                keys,
+                ..Channel::default()
+            };
+            channels.insert(id, left.inherited());
         }
         let fresh = mine.is_none();
+        if fresh {
+            channels = channels
+                .into_iter()
+                .map(|(id, c)| (id, c.inherited()))
+                .collect();
+        }
         let (device, package, old) = match mine {
             Some(bytes) => read_device(&bytes).ok_or(Error::Damaged)?,
             None => {
@@ -668,7 +729,7 @@ impl Machine {
         if device.statement.user != user || !device.statement.holds(server) {
             return Err(Error::Damaged);
         }
-        let machine = Self {
+        let mut machine = Self {
             crypto,
             server: server.to_owned(),
             device,
@@ -683,6 +744,7 @@ impl Machine {
         let mut out = Out::default();
         if fresh {
             out.store.push(machine.saved());
+            out = machine.finish(now, out);
         }
         Ok((machine, out))
     }
@@ -1767,10 +1829,16 @@ impl Machine {
         Ok(self.finish(now, out))
     }
 
-    /// The person has looked at who is new ([`Status::Unproven`]).
+    /// The person has looked at who is new ([`Status::Unproven`]). Says
+    /// nothing while the channel stands otherwise: nobody was shown to them.
     pub fn accept(&mut self, id: &str, now: i64) -> Out {
-        if let Some(c) = self.channels.get_mut(id) {
+        if let Some(c) = self.channels.get_mut(id)
+            && matches!(c.status(), Status::Unproven { .. })
+        {
             c.strangers.clear();
+            let roster = c.group.as_ref().map(Member::roster);
+            let people = roster.iter().flat_map(Roster::people);
+            c.vouched = people.map(str::to_owned).collect();
             c.dirty = true;
         }
         self.finish(now, Out::default())
@@ -1865,7 +1933,9 @@ impl Machine {
         if blank(text) || !proto::valid_id(id) {
             return Err(NotSealed::Invalid);
         }
-        let (re, inner) = message::split(meta).ok_or(NotSealed::Invalid)?;
+        let (re, inner) = message::split(meta)
+            .filter(|(_, inner)| fits(inner, text))
+            .ok_or(NotSealed::Invalid)?;
         // Nothing is written for somebody who was taken out, whatever the
         // server says, nor under a key that has served its time.
         let owes = !c.owed.is_empty() || !c.owed_devices.is_empty();
@@ -1988,6 +2058,12 @@ impl Machine {
         let c = self.channels.get(id)?;
         let group = c.group.as_ref().filter(|_| c.inside())?;
         Some((group.roster(), group.code()))
+    }
+
+    /// The first epoch this device has a key of: what was written before it
+    /// stays closed here, so there is no use in asking for more of it.
+    pub fn reads_from(&self, id: &str) -> Option<At> {
+        self.channels.get(id)?.keys.first()
     }
 
     pub fn status(&self, id: &str) -> Option<Status> {

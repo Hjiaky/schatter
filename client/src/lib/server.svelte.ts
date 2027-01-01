@@ -54,9 +54,18 @@ import {
   type ScreenSlots,
   type ServerInfo,
   type ServerMsg,
+  type OwnDevice,
+  type SignedAct,
   type Storage,
   type VoiceState,
+  deviceDelPayload,
+  devicePayload,
 } from './protocol';
+import { compareAt, isEncrypted, mayLeave, readOuter, type At } from './mls/exit';
+import { Encrypted, type Opened as Unsealed, type Shut, type What } from './mls/encrypted.svelte';
+import { dropShelf } from './mls/shelf';
+import { shutText } from './mls/words';
+import type { Held } from './mls/desk';
 import { commandsIn } from './commands';
 import {
   Conversation,
@@ -98,6 +107,9 @@ interface Opened {
   meta?: string;
   seal?: Seal;
   wire?: { content: string; meta?: string };
+  /** In an encrypted channel: why it is shut, and the epoch it was written in. */
+  why?: Shut;
+  written?: At;
 }
 
 /** A message as it is to be read. */
@@ -106,6 +118,8 @@ export type Heard = Message & Opened;
 export interface UiMessage extends Heard {
   /** Sent optimistically, not yet confirmed by the server. */
   pending?: boolean;
+  /** Of a pending one: the channel has no key yet that it could be sealed with. */
+  waits?: boolean;
   /** Set when sending failed; holds the reason. */
   failed?: string;
   /** Signature check result; `null` while it has not run yet. */
@@ -260,7 +274,7 @@ function decodeMeta(meta: string | undefined): MetaFields {
  * What is shown of a message someone replied to; null if it is gone, `unsigned` if what the
  * server sent for it is not what its author signed.
  */
-export type Preview = { author: string; content: string; meta?: string; seal?: Seal } | 'unsigned' | null;
+export type Preview = { author: string; content: string; meta?: string; seal?: Seal; why?: Shut } | 'unsigned' | null;
 
 type Cursor = 'newest' | 'before' | 'after' | 'around';
 
@@ -417,6 +431,15 @@ const MEMBERS_MAX = 100_000;
 export const READY_STABLE_MS = 30_000;
 /** Keys of conversations held at once; made again when they are needed again. */
 const TALKS_MAX = 64;
+/** Unread messages of an encrypted channel that are looked through for mentions, and of all of them together: the server cannot count them. */
+const COUNT_MOST = 200;
+const COUNT_ALL = 2000;
+/** Of an ephemeral message of ours: it came too late for its key. */
+const STALE = 'stale';
+/** How long what came as new waits for the change of keys it was written under. */
+const LATER_MS = 10_000;
+/** How long what we wrote waits for a key to be sealed with. */
+const KEY_WAIT_MS = 2 * 60 * 1000;
 const PENDING_SEQ = Number.MAX_SAFE_INTEGER;
 const SEND_TIMEOUT_MS = 15000;
 // Asking who reacted draws on the member's budget for reading (twenty requests at once, eight
@@ -567,6 +590,15 @@ export class ServerConn {
   /** The cases that came last, and where from, with a number that goes up each time so that the same news twice is seen twice. */
   caseGain = $state<{ n: number; by: 'time' | 'gift'; serial: number } | null>(null);
 
+  /** The encrypted channels here (feature `mls`). */
+  readonly enc = new Encrypted();
+  /** One's own devices, as the server lists them. */
+  devices = $state.raw<OwnDevice[]>([]);
+  /** The server does not take this device: one has as many as there can be, or removed it from another one. */
+  deviceOut = $state<'full' | 'removed' | null>(null);
+  /** Encrypted channels in which more is unread than was looked through for mentions. */
+  mentionsMore = $state<Record<string, true>>({});
+
   invite: string | undefined;
   claim: string | undefined;
 
@@ -695,6 +727,15 @@ export class ServerConn {
     this.hooks = hooks;
     this.cachedName = cachedName;
     globalThis.addEventListener?.('storage', this.onStorage);
+    this.enc.onSend = (frame) => {
+      // The server tells our other devices of this one, and not this one.
+      if (frame.t === 'mls_hello') this.greeted += 1;
+      if (this.send(frame as ClientMsg) && frame.t === 'mls_device' && this.me && !this.devices.some((d) => d.key === frame.key)) {
+        this.devices = [...this.devices, { user: this.me.id, key: String(frame.key), kind: String(frame.kind), ts: Number(frame.ts), sig: String(frame.sig) }];
+      }
+    };
+    this.enc.onHeld = (channel, held, before) => this.onHeld(channel, held, before);
+    this.enc.onNoDevice = (_channel, users) => (this.notice = users.map((u) => t('encrypted.noDevice', { name: this.memberName(u) })).join(' '));
   }
 
   /** Another window remembered someone: what is shown here follows. */
@@ -759,7 +800,7 @@ export class ServerConn {
   /** Channels whose files we may manage in the browser: those written in, but no conversation. */
   get managedChannels(): Channel[] {
     if (!this.has('files')) return [];
-    return this.channels.filter((c) => c.kind !== 'dm' && this.hasChat(c) && this.can(c.id, 'manage_messages'));
+    return this.channels.filter((c) => c.kind !== 'dm' && !isEncrypted(c.id) && this.hasChat(c) && this.can(c.id, 'manage_messages'));
   }
 
   /** Whether the browser can list the files of every channel at once: for admins, where the server does. */
@@ -982,6 +1023,7 @@ export class ServerConn {
   connect(): void {
     if (this.disposed) return;
     this.clearTimer();
+    this.enc.stop();
     this.triedAt = Date.now();
     this.closeSocket();
     this.status = 'connecting';
@@ -1061,6 +1103,7 @@ export class ServerConn {
     this.disposed = true;
     globalThis.removeEventListener?.('storage', this.onStorage);
     clearInterval(this.caseClock);
+    this.enc.stop();
     this.clearTimer();
     this.clearStableTimer();
     this.closeSocket();
@@ -1111,6 +1154,9 @@ export class ServerConn {
     for (const m of this.members ? Object.values(this.members) : []) m.online = false;
     this.voice = {};
     this.held.voice = 0;
+    this.enc.stop();
+    this.encChain.clear();
+    for (const w of [...this.encWaits.values()]) w.done();
     this.failPending(t('core.conn.lostMessage'));
     this.ephBrokeOff();
     if (wasReady) this.hooks.onDisconnected(this);
@@ -1134,6 +1180,7 @@ export class ServerConn {
     this.errorCode = code;
     this.error = message;
     this.clearTimer();
+    this.enc.stop();
     this.closeSocket();
     // Also when this ends an attempt to come back: whoever waits for that has to hear of it.
     this.hooks.onDisconnected(this);
@@ -1149,7 +1196,8 @@ export class ServerConn {
     // The last look at whatever goes out, by whoever made it: words in the clear do not go into a
     // conversation that is sealed, nor into one of which nobody knows whose it is.
     // Not `isSealed`: that says what is not to be shown, and takes more for sealed than is.
-    if (msg.t === 'send' || msg.t === 'edit' || msg.t === 'eph') {
+    // An encrypted channel has a look of its own, in `sendRaw`.
+    if ((msg.t === 'send' || msg.t === 'edit' || msg.t === 'eph') && !isEncrypted(msg.channel)) {
       const sealed = msg.t === 'eph' ? readOuterFiles(msg.meta) : joinMeta(msg.meta, '');
       if (!sealed && this.seals(msg.channel)) throw new Error(t('chat.sealed.doubt'));
     }
@@ -1159,6 +1207,9 @@ export class ServerConn {
   private sendRaw(msg: ClientMsg): boolean {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    // Last of all, over every frame and whoever made it: into an encrypted channel goes only what is
+    // sealed or says nothing (mls/exit.ts). By its id alone, so nothing a server says makes a way round.
+    if (!mayLeave(msg)) throw new Error(t('encrypted.stopped'));
     try {
       ws.send(JSON.stringify(msg));
       return true;
@@ -1211,6 +1262,8 @@ export class ServerConn {
   /** Whether a message is of a size a server takes from its author; see `messageFits`. */
   private fits(m: { content?: unknown; meta?: unknown } | null | undefined): boolean {
     if (!m) return false;
+    // What is in an encrypted channel was held to this before it was opened (`openFrame`).
+    if ((m as Partial<Opened>).wire) return true;
     // Of a sealed one the length is that of its seal; `open` holds it to its form.
     const sealed = typeof m.meta === 'string' && isSealed(m.meta) && typeof m.content === 'string';
     return messageFits(this.info, sealed && (m.content as string).length <= MAX_SEALED_LEN ? '' : m.content, m.meta);
@@ -1269,6 +1322,8 @@ export class ServerConn {
    * as a channel asks here.
    */
   private peerOf(channel: string): string | null {
+    // What goes there is sealed elsewhere (`goOut`); this way would be one in the clear.
+    if (isEncrypted(channel)) throw new Error(t('encrypted.stopped'));
     const peer = this.peers.get(channel);
     if (peer !== undefined) return peer;
     if (this.pins.hasTalk(channel) || this.channel(channel)?.kind === 'dm') throw new Error(t('chat.sealed.doubt'));
@@ -1297,6 +1352,7 @@ export class ServerConn {
    * what goes out: where that would be an error nothing goes out in the clear either.
    */
   seals(channel: string): boolean {
+    if (isEncrypted(channel)) return true;
     void this.pinned;
     try {
       this.pins.look();
@@ -1339,8 +1395,13 @@ export class ServerConn {
    * What came as a message or an edit, as it is to be read: opened where it was sealed, and with no
    * text where it does not open, since what came instead is not for anyone to read.
    */
-  private opened(what: Purpose, m: { channel: string; author: string; id: string; content: string; meta?: string }): Opened {
+  private opened(what: Purpose, m: { channel: string; author: string; id: string; content: string; meta?: string; edit?: { ts: number; sig: string } }): Opened {
     const { content, meta } = m;
+    if (isEncrypted(m.channel)) {
+      // Opened before it came here; an edit for the author it was opened for.
+      const inside = m.edit && this.encEdits.get(m.edit);
+      return inside && inside.author === m.author ? inside.opened : { content: '', seal: 'shut', why: 'damaged', wire: { content, meta } };
+    }
     if (!isSealed(meta)) return { content, meta, seal: undefined, wire: undefined };
     const wire = { content, meta };
     const peer = this.peerIn(m.channel, m.author);
@@ -1378,6 +1439,488 @@ export class ServerConn {
     return { content, meta: split.outer };
   }
 
+  // --------------------------------------------------- encrypted channels (mls/, feature `mls`)
+
+  /**
+   * What came for an encrypted channel and is not dealt with yet, by channel: it is opened on
+   * another thread, and what came after it waits behind it, so that a deletion is not there before
+   * its message.
+   */
+  private encChain = new Map<string, Promise<void>>();
+  /** Edits that were opened, by the `edit` they came with, and for whom. */
+  private encEdits = new WeakMap<object, { author: string; opened: Opened }>();
+  /** The same of ephemeral messages. */
+  private encEph = new WeakMap<object, Opened>();
+  /** What of ours is on its way into an encrypted channel, by its id: called when the server answered. */
+  private encWaits = new Map<string, { channel: string; done: () => void }>();
+
+  /** There is a connection, and the server has encrypted channels: what this device knows of them is asked. */
+  private startEnc(): void {
+    if (!this.has('mls') || !this.info || !this.me || this.enc.on) return;
+    const { secret, pub } = this.hooks.identity();
+    if (pub !== this.me.id) return;
+    this.deviceOut = null;
+    this.greeted = 0;
+    this.enc.start({ server: this.info.id, user: pub, secret, kind: typeof window !== 'undefined' && window.schatterDesktop ? 'desktop' : 'web' });
+  }
+
+  /** Whether an encrypted channel can be made here. */
+  get canEncrypt(): boolean {
+    return this.canManage && this.has('mls') && this.has('act');
+  }
+
+  /** The encrypted channel a frame is about. */
+  private encOf(msg: ServerMsg): string | null {
+    const f = msg as { channel?: unknown; m?: { channel?: unknown }; e?: { channel?: unknown }; id?: unknown };
+    const id = msg.t === 'message' ? f.m?.channel : msg.t === 'eph' ? f.e?.channel : msg.t === 'channel_deleted' ? f.id : f.channel;
+    return isEncrypted(id) ? (id as string) : null;
+  }
+
+  /** Whether a frame was put behind what is being opened, or is being opened itself. */
+  private later(msg: ServerMsg): boolean {
+    const channel = this.encOf(msg);
+    // What changes the keys never waits behind what waits for them.
+    if (channel === null || msg.t.startsWith('mls_')) return false;
+    // Ours came back: known at once, and not only once it is opened (`goOut`).
+    if (msg.t === 'message' && msg.m.author === this.me?.id) this.encWaits.get(msg.m.id)?.done();
+    if (msg.t === 'edited') this.encWaits.get(msg.id)?.done();
+    const opens = msg.t === 'message' || msg.t === 'history' || msg.t === 'messages' || msg.t === 'edited' || msg.t === 'eph';
+    const before = this.encChain.get(channel);
+    if (!opens && !before) return false;
+    const ws = this.ws;
+    const now = (before ?? Promise.resolve())
+      .then(async () => {
+        if (opens) await this.openFrame(channel, msg);
+        if (this.ws === ws) this.apply(msg);
+      })
+      .catch((err) => console.error('[schatter] failed to handle frame', msg.t, err))
+      .finally(() => {
+        if (this.encChain.get(channel) === now) this.encChain.delete(channel);
+      });
+    this.encChain.set(channel, now);
+    return true;
+  }
+
+  /** Opens all there is in a frame, and puts what came of it where `opened` and `open` find it. */
+  private async openFrame(channel: string, msg: ServerMsg): Promise<void> {
+    const wire = (m: { content: string; meta?: string }) => ({ content: m.content, meta: m.meta });
+    if (msg.t === 'edited') {
+      const author = this.logs[channel]?.items.find((x) => x.id === msg.id)?.author ?? this.previewAuthor(msg.id) ?? (this.mine.has(msg.id) ? this.me?.id : undefined);
+      if (!author || !this.fits(msg)) return;
+      const [o] = await this.enc.open([{ channel, author, id: msg.id, meta: msg.meta ?? '', content: msg.content, kind: 'edit', new: true }], LATER_MS);
+      this.encEdits.set(msg.edit, { author, opened: this.unsealed(o, wire(msg)) });
+      return;
+    }
+    if (msg.t === 'eph') {
+      const e = msg.e;
+      if (typeof e.content !== 'string' || e.content.length > MAX_SEALED_LEN || typeof e.author !== 'string' || typeof e.id !== 'string') return;
+      const meta = typeof e.meta === 'string' ? e.meta : '';
+      const [o] = await this.enc.open([{ channel, author: e.author, id: e.id, meta, content: e.content, kind: 'ephemeral', new: true }], LATER_MS);
+      this.encEph.set(e, this.unsealed(o, wire(e)));
+      return;
+    }
+    const all = msg.t === 'message' ? [msg.m] : msg.t === 'history' || msg.t === 'messages' ? msg.messages : [];
+    await this.openAll(channel, all.filter((m) => this.fits(m) && (msg.t === 'messages' || m.channel === channel)), msg.t === 'message' ? LATER_MS : 0);
+  }
+
+  private previewAuthor(id: string): string | undefined {
+    const shown = Object.hasOwn(this.previews, id) ? this.previews[id] : undefined;
+    return (shown && shown !== 'unsigned' ? shown.author : undefined) ?? this.previewChecks.find((m) => m.id === id)?.author;
+  }
+
+  /** Opens messages in place. `patience`: they came as new, and wait so long for their epoch. */
+  private async openAll(channel: string, all: (Message & Partial<Opened>)[], patience: number): Promise<void> {
+    const opened = await this.enc.open(
+      all.map((m) => ({
+        channel,
+        author: m.author,
+        id: m.id,
+        meta: (m.wire ?? m).meta ?? '',
+        content: (m.wire ?? m).content,
+        kind: m.edit ? ('edit' as const) : ('message' as const),
+        new: patience > 0,
+      })),
+      patience,
+    );
+    all.forEach((m, i) => Object.assign(m, this.unsealed(opened[i], m.wire ?? { content: m.content, meta: m.meta })));
+  }
+
+  /** What the module said of a message, as the log has it. */
+  private unsealed(o: Unsealed, wire: { content: string; meta?: string }): Opened {
+    if (o.is === 'open') return { content: o.text, meta: o.meta ?? undefined, seal: 'open', why: undefined, written: o.written, wire };
+    const outer = readOuter(wire.meta);
+    return { content: '', meta: answersOnly(wire.meta), seal: 'shut', why: o.is === 'later' ? 'later' : o.why, written: outer?.of ?? outer?.at, wire };
+  }
+
+  /** A channel stands otherwise than before: it came, went, or has another key. */
+  private onHeld(channel: string, held: Held | null, before: Held | undefined): void {
+    const ch = this.channel(channel);
+    if (ch) void this.enc.ask({ f: 'note', channel, name: ch.name }).catch(() => {});
+    if (!held || held.status.is === 'closed') return;
+    if (held.at && (!before?.at || compareAt(held.at, before.at) !== 0)) void this.openLate(channel);
+    if (ch) void this.countUnread(channel);
+    if (this.activeChannel === channel) this.ensureHistory(channel);
+  }
+
+  /** The server lists an encrypted channel. One that was just made here is shown. */
+  private encThere(channel: string): void {
+    this.encHere.add(channel);
+    // It was open when it went, and is back.
+    if (this.encLeft?.id === channel) this.select(channel);
+    this.enc.found(channel);
+    const held = this.enc.held[channel];
+    if (held) this.onHeld(channel, held, held);
+    if (this.encShow.delete(channel)) this.select(channel);
+  }
+
+  /** What could not be opened yet, now that there is another key. */
+  private async openLate(channel: string): Promise<void> {
+    const late = (this.logs[channel]?.items ?? []).filter((m) => m.why === 'later');
+    const shown = Object.entries(this.previews).filter(([, p]) => p && p !== 'unsigned' && p.why === 'later');
+    if (late.length) {
+      await this.openAll(channel, late, 0);
+      const log = this.logs[channel];
+      if (log) this.stand(log);
+      for (const m of late) Object.assign(m, this.pinged(m));
+    }
+    // Asked for once more, where they are still looked at.
+    for (const [id] of shown) {
+      delete this.previews[id];
+      this.askedPreviews.delete(id);
+    }
+  }
+
+  /** Who answers for what of a message: what it answers, and whether it is meant for us. */
+  private pinged(m: UiMessage): { re?: string; ping: boolean } {
+    const meta = decodeMeta(m.meta);
+    return { re: meta.re, ping: this.mentionsMe(m, meta) };
+  }
+
+  /**
+   * Whether a message in an encrypted channel names us. The server cannot say, and who may call
+   * everybody it cannot check: a keeper of the channel may, and a moderator and above.
+   */
+  private mentionsMe(m: Message, meta: MetaFields): boolean {
+    if (!this.me || m.author === this.me.id) return false;
+    return !!meta.at?.includes(this.me.id) || ((!!meta.all || !!meta.here) && this.callsAll(m.channel, m.author));
+  }
+
+  /** Whether `user` may call everybody in `channel`, as far as this client can tell. */
+  callsAll(channel: string, user: string): boolean {
+    if (!isEncrypted(channel)) return false;
+    return !!this.enc.held[channel]?.readers?.keepers.includes(user) || rankOf(this.members[user]?.role ?? 'member') >= rankOf('mod');
+  }
+
+  /**
+   * A message that stands after one of a later epoch was put there by somebody who had an old key:
+   * it is not shown. Looked at over the whole log, since older ones may come before it.
+   */
+  private stand(log: ChannelLog): void {
+    let highest: At | null = null;
+    for (const m of log.items) {
+      if (m.seal !== 'open' || !m.written || waits(m)) continue;
+      if (highest && compareAt(m.written, highest) < 0) Object.assign(m, { content: '', meta: undefined, seal: 'shut', why: 'old', ping: false });
+      else highest = m.written;
+    }
+  }
+
+  /** Channels whose unread messages were looked through on this connection, and how many messages that took. */
+  private counted = new Set<string>();
+  private countedAll = 0;
+  private counting: Promise<void> = Promise.resolve();
+  /** Called when a page of a channel's history has come. */
+  private paged = new Map<string, () => void>();
+
+  /** Counts what mentions us among the unread of an encrypted channel, one channel after the other. */
+  private countUnread(channel: string): Promise<void> {
+    if (this.counted.has(channel)) return this.counting;
+    this.counted.add(channel);
+    const ws = this.ws;
+    this.counting = this.counting.then(async () => {
+      const from = this.lastRead[channel] ?? 0;
+      const unread = () => (this.logs[channel]?.items ?? []).filter((m) => !waits(m) && m.seq > from);
+      const ch = this.channel(channel);
+      if (!ch || ch.last_seq <= from) return;
+      const page = (ask: () => void) =>
+        new Promise<void>((ok) => {
+          const timer = setTimeout(ok, SEND_TIMEOUT_MS);
+          this.paged.set(channel, () => (clearTimeout(timer), ok()));
+          ask();
+          if (!this.logs[channel]?.loading) this.paged.get(channel)?.();
+        }).finally(() => this.paged.delete(channel));
+      await page(() => this.ensureHistory(channel));
+      for (;;) {
+        const log = this.logs[channel];
+        if (this.ws !== ws || !log?.loaded) return;
+        const seen = log.items.find((m) => !waits(m));
+        const done = !this.older(channel) || !seen || seen.seq <= from + 1;
+        if (done || unread().length >= COUNT_MOST || this.countedAll + unread().length >= COUNT_ALL) {
+          if (!done) this.mentionsMore[channel] = true;
+          break;
+        }
+        const before = log.items.length;
+        await page(() => this.loadOlder(channel));
+        if (this.logs[channel]?.items.length === before) break;
+      }
+      this.countedAll += unread().length;
+      // All are opened by now; only those that name us are worth a check of who signed them.
+      const serverId = this.info?.id;
+      const mine = unread().filter((m) => m.ping && !this.blocked.includes(m.author) && !!serverId && this.signed(serverId, m));
+      if ((this.lastRead[channel] ?? 0) <= from) this.mentions[channel] = mine.length;
+    });
+    this.counting = this.counting.catch((e) => console.error('[schatter] could not count', e));
+    return this.counting;
+  }
+
+  /** Whether there is more before what is loaded that could be read here. */
+  older(channel: string): boolean {
+    const log = this.logs[channel];
+    if (!log?.more) return false;
+    const from = this.enc.held[channel]?.from;
+    const first = log.items.find((x) => !waits(x));
+    // What was written before this device was there stays closed: it is not asked for, page after page.
+    return !(isEncrypted(channel) && from && first?.written && first.seal === 'shut' && compareAt(first.written, from) < 0);
+  }
+
+  /**
+   * Takes what we wrote into an encrypted channel: sealed under the key there is now, and where that
+   * was over by the time it arrived, once more under the next, until the server has answered.
+   */
+  private async goOut(channel: string, what: What, id: string, meta: string | undefined, text: string, put: (wire: { content: string; meta: string }) => boolean, state: (waits: boolean) => void): Promise<void> {
+    let answered = false;
+    const answer = new Promise<'there'>((ok) => this.encWaits.set(id, { channel, done: () => ((answered = true), ok('there')) }));
+    try {
+      for (;;) {
+        state(true);
+        const sealed = await this.enc.seal(channel, what, id, meta, text, KEY_WAIT_MS);
+        if (answered) return;
+        state(false);
+        if (!put({ content: sealed.content, meta: sealed.meta })) throw new Error(t('core.conn.notConnected'));
+        const end = await Promise.race([answer, this.enc.moved(channel, sealed.at, KEY_WAIT_MS)]);
+        if (end === 'there') return;
+        if (!end) throw new Error(t('core.conn.noResponse'));
+        // The news of the key can be here before the answer, which another window's thread brought.
+        await new Promise((r) => setTimeout(r, 300));
+        if (answered) return;
+      }
+    } finally {
+      if (this.encWaits.get(id)?.channel === channel) this.encWaits.delete(id);
+    }
+  }
+
+  /** The channel went on without what we sent: it waits for the next key, and not for an answer. */
+  private onStale(channel: string): void {
+    for (const [id, w] of this.encWaits) {
+      if (w.channel !== channel) continue;
+      const timer = this.sendTimers.get(id);
+      if (timer) clearTimeout(timer);
+      this.sendTimers.delete(id);
+      const item = this.logs[channel]?.items.find((m) => m.id === id);
+      if (item?.pending) item.waits = true;
+    }
+  }
+
+  /** Makes an encrypted channel, with us alone in it. Resolves to its id once it was asked for. */
+  async createEncrypted(name: string): Promise<string> {
+    const channel = await this.enc.ask<string>({ f: 'new_channel' });
+    const made = await this.enc.ask<{ state: unknown; hash: string }>({ f: 'create', channel });
+    const signed = this.signAct({ k: 'channel_create', name, kind: 'text', enc: 2, id: channel, state: made.hash });
+    if (!signed || !this.send({ t: 'act', ...signed, state: made.state })) {
+      await this.enc.ask({ f: 'forget', channel });
+      throw new Error(t('core.conn.notConnected'));
+    }
+    this.encMade.set(signed.id, channel);
+    this.encShow.add(channel);
+    void navigator.storage?.persist?.();
+    return channel;
+  }
+  /** How often this connection said which device it is: again, where this window took over from another (mls/worker.ts). */
+  private greeted = 0;
+  /** Channels asked for, by the action that makes them. */
+  private encMade = new Map<string, string>();
+  /** One we made: shown once it is there. */
+  private encShow = new Set<string>();
+
+  /** Who is on the server's list of an encrypted channel, by what it said last. */
+  listed(channel: string): string[] {
+    return (this.acl[channel]?.view ?? []).filter((s) => s.startsWith('u:')).map((s) => s.slice(2));
+  }
+
+  /** The action that makes the server's list `people`. */
+  private listAct(channel: string, people: Iterable<string>): Omit<SignedAct, 'user'> | null {
+    const subjects = [...new Set(people)].map((u) => `u:${u}`);
+    return this.signAct({ k: 'acl_set', channel, perm: 'view', subjects });
+  }
+
+  private inside(channel: string): string[] {
+    return (this.enc.held[channel]?.readers?.devices ?? []).map((d) => d.user);
+  }
+
+  /** A press of a keeper's, in words where it cannot be done now. */
+  private async press(channel: string, ask: Record<string, unknown>): Promise<void> {
+    await this.enc.ask({ ...ask, f: ask.f as string, channel }).catch((e: Error) => {
+      console.warn('[schatter] not now', e.message);
+      throw new Error(t('encrypted.busy'));
+    });
+    setTimeout(() => this.enc.held[channel]?.readers?.keepers.includes(this.me?.id ?? '') && this.loadAcl(channel), 1000);
+  }
+
+  /**
+   * The server's list as it is now, for one to sign another from: with an older one we would sign
+   * back in whoever was just taken off it. One that leaves out somebody who is still in, but for
+   * `going`, is not signed from: it would take them out under our name.
+   */
+  private async listNow(channel: string, going: string[] = []): Promise<string[]> {
+    const before = this.acl[channel];
+    this.loadAcl(channel);
+    for (let i = 0; i < 50 && this.acl[channel] === before; i++) await new Promise((r) => setTimeout(r, 100));
+    const listed = this.listed(channel);
+    if (this.acl[channel] === before || !this.inside(channel).every((u) => listed.includes(u) || going.includes(u))) throw new Error(t('encrypted.busy'));
+    return listed;
+  }
+
+  /** A keeper lets people in, with all their devices. Whoever is on the list and waits stays on it. */
+  async letIn(channel: string, users: string[]): Promise<void> {
+    const listed = await this.listNow(channel);
+    await this.press(channel, { f: 'let_in', users, act: this.listAct(channel, [...listed, ...users]) });
+  }
+
+  /** Takes people out: a keeper with the keys, an admin who is not in it by the server's list alone. */
+  async takeOut(channel: string, users: string[]): Promise<void> {
+    const keeps = this.enc.held[channel]?.readers?.keepers.includes(this.me?.id ?? '') && this.inside(channel).some((u) => users.includes(u));
+    const act = this.listAct(channel, (await this.listNow(channel, users)).filter((u) => !users.includes(u)));
+    if (keeps) return this.press(channel, { f: 'take_out', users, act });
+    if (act) this.send({ t: 'act', ...act });
+    this.loadAcl(channel);
+  }
+
+  /** Leaves an encrypted channel: our name goes from its list, and one of the others takes our devices out. */
+  async leaveChannel(channel: string): Promise<void> {
+    const act = this.listAct(channel, (await this.listNow(channel)).filter((u) => u !== this.me?.id));
+    if (!act || !this.send({ t: 'act', ...act })) throw new Error(t('encrypted.busy'));
+  }
+
+  async nameKeepers(channel: string, keepers: string[]): Promise<void> {
+    await this.press(channel, { f: 'name_keepers', keepers });
+  }
+
+  /** Whom repairing it would let in again; null for who cannot. */
+  repairWith(channel: string, but: string[]): Promise<string[] | null> {
+    return this.enc.ask({ f: 'restart_with', channel, but });
+  }
+
+  async repair(channel: string, but: string[]): Promise<void> {
+    const people = await this.repairWith(channel, but);
+    if (!people) throw new Error(t('encrypted.busy'));
+    await this.press(channel, { f: 'restart', but, act: this.listAct(channel, people) });
+  }
+
+  /** The person looked at who is new in a channel, and it is right. */
+  acceptStrangers(channel: string): void {
+    void this.enc.ask({ f: 'accept', channel }).catch(() => {});
+  }
+
+  /** Lets go of an encrypted channel, with all that could be read there. */
+  forgetChannel(channel: string): void {
+    this.enc.found(channel);
+    void this.enc.ask({ f: 'forget', channel }).catch(() => {});
+  }
+
+  /** One of our other devices is no longer used. */
+  removeDevice(key: string): void {
+    if (!this.info) return;
+    const ts = Date.now();
+    if (!this.send({ t: 'mls_device_del', key, ts, sig: sign(this.hooks.identity(), deviceDelPayload(this.info.id, key, ts)) })) return;
+    // Answered only where it is refused: then it comes back.
+    this.removing = this.devices.find((d) => d.key === key) ?? null;
+    this.devices = this.devices.filter((d) => d.key !== key);
+    if (this.deviceOut === 'full') setTimeout(() => this.deviceOut === 'full' && this.anew(), 500);
+  }
+  private removing: OwnDevice | null = null;
+
+  /** This device was removed by another one: it becomes a new one, and keeps what it can read. */
+  async addDevice(): Promise<void> {
+    await this.enc.ask({ f: 'renew' });
+    this.anew();
+  }
+
+  /** Begins the connection again: what a server says once a connection is said again. */
+  private anew(): void {
+    this.closeSocket();
+    this.onClosed();
+  }
+
+  /** A frame about encrypted channels: what the page needs of it, and the rest is the module's. */
+  private onMls(msg: Extract<ServerMsg, { t: `mls_${string}` }>): void {
+    const mine = (d: OwnDevice) => d.user === this.me?.id && verify(d.user, devicePayload(this.info?.id ?? '', d.key, d.kind, d.ts), d.sig);
+    if (msg.t === 'mls_ready') {
+      this.devices = msg.devices.filter(mine);
+      this.encSaid = true;
+      // What is not listed by now is not there. Whether it was ended or is missing the module knows.
+      const before = this.channels;
+      this.channels = before.filter((c) => !isEncrypted(c.id) || this.encHere.has(c.id));
+      for (const c of before) if (!this.channel(c.id)) this.encGone(c.id, c.name);
+      this.stayAway(before);
+    } else if (msg.t === 'mls_device' && mine(msg)) {
+      this.devices = [...this.devices.filter((d) => d.key !== msg.key), ...(msg.gone ? [] : [msg])];
+      if (msg.gone && msg.key === this.enc.key) this.deviceOut = 'removed';
+      // There is room now: this device says again that it is there.
+      else if (msg.gone && this.deviceOut === 'full') return this.anew();
+    } else if (msg.t === 'mls_stale') this.onStale(msg.channel);
+    else if (msg.t === 'mls_state') this.encOver.delete(msg.channel);
+    else if (msg.t === 'mls_gone') return this.onGone(msg.channel, msg.act);
+    this.enc.frame(msg);
+  }
+
+  /**
+   * The encrypted channel that was open when it went, and what it was called. Nothing takes its
+   * place by itself: whoever was writing in it would go on in a channel that is not encrypted, and
+   * a server could choose the moment.
+   */
+  encLeft = $state<{ id: string; name: string } | null>(null);
+
+  /** The open channel was among `before` and is there no more: where it was encrypted, no other is opened. */
+  private stayAway(before: Channel[]): void {
+    const was = before.find((c) => c.id === this.activeChannel);
+    if (!was || !isEncrypted(was.id) || this.channel(was.id)) return;
+    this.activeChannel = null;
+    this.encLeft = { id: was.id, name: was.name };
+  }
+
+  /** An encrypted channel is gone from what the server lists. Unless somebody signed that it is over for us (`onGone`), it is missing. */
+  private encGone(channel: string, name: string): void {
+    if (this.enc.reads(channel) && !this.encOver.has(channel)) this.enc.lost(channel, name);
+  }
+  /** The server has answered on this connection which encrypted channels there are, and those it listed. */
+  private encSaid = false;
+  private encHere = new Set<string>();
+  /** Encrypted channels that ended for us by a signed action, on this connection. */
+  private encOver = new Set<string>();
+
+  /** The server says how a channel ended for us. Where that is signed, its group goes now and its keys later. */
+  private onGone(channel: string, act: SignedAct | undefined): void {
+    if (!act || !this.endsIt(channel, act)) return;
+    const left = act.user === this.me?.id && object(act.act)?.k !== 'channel_delete';
+    void this.enc.ask<boolean>({ f: 'ended', channel, ts: act.ts }).then((counts) => {
+      if (!counts) return;
+      this.encOver.add(channel);
+      this.enc.found(channel);
+      // By our own press nothing of it stays. What others did might be a word too many: its keys go later.
+      if (left) this.forgetChannel(channel);
+    }, () => {});
+  }
+
+  /** Whether `act` is somebody's signed word that the channel is deleted, or that we are out of it. That they may is the server's word. */
+  private endsIt(channel: string, act: SignedAct): boolean {
+    const me = this.me?.id;
+    if (!me || !signedBy(act.user, signedText.act(this.info?.id ?? '', act.id, act.ts, act.act), act.sig)) return false;
+    const a = object(act.act);
+    if (!a) return false;
+    if (a.k === 'channel_delete') return a.id === channel;
+    if (a.k === 'acl_set') return a.channel === channel && a.perm === 'view' && Array.isArray(a.subjects) && !a.subjects.includes(`u:${me}`);
+    return ((a.k === 'kick' || a.k === 'ban') && a.user === me) || (a.k === 'leave' && act.user === me);
+  }
+
   /** Says once a connection, to a server that has no statement of ours that holds, that we can open what is sealed. */
   private stateSeal(): void {
     if (!this.has('dm_enc') || !this.info || !this.me || this.canOpen(this.me.id, this.me.dm_key)) return;
@@ -1390,6 +1933,11 @@ export class ServerConn {
   }
 
   private handle(msg: ServerMsg): void {
+    if (this.phase === 'ready' && this.later(msg)) return;
+    this.apply(msg);
+  }
+
+  private apply(msg: ServerMsg): void {
     if (this.phase === 'hello') {
       if (msg.t === 'challenge') this.onChallenge(msg);
       else if (msg.t === 'error') this.fatal(msg.code, msg.message);
@@ -1460,6 +2008,21 @@ export class ServerConn {
         if (to !== undefined) this.notice = t('people.poke.sent', { name: this.memberName(to) });
         break;
       }
+      case 'mls_ready':
+      case 'mls_device':
+      case 'mls_state':
+      case 'mls_packages':
+      case 'mls_group':
+      case 'mls_log':
+      case 'mls_commit':
+      case 'mls_welcome':
+      case 'mls_due':
+      case 'mls_gone':
+      case 'mls_stale':
+      case 'mls_restart':
+      case 'mls_bad':
+        this.onMls(msg);
+        break;
       case 'message':
         this.onMessage(msg.m);
         break;
@@ -1549,6 +2112,8 @@ export class ServerConn {
           Object.assign(item, this.opened('edit', { ...msg, author: item.author }));
           item.edit = msg.edit;
           item.verified = null;
+          const log = this.logs[msg.channel];
+          if (isEncrypted(msg.channel) && log) this.stand(log);
           this.queueVerify(msg.channel, msg.id);
         }
         // A preview follows the edit only if its author signed the new text; the frame does not
@@ -1556,8 +2121,8 @@ export class ServerConn {
         const shown = this.previews[msg.id];
         if (shown && shown !== 'unsigned') {
           const payload = signedText.edit(this.info?.id ?? '', msg.channel, msg.id, msg.edit.ts, msg.meta, msg.content);
-          const { content, meta, seal } = this.opened('edit', { ...msg, author: shown.author });
-          this.previews[msg.id] = signedBy(shown.author, payload, msg.edit.sig) ? { author: shown.author, content, meta, seal } : 'unsigned';
+          const { content, meta, seal, why } = this.opened('edit', { ...msg, author: shown.author });
+          this.previews[msg.id] = signedBy(shown.author, payload, msg.edit.sig) ? { author: shown.author, content, meta, seal, why } : 'unsigned';
         }
         // One whose check has not run yet is checked as edited.
         const waiting = this.previewChecks.find((x) => x.id === msg.id);
@@ -1615,7 +2180,11 @@ export class ServerConn {
         for (const m of msg.members) this.former(m);
         break;
       case 'acted': {
-        if (msg.id === this.leaveId) this.hooks.onLeft(this);
+        if (msg.id === this.leaveId) {
+          if (this.info && this.me) dropShelf(this.info.id, this.me.id);
+          this.hooks.onLeft(this);
+        }
+        this.encMade.delete(msg.id);
         const fileChannel = this.fileActs.get(msg.id);
         // A moderator who looks at another channel gets no file_changed for this one.
         if (fileChannel) this.refreshFiles(fileChannel);
@@ -1691,11 +2260,15 @@ export class ServerConn {
           }
         }
         this.channels = sortChannels(this.channels);
-        if (!this.activeChannel && msg.channel.kind === 'text') this.select(msg.channel.id);
+        if (isEncrypted(msg.channel.id)) this.encThere(msg.channel.id);
+        if (!this.activeChannel && !this.encLeft && msg.channel.kind === 'text') this.select(msg.channel.id);
         break;
       }
       case 'channel_deleted': {
-        this.channels = this.channels.filter((c) => c.id !== msg.id);
+        if (isEncrypted(msg.id)) this.encGone(msg.id, this.channel(msg.id)?.name ?? '');
+        const before = this.channels;
+        this.channels = before.filter((c) => c.id !== msg.id);
+        this.stayAway(before);
         delete this.logs[msg.id];
         if (msg.id in this.fileEntries) {
           const { [msg.id]: _, ...rest } = this.fileEntries;
@@ -1716,6 +2289,7 @@ export class ServerConn {
         if (!this.sameServer(msg.server)) break;
         this.info = msg.server;
         this.cachedName = msg.server.name;
+        this.startEnc();
         this.hooks.onInfo(this);
         break;
       case 'invite':
@@ -1772,6 +2346,41 @@ export class ServerConn {
           if (ts !== null && msg.code === 'bad_request') this.stateAt(ts);
           break;
         }
+        if (msg.code === 'mls_stale' && msg.ref && this.encWaits.has(msg.ref)) {
+          // Sealed anew once there is another key, without a word to the person (`goOut`).
+          this.ephWaits.get(msg.ref)?.fail(new Error(STALE));
+          break;
+        }
+        if (msg.ref === 'mls_hello') {
+          // A server that hears that once: where the groups stand now it says to a new connection.
+          if (this.greeted > 1) this.anew();
+          break;
+        }
+        if (msg.ref === 'mls_device' && (msg.code === 'full' || msg.code === 'no_device')) {
+          this.deviceOut = msg.code === 'full' ? 'full' : 'removed';
+          this.devices = this.devices.filter((d) => d.key !== this.enc.key);
+          break;
+        }
+        if (msg.ref === 'mls_device_del' && this.removing) this.devices = [...this.devices, this.removing];
+        else if (msg.ref?.startsWith('mls_')) {
+          // Asked for by the module and not by the person: it asks again by itself.
+          console.warn('[schatter] refused', msg.ref, msg.code);
+          break;
+        }
+        if (msg.ref && isEncrypted(msg.ref)) {
+          void this.enc.ask({ f: 'refused', channel: msg.ref }).catch(() => {});
+          this.notice = msg.message || msg.code;
+          break;
+        }
+        if (msg.ref && this.encMade.has(msg.ref)) {
+          const channel = this.encMade.get(msg.ref)!;
+          this.encMade.delete(msg.ref);
+          this.encShow.delete(channel);
+          this.forgetChannel(channel);
+          this.notice = msg.message || msg.code;
+          break;
+        }
+        if (msg.ref) this.encWaits.get(msg.ref)?.done();
         if (msg.ref && this.ephWaits.has(msg.ref)) {
           this.ephWaits.get(msg.ref)!.fail(new Error(msg.message || msg.code));
           break;
@@ -2164,7 +2773,10 @@ export class ServerConn {
       // What was a conversation before the connection was lost is one after it, whether or not the
       // server lists it: only another server or another identity has others.
       const whose = `${proven} ${msg.me.id}`;
-      if (this.peersOf !== whose) this.peers.clear();
+      if (this.peersOf !== whose) {
+        this.peers.clear();
+        this.enc.forget();
+      }
       this.peersOf = whose;
     }
     this.fileKey = msg.file_key ?? '';
@@ -2192,6 +2804,11 @@ export class ServerConn {
     // Whoever is remembered without their conversation, as an older version kept them, is so with it
     // from here on, before anything is taken for a channel.
     this.pins.look();
+    if (!resync) {
+      this.encSaid = false;
+      this.encHere.clear();
+      this.encOver.clear();
+    }
     const people = new Set([...msg.members.map((m) => m?.id), ...dms.map((d) => d.peer)]);
     this.pins.add([...people].filter((id): id is string => typeof id === 'string' && this.pins.names(id)).map((id) => [id, dmChannelId(proven, msg.me.id, id)]));
     // A conversation just opened has no messages yet and is not listed by
@@ -2202,7 +2819,14 @@ export class ServerConn {
       .slice(0, MAX_DMS - dms.length)
       .map((c) => (resync ? c : { ...c, read_seq: this.lastRead[c.id] ?? c.read_seq }));
     const rooms = msg.channels.filter((c) => c.kind !== 'dm' && this.isRoom(c.id)).slice(0, MAX_CHANNELS);
-    this.channels = sortChannels([...rooms, ...dms, ...fresh]);
+    const before = this.channels;
+    for (const c of rooms) if (isEncrypted(c.id)) this.encHere.add(c.id);
+    // The encrypted ones are listed once this device has said which one it is (`onMls`). Until then
+    // those there were stay, or whoever reads in one would be somewhere else with every connection.
+    const kept = this.encSaid || !this.has('mls') ? [] : before.filter((c) => this.enc.held[c.id] && !rooms.some((x) => x.id === c.id));
+    this.channels = sortChannels([...rooms, ...dms, ...fresh, ...kept]);
+    for (const c of before) if (isEncrypted(c.id) && !this.channel(c.id)) this.encGone(c.id, c.name);
+    this.stayAway(before);
     this.blocked = msg.blocked ?? [];
     this.dmOpen = msg.dm_open ?? true;
     // The lists of a `ready` are as long as its frame lets them be, and no longer than they may
@@ -2249,6 +2873,10 @@ export class ServerConn {
       this.previews = {};
       this.jumpTarget = null;
       this.leaveId = null;
+      this.counted.clear();
+      this.countedAll = 0;
+      this.mentionsMore = {};
+      this.encMade.clear();
     }
 
     // The browser may be open: what it holds could be stale after the gap.
@@ -2277,7 +2905,8 @@ export class ServerConn {
       }
       if (c.read_seq != null) {
         read[c.id] = c.read_seq;
-        mentions[c.id] = c.mentions ?? 0;
+        // What is said in an encrypted channel the server cannot count: that is done here (`countUnread`).
+        mentions[c.id] = isEncrypted(c.id) ? 0 : (c.mentions ?? 0);
         continue;
       }
       if (c.kind === 'dm') {
@@ -2287,6 +2916,8 @@ export class ServerConn {
       }
       // First time we see this channel: do not flag its whole past as unread.
       read[c.id] = local[c.id] ?? c.last_seq;
+      // One that is not ours to read has nothing to be read.
+      if (isEncrypted(c.id) && !this.can(c.id, 'view')) continue;
       if (this.has('read')) {
         if (this.hasChat(c)) this.send({ t: 'read', channel: c.id, seq: read[c.id] });
       } else if (local[c.id] === undefined) {
@@ -2301,8 +2932,9 @@ export class ServerConn {
     // the conversation is looked at. So many at most: each is a signature to check.
     for (const d of dms.slice(0, TALKS_MAX)) if (d.peer) this.sealsTo(d.id, d.peer);
     if (!resync) this.stateSeal();
+    this.startEnc();
 
-    if (!this.hasChat(this.channel(this.activeChannel))) {
+    if (!this.encLeft && !this.hasChat(this.channel(this.activeChannel))) {
       // Without a text channel, as for a guest who sees the lobby alone: what is written in a voice channel.
       this.activeChannel = (this.textChannels[0] ?? this.voiceChannels.find((c) => this.hasChat(c)))?.id ?? null;
     }
@@ -2312,6 +2944,7 @@ export class ServerConn {
       this.ensureHistory(this.activeChannel);
       if (this.hooks.isViewing(this, this.activeChannel)) this.markRead(this.activeChannel);
     }
+    for (const c of [...this.channels]) if (this.encHere.has(c.id)) this.encThere(c.id);
     this.hooks.onInfo(this);
     const admitted = this.listedAsGuest && !this.isGuest;
     this.listedAsGuest = this.isGuest;
@@ -2365,7 +2998,9 @@ export class ServerConn {
     this.wantName(m.author);
     const meta = decodeMeta(m.meta);
     // `here` only pinged those online then, which history knows and we do not.
-    const ping = m.ping || (m.author !== this.me?.id && (!!meta.all || !!meta.at?.includes(this.me?.id ?? '')));
+    const ping = isEncrypted(m.channel)
+      ? this.mentionsMe(m, { ...meta, here: false })
+      : m.ping || (m.author !== this.me?.id && (!!meta.all || !!meta.at?.includes(this.me?.id ?? '')));
     return { ...m, verified, re: meta.re, ping };
   }
 
@@ -2375,7 +3010,7 @@ export class ServerConn {
     if (loaded) {
       // What is loaded is checked in the log, where a wrong signature is flagged on the message itself.
       if (loaded.verified === false) return 'unsigned';
-      return { author: loaded.author, content: loaded.content, meta: loaded.meta, seal: loaded.seal };
+      return { author: loaded.author, content: loaded.content, meta: loaded.meta, seal: loaded.seal, why: loaded.why };
     }
     // `in` is what the view follows; an id can also be a name every object knows, which is no preview.
     if (id in this.previews && Object.hasOwn(this.previews, id)) return this.previews[id];
@@ -2463,8 +3098,8 @@ export class ServerConn {
   }
 
   /** A few words of a message, for a list: what it says, or the files it carries. */
-  wordsOf(content: string, meta: string | undefined, seal?: Seal): string {
-    if (seal === 'shut') return t('chat.sealed.shut');
+  wordsOf(content: string, meta: string | undefined, seal?: Seal, why?: Shut): string {
+    if (seal === 'shut') return shutText(why);
     return snippet(content ? plainText(content, (id) => this.memberName(id)) : filesLabel(meta, (n) => tn('files.count', n)));
   }
 
@@ -2493,7 +3128,7 @@ export class ServerConn {
     if (!this.me || m.author !== this.me.id || typeof m.id !== 'string') return;
     this.loadMine();
     if (this.mine.has(m.id)) return;
-    this.mine.set(m.id, { channel: m.channel, text: this.wordsOf(m.content, m.meta, m.seal) });
+    this.mine.set(m.id, { channel: m.channel, text: this.wordsOf(m.content, m.meta, m.seal, m.why) });
     for (const id of this.mine.keys()) {
       if (this.mine.size <= MINE_MAX) break;
       this.mine.delete(id);
@@ -2501,7 +3136,7 @@ export class ServerConn {
     this.saveMineSoon();
   }
 
-  /** Written once for a burst: history brings many at once. */
+  /** Written once for a burst: history brings many at once. Of an encrypted channel without the words: here they would lie open. */
   private saveMineSoon(): void {
     if (this.mineTimer) return;
     const key = this.mineKey;
@@ -2509,7 +3144,7 @@ export class ServerConn {
     this.mineTimer = setTimeout(() => {
       this.mineTimer = null;
       if (this.mineFor !== `${key} ${user}`) return;
-      saveJson(key, { user, items: [...this.mine].map(([id, m]) => [id, m.channel, m.text]) });
+      saveJson(key, { user, items: [...this.mine].map(([id, m]) => [id, m.channel, isEncrypted(m.channel) ? '' : m.text]) });
     }, 1000);
   }
 
@@ -2527,7 +3162,7 @@ export class ServerConn {
     const signedItem = item?.verified === true ? item : undefined;
     const knownHere = known && known.channel === r.channel ? known : undefined;
     if (signedItem ? signedItem.author !== me : !knownHere) return;
-    const text = signedItem ? this.wordsOf(signedItem.content, signedItem.meta, signedItem.seal) : (knownHere?.text ?? '');
+    const text = signedItem ? this.wordsOf(signedItem.content, signedItem.meta, signedItem.seal, signedItem.why) : (knownHere?.text ?? '');
     this.hooks.onReactionToMine(this, { channel: r.channel, id: r.id, user: r.user, emoji: r.emoji, on: r.on, text });
   }
 
@@ -2535,6 +3170,7 @@ export class ServerConn {
   private pingsMe(m: Message): boolean {
     if (!this.me || m.author === this.me.id) return false;
     const meta = decodeMeta(m.meta);
+    if (isEncrypted(m.channel)) return this.mentionsMe(m, meta);
     return !!meta.all || !!meta.here || !!meta.at?.includes(this.me.id);
   }
 
@@ -2548,6 +3184,7 @@ export class ServerConn {
     let at = log.items.length;
     while (at > 0 && (log.items[at - 1].pending || log.items[at - 1].failed || log.items[at - 1].seq > m.seq)) at--;
     log.items.splice(at, 0, this.toUi(m));
+    if (isEncrypted(m.channel)) this.stand(log);
     this.trimLog(log, 'newest');
     this.queueVerify(m.channel, m.id);
     // A log that is added to as messages come holds so many; the oldest are let go a page at a
@@ -2561,6 +3198,13 @@ export class ServerConn {
   }
 
   private onHistory(channel: string, all: Message[], more: boolean, moreAfter: boolean): void {
+    this.onPage(channel, all, more, moreAfter);
+    const log = this.logs[channel];
+    if (log && isEncrypted(channel)) this.stand(log);
+    this.paged.get(channel)?.();
+  }
+
+  private onPage(channel: string, all: Message[], more: boolean, moreAfter: boolean): void {
     const log = this.logs[channel];
     if (!log) return;
     // A page belongs to the channel it was asked for. A message signed for another channel would
@@ -2718,6 +3362,8 @@ export class ServerConn {
     const existing = this.logs[channelId];
     if (existing && (existing.loaded || existing.loading)) return;
     if (!this.connected) return;
+    // Not in it: the server would only refuse. Asked for once we are (`onHeld`).
+    if (isEncrypted(channelId) && !(this.encHere.has(channelId) && this.enc.reads(channelId))) return;
     this.useLog(channelId);
     this.logs[channelId] = {
       items: existing?.items ?? [],
@@ -2737,7 +3383,7 @@ export class ServerConn {
     // by a jump or the connection is made anew. The way up is to let go of the newest pages
     // while old ones are read and to set `moreAfter`, which `loadNewer` already fills again.
     const log = this.logs[channelId];
-    if (!log || !log.loaded || log.loading || !log.more) return;
+    if (!log || !log.loaded || log.loading || !this.older(channelId)) return;
     const first = log.items.find((x) => !x.pending && !x.failed);
     if (!first) return;
     log.loading = true;
@@ -2798,6 +3444,7 @@ export class ServerConn {
     if (lim && meta !== undefined && new TextEncoder().encode(meta).length > lim.meta) {
       throw new Error(t('core.msg.metaTooBig'));
     }
+    if (isEncrypted(channelId)) return this.sendEncrypted(channelId, id, text, meta, instead);
     const wire = this.sealed('msg', channelId, id, text, meta);
     const frame: ClientMsg = { t: 'send', channel: channelId, id, ts, content: wire?.content ?? text, sig: '' };
     const goes = wire ? wire.meta : meta;
@@ -2843,6 +3490,34 @@ export class ServerConn {
     );
   }
 
+  /** The same into an encrypted channel: it stands there at once, and goes when it is sealed. */
+  private sendEncrypted(channel: string, id: string, text: string, meta: string | undefined, instead?: string): void {
+    if (!this.me) return;
+    if (!this.enc.reads(channel)) throw new Error(t('encrypted.notNow'));
+    const ts = Date.now();
+    this.makeRoom(instead);
+    this.logs[channel] ??= emptyLog();
+    const re = decodeMeta(meta).re;
+    this.logs[channel].items.push({ seq: PENDING_SEQ, id, channel, author: this.me.id, content: text, meta, re, ts, at: ts, sig: '', pending: true, verified: true, seal: 'open', wire: { content: '' } });
+    const item = () => this.logs[channel]?.items.find((m) => m.id === id && m.pending);
+    const put = (wire: { content: string; meta: string }) => {
+      const m = item();
+      if (!m || !this.info) return false;
+      const sig = sign(this.hooks.identity(), messagePayloadV2(this.info.id, channel, id, ts, wire.meta, wire.content));
+      Object.assign(m, { wire, sig });
+      const gone = this.send({ t: 'send', channel, id, ts, content: wire.content, meta: wire.meta, sig });
+      const before = this.sendTimers.get(id);
+      if (before) clearTimeout(before);
+      if (gone) this.sendTimers.set(id, setTimeout(() => (this.sendTimers.delete(id), this.encWaits.get(id)?.done(), this.markFailed(id, t('core.conn.noResponse'))), SEND_TIMEOUT_MS));
+      return gone;
+    };
+    const waiting = (waits: boolean) => {
+      const m = item();
+      if (m) m.waits = waits;
+    };
+    this.goOut(channel, 'message', id, meta, text, put, waiting).catch((e) => this.markFailed(id, e instanceof Error ? e.message : t('core.msg.sendingFailed')));
+  }
+
   // --------------------------------------------------------------- ephemeral
 
   private ephFind(id: string): EphItem | undefined {
@@ -2873,6 +3548,7 @@ export class ServerConn {
   async sendEphemeral(channelId: string, content: string, files: { file: File; spoiler: boolean }[], ttl: number): Promise<void> {
     const text = content.trim();
     if ((!text && !files.length) || !this.info || !this.me) return;
+    if (isEncrypted(channelId)) return this.ephEncrypted(channelId, text, files.length, ttl);
     const lim = this.info.limits;
     const most = lim?.eph_files ?? 0;
     const tooLarge = () => new Error(t('chat.eph.tooLarge', { size: formatBytes(most) }));
@@ -2949,6 +3625,40 @@ export class ServerConn {
     } finally {
       item.sending = false;
       this.ephWaits.delete(id);
+    }
+  }
+
+  /** An ephemeral message into an encrypted channel, sealed with the key that goes with its epoch. */
+  private async ephEncrypted(channel: string, text: string, files: number, ttl: number): Promise<void> {
+    if (files) throw new Error(t('encrypted.noFiles'));
+    if (!this.enc.reads(channel) || !this.me) throw new Error(t('encrypted.notNow'));
+    const id = ulid();
+    const now = Date.now();
+    this.ephAdd({ id, channel, author: this.me.id, content: text, at: now, until: now + ttl * 1000, files: [], seal: 'open', mine: true, sending: true });
+    const item = this.ephFind(id)!;
+    const put = (wire: { content: string; meta: string }) => {
+      if (!this.info || !this.ephFind(id)) return false;
+      const ts = Date.now();
+      const sig = sign(this.hooks.identity(), ephemeralPayload(this.info.id, channel, id, ts, ttl, wire.meta, wire.content));
+      void this.ephWait(id, SEND_TIMEOUT_MS).then(
+        (v) => {
+          if (v) item.to = v.to;
+          this.encWaits.get(id)?.done();
+        },
+        (e: Error) => {
+          if (e.message === STALE) return;
+          item.failed = e.message;
+          this.encWaits.get(id)?.done();
+        },
+      );
+      return this.send({ t: 'eph', channel, id, ts, ttl, content: wire.content, meta: wire.meta, sig });
+    };
+    try {
+      await this.goOut(channel, 'ephemeral', id, undefined, text, put, () => {});
+    } catch (e) {
+      item.failed = e instanceof Error ? e.message : t('core.msg.sendingFailed');
+    } finally {
+      item.sending = false;
     }
   }
 
@@ -3040,7 +3750,7 @@ export class ServerConn {
     if (!Number.isSafeInteger(e.ttl) || e.ttl < 10 || e.ttl > 86400) return;
     if (!Number.isSafeInteger(e.ts) || e.ts > now + EPH_SLACK_MS || e.ts + e.ttl * 1000 + EPH_SLACK_MS < now) return;
     if (e.meta !== undefined && typeof e.meta !== 'string') return;
-    const sealed = isSealed(e.meta);
+    const sealed = isSealed(e.meta) || isEncrypted(e.channel);
     if (e.content.length > (sealed ? MAX_SEALED_LEN : MAX_CONTENT_LEN * 2)) return;
     const plain = sealed ? [] : parseEphFiles(e.meta);
     if (!plain || (!sealed && !e.content.trim() && !plain.length)) return;
@@ -3100,6 +3810,10 @@ export class ServerConn {
   /** A sealed one whose signature held, opened; what of it does not fit together does not open at all. */
   private openEph(e: Ephemeral): { content: string; files: MetaFile[]; seal: Seal } {
     const shut = { content: '', files: [], seal: 'shut' as const };
+    if (isEncrypted(e.channel)) {
+      const inside = this.encEph.get(e);
+      return inside?.seal === 'open' ? { content: inside.content, files: [], seal: 'open' } : shut;
+    }
     const peer = this.peerIn(e.channel, e.author);
     const talk = peer === null ? null : this.talkWith(peer);
     const inside = talk?.open('eph', e.author, e.id, e.content);
@@ -3428,6 +4142,7 @@ export class ServerConn {
     opts: { spoiler: boolean; onProgress(sent: number, of: number): void; signal: AbortSignal },
   ): Promise<MetaFile> {
     // A file goes up as it is: not into a conversation, whatever the server calls it by now.
+    if (isEncrypted(channelId)) throw new Error(t('encrypted.noFiles'));
     this.pins.look();
     if (!this.isRoom(channelId)) throw new Error(t('chat.sealed.doubt'));
     const max = this.info?.limits?.upload ?? 0;
@@ -3479,6 +4194,23 @@ export class ServerConn {
     const text = content.trim();
     if (!text || !this.info || text === m.content) return;
     const ts = Date.now();
+    if (isEncrypted(m.channel)) {
+      const { id, channel } = m;
+      if (m.seal !== 'open' || !m.written) throw new Error(t('encrypted.noEdit'));
+      const put = (wire: { content: string; meta: string }) => {
+        if (!this.info) return false;
+        const sig = sign(this.hooks.identity(), editPayload(this.info.id, channel, id, ts, wire.meta, wire.content));
+        this.edits.set(id, text);
+        return this.send({ t: 'edit', channel, id, ts, content: wire.content, meta: wire.meta, sig });
+      };
+      this.goOut(channel, { edit: { of: $state.snapshot(m.written) } }, id, m.meta, text, put, () => {}).catch((e) => {
+        // Back to where it was typed, with the reason.
+        this.edits.delete(id);
+        this.editRefused = { channel, id, content: text };
+        this.notice = e instanceof Error ? e.message : t('chat.message.notSent');
+      });
+      return;
+    }
     // Sealed also where the message was not: nothing goes back into the clear.
     const { content: goes, meta } = this.sealed('edit', m.channel, m.id, text, m.meta) ?? { content: text, meta: m.meta };
     const sig = sign(this.hooks.identity(), editPayload(this.info.id, m.channel, m.id, ts, meta ?? '', goes));
@@ -3688,7 +4420,7 @@ export class ServerConn {
     // The originals of replies come after what is in the log itself.
     while (serverId && this.previewChecks.length > 0 && performance.now() - start < 8) {
       const m = this.previewChecks.shift()!;
-      this.previews[m.id] = this.signed(serverId, m) ? { author: m.author, content: m.content, meta: m.meta, seal: m.seal } : 'unsigned';
+      this.previews[m.id] = this.signed(serverId, m) ? { author: m.author, content: m.content, meta: m.meta, seal: m.seal, why: m.why } : 'unsigned';
     }
     const reactionsDone = !serverId || this.checkReactions(serverId, start + 8);
     if (serverId && (this.verifyQueue.length + this.previewChecks.length > 0 || !reactionsDone)) {
@@ -3731,6 +4463,7 @@ export class ServerConn {
     const ch = this.channel(channelId);
     if (!ch) return;
     this.mentions[channelId] = 0;
+    delete this.mentionsMore[channelId];
     this.hooks.onChannelRead(this, channelId);
     if (this.ephUnseen[channelId]) delete this.ephUnseen[channelId];
     if ((this.lastRead[channelId] ?? -1) >= ch.last_seq) return;
@@ -3755,7 +4488,10 @@ export class ServerConn {
     const ch = this.channel(channelId);
     if (!this.hasChat(ch)) return;
     this.activeChannel = channelId;
+    this.encLeft = null;
     if (ch?.kind !== 'dm') this.lastText = channelId;
+    // Asked for on a press: some browsers put the question to the person.
+    if (this.enc.reads(channelId)) void navigator.storage?.persist?.();
     this.ensureHistory(channelId);
     if (this.hooks.isViewing(this, channelId)) this.markRead(channelId);
   }
@@ -3819,12 +4555,16 @@ export class ServerConn {
       if (legacy) this.send(legacy);
       return null;
     }
+    const signed = this.signAct(action);
+    return signed && this.send({ t: 'act', ...signed }) ? signed.id : null;
+  }
+
+  private signAct(action: Action): Omit<SignedAct, 'user'> | null {
     if (!this.info) return null;
     const id = ulid();
     const ts = Date.now();
     const act = JSON.stringify(action);
-    const sig = sign(this.hooks.identity(), actPayload(this.info.id, id, ts, act));
-    return this.send({ t: 'act', id, ts, act, sig }) ? id : null;
+    return { id, ts, act, sig: sign(this.hooks.identity(), actPayload(this.info.id, id, ts, act)) };
   }
 
   /** `view`: who sees it from the start, where the server knows guest mode; without it, the default. */

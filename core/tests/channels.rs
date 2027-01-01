@@ -87,6 +87,7 @@ async fn people_write_edit_react_and_delete() {
     ada.page(&c).await;
     let m = ada.message(&c, &first).unwrap();
     assert_eq!((m.seal, m.shut), (Seal::Shut, Some(Shut::NoKey)));
+    assert!(!ada.state.older(&c), "nothing before it is for her");
     assert_eq!(m.content, "");
     mo.people(&c, 3).await;
     let second = mo.session().say(&c, "hello Ada", None).await.unwrap();
@@ -232,6 +233,18 @@ async fn a_second_device_comes_by_itself_and_goes() {
         .await
         .unwrap();
     mo.reads(&c, &id, "from the phone").await;
+
+    // Who let whom in is still to be read after a start, and once.
+    let before = olivia.lines(&c);
+    olivia.again(&server, true).await;
+    olivia.people(&c, 3).await;
+    olivia
+        .until("the lines", |p| p.lines(&c).len() >= before.len())
+        .await;
+    assert_eq!(olivia.lines(&c), before);
+    olivia.again(&server, false).await;
+    olivia.people(&c, 3).await;
+    assert_eq!(olivia.lines(&c), before);
 
     // It was not there when this one was last, and its person is told.
     mo.again(&server, true).await;
@@ -395,7 +408,44 @@ async fn whoever_is_new_after_commits_were_lost_is_named() {
     mo.again(&server, true).await;
     let strangers = vec![ada.id()];
     mo.access(&c, Access::Unproven { strangers }).await;
-    mo.session().accept(&c).await.unwrap();
+    // And as a new device, whose keys know her by now: that is no yes.
+    for closed in [false, true] {
+        mo.until("his device", |p| !p.state.devices.is_empty())
+            .await;
+        if closed {
+            drop(mo.session.take());
+            mo.devices = Devices::new("native", "", None);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            mo.devices = Devices::new("native", &mo.dir, Some([7; 32]));
+        }
+        let before = mo
+            .state
+            .devices
+            .iter()
+            .find(|d| d.here)
+            .unwrap()
+            .key
+            .clone();
+        mo.devices.renew(server.key.id(), mo.me.id()).await.unwrap();
+        mo.again(&server, true).await;
+        let strangers = vec![ada.id()];
+        mo.access(&c, Access::Unproven { strangers }).await;
+        mo.until("his device", |p| !p.state.devices.is_empty())
+            .await;
+        let here = mo.state.devices.iter().find(|d| d.here).unwrap();
+        assert_ne!(here.key, before);
+        mo.page(&c).await;
+        mo.reads(&c, &id, "before").await;
+        let said = mo.session().say(&c, "a secret", None).await.unwrap();
+        assert_eq!(mo.refused(&said).await, "enc_closed");
+    }
+    assert!(!format!("{:?}", server.lock().messages).contains("a secret"));
+    // A yes to others than are there is none.
+    let act = mo.session().accept(&c, &[olivia.id()]).await.unwrap();
+    assert_eq!(mo.refused(&act).await, "enc_not_now");
+    assert!(matches!(mo.of(&c).access, Access::Unproven { .. }));
+    let act = mo.session().accept(&c, &[ada.id()]).await.unwrap();
+    mo.acted(&act).await;
     mo.open(&c).await;
     let said = mo.session().say(&c, "fine", None).await.unwrap();
     ada.reads(&c, &said, "fine").await;
@@ -449,6 +499,20 @@ async fn unread_messages_that_call_somebody_are_counted() {
     mo.until("the count", |p| p.state.channel(&c).unwrap().mentions == 2)
         .await;
     assert!(!mo.state.more_mentions(&c));
+    // Another `ready` of the same connection reads nothing for him.
+    let n = mo.frames.len();
+    let lines = server.lock().lines_of(&mo.id());
+    for line in lines {
+        server.lock().ready_again(line);
+    }
+    mo.until("a ready", |p| {
+        p.frames
+            .iter()
+            .skip(n)
+            .any(|f| matches!(f, Frame::Ready(_)))
+    })
+    .await;
+    assert_eq!(mo.state.channel(&c).unwrap().mentions, 2);
     let pages = mo.frames.iter();
     let pages = pages.filter(|f| matches!(f, Frame::History { .. })).count();
     assert_eq!(pages, 1, "those that were asked for to count are not his");
@@ -478,11 +542,17 @@ async fn who_goes_and_how() {
     let keys = |p: &Person| {
         let of = p.dir.join(server.key.id()).join(p.me.id());
         let all = std::fs::read_dir(of).unwrap();
-        all.filter(|e| {
-            let name = e.as_ref().unwrap().file_name();
-            name.to_string_lossy().starts_with("keys-")
-        })
-        .count()
+        let name = |e: std::io::Result<std::fs::DirEntry>| e.unwrap().file_name();
+        let all: Vec<String> = all
+            .map(|e| name(e).to_string_lossy().into_owned())
+            .collect();
+        let of = |kind: &str| {
+            let names = all.iter().filter(|n| n.starts_with(kind));
+            names.count()
+        };
+        // The lines go and stay with the keys.
+        assert_eq!(of("keys-"), of("lines-"), "{all:?}");
+        of("keys-")
     };
     mo.people(&c, 3).await;
     let act = olivia.session().take_out(&c, &[ada.id()]).await.unwrap();
@@ -496,7 +566,6 @@ async fn who_goes_and_how() {
     assert_eq!(keys(&ada), 1);
     mo.people(&c, 2).await;
     let taken_out = What::TakenOut {
-        by: Some(olivia.id()),
         who: vec![ada.id()],
     };
     assert!(mo.lines(&c).contains(&taken_out), "{:?}", mo.lines(&c));
@@ -512,7 +581,10 @@ async fn who_goes_and_how() {
     mo.access(&c, left.clone()).await;
     assert_eq!((keys(&mo), mo.state.missing().count()), (0, 0));
     // Somebody was asked to take him out, and did.
-    olivia.people(&c, 2).await;
+    let taken_out = What::TakenOut { who: vec![mo.id()] };
+    olivia
+        .until("him gone", |p| p.lines(&c).contains(&taken_out))
+        .await;
     ada.people(&c, 2).await;
 
     // Deleted by who made it.
@@ -581,6 +653,43 @@ async fn who_has_no_device_cannot_be_let_in() {
     // Who is no keeper cannot.
     let act = mo.session().let_in(&c, &[nobody]).await.unwrap();
     assert_eq!(mo.refused(&act).await, "enc_not_now");
+    // One press right after another waits for it, in order.
+    let mut ada = Person::new(&server, "Ada").await;
+    ada.until("her device", |p| !p.state.devices.is_empty())
+        .await;
+    let her = [ada.id()];
+    let mut acts = Vec::new();
+    for _ in 0..2 {
+        acts.push(olivia.session().let_in(&c, &her).await.unwrap());
+        acts.push(olivia.session().take_out(&c, &her).await.unwrap());
+    }
+    for act in &acts {
+        olivia.acted(act).await;
+    }
+    olivia.people(&c, 2).await;
+    let went = |w: &What| matches!(w, What::TakenOut { .. });
+    assert_eq!(olivia.lines(&c).iter().filter(|w| went(w)).count(), 2);
+    mo.people(&c, 2).await;
+    // Somebody on the server's list who waits to be let in stays on it; and
+    // where it lacks somebody who is in, it is not signed.
+    let waits = Identity::generate("x").unwrap().id().to_owned();
+    let on_list = |user: &str, on: bool| {
+        let mut hub = server.lock();
+        let list = &mut hub.mls.rooms.get_mut(&c).unwrap().list;
+        match on {
+            true => list.insert(user.to_owned()),
+            false => list.remove(user),
+        }
+    };
+    on_list(&waits, true);
+    olivia.let_in(&c, &her).await;
+    assert!(on_list(&waits, false), "it was still there");
+    on_list(&mo.id(), false);
+    let act = olivia.session().take_out(&c, &her).await.unwrap();
+    assert_eq!(olivia.refused(&act).await, "enc_not_now");
+    on_list(&mo.id(), true);
+    let act = olivia.session().take_out(&c, &her).await.unwrap();
+    olivia.acted(&act).await;
     // Another keeper can, and the first one is one still.
     let both = [olivia.id(), mo.id()];
     let act = olivia.session().name_keepers(&c, &both).await.unwrap();
@@ -638,11 +747,13 @@ async fn nothing_goes_out_that_is_not_on_the_disk() {
     server.lock().heard.clear();
     let both = [olivia.id(), mo.id()];
     let act = olivia.session().name_keepers(&c, &both).await.unwrap();
-    assert_eq!(olivia.refused(&act).await, "enc_not_now");
+    assert_eq!(olivia.refused(&act).await, "enc_closed");
     let why = Broken::Storage;
     assert_eq!(olivia.of(&c).access, Access::Broken { why });
     let said = olivia.session().say(&c, "a secret", None).await.unwrap();
     assert_eq!(olivia.refused(&said).await, "enc_closed");
+    let of = |f: &&Frame| matches!(f, Frame::Error { reference, .. } if reference.as_deref() == Some(&act));
+    assert_eq!(olivia.frames.iter().filter(of).count(), 1);
     let sent = |f: &serde_json::Value| f["t"] == "mls_commit" || f["t"] == "send";
     assert!(!server.lock().heard.iter().any(sent));
     // The others go on.

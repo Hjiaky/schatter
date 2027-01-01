@@ -21,7 +21,7 @@ use ed25519_dalek::VerifyingKey;
 use hkdf::Hkdf;
 pub(crate) use schatter_mls::seal::whole;
 pub use schatter_mls::seal::{MAX_CHARS, sealed_file_len};
-use schatter_mls::seal::{NONCE, Sealer, answers, blank, inner, joined, meta_of, object};
+use schatter_mls::seal::{NONCE, Sealer, answers, blank, fits, inner, joined, meta_of, object};
 use schatter_proto as proto;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -151,8 +151,8 @@ impl Conversation {
 
     /// A text of `author`, one of the two, with the part of its `meta` that
     /// is nobody else's, sealed under a nonce of the caller's. For anything
-    /// but a test the nonce is chance: [`Conversation::seal`]. `None` for
-    /// more than fits.
+    /// but a test the nonce is chance, and what would not open is not sealed:
+    /// [`Conversation::seal`]. `None` for more than fits.
     pub fn seal_with(
         &self,
         what: Purpose,
@@ -174,7 +174,10 @@ impl Conversation {
         meta: &str,
         text: &str,
     ) -> Result<String> {
-        self.seal_with(what, author, id, meta, text, random_bytes()?)
+        fits(meta, text)
+            .then(random_bytes)
+            .transpose()?
+            .and_then(|nonce| self.seal_with(what, author, id, meta, text, nonce))
             .ok_or(Error::Invalid("more than a message holds"))
     }
 

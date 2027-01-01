@@ -110,6 +110,10 @@ impl Keyring {
         self.epochs.insert(now.at, kept);
     }
 
+    pub fn first(&self) -> Option<At> {
+        self.epochs.keys().next().copied()
+    }
+
     pub fn last(&self) -> Option<At> {
         self.epochs.keys().next_back().copied()
     }
