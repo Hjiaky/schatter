@@ -53,6 +53,8 @@ pub struct Hub {
     pub mute: bool,
     /// Every page of history is the newest one, and there is always more.
     pub circles: bool,
+    /// Frames of this kind are never sent, as if the line were slow.
+    pub unsaid: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -92,6 +94,7 @@ impl Shared {
             ended: Vec::new(),
             mute: false,
             circles: false,
+            unsaid: None,
         }));
         let shared = Self {
             hub,
@@ -255,6 +258,9 @@ impl Hub {
     }
 
     pub fn send(&mut self, n: usize, frame: Value) {
+        if self.unsaid.is_some_and(|kind| frame["t"] == kind) {
+            return;
+        }
         if let Some(line) = self.lines.get_mut(&n) {
             match &mut line.held {
                 Some(held) => held.push(frame),
