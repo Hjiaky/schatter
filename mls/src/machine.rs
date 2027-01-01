@@ -472,14 +472,7 @@ impl Channel {
         for time in [self.since, self.fresh, self.ended.unwrap_or(0)] {
             out.num(time.cast_unsigned());
         }
-        let lists = [
-            &self.owed,
-            &self.owed_devices,
-            &self.left,
-            &self.went,
-            &self.vouched,
-        ];
-        for list in lists {
+        for list in [&self.owed, &self.owed_devices, &self.left, &self.went] {
             out.count(list.len());
             list.iter().for_each(|id| out.bytes(id.as_bytes()));
         }
@@ -487,6 +480,8 @@ impl Channel {
         self.strangers
             .iter()
             .for_each(|id| out.bytes(id.as_bytes()));
+        out.count(self.vouched.len());
+        self.vouched.iter().for_each(|id| out.bytes(id.as_bytes()));
         out.num(self.over.is_some().into());
         if let Some(over) = self.over {
             out.num(over.generation.into());
@@ -524,7 +519,7 @@ impl Channel {
                 .collect::<Option<BTreeSet<_>>>()
         };
         let (owed, owed_devices, left) = (list()?, list()?, list()?);
-        let (went, vouched, strangers) = (list()?, list()?, list()?);
+        let (went, strangers, vouched) = (list()?, list()?, list()?);
         let over = match from.num()? {
             0 => None,
             _ => Some(At {
