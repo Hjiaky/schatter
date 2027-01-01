@@ -15979,7 +15979,7 @@ async fn who_joined_before_there_was_guest_mode_sees_from_the_day_they_came() {
     owner.recv_t("message").await;
     stop(&dir).await;
     let db = database(&server);
-    // As version 16 left it: without what 17 to 20 brought.
+    // As version 16 left it: without what 17 to 21 brought.
     db.execute_batch(
         "ALTER TABLE users DROP COLUMN join_seq;
          ALTER TABLE users DROP COLUMN bot;
@@ -15989,6 +15989,15 @@ async fn who_joined_before_there_was_guest_mode_sees_from_the_day_they_came() {
          ALTER TABLE users DROP COLUMN dm_ts;
          ALTER TABLE users DROP COLUMN dm_sig;
          DELETE FROM meta WHERE key = 'guests';
+         DROP TABLE mls_devices;
+         DROP TABLE mls_devices_gone;
+         DROP TABLE mls_groups;
+         DROP TABLE mls_leaves;
+         DROP TABLE mls_log;
+         DROP TABLE mls_waiting;
+         DROP TABLE mls_people;
+         DROP TABLE mls_out;
+         DROP TABLE mls_ids;
          PRAGMA user_version = 16;",
     )
     .unwrap();
@@ -16836,3 +16845,7 @@ async fn sealed_ephemeral_messages_say_no_more_than_they_must() {
     }
     owner.expect_no("eph").await;
 }
+
+/// Encrypted channels, in a file of their own.
+#[path = "protocol/encrypted.rs"]
+mod encrypted;

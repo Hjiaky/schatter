@@ -2,6 +2,8 @@
 //! devices for each, whose epochs give the keys its messages are sealed with.
 
 mod blob;
+#[cfg(all(test, feature = "testing"))]
+mod crafted;
 pub mod device;
 pub mod exit;
 pub mod group;

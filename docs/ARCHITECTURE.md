@@ -66,7 +66,7 @@ Beside them, in Rust: `proto/` (`schatter-proto`) holds what both sides must
 agree on byte for byte, the strings that get signed, and the server takes
 them from there; `core/` (`schatter-core`) is the core of a client that is
 not a browser. See [The Rust core](#the-rust-core). `mls/` (`schatter-mls`)
-holds [encrypted channels](#encrypted-channels-planned-not-served) for server
+holds [encrypted channels](#encrypted-channels-a-trial) for server
 and clients alike, and the sealing that direct messages use already.
 
 The client holds the user's key, a list of servers, and one connection per
@@ -448,12 +448,14 @@ time, can read everything the two wrote that they have a copy of. And who
 writes to whom, when, which of nine sizes, what answers what, reactions and
 how far each has read stay visible to the server.
 
-### Encrypted channels (planned, not served)
+### Encrypted channels (a trial)
 
-**No server lists `mls` yet, and nothing below is answered.** What exists is the crate `mls/`
+**A server lists `mls` only when it is started with `--trial-encrypted-channels`**, off by default, until
+every client here can open such channels. Without it every frame below is refused as `unsupported`, no
+encrypted channel can be made, and nobody is told of those there are. All of it is built on the crate `mls/`
 (`schatter-mls`): the groups, the rules, what a device does, the sealing, what may leave a client, a
-server in memory for tests, and the same built for the browser. Server and clients are built on it in
-turn. Why it is as it is: [design/channel-encryption.md](design/channel-encryption.md).
+server in memory for tests, and the same built for the browser. Text only, so far: no files, games, voice
+or titles. Why it is as it is: [design/channel-encryption.md](design/channel-encryption.md).
 
 An encrypted channel is an MLS group (RFC 9420, suite `0x0011`: X25519 with ML-KEM-768, AES-256-GCM,
 SHA-384, Ed25519) whose members are **devices**. Each epoch of the group gives the key its messages are
@@ -467,7 +469,7 @@ All bytes are base64 in its one spelling. *generation* counts the groups a chann
 
 | From a client | |
 |---|---|
-| `mls_hello {key}` | after `ready`: which of its person's devices this connection is. Answered with `mls_ready`, and the welcomes that wait. Until then the connection is told nothing of encrypted channels |
+| `mls_hello {key}` | once, after the first `ready`: which of its person's devices this connection is. Answered with `ready` again if there are encrypted channels to see, `mls_gone` for each one is no longer in, `mls_ready`, and the welcomes that wait, in this order. Until then the connection is told nothing of encrypted channels. A second one is refused, so that whoever says it at every `ready` does not go in a circle |
 | `mls_device {key, kind, ts, sig, package}` | states a device (`schatter-device-v1`), or replaces its key package |
 | `mls_device_del {key, ts, sig}` | takes one of one's own back (`schatter-device-del-v1`); the same statement is not taken again |
 | `mls_packages {channel, users}` | the key packages of people a keeper is about to let in |
@@ -479,7 +481,7 @@ All bytes are base64 in its one spelling. *generation* counts the groups a chann
 
 | From the server | |
 |---|---|
-| `mls_ready {devices, channels}` | one's own devices, each with the SHA-256 of the key package the server has; for each encrypted channel one may read `{channel, generation, epoch, welcome?}` |
+| `mls_ready {devices, channels}` | one's own devices, each with the SHA-256 of the key package the server has and when it was last here (`seen`); for each encrypted channel one may read `{channel, generation, epoch, welcome?}` |
 | `mls_state {channel, generation, epoch, welcome?}` | the same of a channel that came |
 | `mls_device {user, key, kind, ts, sig, package, gone?}` | to one's other devices |
 | `mls_packages {channel, packages: [{user, package}]}` | |
@@ -491,6 +493,20 @@ All bytes are base64 in its one spelling. *generation* counts the groups a chann
 | `mls_stale {channel, generation, epoch}` | a commit or a message was made under another epoch than this |
 | `mls_restart {channel, user, generation, state, sig}` | a keeper began the group anew |
 | `mls_bad {channel, generation, epoch, hash, user}` | to keepers |
+| `mls_gone {channel, act?}` | one is no longer in this channel, or it was deleted: the signed action behind it (`acl_set`, `kick`, `ban`, `leave`, `channel_delete`). As it happens, and after each `mls_hello` for 90 days. A client checks the signature and what it says, and then counts the channel as ended (`Machine::ended`) and not as missing |
+
+**When something is refused.** A commit or a restart is refused with an `error` whose `ref` is the channel's
+id (`Machine::refused`); every other frame with the frame's name as `ref`. A commit for another epoch than
+the current one is answered with `mls_stale` alone. A message, an edit or an ephemeral message that is
+written under another epoch, or while somebody is still to be taken out, gets `mls_stale` and then an `error`
+with the code `mls_stale` and the message's id: it is sealed anew at the next change of the channel's status,
+without a word to the person.
+
+**Seeing and reading.** Whoever is on the channel's list reads it. Owner and admins who are not on it have
+its row in `ready`, with an empty `can`, no `last_seq` and no `read_seq`, and nothing else of it. The list is
+`acl_set` of `view`, people alone (`u:{id}`), never empty. Somebody new comes onto it only with a keeper's commit
+or restart; taken off by an `act` as well, of a keeper, an admin or the owner. Keepers may ask for it
+(`acl_get`). Such an `act` may have 8192 bytes, since a hundred people do not fit 4096.
 
 A channel is made by `channel_create` with `"enc":2`, `id` and `state` (the SHA-256 of the group's public
 state, `Founding::hash`) in the signed action, and the state itself beside it in the frame.
@@ -516,8 +532,32 @@ it was written do not go. `mls/tests/vectors/exit.json` holds every client to it
 
 **What the library does by itself.** OpenMLS seals and derives keys for many at once on the threads of
 `rayon`, one for each processor, started with the first commit a program makes or takes and kept. In a
-browser there are none. Once the server and the clients use it, they belong into what each says of its
-threads.
+browser there are none. The server starts them with the first commit it is sent, and only under the
+switch. Once the clients use it, they belong into what each says of its threads.
+
+**How the server holds it.** A group lies in the database as its last commit left it, with who is in it and
+who keeps it in rows beside it. No group is kept in memory. For a commit the server reads the group, has
+OpenMLS take the commit on that copy, and then writes the new state, the commit, the welcome, the list that
+came with it and the entry in the audit log in one transaction, which is on the disk before anybody is told
+(`synchronous=FULL` for these alone): after a crash all of it is there or none. Should OpenMLS panic on what was
+sent, the copy is gone, the request is refused (`mls_refused`) and nothing else happens (`guarded` in
+`ws_mls.rs`). What a panic is not, a stack or a memory that runs out, still ends the process; the sizes that
+are checked first are what stands against that.
+
+Who is still to be taken out is worked out from the list, the devices and the group each time, and is not
+noted anywhere, so a restart forgets nothing. Only whose turn it is, to join or to take somebody out, is in
+memory (`rooms.rs`).
+
+A channel begins for each person with the newest message there was when they came onto its list, also for
+somebody who was in it before: nothing older is in their history, and no edit, reaction or deletion of it
+is sent to them.
+
+**Paths, and who they are for.** For whoever is on the list, by `App::allowed` with `Perm::View`: `history`,
+`messages_get`, `reactions_get`, `read`, `notify_set`, `send`, `edit`, `eph`, `react`, `delete`, every live frame about
+messages, every `mls_…` frame of the channel, and for moderators its entries in the audit log. For owner and admins as well, by
+`App::sees`: the row in `ready`, `channel_deleted`, `acl_get`, `acl_set`, `channel_update`, `channel_delete`, and
+the entries in the audit log. For nobody: `file_begin`, `files_list`, `table_join` (`encrypted`), `voice_join`. A connection that did
+not say which device it is gets none of it, whoever it belongs to.
 
 ### Actions
 
@@ -552,6 +592,8 @@ the server's word alone), under whoever sent the frame and with no channel,
 so admins see it and moderators do not; the kinds are `icon`,
 `sound_slots`, `sound_add`, `sound_update` and `sound_delete`, none of them
 an action a signed `act` can name. What changes nothing writes nothing.
+Who keeps an encrypted channel is logged the same way (`mls_keepers`, with
+who was added and removed), with its channel: what its maker signed is the commit.
 The other entry without a signature is a claim link taking the server from
 its owner. Apart from these, a connection alone, however it was come by, carries no
 authority over the server: that takes the key (see Known gaps 10).
@@ -569,7 +611,9 @@ its list of who may view it (`channel_create` with `view`), so that it is
 never there for anyone else, not even between making and closing it. Lists only allow; there is no
 deny. Owner and admins always may, because they could add themselves anyway —
 a channel is private from other members, never from the people running the
-server. One function decides every request, and frames that belong to a
+server. The one exception is an [encrypted channel](#encrypted-channels-a-trial):
+owner and admins see that it is there and who is in it, and read it only if
+its list names them. One function decides every request, and frames that belong to a
 channel go only to sessions whose user may view it. When what someone may see
 changes, the server sends them `ready` again and the client rebuilds from it.
 
@@ -711,8 +755,9 @@ binary refuses the database: version 16 marks that the role `regular` may be
 stored. Version 17 brings `users.join_seq` (see [Guests](#guests)); for
 people who were there already it is worked out from when they joined.
 Version 18 brings `users.bot` (see [Bots](#bots)), version 19 when a file
-goes by itself (`files.expires`), and version 20 who stated that they can open
-sealed messages (`users.dm_enc`, `dm_ts`, `dm_sig`).
+goes by itself (`files.expires`), version 20 who stated that they can open
+sealed messages (`users.dm_enc`, `dm_ts`, `dm_sig`), and version 21 what is kept of
+[encrypted channels](#encrypted-channels-a-trial) (the tables `mls_…`).
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -3743,6 +3788,23 @@ What the rules above amount to today:
   client: no frame carries any, and the durations are constants in
   `cases.rs` that no flag, setting or request changes. A row of `items`
   that is no item (a tier or a heat out of range) is shown to nobody.
+- **Encrypted channels** (only under `--trial-encrypted-channels`). Every
+  part of a commit is measured before it is decoded, and paid for before
+  OpenMLS sees it: 20 commits at once and one every ten seconds, coming in
+  by oneself 5 at once and one every ten minutes, stating a device or a new
+  key package and taking a device back 10 a day each, `mls_bad` 5 at once
+  and one a minute; what goes out to everyone draws on `relay`, and what is
+  asked for on `reads`, one for every 512 kB. Ten devices a person, 200 a
+  group, 100 people a channel, 50 such channels, 10 000 ids that are never
+  taken twice. Of each channel 500 commits are kept, 90 days and 16 MB with the
+  welcomes that wait. An empty or missing list lets nobody in. A commit has
+  to be made by the device the connection said it is, and that device to be
+  on its person's list; whoever it adds has to be on the channel's, with a
+  device the server knows, and no guest; whoever it takes out off it, or
+  a keeper does it, or it is one's own or a device that is gone; and one
+  that does nothing but renew keys is taken only when they are old. A
+  message, an edit or an ephemeral message is taken only from who is in the group, under
+  its current epoch, and not while somebody is to be taken out.
 - **Set by the operator only.** These limits are start flags or environment
   variables. Nothing in the protocol changes them (`limits` only tells
   clients some of them), so no client and no role can loosen them. `--no-tables` (`SCHATTER_NO_TABLES`) is one of
@@ -4918,6 +4980,56 @@ numbers:
       more than that ends a call whose connection breaks in the two minutes
       after it; one that is set back while the connection is away begins them
       anew.
+44. Encrypted channels (see [there](#encrypted-channels-a-trial)), a trial,
+    leave these on the server's side:
+    - OpenMLS reads what strangers send inside the server. A panic there
+      ends one request; an overflow of the stack or an allocation that fails ends
+      the process, for everyone. `fuzz-mls/` looks for one and found none so far.
+    - A commit is checked while everyone else waits for their turn: about
+      40 ms at 200 devices, so a member who sends twenty at once holds the
+      server up for most of a second, and then for 4 ms in each second.
+      Keeping groups in memory would take most of it.
+    - Fifty channels may hold 16 MB of commits each, 0.8 GB in all, which
+      `--storage-quota-gb` does not count.
+    - A device that is taken back by its person (`mls_device_del`), or was
+      not here for 90 days, is named to the others on the server's word:
+      `mls_due` carries an action, and these are none.
+    - Which device a connection is, it says itself. A client can name one
+      that nobody stated yet. It learns nothing by that which its person may
+      not read, and commits and joins only as a device that was stated and
+      whose key signed the commit.
+    - A member who may read can ask for the commits from before they came,
+      and so see who was in the channel then. What was written stays closed.
+    - A new device comes into five channels at once and into one more every
+      ten minutes, since the budget is the member's and not the channel's.
+    - A list of more than about 55 people makes an `acl_set` longer than the
+      4096 bytes `limits.meta` names. The server takes 8192 for these; a
+      client has to know that.
+
+45. Encrypted channels (see
+    [Encrypted channels](#encrypted-channels-a-trial)), as somebody who did not write them
+    left them. The tests named here are in `mls/tests/hostile.rs` and `mls/src/crafted.rs`; those of what
+    is not mended are marked as ignored.
+    - **The same number is not the same group.** A group is named to a client by generation and epoch
+      alone. Where a server was set back and went on with a device that was behind, its epoch has one day
+      the number another device stands at: that one says "open", and what it writes opens for nobody
+      (`the_same_number_is_not_the_same_group`). The frames would have to carry a hash of the group's state.
+    - **What passes by outlives its epoch on a device that was let in.** The private half of the key package
+      is kept for 30 days after it was used. Who takes the device in that time, and has what the server
+      passed on, opens the welcome again, and with it the ephemeral messages since
+      (`what_passed_by_is_gone`).
+    - **One member can empty the log in ten hours, and not in three days.** A joining may have 256 kB, and
+      the server cannot see that it says nothing (`a_joining_of_256_kb`): 64 of them are the 16 MB kept of a
+      channel. Whoever is offline misses what was written meanwhile. The budget would have to count bytes.
+    - **A key to join with that is none.** A member can sign one, and nobody outside can tell. The next
+      device that joins is out of step with everybody, and is the one that is named for it
+      (`a_key_to_join_with_that_is_none`). It mends itself as any other bad commit does.
+    - **20 000 epochs, and a channel is over**, on every device that was in from the start, a restart or not
+      (`Why::Full`). One member with a commit every ten minutes needs 138 days; with the server's help, hours.
+    - **Saying yes names nobody.** `Machine::accept` says yes to whoever is new by then, who need not be whom
+      the person was shown.
+    - A device that joined a group the server made up stays at its number. Where that is far ahead, it follows
+      the real one only after a restart.
 
 ## Encryption
 
@@ -4953,7 +5065,8 @@ Notes:
   of, also from before. That, what the server still sees, and what a browser
   that gets its page from the server is worth against that server's operator,
   is in [design/dm-encryption.md](design/dm-encryption.md) §8.
-- End-to-end encryption for channels (roadmap step 4) is where voice and stored messages
+- End-to-end encryption for channels (roadmap step 4, for text
+  [a trial](#encrypted-channels-a-trial)) is where voice and stored messages
   get protected from both the operator and quantum attackers, by choosing a
   hybrid post-quantum ciphersuite from the start.
 
@@ -4995,8 +5108,9 @@ Roughly in order. Each step is usable on its own.
    key and so without forward secrecy; they carry the number of their form
    (`enc`), so that they can move to these keys.
    Design: [design/channel-encryption.md](design/channel-encryption.md). Begun:
-   the foundation ([Encrypted channels](#encrypted-channels-planned-not-served)),
-   which nothing uses yet.
+   the foundation and the server's part of encrypted text channels, which a
+   server lists only for trying them out
+   ([Encrypted channels](#encrypted-channels-a-trial)).
 5. **Federation.** Built on the fact that identities and messages are already
    server-independent:
    - cross-server direct messages and friends, addressed by key and delivered

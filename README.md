@@ -205,6 +205,7 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--storage-member-mb` | `SCHATTER_STORAGE_MEMBER_MB` | a tenth of `--storage-quota-gb`, at least `--max-upload-mb` | Room for the files of one member: what they uploaded and attached, and what they are uploading (`0` = no share, so one member can fill the room for everyone) |
 | `--no-uploads` | `SCHATTER_NO_UPLOADS` | off | Refuse all file uploads |
 | `--no-tables` | `SCHATTER_NO_TABLES` | off | Keep tables (the games) off whatever the server's setting says; nobody can switch them on while it is given |
+| `--trial-encrypted-channels` | `SCHATTER_TRIAL_ENCRYPTED_CHANNELS` | off | A trial: admins can make encrypted text channels, which the server cannot read. Not every client can open them yet |
 | `--text-daily-kb` | `SCHATTER_TEXT_DAILY_KB` | `5000` | Most text one member may write per day (UTC), in kB: messages and edits (`0` = no limit) |
 | `--max-bans` | `SCHATTER_MAX_BANS` | `10000` | Most bans in force at one time (`0` = no limit) |
 
@@ -261,6 +262,8 @@ server's key, every message), SQLite's journal beside it (`schatter.db-wal`,
 - Do not copy `schatter.db` alone while the server runs: what was written
   last is in `schatter.db-wal`, and the copy can be an empty database.
 - To restore, put the whole directory back and start the server.
+- After restoring a backup, every encrypted channel (a trial, `--trial-encrypted-channels`)
+  waits for one of its keepers to restart it. Look at who was removed since.
 
 The server looks after two mistakes here. One data directory is one
 server's: a second one started on it stops with a message, before it touches

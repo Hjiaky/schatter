@@ -464,12 +464,12 @@ async fn fanout_cost() {
     w.time("ready + send, plain member (a login)", 30, |w, _| {
         let all = Common::read(&w.app).unwrap();
         w.app
-            .send_to(w.first, &ready_for(&w.app, &all, &me).unwrap().0);
+            .send_to(w.first, &ready_for(&w.app, &all, &me, false).unwrap().0);
     });
     w.time("ready + send, admin", 30, |w, _| {
         let all = Common::read(&w.app).unwrap();
         w.app
-            .send_to(w.first, &ready_for(&w.app, &all, &admin).unwrap().0);
+            .send_to(w.first, &ready_for(&w.app, &all, &admin, false).unwrap().0);
     });
     w.time("resync, one person", 30, |w, _| {
         resync(&w.app, Some(&me.id)).unwrap();
@@ -560,8 +560,8 @@ async fn fanout_parts() {
         |a: &App| sound_slots(a),
         |_: &App| serde_json::value::to_raw_value(&all.members),
         |a: &App| Common::read(a),
-        |a: &App| ready_for(a, &all, &me),
-        |a: &App| a.send_to(1, &ready_for(a, &all, &me).unwrap().0),
+        |a: &App| ready_for(a, &all, &me, false),
+        |a: &App| a.send_to(1, &ready_for(a, &all, &me, false).unwrap().0),
     );
 }
 
@@ -599,7 +599,8 @@ async fn same_as_the_plain_way(guests: bool) {
             me.online = w.app.is_online(&me.id);
             let plain = sorted(plain_ready(&w.app, &me));
             let all = Common::read(&w.app).unwrap();
-            let fast = serde_json::to_string(&ready_for(&w.app, &all, &me).unwrap().0).unwrap();
+            let fast =
+                serde_json::to_string(&ready_for(&w.app, &all, &me, false).unwrap().0).unwrap();
             assert_eq!(
                 sorted(serde_json::from_str(&fast).unwrap()),
                 plain,

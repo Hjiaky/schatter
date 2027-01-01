@@ -8,11 +8,13 @@ use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use schatter_proto::{MAX_STILL_LEN, MAX_STILL_SIDE, command_ok, is_invisible, valid_id};
+use schatter_proto::{
+    MAX_STILL_LEN, MAX_STILL_SIDE, command_ok, is_enc_channel, is_invisible, valid_id,
+};
 use tokio::sync::mpsc;
 
 use crate::app::{
-    App, Asked, CaseChange, Out, Outbox, Perm, all_listed, open_to_guests, restricted,
+    App, Asked, CaseChange, Out, Outbox, Perm, all_listed, open_to_guests, restricted, sees,
 };
 use crate::auth;
 use crate::budget::{Budgets, TokenBucket};
@@ -22,6 +24,10 @@ use crate::files::Refused;
 use crate::layers::{self, Layer, Layers};
 use crate::proto::*;
 use crate::voice::SessionId;
+use schatter_mls::message::Outer;
+
+#[path = "ws_mls.rs"]
+mod mls;
 
 /// What a client has for logging in, from opening the WebSocket to its
 /// `auth`. The TLS handshake before it has a limit of its own in `limits.rs`.
@@ -229,7 +235,7 @@ fn enter(
     };
     me.online = true;
     let greeted = (|| -> Result<()> {
-        let (ready, names) = ready_for(app, &Common::read(app)?, &me)?;
+        let (ready, names) = ready_for(app, &Common::read(app)?, &me, false)?;
         app.send_to(session, &ready);
         if let Some(names) = names {
             app.send_to(session, &names);
@@ -664,16 +670,32 @@ impl Common {
 /// the names of the people `me` has a conversation with who are not members
 /// anymore. `ready` lists members only, so without these the conversation
 /// would show a bare key. Only these peers are named, never all former
-/// members.
-fn ready_for(app: &App, all: &Common, me: &Member) -> Result<(ServerMsg, Option<ServerMsg>)> {
+/// members. `devices`: for a connection that said which device it is, and
+/// so knows of encrypted channels.
+fn ready_for(
+    app: &App,
+    all: &Common,
+    me: &Member,
+    devices: bool,
+) -> Result<(ServerMsg, Option<ServerMsg>)> {
     let guest = app.is_guest(me);
     let mut channels = app.db.channels(&me.id, app.floor(me))?;
+    channels.retain(|c| (devices || !is_enc_channel(&c.id)) && sees(&all.lists, me, &c.id));
     for c in &mut channels {
         c.can = all_listed(&all.lists, me, &c.id);
+        // What was written is for whoever is in it, from when they came.
+        if is_enc_channel(&c.id) {
+            let inside = !c.can.is_empty();
+            if !inside || c.last_seq <= app.db.mls_floor(&c.id, &me.id)? {
+                c.last_seq = 0;
+            }
+            c.read_seq = c.read_seq.filter(|_| inside);
+        }
         c.restricted = restricted(&all.lists, &c.id);
         c.guests = open_to_guests(&all.lists, &c.id);
     }
-    channels.retain(|c| !c.can.is_empty());
+    let mut prefs = app.db.notify_prefs(&me.id)?;
+    prefs.retain(|scope, _| devices || !is_enc_channel(scope));
     let dms = app.db.dms(&me.id)?;
     let peers: Vec<String> = dms.iter().map(|dm| dm.peer.clone()).collect();
     let mut members = app.db.user_names(&peers)?;
@@ -696,7 +718,7 @@ fn ready_for(app: &App, all: &Common, me: &Member) -> Result<(ServerMsg, Option<
         channels,
         members: all.json.clone(),
         voice: app.voice_states(me, &all.lists),
-        prefs: app.db.notify_prefs(&me.id)?,
+        prefs,
         // A guest is told of the groups they are in, and of no other.
         groups: all
             .groups
@@ -729,19 +751,25 @@ fn ready_for(app: &App, all: &Common, me: &Member) -> Result<(ServerMsg, Option<
 // ponytail: a whole `ready` to every online session per change; send a
 // diff if a server ever has thousands online.
 fn resync(app: &App, user: Option<&str>) -> Result<()> {
+    resync_who(app, |id| user.is_none_or(|user| user == id))
+}
+
+/// The same, for those `who` picks.
+fn resync_who(app: &App, who: impl Fn(&str) -> bool) -> Result<()> {
     // One user whose `ready` cannot be read must not keep the others from
     // theirs, nor voice and tables from what the database now says (R04-7):
     // the first error is returned after all that.
     let mut failed = None;
     match Common::read(app) {
         Ok(all) => {
-            let told = |m: &&Member| m.online && user.is_none_or(|user| user == m.id);
-            for me in all.members.iter().filter(told) {
-                match ready_for(app, &all, me) {
+            let told = all.members.iter().filter(|m| m.online && who(&m.id));
+            let kinds = told.flat_map(|me| [(me, false), (me, true)]);
+            for (me, devices) in kinds.filter(|(me, d)| app.has_sessions(&me.id, *d)) {
+                match ready_for(app, &all, me, devices) {
                     Ok((ready, names)) => {
-                        app.send_to_user(&me.id, &ready);
+                        app.send_to_devices(&me.id, devices, &ready);
                         if let Some(names) = names {
-                            app.send_to_user(&me.id, &names);
+                            app.send_to_devices(&me.id, devices, &names);
                         }
                     }
                     Err(e) => {
@@ -889,7 +917,7 @@ impl Conn {
     /// a voice channel count as text channels, and everything that works
     /// in one works in them. Only a voice channel can be joined.
     fn channel(&self, me: &Member, id: &str, kind: ChannelKind, perm: Perm) -> Reply<Channel> {
-        match self.app.db.channel(id)? {
+        match self.find(id)? {
             Some(c)
                 if (kind == ChannelKind::Text || c.kind == ChannelKind::Voice)
                     && self.app.can(me, perm, &c) =>
@@ -897,6 +925,26 @@ impl Conn {
                 Ok(c)
             }
             _ => Err(Reject::not_found("Channel")),
+        }
+    }
+
+    /// The channel `id`, if this connection is told of it at all: one that
+    /// did not say which device it is knows of no encrypted channel.
+    fn find(&self, id: &str) -> Reply<Option<Channel>> {
+        if is_enc_channel(id) && self.app.device_of(self.session).is_none() {
+            return Ok(None);
+        }
+        Ok(self.app.db.channel(id)?)
+    }
+
+    /// Refuses what there is not in an encrypted channel, or not yet.
+    fn not_encrypted(&self, channel: &str) -> Reply {
+        match is_enc_channel(channel) {
+            true => Err(Reject::new(
+                "encrypted",
+                "That is not possible in an encrypted channel.",
+            )),
+            false => Ok(()),
         }
     }
 
@@ -911,7 +959,7 @@ impl Conn {
     /// The message `id` of `channel`, which is one `me` may see. One from
     /// before a guest came is to them like one that is not there.
     fn message(&self, me: &Member, channel: &Channel, id: &str) -> Reply<db::MessageRef> {
-        let floor = self.floor(me, channel);
+        let floor = self.floor(me, channel)?;
         match self.app.db.message_ref(id)? {
             Some(message) if message.channel == channel.id && message.seq > floor => Ok(message),
             _ => Err(Reject::not_found("Message")),
@@ -919,10 +967,14 @@ impl Conn {
     }
 
     /// Up to where the messages of `channel` do not exist for `me`.
-    fn floor(&self, me: &Member, channel: &Channel) -> i64 {
+    fn floor(&self, me: &Member, channel: &Channel) -> Reply<i64> {
         match channel.kind {
-            ChannelKind::Dm => 0,
-            ChannelKind::Text | ChannelKind::Voice => self.app.floor(me),
+            ChannelKind::Dm => Ok(0),
+            _ if is_enc_channel(&channel.id) => {
+                let came = self.app.db.mls_floor(&channel.id, &me.id)?;
+                Ok(came.max(self.app.floor(me)))
+            }
+            ChannelKind::Text | ChannelKind::Voice => Ok(self.app.floor(me)),
         }
     }
 
@@ -930,7 +982,7 @@ impl Conn {
     /// channel, which is written in like one. Anything else, a
     /// conversation included, is simply not theirs.
     fn files_channel(&self, me: &Member, id: &str) -> Reply<Channel> {
-        match self.app.db.channel(id)? {
+        match self.find(id)? {
             Some(c) if c.kind != ChannelKind::Dm && self.app.can(me, Perm::ManageMessages, &c) => {
                 Ok(c)
             }
@@ -951,9 +1003,7 @@ impl Conn {
         // A file in a channel one may not see is refused like one that is
         // not there.
         let seen = self
-            .app
-            .db
-            .channel(&entry.channel)?
+            .find(&entry.channel)?
             .is_some_and(|c| self.app.can(me, Perm::View, &c));
         if !seen {
             return Err(Reject::not_found("File"));
@@ -993,7 +1043,7 @@ impl Conn {
 
     /// A channel admins manage. Conversations are not among them.
     fn managed(&self, id: &str) -> Reply<Channel> {
-        match self.app.db.channel(id)? {
+        match self.find(id)? {
             Some(c) if c.kind != ChannelKind::Dm => Ok(c),
             _ => Err(Reject::not_found("Channel")),
         }
@@ -1133,9 +1183,17 @@ impl Conn {
                 Ok(())
             }
 
-            ClientMsg::Act { id, ts, act, sig } => self
-                .act(&me, &id, ts, &act, &sig)
+            ClientMsg::Act {
+                id,
+                ts,
+                act,
+                sig,
+                state,
+            } => self
+                .act(&me, &id, ts, &act, &sig, state)
                 .map_err(|r| r.with_ref(&id)),
+
+            ClientMsg::Mls(request) => self.mls(&me, *request),
 
             ClientMsg::Delete {
                 channel,
@@ -1172,6 +1230,8 @@ impl Conn {
                 // channels they can see: the log must not tell them of
                 // channels, lists and files their access keeps from them.
                 let all = me.role >= Role::Admin;
+                // Nor a connection of encrypted ones, if it knows of none.
+                let knows = app.device_of(self.session).is_some();
                 let mut seen = std::collections::HashSet::new();
                 if !all {
                     for c in app.db.channels(&me.id, 0)? {
@@ -1180,7 +1240,10 @@ impl Conn {
                         }
                     }
                 }
-                let shown = |entry: &AuditEntry| all || audit_shown(entry, &seen);
+                let shown = |entry: &AuditEntry| {
+                    (knows || !entry.scope.as_deref().is_some_and(is_enc_channel))
+                        && (all || audit_shown(entry, &seen))
+                };
                 let (entries, next) = app.db.audit_log(before, limit, shown)?;
                 let more = next.is_some();
                 app.send_to(
@@ -1556,7 +1619,7 @@ impl Conn {
             } => {
                 self.read()?;
                 let of = self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
-                let floor = self.floor(&me, &of);
+                let floor = self.floor(&me, &of)?;
                 let limit = limit.unwrap_or(HISTORY_PAGE).clamp(1, HISTORY_PAGE);
                 let page = match (around, after, before) {
                     (Some(id), _, _) if !valid_id(&id) => {
@@ -1594,7 +1657,7 @@ impl Conn {
                 let ids: Vec<String> = ids.into_iter().filter(|id| valid_id(id)).collect();
                 let (messages, gone) =
                     app.db
-                        .messages_by_ids(&channel, &ids, &self.user, self.floor(&me, &of))?;
+                        .messages_by_ids(&channel, &ids, &self.user, self.floor(&me, &of)?)?;
                 app.send_to(
                     self.session,
                     &ServerMsg::Messages {
@@ -1727,7 +1790,10 @@ impl Conn {
             }
 
             ClientMsg::AclGet { channel } => {
-                require(&me, Role::Admin)?;
+                // Whoever keeps an encrypted channel says who is in it.
+                if !self.keeps(&me, &channel)? {
+                    require(&me, Role::Admin)?;
+                }
                 self.read()?;
                 if !channel.is_empty() {
                     self.managed(&channel)?;
@@ -1745,7 +1811,7 @@ impl Conn {
                 // Nor does it where nothing is there for a guest to read:
                 // the answer would say how far it went before they came.
                 let before = app.db.read_seq(&self.user, &channel)?;
-                let floor = self.floor(&me, &of);
+                let floor = self.floor(&me, &of)?;
                 if before.is_some_and(|before| seq <= before) || (floor > 0 && of.last_seq <= floor)
                 {
                     let seq = before.unwrap_or_default();
@@ -1753,7 +1819,8 @@ impl Conn {
                     return Ok(());
                 }
                 let (seq, _) = app.db.set_read(&self.user, &channel, seq)?;
-                app.send_to_user(&self.user, &ServerMsg::Read { channel, seq });
+                let mine = Some([self.user.clone()].into());
+                app.broadcast_to(&channel.clone(), &mine, &ServerMsg::Read { channel, seq });
                 Ok(())
             }
 
@@ -1769,7 +1836,8 @@ impl Conn {
                     .db
                     .set_notify_pref(&self.user, &scope, level.as_deref())?
                 {
-                    app.send_to_user(&self.user, &ServerMsg::Notify { scope, level });
+                    let mine = Some([self.user.clone()].into());
+                    app.broadcast_to(&scope.clone(), &mine, &ServerMsg::Notify { scope, level });
                 }
                 Ok(())
             }
@@ -1790,6 +1858,7 @@ impl Conn {
 
             ClientMsg::FilesList { channel } => {
                 self.files_channel(&me, &channel)?;
+                self.not_encrypted(&channel)?;
                 self.read()?;
                 let entries = app.db.files_of(&channel, MAX_FILES_LIST)?;
                 app.send_to(
@@ -2053,13 +2122,13 @@ impl Conn {
         if !valid_id(id) {
             return Err(Reject::bad("Invalid table id."));
         }
-        let visible = app
-            .db
-            .channel(channel)?
+        let visible = self
+            .find(channel)?
             .is_some_and(|c| app.can(me, Perm::View, &c));
         if !visible {
             return Err(Reject::not_found("Table"));
         }
+        self.not_encrypted(channel)?;
         app.table_join(id, channel, &self.user, self.session)
             .map_err(|refused| match refused {
                 crate::tables::Refused::NotFound => Reject::not_found("Table"),
@@ -2098,9 +2167,8 @@ impl Conn {
         // What held when they sat down may not hold now: the list of who
         // may see the channel changed since and the resync that takes them
         // off has not come yet, or the channel is gone.
-        let may = app
-            .db
-            .channel(&channel)?
+        let may = self
+            .find(&channel)?
             .is_some_and(|c| app.can(me, Perm::View, &c));
         if !may {
             app.tables_take_off(|table, _, seat| table == id && seat.user == self.user);
@@ -2131,6 +2199,7 @@ impl Conn {
             return Err(Reject::bad("Invalid file."));
         }
         let target = self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
+        self.not_encrypted(channel)?;
         if target.kind == ChannelKind::Dm {
             return Err(Reject::new(
                 "no_files_in_dm",
@@ -2275,13 +2344,12 @@ impl Conn {
         Ok(())
     }
 
-    /// A signed action: checked, applied and acknowledged with `acted`.
-    fn act(&self, me: &Member, id: &str, ts: i64, act: &str, sig: &str) -> Reply {
-        self.limit(&self.budgets.actions)?;
+    /// What a signed action says, if its form and its signature hold.
+    fn signed_action(&self, id: &str, ts: i64, act: &str, sig: &str) -> Reply<Action> {
         if !valid_id(id) {
             return Err(Reject::bad("Invalid action id."));
         }
-        if act.len() > MAX_META_LEN || !auth::one_line(act) {
+        if act.len() > MAX_ENC_ACT_LEN || !auth::one_line(act) {
             return Err(Reject::bad("Invalid action."));
         }
         check_ts(ts)?;
@@ -2291,6 +2359,26 @@ impl Conn {
         }
         let action: Action = serde_json::from_str(act)
             .map_err(|_| Reject::new("unsupported", "This server does not know that action."))?;
+        let long = matches!(&action, Action::AclSet { channel, .. } if is_enc_channel(channel));
+        if act.len() > MAX_META_LEN && !long {
+            return Err(Reject::bad("Invalid action."));
+        }
+        Ok(action)
+    }
+
+    /// A signed action: checked, applied and acknowledged with `acted`.
+    /// `state`: what came beside a `channel_create`.
+    fn act(
+        &self,
+        me: &Member,
+        id: &str,
+        ts: i64,
+        act: &str,
+        sig: &str,
+        state: Option<schatter_mls::wire::State>,
+    ) -> Reply {
+        self.limit(&self.budgets.actions)?;
+        let action = self.signed_action(id, ts, act, sig)?;
         // Said before in these very words (the answer got lost): confirmed
         // again, before anything looks at whether it could still be done.
         // It could not: the role is given, the member gone.
@@ -2314,7 +2402,7 @@ impl Conn {
             // to everyone.
             free: me.role >= Role::Mod || matches!(action, Action::Leave),
         };
-        self.apply(me, action, &audit)
+        self.apply(me, action, &audit, state)
     }
 
     /// Writes the audit log entry and `change` in one transaction, and
@@ -2492,10 +2580,17 @@ impl Conn {
         });
         let reason = Reject::new(code, message).into_msg();
         app.close_user(&member.id, Some(&reason));
+        app.mls_look();
     }
 
     /// Authority, validation, the change itself, then telling everyone.
-    fn apply(&self, me: &Member, action: Action, audit: &Audit<'_>) -> Reply {
+    fn apply(
+        &self,
+        me: &Member,
+        action: Action,
+        audit: &Audit<'_>,
+        state: Option<schatter_mls::wire::State>,
+    ) -> Reply {
         let app = &self.app;
         let now = db::now_ms();
         // A timeout takes away taking part, and all the more deciding for
@@ -2511,7 +2606,7 @@ impl Conn {
                     ));
                 }
                 if self
-                    .commit(audit, |tx| db::set_user_gone(tx, &me.id, "left"))?
+                    .commit(audit, |tx| db::set_user_gone(tx, &me.id, "left", audit.id))?
                     .is_some()
                 {
                     // No longer a member: out of voice at once, as with a
@@ -2530,6 +2625,7 @@ impl Conn {
                         },
                     });
                     app.close_user(&me.id, None);
+                    app.mls_look();
                 }
             }
 
@@ -2634,7 +2730,7 @@ impl Conn {
                 let target = self.member_below(me, &user)?;
                 check_reason(reason.as_deref())?;
                 if self
-                    .commit(audit, |tx| db::set_user_gone(tx, &user, "kicked"))?
+                    .commit(audit, |tx| db::set_user_gone(tx, &user, "kicked", audit.id))?
                     .is_some()
                 {
                     let reason = reason.map(|r| format!(" Reason: {r}")).unwrap_or_default();
@@ -2680,7 +2776,7 @@ impl Conn {
                 let cutoff = purge.map(|seconds| now.saturating_sub(seconds.saturating_mul(1000)));
                 let done = self.commit_dropping(audit, |tx| {
                     db::drop_expired_bans(tx)?;
-                    db::insert_ban(tx, &user, &me.id, until, reason.as_deref())?;
+                    db::insert_ban(tx, &user, &me.id, until, reason.as_deref(), audit.id)?;
                     match cutoff {
                         Some(cutoff) => {
                             let purge = db::purge_messages(tx, &user, &me.id, cutoff, i64::MAX)?;
@@ -2833,8 +2929,27 @@ impl Conn {
                 self.commit(audit, |tx| db::revoke_invite(tx, &code))?;
             }
 
-            Action::ChannelCreate { name, kind, view } => {
+            Action::ChannelCreate {
+                name,
+                kind,
+                view,
+                enc,
+                id,
+                state: hash,
+            } => {
                 require(me, Role::Admin)?;
+                // Not made in the clear where somebody asked for more.
+                if enc.is_some() || id.is_some() || hash.is_some() || state.is_some() {
+                    let asked = mls::Wanted {
+                        name,
+                        kind,
+                        view,
+                        enc,
+                        id,
+                        hash,
+                    };
+                    return self.mls_create(me, asked, state, audit);
+                }
                 // An empty list would be no list, and the channel open.
                 let view = view.filter(|subjects| !subjects.is_empty());
                 if let Some(subjects) = &view {
@@ -2924,6 +3039,15 @@ impl Conn {
                 {
                     resync(app, None)?;
                 }
+            }
+
+            // Who is in an encrypted channel.
+            Action::AclSet {
+                channel,
+                perm,
+                subjects,
+            } if is_enc_channel(&channel) && perm == Perm::View.as_str() => {
+                self.mls_acl(me, &channel, subjects, audit)?;
             }
 
             Action::AclSet {
@@ -3070,15 +3194,25 @@ impl Conn {
                 app.voice_close_channel(&id);
                 // Who could see it is told that it is gone; to the others it
                 // was never there.
-                let audience = app.audience(&id);
+                let audience = app.seers(&id);
+                let readers = app.audience(&id);
                 let audit = &audit.about(&id);
                 if self
-                    .commit_dropping(audit, |tx| db::delete_channel(tx, &id))?
+                    .commit_dropping(audit, |tx| {
+                        if is_enc_channel(&id) {
+                            db::mls::drop_channel(tx, &id, audit.id)?;
+                        }
+                        db::delete_channel(tx, &id)
+                    })?
                     .is_some()
                 {
                     // Nobody sits at a table of a channel that is gone.
                     app.tables_take_off(|_, channel, _| channel == id);
-                    app.broadcast_to(&audience, &ServerMsg::ChannelDeleted { id });
+                    if is_enc_channel(&id) {
+                        app.rooms.forget(&id);
+                        self.mls_gone(&id, &readers, audit.id)?;
+                    }
+                    app.broadcast_to(&id.clone(), &audience, &ServerMsg::ChannelDeleted { id });
                 }
             }
 
@@ -3318,8 +3452,8 @@ impl Conn {
         if message.edit_ts.is_some_and(|previous| ts <= previous) {
             return Err(Reject::bad("A newer edit of this message exists."));
         }
-        let info = meta.map(check_meta).transpose()?.unwrap_or_default();
-        check_text(content, &info, of.kind)?;
+        let (info, sealed) = read_meta(&of, meta)?;
+        check_text(content, &info, &of)?;
         // An edit may drop files, never add or change one: each of its
         // entries is one of the stored meta's, as signed, in the same order.
         // Only the latest meta is stored, and edits only shrink the list, so
@@ -3329,12 +3463,7 @@ impl Conn {
                 .and_then(|v| v.get("files").and_then(|f| f.as_array().cloned()))
                 .unwrap_or_default()
         };
-        let before = message
-            .meta
-            .as_deref()
-            .map(check_meta)
-            .and_then(Result::ok)
-            .unwrap_or_default();
+        let (before, was) = read_meta(&of, message.meta.as_deref()).unwrap_or_default();
         // Whoever is no bot any more can still correct what they wrote as
         // one, with the commands it has, and offer no others.
         if info.cmds != before.cmds {
@@ -3363,6 +3492,9 @@ impl Conn {
             auth::edit_payload(app.key.id(), channel, id, ts, meta.unwrap_or(""), content);
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        if let Some(sealed) = &sealed {
+            self.mls_edit(channel, sealed, was.as_ref())?;
         }
         // Checked like a new message, but an edit pings nobody. After the
         // signature (fix-05, R07-5): an unsigned probe learns nothing of
@@ -3507,12 +3639,13 @@ impl Conn {
         self.limit(&self.budgets.actions)?;
         check_ts(ts)?;
         let of = self.channel(me, channel, ChannelKind::Text, Perm::View)?;
+        let floor = self.floor(me, &of)?;
         // One's own can always be taken back, also by a guest who wrote it
         // when they were here before.
         let (author, seq) = match app.db.message_ref(id)? {
             Some(message)
                 if message.channel == channel
-                    && (message.author == me.id || message.seq > self.floor(me, &of)) =>
+                    && (message.author == me.id || message.seq > floor) =>
             {
                 (message.author, message.seq)
             }
@@ -3565,7 +3698,7 @@ impl Conn {
         };
         app.broadcast_about(channel, seq, &deleted);
         // Whoever asked is waiting for it, whatever they can see.
-        if seq <= self.floor(me, &of) {
+        if seq <= floor {
             app.send_to_user(&me.id, &deleted);
         }
         Ok(())
@@ -3599,16 +3732,13 @@ impl Conn {
 
         // The author signs what they said, so neither this server nor anyone
         // relaying the message later can alter or forge it.
-        let mut info = MetaInfo::default();
+        let (info, sealed) = read_meta(&target, meta)?;
+        may_offer(me, &info)?;
         let payload = match meta {
-            Some(meta) => {
-                info = check_meta(meta)?;
-                may_offer(me, &info)?;
-                auth::message_payload_v2(app.key.id(), channel, id, ts, meta, content)
-            }
+            Some(meta) => auth::message_payload_v2(app.key.id(), channel, id, ts, meta, content),
             None => auth::message_payload(app.key.id(), channel, id, ts, content),
         };
-        check_text(content, &info, target.kind)?;
+        check_text(content, &info, &target)?;
         let mut answered = None;
         if let Some(original) = &info.re {
             // A reply points at a message that is there, in this channel.
@@ -3623,10 +3753,16 @@ impl Conn {
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
+        if let Some(sealed) = &sealed {
+            self.mls_message(channel, sealed)?;
+        }
         let mut mentions = self.check_mentions(me, channel, &info, answered.as_deref())?;
         if info.here {
             // Everyone online now, which is who would see a ping "here".
-            mentions.extend(app.sessions_of(&app.audience(channel)).into_values());
+            mentions.extend(
+                app.sessions_of(channel, &app.audience(channel))
+                    .into_values(),
+            );
         }
         mentions.retain(|user| user != &me.id);
         mentions.sort();
@@ -3690,7 +3826,7 @@ impl Conn {
                         app.send_to_user(&peer, &ServerMsg::Dm { dm });
                     }
                     if let Some(dm) = app.db.dm(channel, &me.id)? {
-                        let mut mine = app.sessions_of(&Some([me.id.clone()].into()));
+                        let mut mine = app.sessions_of(channel, &Some([me.id.clone()].into()));
                         mine.remove(&self.session);
                         app.send_to_sessions(mine.keys(), &ServerMsg::Dm { dm });
                     }
@@ -3736,7 +3872,12 @@ impl Conn {
                 "An ephemeral message is shown for 10 seconds to a day.",
             ));
         }
+        let outer = match is_enc_channel(channel) {
+            true => Some(read_sealed(meta)?),
+            false => None,
+        };
         let (files, sealed) = match meta {
+            _ if outer.is_some() => (Vec::new(), true),
             Some(meta) => check_eph_meta(meta)?,
             None => (Vec::new(), false),
         };
@@ -3756,7 +3897,7 @@ impl Conn {
         active(me)?;
         let target = self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
         self.dm_reachable(channel)?;
-        if sealed && target.kind != ChannelKind::Dm {
+        if sealed && outer.is_none() && target.kind != ChannelKind::Dm {
             return Err(not_sealed_here());
         }
         // Not even past the server, and not in a conversation either.
@@ -3784,9 +3925,16 @@ impl Conn {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
 
+        if let Some(outer) = &outer {
+            if outer.re.is_some() {
+                return Err(Reject::bad("An ephemeral message answers none."));
+            }
+            self.mls_message(channel, outer)?;
+        }
+
         // Whoever may see the channel and is here now, except whoever has
         // blocked the author; this connection has it already.
-        let mut to = app.sessions_of(&app.audience(channel));
+        let mut to = app.sessions_of(channel, &app.audience(channel));
         to.remove(&self.session);
         // What the author is told, and what they pay, is counted before
         // the blocks are taken out (fix-05, R07-3): a block is the
@@ -3916,7 +4064,7 @@ impl Conn {
             return Ok(());
         }
         let viewers = app.audience(&channel);
-        let alive = app.sessions_of(&viewers);
+        let alive = app.sessions_of(&channel, &viewers);
         // Whoever has this much unread is sent no more of it. A transfer
         // waits for those it sends to, but each only for itself: without
         // this, many senders at once could each add a piece to one queue
@@ -4499,14 +4647,39 @@ fn check_content(content: &str, has_files: bool) -> Reply {
 }
 
 /// The text of a message or an edit, in the clear or sealed.
-fn check_text(content: &str, info: &MetaInfo, kind: ChannelKind) -> Reply {
+fn check_text(content: &str, info: &MetaInfo, of: &Channel) -> Reply {
     if !info.enc {
         return check_content(content, !info.files.is_empty());
     }
-    if kind != ChannelKind::Dm {
+    if of.kind != ChannelKind::Dm && !is_enc_channel(&of.id) {
         return Err(not_sealed_here());
     }
     check_sealed(content)
+}
+
+/// What the `meta` of a message in `of` says. In an encrypted channel it
+/// has to be there, says under which keys the text is sealed and what it
+/// answers, and nothing else.
+fn read_meta(of: &Channel, meta: Option<&str>) -> Reply<(MetaInfo, Option<Outer>)> {
+    if !is_enc_channel(&of.id) {
+        let info = meta.map(check_meta).transpose()?.unwrap_or_default();
+        return Ok((info, None));
+    }
+    let outer = read_sealed(meta)?;
+    let info = MetaInfo {
+        re: outer.re.clone(),
+        enc: true,
+        ..MetaInfo::default()
+    };
+    Ok((info, Some(outer)))
+}
+
+fn read_sealed(meta: Option<&str>) -> Reply<Outer> {
+    meta.filter(|meta| meta.len() <= MAX_META_LEN && auth::one_line(meta))
+        .and_then(Outer::read)
+        .ok_or_else(|| {
+            Reject::bad("In this channel a message is sealed, and says under which keys.")
+        })
 }
 
 /// In a channel nobody could open it: only two people have a key between

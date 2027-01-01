@@ -225,7 +225,7 @@ pub const SWEEP_AT_MOST: usize = 16;
 /// of several threads its thread hands its tasks to another for the time.
 /// Anywhere else (a runtime of one thread, none at all, a thread of the
 /// blocking pool) it simply runs.
-fn off_the_runtime<T>(work: impl FnOnce() -> T) -> T {
+pub(crate) fn off_the_runtime<T>(work: impl FnOnce() -> T) -> T {
     use tokio::runtime::{Handle, RuntimeFlavor};
     match Handle::try_current() {
         Ok(h) if h.runtime_flavor() == RuntimeFlavor::MultiThread => {

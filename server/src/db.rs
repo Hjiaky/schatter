@@ -13,6 +13,9 @@ use crate::proto::{
     ReactionCount, Role, Skin, Sound,
 };
 
+#[path = "db_mls.rs"]
+pub mod mls;
+
 // ponytail: one connection behind a lock, and every query runs where it is
 // called, on the threads that also serve the connections. A query is short,
 // but while one runs, every other waits and a thread is held: enough people
@@ -336,6 +339,87 @@ CREATE INDEX files_expires ON files(expires) WHERE expires IS NOT NULL;
 ALTER TABLE users ADD COLUMN dm_enc INTEGER;
 ALTER TABLE users ADD COLUMN dm_ts INTEGER;
 ALTER TABLE users ADD COLUMN dm_sig TEXT;
+"#,
+    // 21: encrypted channels (`db_mls.rs`; feature `mls`). Devices, and
+    // those taken back; each group as its last commit left it, who is in it
+    // (`keys`: when that device last renewed its own) and its commits, with
+    // the welcome and the tree of its epoch where somebody still waits for
+    // them. A row with `next` is the end of a generation and holds how the
+    // next began. `mls_people` says from which message on a channel is there
+    // for somebody, `mls_out` by which action they were taken out, and
+    // `mls_ids` which ids were an encrypted channel once. A binary from
+    // before would show such a channel to every admin: it refuses this.
+    r#"
+CREATE TABLE mls_devices (
+    key     TEXT PRIMARY KEY,
+    user    TEXT NOT NULL,
+    kind    TEXT NOT NULL,
+    ts      INTEGER NOT NULL,
+    sig     TEXT NOT NULL,
+    package TEXT NOT NULL,
+    seen    INTEGER NOT NULL
+);
+CREATE INDEX mls_devices_by_user ON mls_devices (user);
+CREATE TABLE mls_devices_gone (
+    user TEXT NOT NULL,
+    key  TEXT NOT NULL,
+    ts   INTEGER NOT NULL,
+    PRIMARY KEY (user, key)
+) WITHOUT ROWID;
+CREATE TABLE mls_groups (
+    channel    TEXT PRIMARY KEY,
+    generation INTEGER NOT NULL,
+    epoch      INTEGER NOT NULL,
+    info       BLOB NOT NULL,
+    tree       BLOB NOT NULL,
+    since      INTEGER NOT NULL
+);
+CREATE TABLE mls_leaves (
+    channel TEXT NOT NULL,
+    device  TEXT NOT NULL,
+    user    TEXT NOT NULL,
+    keeper  INTEGER NOT NULL,
+    keys    INTEGER NOT NULL,
+    PRIMARY KEY (channel, device)
+) WITHOUT ROWID;
+CREATE TABLE mls_log (
+    n          INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel    TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    epoch      INTEGER NOT NULL,
+    at         INTEGER NOT NULL,
+    data       BLOB NOT NULL,
+    welcome    BLOB,
+    tree       BLOB,
+    next       INTEGER,
+    user       TEXT,
+    sig        TEXT,
+    UNIQUE (channel, generation, epoch)
+);
+CREATE TABLE mls_waiting (
+    device     TEXT NOT NULL,
+    channel    TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    epoch      INTEGER NOT NULL,
+    PRIMARY KEY (device, channel)
+) WITHOUT ROWID;
+CREATE INDEX mls_waiting_by_channel ON mls_waiting (channel);
+CREATE TABLE mls_people (
+    channel  TEXT NOT NULL,
+    user     TEXT NOT NULL,
+    join_seq INTEGER NOT NULL,
+    PRIMARY KEY (channel, user)
+) WITHOUT ROWID;
+CREATE INDEX mls_people_by_user ON mls_people (user);
+CREATE TABLE mls_out (
+    channel TEXT NOT NULL,
+    user    TEXT NOT NULL,
+    act     TEXT NOT NULL,
+    at      INTEGER NOT NULL,
+    PRIMARY KEY (channel, user)
+);
+CREATE INDEX mls_out_by_user ON mls_out (user);
+CREATE TABLE mls_ids (id TEXT PRIMARY KEY) WITHOUT ROWID;
 "#,
 ];
 
@@ -2525,8 +2609,10 @@ pub fn insert_lobby(conn: &Connection, id: &str, name: &str) -> Result<()> {
 }
 
 /// Marks a member as gone (`left`, later `kicked` or `banned`). The row
-/// stays, old messages need its name; any role is given up.
-pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
+/// stays, old messages need its name; any role is given up. `act`: the
+/// action it is by, which those in the same encrypted channels are shown.
+pub fn set_user_gone(conn: &Connection, id: &str, status: &str, act: &str) -> Result<()> {
+    mls::drop_person(conn, id, act)?;
     conn.execute(
         "UPDATE users SET status = ?2, role = 'member' WHERE id = ?1",
         [id, status],
@@ -2535,14 +2621,16 @@ pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
     // They are taken off every access list, or coming back would put them
     // into the private channels again. A list that names nobody else is
     // left to the admins: with no entry it would be no list, and the
-    // channel open to everyone.
+    // channel open to everyone. Not that of an encrypted channel, which
+    // then is nobody's.
     let subject = format!("u:{id}");
     conn.execute(
         "INSERT OR IGNORE INTO channel_acl (channel, perm, subject)
          SELECT a.channel, a.perm, 'r:admin' FROM channel_acl a
          WHERE a.subject = ?1 AND NOT EXISTS
              (SELECT 1 FROM channel_acl b
-              WHERE b.channel = a.channel AND b.perm = a.perm AND b.subject != ?1)",
+              WHERE b.channel = a.channel AND b.perm = a.perm AND b.subject != ?1)
+           AND NOT (a.perm = 'view' AND a.channel IN (SELECT channel FROM mls_groups))",
         [&subject],
     )?;
     conn.execute("DELETE FROM channel_acl WHERE subject = ?1", [&subject])?;
@@ -2746,7 +2834,7 @@ pub fn update_channel(
 }
 
 /// Writes an entry of the audit log; `false` if there is one with this id.
-fn insert_audit(conn: &Connection, entry: &Audit<'_>) -> Result<bool> {
+pub fn insert_audit(conn: &Connection, entry: &Audit<'_>) -> Result<bool> {
     let n = conn.execute(
         "INSERT OR IGNORE INTO audit_log (id, actor, ts, at, act, sig, scope)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -2798,6 +2886,7 @@ pub fn insert_ban(
     by: &str,
     until: Option<i64>,
     reason: Option<&str>,
+    act: &str,
 ) -> Result<()> {
     conn.execute(
         "INSERT INTO bans (user, banned_by, at, until, reason) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -2805,7 +2894,7 @@ pub fn insert_ban(
              until = excluded.until, reason = excluded.reason",
         params![user, by, now_ms(), until, reason],
     )?;
-    set_user_gone(conn, user, "banned")
+    set_user_gone(conn, user, "banned", act)
 }
 
 /// Forgets the bans that have run out, so the table holds those in force.
@@ -3880,7 +3969,7 @@ mod tests {
         let db = Db::in_memory().unwrap();
         db.admit_user("u", "Ada", Some("code")).unwrap();
         set_user_role(&db.conn(), "u", Role::Admin).unwrap();
-        set_user_gone(&db.conn(), "u", "left").unwrap();
+        set_user_gone(&db.conn(), "u", "left", "act").unwrap();
         assert!(db.user("u").unwrap().is_none());
         assert!(db.users().unwrap().is_empty());
         let names = db.user_names(&["u".into(), "nobody".into()]).unwrap();
@@ -3937,7 +4026,7 @@ mod tests {
         set_muted_until(&db.conn(), "m", Some(now_ms() - 1)).unwrap();
         assert!(db.admit_invited("b", "B", "mias").unwrap());
         // A maker who is gone opens nothing.
-        set_user_gone(&db.conn(), "m", "left").unwrap();
+        set_user_gone(&db.conn(), "m", "left", "act").unwrap();
         insert_invite(&db.conn(), "after", "m", None, None).unwrap();
         assert!(!db.admit_invited("c", "C", "after").unwrap());
         assert_eq!(uses("after"), 0);
