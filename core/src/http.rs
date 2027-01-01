@@ -10,7 +10,6 @@
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 use crate::address::Address;
 use crate::error::{Error, Result, brief};
@@ -181,10 +180,7 @@ async fn call(
         return Err(Error::Invalid("not a content type"));
     }
     let go = async {
-        let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
-        let mut tcp = TcpStream::connect((address.host.as_str(), address.port))
-            .await
-            .map_err(net)?;
+        let mut tcp = address.connect().await?;
         let _ = tcp.set_nodelay(true);
         if address.tls {
             let known = crate::tls::Trust::known(&address);

@@ -133,6 +133,24 @@ async fn a_poke_is_answered_under_the_id_it_was_sent_with() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn nobody_else_goes_where_the_identity_chosen_is_not_there() {
+    let server = common::server_with(&["--open"]).await;
+    let url = server.url.clone();
+    let other = schatter_android::pure::identity_new("Gus elsewhere");
+    let mut gus = App::with("Gus", |c| {
+        c.servers =
+            serde_json::from_value(json!([{ "address": url, "who": other["id"] }])).unwrap();
+    });
+    let first = gus.wait("a status", |u| u["t"] == "status").await;
+    assert_eq!(first["status"], "failed", "{first}");
+    assert_eq!(first["why"], "android.identity.notOpened");
+    // Chosen anew, it is gone to.
+    gus.send(json!({ "area": "server", "t": "add", "address": url, "who": "" }));
+    gus.wait("login", |u| u["t"] == "status" && u["status"] == "ready")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_server_with_another_key_is_not_let_in() {
     let server = server().await;
     let own = schatter_android::pure::identity_new("Olivia");

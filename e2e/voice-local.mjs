@@ -109,6 +109,65 @@ try {
   if ((await liveMics(olivia)) !== 0) throw new Error('a microphone is still on after the call');
   step('a device change that fails leaves no second microphone on, in the call or after (R18-1)');
 
+  // R2-24-2: the settings are closed while the browser still asks for the microphone.
+  const test = await olivia.evaluate(async () => {
+    const md = navigator.mediaDevices;
+    const real = md.getUserMedia;
+    let allow;
+    const asked = new Promise((r) => (allow = r));
+    md.getUserMedia = async (c) => (await asked, real.call(md, c));
+    const v = window.__schatter.voice;
+    const started = v.startTest();
+    v.stopTest();
+    allow();
+    await started;
+    md.getUserMedia = real;
+    return v.testing;
+  });
+  if (test || (await liveMics(olivia)) !== 0) throw new Error('a microphone test that was stopped began all the same');
+  step('a microphone test stopped before the microphone was allowed does not begin (R2-24-2)');
+
+  // R2-24-1: a server's sound is what its hash says, whoever hands it out.
+  await joinVoice(olivia);
+  const sounds = await olivia.evaluate(async () => {
+    const wav = new Uint8Array(44 + 1600);
+    const d = new DataView(wav.buffer);
+    [...'RIFF'].forEach((x, i) => (wav[i] = x.charCodeAt(0)));
+    d.setUint32(4, 36 + 1600, true);
+    [...'WAVEfmt '].forEach((x, i) => (wav[8 + i] = x.charCodeAt(0)));
+    d.setUint32(16, 16, true);
+    d.setUint16(20, 1, true);
+    d.setUint16(22, 1, true);
+    d.setUint32(24, 8000, true);
+    d.setUint32(28, 16000, true);
+    d.setUint16(32, 2, true);
+    d.setUint16(34, 16, true);
+    [...'data'].forEach((x, i) => (wav[36 + i] = x.charCodeAt(0)));
+    d.setUint32(40, 1600, true);
+    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', wav))].map((x) => x.toString(16).padStart(2, '0')).join('');
+    const real = window.fetch;
+    window.fetch = async (url, o) => (String(url).includes('/api/file/') ? new Response(wav) : real(url, o));
+    const { voice, active } = window.__schatter;
+    const button = (id, file) => ({ id, name: id, file, role: 'member', by: active.me.id });
+    active.soundboard = { ...active.soundboard, sounds: [button('lie', 'f'.repeat(64)), button('true', hash)] };
+    window.__schatter.soundboard = true;
+    const out = [];
+    for (const n of [0, 1]) {
+      while (!document.querySelectorAll('[data-testid="sound-server"]')[n]) await new Promise((r) => setTimeout(r, 20));
+      voice.notice = null;
+      document.querySelectorAll('[data-testid="sound-server"]')[n].click();
+      await new Promise((r) => setTimeout(r, 500));
+      out.push([!!voice.notice, voice.decoded.size]);
+    }
+    window.__schatter.soundboard = false;
+    window.fetch = real;
+    voice.notice = null;
+    return JSON.stringify(out);
+  });
+  if (sounds !== '[[true,0],[false,1]]') throw new Error(`a sound that is not what its hash says: ${sounds}`);
+  await leaveVoice(olivia);
+  step('a sound that is not the one its hash names is not played (R2-24-1)');
+
   // R18-7: the microphone's track ends during the call (unplugged).
   await joinVoice(olivia);
   const handed = await olivia.evaluate(() => window.__mics.length);

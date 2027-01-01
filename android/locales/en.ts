@@ -232,4 +232,6 @@ export default {
   'android.eph.noApp': 'No app on this phone can do that.',
   'android.cases.fewer': 'One fewer',
   'android.cases.more': 'One more',
+  'android.identity.notOpened':
+    'The identity chosen for this server could not be opened. Nobody else goes there in its place: open it again, or choose another for this server in the settings.',
 };

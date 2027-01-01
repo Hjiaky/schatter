@@ -67,7 +67,7 @@ pub use schatter_video::camera::{Found, Trouble, cameras};
 pub use schatter_video::capture::{Target, choose, targets};
 pub use sound::ShareSound;
 #[cfg(target_os = "linux")]
-pub use sound::{Program, playing};
+pub use sound::{Program, finish, playing};
 
 /// Programs whose sound a share carries, at most, and the characters of a
 /// program's name: more or longer ones are not listed.
@@ -455,7 +455,8 @@ impl Share {
         let _ = programs;
     }
 
-    /// Whether the screen's sound is read.
+    /// Whether the screen's sound is shared too. On Linux its thread runs
+    /// then, and says in the log where there is no sound to be had.
     pub fn has_sound(&self) -> bool {
         self.sound.is_some()
     }

@@ -759,12 +759,14 @@ impl Worker {
         self.conns.get(server)?.handle.clone()
     }
 
-    /// The identity that goes to a server.
+    /// The identity that goes to a server: the first where none is chosen,
+    /// and nobody where the one chosen is not there (it did not open). Never
+    /// another in its place, which would tell the server whose both are.
     fn identity(&self, who: &str) -> Option<&Identity> {
-        self.identities
-            .iter()
-            .find(|i| i.id() == who)
-            .or_else(|| self.identities.first())
+        if who.is_empty() {
+            return self.identities.first();
+        }
+        self.identities.iter().find(|i| i.id() == who)
     }
 
     fn used_ids(&self) -> BTreeMap<String, String> {
@@ -816,6 +818,10 @@ impl Worker {
         // Without an identity there is nobody to go: the first one made
         // starts it (`ServerCmd::Identities`).
         let Some(identity) = self.identity(&who).cloned() else {
+            if !self.identities.is_empty() {
+                let why = "android.identity.notOpened";
+                self.status(server, Status::Failed, Some(why), None).await;
+            }
             return;
         };
         let tx = self.net_tx.clone();

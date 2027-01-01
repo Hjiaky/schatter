@@ -319,6 +319,38 @@ try {
     c.conn.dispose();
   });
 
+  await check('R2-12-1 a flood of ephemeral messages does not silence the others', async () => {
+    const c = await connect();
+    const later = Date.now() + 86_400_000;
+    c.conn.ephSeen.set('friend one', later - 1000);
+    for (let n = 1; n < 4096; n++) c.conn.ephSeen.set(`flooder ${n}`, later + n);
+    const ts = Date.now();
+    const id = newId();
+    const sig = signHex(OLIVIA, P.ephemeralPayload(SERVER.pub, GENERAL, id, ts, 60, '', 'hi'));
+    c.ws.deliver({ t: 'eph', e: { id, channel: GENERAL, author: OLIVIA.pub, ts, ttl: 60, content: 'hi', at: ts, sig } });
+    assert.equal(c.conn.ephemeral[GENERAL]?.length, 1);
+    assert.equal(c.conn.ephSeen.size, 4096);
+    assert.ok(c.conn.ephSeen.has('friend one') && !c.conn.ephSeen.has('flooder 1'), 'the flooder pays for it');
+    c.conn.dispose();
+  });
+
+  await check('an edit on a connection that breaks off comes back, unless it was made', async () => {
+    for (const made of [false, true]) {
+      const c = await connect();
+      const old = message(ME, GENERAL, 'helo');
+      await load(c, GENERAL, [old]);
+      c.conn.editMessage(c.conn.logs[GENERAL].items[0], 'hello');
+      await again(c);
+      assert.equal(c.conn.editRefused, null, 'not before the message is there again');
+      const ts = Date.now();
+      const edit = { ts, sig: signHex(ME, P.editPayload(SERVER.pub, GENERAL, old.id, ts, '', 'hello')) };
+      await load(c, GENERAL, [made ? { ...old, content: 'hello', edit } : old]);
+      assert.deepEqual(c.conn.editRefused && { ...c.conn.editRefused }, made ? null : { channel: GENERAL, id: old.id, content: 'hello' });
+      assert.equal(!!c.conn.notice, !made);
+      c.conn.dispose();
+    }
+  });
+
   // --- photos in ephemeral messages: without where they were taken, as uploads -----------------------
   const seg = (marker, body) => [0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255, ...body];
   const exif = (where) => seg(0xe1, [...Buffer.from(`Exif\0\0GPS ${where}`)]);

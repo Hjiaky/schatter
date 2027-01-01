@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { apart } from './lib/apart.svelte';
   import { app } from './lib/app.svelte';
   import { wholeWhenCut } from './lib/actions';
@@ -27,6 +28,12 @@
       app.dmView = true;
       app.noteDm(conn, channel.id);
     }
+  });
+
+  // What comes into view is read, and only that: a server gone to has a channel open that may not be the one shown.
+  const looking = $derived(app.inView && `${app.inView.conn.base} ${app.inView.channel.id}`);
+  $effect(() => {
+    if (looking) untrack(() => app.dialog === null && app.markActiveRead());
   });
 
   // The tab says how many messages are waiting that mention you, and blinks while something

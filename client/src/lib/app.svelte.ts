@@ -122,7 +122,7 @@ export class App {
     identity: () => this.identity,
     stripLocation: () => this.settings.data.stripLocation,
     isViewing: (conn, channelId) =>
-      this.focused && this.active === conn && conn.activeChannel === channelId && this.dialog === null,
+      this.focused && this.active === conn && conn.activeChannel === channelId && this.shows(conn) && this.dialog === null,
     onReady: (conn) => {
       void this.checkUpdate();
       this.voice.onConnReady(conn);
@@ -142,7 +142,15 @@ export class App {
       if (this.atTable?.conn === conn) this.tableGone(t('games.ended.lost'));
     },
     onInfo: (conn) => {
-      this.persistServers();
+      const named = { base: conn.base, name: conn.cachedName };
+      this.keepServers((list) =>
+        // One taken off the list in another tab stays off; that of this page always is on it.
+        list.some((s) => s.base === conn.base)
+          ? list.map((s) => (s.base === conn.base ? named : s))
+          : conn.base === originBase()
+            ? [named, ...list]
+            : list,
+      );
       const on = conn.has('table');
       const was = this.tablesOn.get(conn);
       this.tablesOn.set(conn, on);
@@ -189,9 +197,7 @@ export class App {
   };
 
   constructor() {
-    const saved = loadJson<SavedServer[]>(SERVERS_KEY, []).filter(
-      (s) => s && typeof s.base === 'string' && /^https?:\/\//.test(s.base),
-    );
+    const saved = this.savedServers();
     const origin = originBase();
     const list: SavedServer[] = [];
     if (origin) list.push(saved.find((s) => s.base === origin) ?? { base: origin, name: '' });
@@ -452,7 +458,12 @@ export class App {
   get inView(): { conn: ServerConn; channel: Channel } | null {
     const conn = this.active;
     const channel = conn?.status === 'ready' ? conn.channel(conn.activeChannel) : undefined;
-    return conn && channel && (channel.kind === 'dm') === this.dmView ? { conn, channel } : null;
+    return conn && channel && this.shows(conn) ? { conn, channel } : null;
+  }
+
+  /** Whether the channel open on `conn` is of the kind now looked at: a conversation, or a server's channels. */
+  private shows(conn: ServerConn): boolean {
+    return (conn.channel(conn.activeChannel)?.kind === 'dm') === this.dmView;
   }
 
   /** Connect to every saved server. Requires a display name. */
@@ -661,27 +672,33 @@ export class App {
     };
   }
 
-  private persistServers(): void {
-    const list: SavedServer[] = this.servers.map((s) => ({ base: s.base, name: s.cachedName }));
-    saveJson(SERVERS_KEY, list);
+  private savedServers(): SavedServer[] {
+    return loadJson<SavedServer[]>(SERVERS_KEY, []).filter(
+      (s) => s && typeof s.base === 'string' && /^https?:\/\//.test(s.base),
+    );
+  }
+
+  /** Changes the kept list as it stands: another tab may have changed it since this one began. */
+  private keepServers(change: (list: SavedServer[]) => SavedServer[]): void {
+    saveJson(SERVERS_KEY, change(this.savedServers()));
   }
 
   markActiveRead(): void {
     const conn = this.active;
-    if (conn?.activeChannel && this.focused) conn.markRead(conn.activeChannel);
+    if (conn?.activeChannel && this.focused && this.shows(conn)) conn.markRead(conn.activeChannel);
   }
 
   selectServer(base: string): void {
     this.activeBase = base;
     saveJson(ACTIVE_KEY, base);
+    // What of it comes into view is marked read then (App.svelte).
     const conn = this.active;
-    if (conn?.activeChannel) {
-      conn.ensureHistory(conn.activeChannel);
-      this.markActiveRead();
-    }
+    if (conn?.activeChannel) conn.ensureHistory(conn.activeChannel);
   }
 
   selectChannel(conn: ServerConn, channelId: string): void {
+    const ch = conn.channel(channelId);
+    if (conn.hasChat(ch)) this.dmView = ch?.kind === 'dm';
     conn.select(channelId);
     this.drawer = 'none';
   }
@@ -716,6 +733,7 @@ export class App {
       // Not if something new is in it: that would be read before you chose to look.
       if (conn && dm?.kind === 'dm' && !conn.isUnread(dm)) {
         this.selectServer(base);
+        this.dmView = true;
         conn.select(id);
       }
     }
@@ -784,7 +802,8 @@ export class App {
       conn.invite = parsed.invite;
       conn.claim = parsed.claim;
       this.servers.push(conn);
-      this.persistServers();
+      const added = { base: conn.base, name: conn.cachedName };
+      this.keepServers((list) => [...list.filter((s) => s.base !== added.base), added]);
       if (this.started) conn.connect();
     }
     this.selectServer(parsed.base);
@@ -819,7 +838,7 @@ export class App {
       this.settings.save();
     }
     this.servers = this.servers.filter((s) => s.base !== base);
-    this.persistServers();
+    this.keepServers((list) => list.filter((s) => s.base !== base));
     if (this.activeBase === base) {
       this.activeBase = this.servers[0]?.base ?? null;
       saveJson(ACTIVE_KEY, this.activeBase);
@@ -1347,7 +1366,6 @@ export class App {
         const at = list.findIndex((c) => c.id === conn.activeChannel);
         const next = list[(at + 1) % list.length];
         if (!next) return;
-        this.dmView = false;
         this.selectChannel(conn, next.id);
         return;
       }
