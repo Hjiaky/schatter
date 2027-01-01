@@ -173,7 +173,7 @@ try {
   await picture(olivia, 'readers');
   await olivia.keyboard.press('Escape');
   await openChannel(mo);
-  await happened(mo, 'Olivia let Mo in');
+  await happened(mo, 'Olivia added Mo');
   must((await row(mo, 'ours from the twelfth').count()) === 0, 'who came sees what was there before');
   await write(olivia, 'Mo, can you bring the charts?');
   await reads(mo, 'bring the charts');
@@ -214,7 +214,7 @@ try {
     d.items.add(new File(['x'], 'x.txt'));
     el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));
   });
-  await olivia.getByText('Files cannot be sent in encrypted channels yet.').waitFor();
+  await olivia.getByText('You cannot send files in encrypted channels yet.').waitFor();
   step('an ephemeral message arrives encrypted; files and games are not offered, and a pasted file says why');
 
   // ---- a second device of Olivia's, with her identity
@@ -262,7 +262,7 @@ try {
   await waitFor('the change to reach it', async () => (await epoch(window2))?.epoch > before);
   await reads(window2, 'and I go on');
   await openChannel(ada);
-  await happened(ada, 'Olivia let Ada in');
+  await happened(ada, 'Olivia added Ada');
   must(!(await ada.locator('main').textContent()).includes('and I go on'), 'Ada sees what was there before');
   await write(ada, 'Hello from Ada.');
   await reads(window2, 'Hello from Ada.');
@@ -275,7 +275,7 @@ try {
   await olivia.getByTestId(`reader-${moId}`).getByTestId('keeper-toggle').click();
   await olivia.getByTestId(`reader-${moId}`).getByTestId('is-keeper').waitFor();
   await olivia.keyboard.press('Escape');
-  await happened(ada, 'Olivia made Mo a keeper');
+  await happened(ada, 'Olivia made Mo a manager');
   await ada.getByTestId('channel-general').click();
   await waitFor('Ada to look elsewhere', () => conn(ada, 'conn.activeChannel !== arg', id));
   await ada.close();
@@ -364,7 +364,7 @@ try {
   await picture(olivia, 'repair');
   await olivia.getByTestId('repair-go').click();
   await olivia.keyboard.press('Escape');
-  await happened(window2, 'Olivia began this channel’s encryption anew');
+  await happened(window2, 'Olivia restarted this channel’s encryption');
   await waitFor('both in again', async () => (await conn(window2, 'conn.enc.status(arg)?.is', id)) === 'open' && (await conn(olivia, 'conn.enc.status(arg)?.is', id)) === 'open', 30000);
   await write(window2, 'And on we go.');
   await reads(olivia, 'And on we go.');
@@ -443,7 +443,7 @@ try {
   must(!(await olivia.locator('main').textContent()).includes('Not for the owner'), 'the owner reads along');
   await picture(olivia, 'owner-outside');
   await channelMenu(olivia, 'plans', 'cm-readers');
-  await olivia.getByTestId('readers-waiting').getByText('Mo').waitFor();
+  await olivia.getByTestId('readers-waiting').getByText('Mo', { exact: true }).waitFor();
   await olivia.keyboard.press('Escape');
   step('the owner who is not in it sees that it is there and who is on its list, and cannot read it');
 
