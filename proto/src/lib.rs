@@ -688,4 +688,35 @@ mod tests {
         assert!(!is_hex("0AF9", 4));
         assert!(!is_hex("0af", 4));
     }
+
+    /// What an encrypted channel has signed, and that its id is told from a
+    /// conversation's and every other channel's.
+    #[test]
+    fn the_strings_of_encrypted_channels() {
+        assert_eq!(
+            device_payload("srv", "ab", "web", 5),
+            "schatter-device-v1\nsrv\nab\nweb\n5"
+        );
+        assert_eq!(
+            device_del_payload("srv", "ab", 5),
+            "schatter-device-del-v1\nsrv\nab\n5"
+        );
+        assert_eq!(
+            group_payload("srv", "ch", 2, "cd"),
+            "schatter-group-v1\nsrv\nch\n2\ncd"
+        );
+        assert_eq!(
+            share_clear_payload("srv", "ch", 2, 7, "ef", 5),
+            "schatter-share-clear-v1\nsrv\nch\n2\n7\nef\n5"
+        );
+        assert!(is_enc_channel(&"c4".repeat(16)));
+        for other in [
+            dm_channel_id("srv", "aa", "bb"),
+            "C4".repeat(16),
+            "c4".repeat(17),
+            String::new(),
+        ] {
+            assert!(!is_enc_channel(&other), "{other}");
+        }
+    }
 }
