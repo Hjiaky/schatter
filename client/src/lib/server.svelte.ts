@@ -1190,7 +1190,8 @@ export class ServerConn {
     // The last look at whatever goes out, by whoever made it: words in the clear do not go into a
     // conversation that is sealed, nor into one of which nobody knows whose it is.
     // Not `isSealed`: that says what is not to be shown, and takes more for sealed than is.
-    if (msg.t === 'send' || msg.t === 'edit' || msg.t === 'eph') {
+    // An encrypted channel has a look of its own, in `sendRaw`.
+    if ((msg.t === 'send' || msg.t === 'edit' || msg.t === 'eph') && !isEncrypted(msg.channel)) {
       const sealed = msg.t === 'eph' ? readOuterFiles(msg.meta) : joinMeta(msg.meta, '');
       if (!sealed && this.seals(msg.channel)) throw new Error(t('chat.sealed.doubt'));
     }
@@ -1471,7 +1472,8 @@ export class ServerConn {
   /** Whether a frame was put behind what is being opened, or is being opened itself. */
   private later(msg: ServerMsg): boolean {
     const channel = this.encOf(msg);
-    if (channel === null) return false;
+    // What changes the keys never waits behind what waits for them.
+    if (channel === null || msg.t.startsWith('mls_')) return false;
     // Ours came back: known at once, and not only once it is opened (`goOut`).
     if (msg.t === 'message' && msg.m.author === this.me?.id) this.encWaits.get(msg.m.id)?.done();
     if (msg.t === 'edited') this.encWaits.get(msg.id)?.done();

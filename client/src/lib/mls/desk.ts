@@ -377,7 +377,8 @@ export class Desk {
       more.push([`lines/${channel}`, packed(all)]);
       said.push({ t: 'lines', channel, lines: all });
     }
-    await this.#store([...puts, ...more]);
+    // What goes first: a device that took the place of one that did not read is stored after that went.
+    await this.#store([...more, ...puts]);
     for (const frame of out.send) this.#say({ t: 'send', frame });
     for (const s of said) this.#say(s);
     if (this.#wake) clearTimeout(this.#wake);
