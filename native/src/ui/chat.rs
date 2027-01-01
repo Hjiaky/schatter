@@ -1341,17 +1341,25 @@ impl Client {
             })
             .peekable();
         let mut closed: Option<(String, usize)> = None;
+        // Something of an encrypted channel stands between a message and the one
+        // before it: then it begins a group.
+        let mut parted = false;
         // Closed from end to end: more of it only if it is asked for.
         let more_closed = (encrypted && log.more_before)
             .then(|| log.messages.first())
             .flatten()
             .filter(|_| super::encrypted::all_closed(&log.messages))
             .map(|m| m.seq);
-        if encrypted && log.loaded && (!log.more_before || more_closed.is_some()) {
-            let e = state.encrypted(&channel);
-            rows.push(Row::Begin {
-                alone: e.is_some_and(|e| e.keeper && e.readers.len() == 1),
-            });
+        if encrypted && (!log.more_before || more_closed.is_some()) {
+            let closed = stands
+                .as_ref()
+                .is_some_and(|s| s.is == super::encrypted::Is::Closed);
+            if log.loaded && !closed {
+                let e = state.encrypted(&channel);
+                rows.push(Row::Begin {
+                    alone: e.is_some_and(|e| e.keeper && e.readers.len() == 1),
+                });
+            }
         } else if log.more_before
             && let Some(oldest) = log.messages.first()
         {
@@ -1447,7 +1455,7 @@ impl Client {
             while happened.peek().is_some_and(|(after, _)| *after < m.seq) {
                 if let Some((_, line)) = happened.next() {
                     built.push(line);
-                    last = None;
+                    parted = true;
                 }
             }
             // Ephemeral messages stand where they came, by the server's clock.
@@ -1463,7 +1471,8 @@ impl Client {
                 last = None;
             }
             if closed.is_some() {
-                last = None;
+                last = Some((&m.author, m.at, day));
+                parted = true;
                 continue;
             }
             let meta: Value = m
@@ -1472,7 +1481,8 @@ impl Client {
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or(Value::Null);
             let replies = meta.get("re").and_then(Value::as_str).is_some();
-            let head = starts_group(last.map(|(a, at, _)| (a, at)), &m.author, m.at, replies);
+            let head = starts_group(last.map(|(a, at, _)| (a, at)), &m.author, m.at, replies)
+                || std::mem::take(&mut parted);
             last = Some((&m.author, m.at, day));
             if !state.members.contains_key(&m.author) && !s.asked_names.contains(&m.author) {
                 unknown.push(m.author.clone());

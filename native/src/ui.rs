@@ -1332,6 +1332,9 @@ pub struct Client {
     /// once the updates at hand are taken in.
     rows_stale: bool,
     composer: TextEdit,
+    /// It had the keys when it went, by what a server said
+    /// ([`Self::line_went`]).
+    line_had_keys: bool,
     /// What a field that is gone is given to write to (`Client::edit`).
     spare: TextEdit,
     /// The rows of the channel that were last on screen.
@@ -1763,6 +1766,7 @@ impl Client {
             rows_for: None,
             rows_stale: false,
             composer: TextEdit::new(""),
+            line_had_keys: false,
             spare: TextEdit::new(""),
             seen_rows: 0..0,
             replying: None,
@@ -1936,8 +1940,17 @@ impl Client {
                     let (done, taken) = std::sync::mpsc::channel::<()>();
                     app.update_if(move |this: &mut Client, tx| {
                         let mut changed = false;
+                        let line = this.line_shown();
                         for update in batch {
                             changed |= this.took(update, tx);
+                        }
+                        match (line, this.line_shown()) {
+                            (true, false) => this.line_went(tx),
+                            // Back, with what stood in it: the keys too.
+                            (false, true) if std::mem::take(&mut this.line_had_keys) => {
+                                this.composer.focused = true;
+                            }
+                            _ => {}
                         }
                         // Pictures that came are shown: once for all of them.
                         if this.rows_stale {
@@ -2751,6 +2764,41 @@ impl Client {
             },
         }
         true
+    }
+
+    /// Whether there is a line to write in, in the channel that is open.
+    fn line_shown(&self) -> bool {
+        self.active_server().is_some_and(|s| {
+            let open = |c: &String| self.dm_view == s.dm_peer(c).is_some() && s.writes_in(c);
+            s.status == ConnStatus::Online && s.selected.as_ref().is_some_and(open)
+        })
+    }
+
+    /// The line to write in went, by what a server said or by its connection:
+    /// nothing has the keys then. Rune would hand them on to whatever follows
+    /// it, and the Return of whoever types on would press that, a channel in
+    /// the list for one: the next line would go into it.
+    fn line_went(&mut self, tx: &mut Tx) {
+        let here = |k: &str| k.starts_with("chat-") || k.starts_with("enc-");
+        if self.dialog.is_none() && (self.composer.focused || tx.focused().is_some_and(here)) {
+            self.trace(|| "keys nowhere".into());
+            self.line_had_keys = std::mem::take(&mut self.composer.focused);
+            self.focused = true;
+            tx.blur();
+        }
+    }
+
+    /// The keys go back to what opened a dialog or a menu that closes; or
+    /// nowhere, where that went with the line to write in ([`Self::line_went`]).
+    fn keys_back(&mut self, opener: String, tx: &mut Tx) {
+        let gone = opener.starts_with("chat-") || opener.starts_with("enc-");
+        if gone && !self.line_shown() {
+            self.trace(|| "keys nowhere".into());
+            tx.blur();
+        } else {
+            tx.focus_when_shown(opener, tx.focus_visible());
+        }
+        self.focused = true;
     }
 
     /// What is on screen after a server said what is there.
@@ -4489,8 +4537,7 @@ impl Client {
             tx.focus_when_shown(opener.clone(), tx.focus_visible());
             self.focused = true;
         } else if let Some(opener) = opener.filter(|_| self.dialog.is_some()) {
-            tx.focus_when_shown(opener, tx.focus_visible());
-            self.focused = true;
+            self.keys_back(opener, tx);
         } else {
             self.focused = false;
         }
@@ -5121,9 +5168,7 @@ impl Client {
                 )
             });
             match self.menu_opener.take() {
-                Some(opener) if self.dialog.is_none() && !left => {
-                    tx.focus_when_shown(opener, tx.focus_visible());
-                }
+                Some(opener) if self.dialog.is_none() && !left => self.keys_back(opener, tx),
                 _ => self.focused = false,
             }
         }
