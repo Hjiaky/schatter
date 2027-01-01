@@ -1,4 +1,5 @@
 import { addEntry, markAllRead, markReadWhere, parseInbox, reactionTakenBack, removeWhere, unreadCount, type InboxEntry } from './inbox';
+import { isEncrypted } from './mls/exit';
 import { loadJson, saveJson } from './util';
 
 const KEY = 'schatter.inbox';
@@ -66,6 +67,8 @@ export class Inbox {
   private set(next: InboxEntry[]): void {
     if (next === this.entries) return;
     this.entries = next;
-    saveJson(KEY, { user: this.user, entries: $state.snapshot(next) });
+    // What was written in an encrypted channel is in this storage only sealed: here it would lie open.
+    const kept = $state.snapshot(next).map((e) => (isEncrypted(e.channel) ? { ...e, text: '' } : e));
+    saveJson(KEY, { user: this.user, entries: kept });
   }
 }

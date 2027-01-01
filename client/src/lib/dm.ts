@@ -76,6 +76,9 @@ function unpad(plain: Uint8Array<ArrayBuffer>, from: number, len: number): Uint8
   return plain.subarray(from, from + len);
 }
 
+/** Whether a text can be sealed, and so be opened: the same for both, or what went out would open for nobody. */
+const fits = (meta: string, text: string): boolean => utf8(meta).length <= MAX_INNER_META && !text.includes('\0') && !tooLong(text);
+
 /** What two people seal with: one key for each pair on each server. */
 export class Conversation {
   readonly #key: Uint8Array;
@@ -134,7 +137,7 @@ export class Conversation {
    * more than fits. `nonce` is chance, and given by the tests alone.
    */
   seal(what: Purpose, author: string, id: string, meta: string, text: string, nonce = crypto.getRandomValues(new Uint8Array(NONCE))): string | null {
-    if (/[\n\r]/.test(meta) || tooLong(text)) return null;
+    if (/[\n\r]/.test(meta) || !fits(meta, text)) return null;
     const inside = utf8(`${meta}\n${text}`);
     const size = SEALED_SIZES.find((s) => inside.length + 2 <= s);
     if (size === undefined) return null;
@@ -161,7 +164,7 @@ export class Conversation {
       const at = inside.indexOf('\n');
       const meta = inside.slice(0, at);
       const text = inside.slice(at + 1);
-      if (at < 0 || meta.includes('\r') || utf8(meta).length > MAX_INNER_META || text.includes('\0') || tooLong(text)) return null;
+      if (at < 0 || meta.includes('\r') || !fits(meta, text)) return null;
       return { meta, text };
     } catch {
       return null;
