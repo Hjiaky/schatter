@@ -4878,6 +4878,7 @@ Roughly in order. Each step is usable on its own.
    ([Direct messages, encrypted](#direct-messages-encrypted)), with a fixed
    key and so without forward secrecy; they carry the number of their form
    (`enc`), so that they can move to these keys.
+   Proposed design: [design/channel-encryption.md](design/channel-encryption.md).
 5. **Federation.** Built on the fact that identities and messages are already
    server-independent:
    - cross-server direct messages and friends, addressed by key and delivered

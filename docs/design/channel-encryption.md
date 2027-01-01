@@ -1,0 +1,633 @@
+# Design: encrypted channels and calls
+
+Status: proposal, 2027-01-01. Nothing of it is built. It waits for the decisions in §13; then the
+packages in §12 can start. Roadmap step 4 in [ARCHITECTURE.md](../ARCHITECTURE.md#roadmap).
+
+Decided by the operator on 2027-01-01 and taken as given here:
+
+- Encryption is chosen when a channel is made, and can never be turned off for that channel.
+- New members do not see messages from before they joined; the server cannot search there.
+
+## 1. The design in short
+
+An encrypted channel is an MLS group (RFC 9420). Its members are **devices**, each vouched for by
+the identity it belongs to. MLS does one thing here: it agrees on a fresh secret each time somebody
+comes or goes, and at least once a week. That stretch is an *epoch*. From each epoch's secret come
+three keys:
+
+| Key | For | Kept |
+|---|---|---|
+| text key | messages and edits, later files | by every device, for as long as it wants to read that history |
+| live key | ephemeral messages, later games | until the epoch ends, and a minute more |
+| call key | voice, screens, cameras, stills (SFrame, RFC 9605) | until the epoch ends, and ten seconds more |
+
+Messages are sealed with the text key by the code direct messages have already
+([dm-encryption.md](dm-encryption.md) §4). They stay on the server, sealed, and history is loaded
+from there as today. A device keeps 32 bytes an epoch, and no second copy of the history.
+
+The server orders the changes of a group, hands them out, and checks what can be checked from
+outside. It holds no key.
+
+**The one departure from plain MLS.** MLS has messages of its own (`PrivateMessage`), each under a
+key that is deleted once used. We do not use them. Each would open once per device, so every client,
+the browser too, would have to keep the whole history itself. Whoever steals such a device has the
+history all the same. Taking a key out of MLS for one's own use is what its exporter (RFC 9420, §8.5)
+is for. What we lose is in §3, what the alternative costs in §13, decision 1.
+
+## 2. Against whom
+
+| Who | Channels today | Encrypted channel |
+|---|---|---|
+| Whoever reads the database, a backup or the disk | reads everything | who, when, which of nine sizes |
+| The operator, or someone who took the server over, watching | reads and hears everything | the same, and who is in a call, who talks when, how large pictures are |
+| Such a server, lying | can withhold and reorder, not forge | the same; can also keep people out, cut a group in two that no longer hear each other, and show a *newcomer* a false group (§3) |
+| Members not let in; admins and the owner among them | admins read everything | the name of the channel and who is in it |
+| Someone who was let in later | reads everything from before | nothing from before |
+| Someone who was removed | nothing new from the server | nothing new, even with the server's help, once the removal is committed |
+| A stolen identity file, no device | logs in and reads everything | opens nothing that was written; can enrol a device and read on from there, which everyone in the channel sees |
+| A stolen device | reads everything | reads what that device could read, until it is removed |
+| Whoever recorded everything and has a quantum computer later | reads what the server kept | nothing, if the hybrid ciphersuite is chosen (decision 5); the signatures could then be forged |
+| Whoever serves the page a browser runs | reads everything | reads everything |
+
+## 3. What it does not protect
+
+- **Metadata.** The server sees the channel's name and topic, who is in it with how many devices, who
+  writes when, which of nine sizes, what answers what, edits, deletions, reactions with their emoji,
+  how far each has read, who is in a call, who watches whom in which size, and sound effects played.
+- **The page.** In a browser the program comes from the server. An operator who wants to read can
+  serve another one, to one person, once. The apps carry their own. One browser user in a channel is
+  enough for such an operator to read all of it, so the list of who can read says which devices are
+  browsers.
+- **A stolen device**, with the text keys on it: everything since that device joined, where the thief
+  has the sealed messages too (the device can fetch them, or the server helps). There is no forward
+  secrecy *between the messages a device can still show*. There is for calls and ephemeral messages,
+  by the epoch.
+- **A deleted message.** A server that kept the sealed copy, with a device that kept the key, can
+  still open it.
+- **Withholding.** A server can leave out a message, an edit, a commit. A client cannot tell a message
+  that was refused from one that was hidden. Linking each message to the ones before it would show it;
+  that belongs to federation (step 5), and is left out here.
+- **A forked group.** A server can give two halves of a group different commits. From then on neither
+  half can open what the other writes, so nothing leaks, but each thinks the other is silent. Both
+  sides can compare a short code (§4.7).
+- **A newcomer's first look.** Whoever joins, a person or a new device of somebody already in, has only
+  the server's word that this *is* the channel. A hostile server can build a group of its own out of
+  people's public key packages and one puppet. The joiner sees who let them in and who can read; the
+  puppet is on that list, and the code differs from everyone else's. Nobody is warned unless they look.
+- **Who is who.** That an identity belongs to a person is, as everywhere in Schatter, for the two to
+  compare.
+- **Voices inside the group.** In a call everyone has the same call key. A member who works together
+  with the server could send sound under another member's name. SFrame does not sign. Messages are
+  signed, so there it cannot happen.
+- **A silent listener.** Who may join a call has its key. A member together with the server could listen
+  without being shown in the call (decision 7).
+- It cannot be denied: messages carry their author's signature, as everywhere.
+
+## 4. Groups
+
+### 4.1 A device is the member
+
+One identity file is used on several devices today. Two devices cannot share one place in an MLS
+group, since each step would make the other's state wrong. So each installation makes a signing key of
+its own for each server and has its identity vouch for it:
+
+`schatter-device-v1\n{server_id}\n{device key, hex}\n{kind}\n{ts}`, signed by the identity;
+`kind` is `web`, `desktop`, `native`, `android` or `bot`.
+
+Identity, kind, time and that signature are the device's MLS credential (`BasicCredential`), so every
+member checks them without asking the server. The identity key itself is never an MLS key. Each browser
+profile is a device; so is the same browser after its storage was cleared.
+
+- **Listing.** The server lists a person's own devices in the settings, with when each was last
+  connected. Who is in a channel is read from the group itself, never from the server's list.
+- **Enrolling.** A device states itself when it first connects to a server that lists the feature, and
+  leaves one *key package*: a public key by which it can be added while it is offline. One each, marked
+  as last resort, so there is no stock that someone could use up. It is replaced after it was used and
+  every 30 days; the private half of the last one is kept another 30 days, for a welcome on its way.
+- **Every own device is told** of a new one: "A new device uses your identity: Firefox".
+- **Removing.** Signed by the identity: `schatter-device-del-v1\n{server_id}\n{device key}\n{ts}`. The
+  server takes it from its list and asks each group to remove it (4.4).
+- **A lost device** is removed from another one, or with the identity file on a new one. Until then it
+  reads on. One that did not connect for 90 days is removed by itself.
+- **A stolen identity file** can enrol devices again and again. The remedy is a new identity, as today.
+- **Bounds:** 10 devices a person. The eleventh is refused, and the settings say which to remove.
+
+### 4.2 Who is let in
+
+An encrypted channel has a list of **people**, up to 100 (`MAX_ACL_SUBJECTS` today), and no roles or
+groups. And it has **keepers**: whoever made it, and whom a keeper names. The list of keepers stands in
+the group's own state (a GroupContext extension), so a server cannot change it.
+
+**Only a keeper's device can add a new person**, and every client checks that by itself. This is the
+rule that keeps the server out: adding someone takes a press by a person, on a device that holds the
+keys. A server that says "this one may read now" is not believed. Adding a further device of somebody
+who is in already needs no keeper: the identity's signature says whose it is.
+
+The keeper's press is the signed action of today (`channel_acl`, adding `u:{id}`) and the commit, in
+one request. Somebody whose clients are all too old has no key package and cannot be let in; the dialog
+says so.
+
+- **Everyone sees it.** "Olivia let Mo in", "Mo uses a new device (Android)" and "Ada was removed" are
+  lines in the channel, made by each client from the commits. They are not messages of the server.
+- **No keeper left** (banned, gone): the channel goes on, nobody new comes in. Clients remind a single
+  keeper to name a second one.
+- **Admins and the owner** see the channel in the list, its name and who is in it. They can delete it,
+  take people out, and set who of those inside may write, attach or speak. They cannot read it and
+  cannot let themselves in (decision 4).
+- **Moderators** who are in moderate as today: a deletion names an id. Outside they see nothing.
+- **Guests** cannot be let in. Being vouched for comes first.
+- **Bots** are let in like people, have a device like people, and are marked in the list of who can
+  read. Whoever runs the bot reads along; the dialog says that.
+
+### 4.3 How a device gets in
+
+Two ways, both standard MLS:
+
+- **Added** (Add and Welcome). A keeper lets a person in: all their devices are added at once, by their
+  key packages, and may be offline. They can read from that moment, whenever they come back.
+- **By itself** (external commit). A new device of somebody who is in, or one that lost its state,
+  takes the group's public state from the server and joins without waiting for anyone. Other clients
+  take it only if the identity is in the group already. If the device key was in before, its old place
+  goes in the same step.
+
+### 4.4 Who commits, and when
+
+A *commit* is the only change there is. Standing proposals, pre-shared keys and everything else MLS
+could do are refused by the server and by each client. A commit holds additions, removals, a change of
+keepers, or nothing but fresh keys. Any member device can make one.
+
+| Reason | Who |
+|---|---|
+| let in, name a keeper | the keeper who pressed |
+| taken off the list, kicked, banned, left, deleted device, 90 days away | one device the server asks (`mls_due`), then another after 10 seconds |
+| new device, lost state | that device |
+| the epoch is older than 7 days and somebody writes | the writer, before the message |
+| someone begins a call and the epoch is older than a day | whoever begins it |
+| a device's own keys are older than 30 days | that device, when it next writes |
+
+**A removal holds at once at the server**: it sends that person nothing more from the same moment, as
+today. The keys follow with the commit. Until then the server takes no message in that channel
+(`mls_due`), so whoever writes next commits first. If nobody is online, nothing new is written either.
+The removed person could read on only with the help of a hostile server, and only until the commit.
+
+**Commits at the same time.** Each names the epoch it starts from. The server takes the first and
+refuses the others with `mls_stale`. Their makers take the one that won, look whether theirs is still
+needed, and try again after a random wait.
+
+**Messages.** The server takes a message only under the current epoch, else `mls_stale`. The client
+seals it again and sends it again, with no word to the person. So nothing is ever written under a key
+that somebody already removed has.
+
+**Weeks offline.** The device stays in the group. The server keeps the commits of 90 days, at most 500
+a channel and 16 MB. The device goes through them in order, gets each epoch's text key and reads what
+it missed. Past that it joins again by itself, and the time between stays closed to it. It says so.
+
+### 4.5 When a group is broken
+
+A member can send a commit that nobody else can take. The server cannot see it: of 8917 bytes of a
+commit, each damaged once, it refused 8821 and took 96 (§10, E3). Those are the confirmation and the
+membership tag, which only a member can check. All members refuse it and stand still. So there are two
+ways out:
+
+- **One device** that cannot follow joins again by itself (4.3).
+- **The whole group: a keeper restarts it.** The keeper's client makes a new group for the same channel,
+  adds everyone again but whoever sent the bad commit (its sender is known: the commit is signed), and
+  signs `schatter-group-v1\n{server_id}\n{channel_id}\n{generation}\n{hash of the group's public state}`.
+  Clients take it only from somebody who was a keeper in the last state they hold, and only with a
+  higher generation. Text keys from before stay.
+
+A restart is also how a group moves to another ciphersuite or past a break in the library's format. It
+is offered in the channel's settings and by itself where a client sees that it cannot follow.
+
+### 4.6 Never in the clear
+
+The id says it. Channels made until now have ids of 24 hex digits, as conversations have. An encrypted
+channel has **32**, chosen by its maker. A client treats such an id as encrypted whatever else a server
+says of it, and never any other id. So there is nothing to remember and nothing a server could talk a
+client out of. What is left to a server is to show *another* channel with the same name. Its head does
+not say "Encrypted", and a client that is in an encrypted channel of that name says so at the top.
+
+The group's id is `{server_id}{channel_id}{generation}`, so a group counts nowhere else.
+
+### 4.7 What is shown
+
+A lock at the channel in the list. "Encrypted" in its head, which opens **Who can read this**: people
+with their devices, keepers, bots and browsers marked, read from the group. Below it a code of 30 digits
+(from MLS's `epoch_authenticator`): two people who see the same code are in the same group. At the
+beginning: "You can read from here on." Where nothing can be opened, that is said, and nothing else is
+shown instead.
+
+## 5. A message
+
+As for direct messages, with `enc` 2 and the epoch beside it:
+
+- `meta` outside is `{"enc":2,"g":1,"ep":17}` (generation, epoch), with `re` where it answers something.
+- `content` is the base64 of `nonce (24) | sealed`, XChaCha20-Poly1305 under the epoch's text key. Inside
+  are the same length, inner meta, text and padding to one of the same nine sizes.
+- Bound to it: `schatter-ch-msg-v1` (or `-edit-`, `-eph-`, `-still-`), server, channel, generation,
+  epoch, author, message id.
+- The author's **identity** signs what is on the wire, `schatter-msg-v2`, as with every message. One key
+  for everybody says nothing about who wrote; the signature does.
+- The text key is `MLS-Exporter("schatter-text-v1", "", 32)`, the live key the same with
+  `schatter-live-v1`.
+
+The nonce is random, so a device restored from a backup, or a profile copied, repeats none. With MLS's
+own messages that would be a danger of its own.
+
+## 6. What is different in such a channel
+
+"Later" means: not in the first stage, refused by the server until then.
+
+| | How | Notes |
+|---|---|---|
+| Text, a bot's commands | sealed | |
+| Edits | sealed anew, current epoch | not sent to those who joined after the message |
+| Deletions | in the clear, signed | as today; moderators need not read |
+| Replies | which message: in the clear | the quote comes from the opened message |
+| Reactions | in the clear, with the emoji | as in direct messages; the server goes on counting (decision 9) |
+| Mentions, `@all`, `@here` | inside | see below |
+| Notifications | made by the client after opening | nothing arrives while no client is open, as today |
+| Unread marks | in the clear | by `seq`, as today |
+| Files and thumbnails | later, sealed | each under a random key that stands inside the message; names, types and thumbnails inside too. The server sees a size, filled up to the next 16 kB, or to a hundredth of a large file |
+| File browser | later, from opened messages | the server lists sizes and dates only; no folders |
+| Films and sound in the chat | later | opened as a whole first: up to 100 MB play, larger ones can be saved |
+| Ephemeral messages | sealed with the live key | files of theirs as in conversations |
+| Stills of cameras | sealed with the call key | the server can no longer check that it is a JPEG: the receiver does |
+| Title of a screen share | not available | the server would read it |
+| Soundboard | in the clear | the sounds are the server's own; played by the client beside the call |
+| Games | later | what is played can be sealed with the live key; who sits where stays visible |
+| Search | none at the server | what a client has loaded can be searched there, should that be built |
+| Audit log | in the clear, as today | made, deleted, people added and removed, keepers; never a text |
+| Name, topic | in the clear | the dialog says so |
+| `send`, `react`, `attach`, `speak`, `share` | the server's lists, as today | a matter of order, not of secrecy |
+
+**Mentions** go inside because they say who is meant. The server then cannot count them. So a client
+loads what is unread in encrypted channels when it connects, at most the newest 200 messages each, and
+counts by itself; past that it shows "200+". `@all` cannot be checked by the server either. A client
+takes it only from a keeper, a moderator and above, by the roles it knows.
+
+**Old clients.** A connection without a device is not told of these channels at all.
+
+**A person who joined later** is sent nothing older than the `seq` at their joining, by the server, as
+for guests (`join_seq`, here for each channel). The keys would hold without it. It saves showing a wall
+of closed messages.
+
+## 7. Keys and history on the client
+
+| Client | Where the group's state and the text keys lie | Sealed on the disk |
+|---|---|---|
+| Web | IndexedDB, in a worker; one tab at a time changes it (Web Locks) | no, like the identity |
+| Desktop | the same, in the app's own storage | by the system's keyring, as far as the identity is |
+| Native | files beside its settings | the same |
+| Android | the app's files, left out of backups | with the Keystore key, as the identity |
+
+A member's state in a group of 100 devices is 1 MB, of 200 it is 2 MB. The text keys are 50 bytes an
+epoch. State is written before the server is told, and a commit under way is kept, so that a crash
+between the two is made good at the next start.
+
+- **A browser forgets.** Cleared storage, private windows and, by what is reported, Safari after seven
+  days without a visit (§10) take the keys along. The device comes back as a new one and sees nothing
+  from before. The web client asks for lasting storage (`navigator.storage.persist`) and says at the
+  beginning of an encrypted channel that the apps keep their history and a browser may not.
+- **A second device** sees what is written from when it was enrolled. It can be given more: an older
+  device of the same person is asked "Your new device (Firefox) has no history. Give it?", with a code
+  of 6 digits on both. On a yes it sends its text keys, sealed to the new device's key package through
+  the server. That never happens by itself: a thief with the identity file could enrol a device, and
+  the old one would hand over everything. It is a stage of its own (decision 2).
+- **All devices lost** means the history is gone, for good. An identity file does not bring it back. That
+  is the price of the server not having it, and must be said when a channel is made.
+- **Forgetting on purpose.** Deleting a text key closes that stretch of history on that device. A setting
+  "keep history for 30 days / a year / always" costs little. Left out at first.
+
+## 8. Voice, screens, cameras
+
+**Keys.** SFrame's base key is `MLS-Exporter("SFrame 1.0 Base Key", "", 16)`, as RFC 9605 §5.2 says;
+suite `AES_128_GCM_SHA256_128`, which every browser has in WebCrypto. The key id (64 bits) holds the low
+8 bits of the epoch, the sender's place in the group (16 bits), and 40 random bits drawn anew for each
+call. A key and a salt follow from the whole id.
+
+The random bits matter. A page that is loaded again in the same epoch starts counting its frames from
+zero. Without them it would use the same key and nonce twice, which breaks GCM. All tracks of a device
+share one counter.
+
+**Whose voice it is.** A receiver takes a frame only if the place in its key id belongs to the person
+the server says the track is of. So a server cannot put one member's voice under another's name.
+
+**Coming and going.** Who comes into or leaves the *call* changes no key: they may be in the channel
+either way. Who comes into or leaves the *channel* does. Then a sender goes over to the new key two
+seconds after it has it, and receivers hold the old one for ten more. Somebody removed is cut off by the
+server at once, as today.
+
+**On the wire.** A whole frame is sealed before it is cut into packets:
+`first bytes in the clear | SFrame header | sealed | tag`. The clear bytes are bound to it.
+
+| | In the clear | Why |
+|---|---|---|
+| Opus | nothing | |
+| VP8 | 10 bytes of a whole picture, 1 of any other | the server and the browser read from it that a picture is whole, and how large |
+| H.264 | parameter sets, and 3 bytes of each picture: its header and 2 more | packets are cut there; the rest needs start codes escaped |
+
+**What the server still does.** Everything: it reads only headers that stay in the clear. Choosing
+sizes, asking for whole pictures, numbering VP8 on, resending lost packets and measuring the line are
+unchanged. E5 ran sealed voice and a sealed screen in two sizes through the server of today without
+touching it.
+
+**Talking gives itself away.** The audio level stays in the packet's header, and the server sees who
+talks. Worse, the size of Opus packets follows the speech. RFC 6562 cites work that recognised known
+phrases from sizes alone (with another codec, Speex). So voice in an encrypted call is sent at a constant
+bit rate (`cbr=1`). Pauses stay pauses.
+
+**Cost.** About 28 bytes a frame, so 11 kbit/s on each voice, next to nothing on pictures.
+
+**Codecs.** VP8 alone at first (decision 8). It has one clear byte, no escaping, and every step was
+tried. H.264 works in Chromium and Electron and through the core, with the escaping; it brings the
+graphics card's encoders back and can follow.
+
+| Claim | Verified 2027-01-01 | Only assumed |
+|---|---|---|
+| Chromium | 159: VP8 in two sizes and Opus, through the server | `cbr=1` with the transform |
+| Electron | 44 (Chromium 152): VP8, H.264, page to page | inside our app |
+| Firefox, Safari | the interface is there from Firefox 117 and Safari 15.4 (browser-compat-data); Chromium from 141 | that it works: neither was to be had here. Key ids, H.264 and sizes need trying on real ones |
+| str0m, core | H.264 with 3 clear bytes and noise behind: 22 of 22 pictures came out as they went in. The core's own tests already send VP8-shaped noise | core to browser with real SFrame |
+| Hardware encoders | none was here | the bytes are sealed after the encoder, so they should not care. VA-API and Media Foundation write several slices at times; those need testing |
+| Android | | its voice is the core's and watching uses the system's decoders, after opening |
+
+No browser has SFrame built in, by what was found; the script in a worker is the way. Chromium does not
+have `generateKeyFrame` in the transform (browser-compat-data); we do not need it, the server asks the
+encoder by RTCP as today. A browser without `RTCRtpScriptTransform` cannot join an encrypted call and
+says so. Reading works there.
+
+## 9. The server's part
+
+New frames, all behind the feature `mls`:
+
+| From a client | What | Checked |
+|---|---|---|
+| `mls_device {key, kind, ts, sig, package}` | states a device, replaces its key package | signature, form, one suite, package made by that key, 10 a person |
+| `mls_device_del {key, ts, sig}` | removes one | signature, own |
+| `mls_group {channel}` | answered with the public state, for joining | may view it |
+| `mls_log {channel, from}` | the commits since an epoch, in pages | may view it |
+| `mls_commit {channel, epoch, commit, info, welcome?, act?}` | the next epoch | below |
+| `mls_bad {channel, epoch}` | "I cannot follow this" | counted once a device, shown to keepers |
+
+To clients: `mls_commit`, `mls_welcome`, `mls_due`, `mls_stale`, `mls_device` (to one's own devices).
+`channel_create` gets `enc: 2`, the id, and the first group state, in one signed action.
+
+**The server follows each group from outside** (OpenMLS's `PublicGroup`): members' public keys, no
+secrets. That lets it hand a joiner the public state, so that no client has to upload half a megabyte at
+each change, and lets it refuse most of what would break a group. For a commit it checks:
+
+1. size, form, suite, that it is for the current epoch, and its signature;
+2. that it holds only what §4.4 allows;
+3. that a new person is added by a keeper, is on the list, and no guest;
+4. that whoever joins by themselves is in already, or comes back in their own place;
+5. that whoever is removed is off the list, a device of the committer, gone for 90 days, or removed by a
+   keeper;
+6. that the keepers are changed by a keeper, are in the group, and never none;
+7. that the group stays within its bounds;
+8. that the group info sent along is for the same epoch and has the same confirmation tag.
+
+Rules 2, 3, 4, 6 and 7 are **one function in a shared crate**, which every client runs as well. So the
+server's check is a courtesy to honest clients, and a hostile server gets past none of them.
+
+**Bounds**
+
+| | Most | Why this |
+|---|---|---|
+| devices in a group | 200 (100 people) | a key change right after everyone was added is 248 kB at 200, and a frame holds 265 kB. At 500 it is 605 kB |
+| devices added in a commit | 32, without a key change of its own | 88 kB, and a welcome of 40 kB |
+| encrypted channels on a server | 50 | |
+| commits kept | 500, 90 days, 16 MB a channel | a commit is 9 to 20 kB in a settled group |
+| welcomes waiting | one for each device and channel, 90 days | |
+| commits | 20 at once and one every 10 seconds, a member | each costs the server about 10 ms at 200 devices, and everyone else as much |
+| key packages | 10 a day, a device | everybody's clients would fetch them |
+| `mls_group`, `mls_log` | the budget for history, by bytes | a joiner's state is 0.55 MB at 200 |
+
+**What a hostile member can do**, and the answer:
+
+- Send commits without need: the budget; each is named in the channel; a keeper removes them.
+- Send a commit nobody can take: §4.5. It stops the channel until a keeper restarts it. That is the
+  strongest thing left, and is not prevented, only mended.
+- Give a wrong path to some: those join again by themselves.
+- Read, keep and pass on everything. No encryption changes that.
+- Claim `mls_bad`: it changes nothing but a hint to keepers.
+- Attack the parser: see the risks in §14.
+
+`mls_due` goes to one device at a time. A client that ignores it costs 10 seconds.
+
+## 10. What was tried
+
+Throwaway code on 2027-01-01: Linux, 4 cores, OpenMLS 0.10.0 with its RustCrypto provider, suite
+`MLS_128_MLKEM768X25519_AES256GCM_SHA384_Ed25519`. Each timing is one run, good for the order of size.
+
+**E1. Sizes and times, native** (optimised for speed; "settled": everyone has committed once)
+
+| Devices | 10 | 100 | 200 | 500 |
+|---|---|---|---|---|
+| a key package | 2.7 kB | 2.7 kB | 2.7 kB | 2.7 kB |
+| public state, settled | 26 kB | 274 kB | 551 kB | 1.4 MB |
+| key change, nobody else has committed yet | 17 kB | 128 kB | 248 kB | 605 kB |
+| key change, settled | 9 kB | 16 kB | 19 kB | 21 kB |
+| a member takes it, settled | 1.3 ms | 6 ms | 11 ms | 28 ms |
+| the server takes it, settled | 0.7 ms | 5 ms | 10 ms | 27 ms |
+| joining by itself | 3 ms | 21 ms | 43 ms | 106 ms |
+| state of a member | 0.12 MB | 1.0 MB | 2.0 MB | 5.1 MB |
+
+Without the post-quantum part, at 100 devices: public state 36 kB, key change 8.8 kB and settled 1.2 kB,
+taken in 1 ms. So it costs about seven to fifteen times the bytes, and both are small beside one picture.
+
+**E2. In the browser** (WASM, optimised for size, Chromium 159). 1.39 MB, 566 kB with gzip, 431 kB with
+brotli. The client's whole JavaScript is 347 kB with gzip today, so this must load only when a server has
+encrypted channels. It loads in 33 ms. At 100 devices a member takes a join in 16 ms, and joining costs
+50 ms: two to three times the native time. The program in E2 also held test code and the server's half; a
+real one may be smaller.
+
+**E3. What a server can check.** Each byte of a commit damaged once, in a group of 10: 96 of 8917 copies
+were taken, all of them damaged in the last 97 bytes. A member refused every one of the 96.
+
+**E4. The rules can be enforced from outside.** A server-side group read our own extension (the keepers),
+who committed, how many were added, and who was removed. 32 devices in one commit without a path: 88 kB.
+A device that lost its state and kept its key came back by an external commit, its old place went, and
+both sides had the same exported key.
+
+**E5. Sealed media through the server of today**, unchanged: three Chromium pages with the real client, a
+worker put in from outside. Sealed Opus was heard, a sealed VP8 screen was seen (178 of 178 pictures), and
+changing between 720 and 360 lines three times worked. A page without the key got 720 pictures and showed
+none, and heard nothing. One clear byte of an ordinary VP8 picture was as good as three. Sealing took
+0.08 ms a frame. The worker used SFrame's shape, not its key schedule.
+
+**E6. H.264**, page to page. With 3 clear bytes and escaping: 140 of 140 (Chromium), 141 of 141
+(Electron). Without escaping: 138 of 139, and 55 of 138 in Electron, as chance had it. With only the
+header byte clear: 2 of 139. So both are needed.
+
+**E7. The core and the server with H.264 shaped like that**: 22 of 22 pictures, byte for byte.
+
+**Not tried:** Firefox, Safari, a phone, a graphics card's encoder, Windows, a group living for weeks,
+many people committing at once over a bad line, and the restart of a broken group.
+
+## 11. Libraries
+
+Read from crates.io, npm and the packages' own sources on 2027-01-01.
+
+| | OpenMLS 0.10.0 | mls-rs 0.58.2 | ts-mls 2.1.0 |
+|---|---|---|---|
+| Licence | MIT | Apache-2.0 or MIT | MIT |
+| Last release | 2026-12-22 | 2026-12-19 | 2026-12-30 |
+| Made by | Phoenix R&D, Cryspen and others | AWS Labs | one person, by its repository |
+| Outside audit | SRLabs for the Sovereign Tech Agency, begun October 2025: 8 findings, 1 high; fixed but for one of low rank, its makers say | "not yet … a full security audit" (its README) | "not … a formal security audit" (its README) |
+| Browser | yes, E2 | yes, with a WebCrypto provider | it is JavaScript |
+| X25519 with ML-KEM-768 | in the RustCrypto provider, which runs in the browser too | only with `aws-lc`, a C library; ids from the private range | several suites, ids from the private range |
+| Following a group from outside | yes (`PublicGroup`), E4 | yes (feature `external_client`), not tried | not looked at |
+
+**Recommended: OpenMLS**, in Rust everywhere: server, core (and so native and Android), and as WASM in
+the web client. It is the only one of the three with an outside audit, and the only one seen here to do
+the hybrid suite in both Rust and a browser from one source. Two implementations would have to agree on
+every byte of a young standard.
+
+What speaks against it, and has to be planned for:
+
+- **It moves.** 0.10 broke formats of the post-quantum suites against 0.9. Its next version changes the
+  interface again. Pin one exact version; a move is a change of its own, with a test that old state opens.
+- **Advisories.** Seven on its page since September 2025. The ones that matter here: a tag that was not
+  checked in full (high, February 2026), and nested input that ends the *process* (high, October 2026).
+  0.10.0 has the fix by its changelog. The server has to be fuzzed with this before it is opened (§12, H).
+- **The audit** began before the post-quantum suites we would use were written in their present form. Take
+  them as not audited.
+- It needs Rust 1.94; the workspace says 1.89, `native/` and `android/` 1.95.
+
+**The post-quantum suite is a draft.** `draft-ietf-mls-pq-ciphersuites` was at revision 07 on 1 November
+2026 and with the responsible area director since the 15th. OpenMLS 0.10.0 uses the numbers of revision
+08. They may change once more. What travels says `enc: 2` and not the suite's number, and a restart (§4.5)
+moves a group over.
+
+**SFrame:** the crate `sframe` 2.1.1 (MIT or Apache-2.0, 2026-12-13, has MLS key ids) in the core; in the
+browser about a hundred lines on WebCrypto. The same test vectors hold both, those of the RFC among them.
+No audit of the crate was found.
+
+**WASM in the repository.** The games' modules lie there built. For code that holds keys that is not good
+enough: CI has to build it from the source and compare.
+
+Sources that could not be opened from here: the RFCs, the draft and the audit report. What is said of
+them comes from search results, and has to be read in the originals by whoever builds it:
+[RFC 9605](https://www.rfc-editor.org/info/rfc9605/),
+[the draft](https://datatracker.ietf.org/doc/draft-ietf-mls-pq-ciphersuites/),
+[the audit report](https://blog.openmls.tech/SRL-OpenMLS_security_assurance_assessment.pdf),
+[RFC 6562](https://www.rfc-editor.org/rfc/rfc6562.html),
+[Safari's seven days](https://webkit.org/blog/10218/full-third-party-cookie-blocking-and-more/).
+Read directly: [OpenMLS's advisories](https://github.com/openmls/openmls/security/advisories), its
+changelog, the READMEs, and [browser-compat-data](https://github.com/mdn/browser-compat-data).
+
+**Direct messages later (`enc: 2`).** A conversation becomes a group of both people's devices, both of
+them keepers, with everything above. It starts when both have a device with a key package; until then
+`enc: 1` goes on. Key packages are why that works while the other one is offline. What was written under
+`enc: 1` stays readable with the identity. What a device remembers of whom it writes to sealed gets the
+number of the form, and never goes back. The price is that a new device then has no history of its
+conversations, which today it has. So this comes last, after history can be handed on (§7).
+
+## 12. Packages
+
+**F comes first and alone.** It is small on purpose: what all others would otherwise argue about.
+
+| | Package | Holds | Needs |
+|---|---|---|---|
+| **F** | Foundation | a crate `mls/`: device credentials, the rules of §9 as one function, the three keys, sealing (moved out of `core/src/dm.rs`, used by both), SFrame, its WASM build; the signed strings in `proto/`; the frames of §9 written into ARCHITECTURE.md; test vectors; CI for the WASM | decisions |
+| **S** | Server | devices, groups, log, welcomes, `mls_due`, budgets, `enc: 2` in messages, a schema version | F |
+| **C** | Core | the group in a session: keep, follow, commit, join again, restart; `Handle::say` and history as with conversations; a place to keep state | F; tests need S |
+| **W** | Web and desktop | the same in a worker, IndexedDB, all of the interface and its words | F; end to end needs S |
+| **N** | Native | interface, keeping state | C, and W's words |
+| **A** | Android | interface, Keystore, its door to the core | C, and W's words |
+| **V** | Voice | SFrame in the web worker and in the core, stills, constant bit rate; then native and Android | F, S; its experiments can start at once |
+| **H** | Hostile tests, fuzzing | `protocol.rs`, `hostile.rs`, `damaged.rs`, `e2e/hostile.mjs`, fuzz targets for commits, welcomes, group infos and sealed frames; a server that forks, holds back and swaps | F; grows with S, C, W |
+
+**The seams.** Between all: crate `mls/` and its vectors. Between clients and server: the frames of §9.
+Between core and native or Android: a channel has a state (`Open`, `Waiting`, `Closed`, `Broken`), a list
+of readers, and messages that come with `Seal` as they do in conversations; neither sees MLS. Between V and
+the rest: "the call key for this channel", and a notice when it changes.
+
+**Order.** F is merged before anything else starts in earnest. Then S, C, W, V and H side by side. S is
+merged before C and W, which are tested against it. N and A begin against C's interface and are merged
+after it. The server lists the feature `mls` only when S, C, W, N, A and the text half of H are in, so
+that nobody can make a channel that some of our own clients cannot open.
+
+**Stages**
+
+1. **Text.** Encrypted *text* channels in all clients: let in, remove, devices, messages, edits, replies,
+   reactions, deletions, mentions, ephemeral text, restart. This is the smallest that is useful alone.
+   An encrypted voice channel cannot be made yet, since a channel could not change later.
+2. **Calls.** Encrypted voice channels: voice, screens, cameras, stills, VP8.
+3. **Files**, then history for one's own new device.
+4. H.264 in calls, games, direct messages with `enc: 2`.
+
+## 13. Decisions for the operator
+
+1. **How messages are locked.**
+   a) One key for each stretch of time, kept on the devices; messages stay on the server, locked.
+   b) A key for each message, deleted after use, as Signal does; each device keeps its own copy of all
+   messages. *(b)* protects better where a device is stolen after messages were deleted from it. It needs
+   a store of messages in four clients, and a browser that forgets loses everything for good.
+   **Recommended: a.**
+2. **A second device of your own.** a) Sees only what is written from then on. b) Can be given the older
+   history by your first device, after a yes and a code. c) Gets it by itself; then a stolen identity file
+   is enough to read everything. **Recommended: a at first, b in stage 3.**
+3. **Who lets people in.** a) Only named *keepers*, one person at a time, up to 100 people; a server that
+   was taken over cannot slip anybody in. b) Roles and groups as in other channels, let in by themselves;
+   comfortable, but then the server decides who reads. **Recommended: a.**
+4. **Admins.** a) See the name and who is in it, can delete it and take people out, cannot read. b) Are
+   always in, as today; then "encrypted" means less than it says. **Recommended: a.**
+5. **Against a future quantum computer.** a) From the start, by a standard that is nearly done: keys may
+   have to be set up anew once, by a press. b) The finished standard without it now, and change later; what
+   was recorded until then could be opened one day. **Recommended: a.**
+6. **Browsers.** a) Allowed, and marked in the list of who can read. b) Not allowed, only the apps;
+   safer against an operator who swaps the page, and locks out whoever has no app. **Recommended: a.**
+7. **Who could listen to a call.** a) Whoever is in the channel has the key of its calls; a member
+   together with a hostile server could listen unseen. b) Every call has keys of its own, made anew as
+   people come and go; whoever listens is shown, but joining takes longer and more can go wrong.
+   **Recommended: a, and b later if it is missed.**
+8. **Picture format in encrypted calls.** a) VP8 only at first; the processor does the work, sharing a
+   game costs more of it than now with a graphics card. b) H.264 from the start; more to build and to
+   test on machines we do not have here. **Recommended: a.**
+9. **Reactions.** a) Visible to the server, as in direct messages. b) Hidden too; the server could not
+   count them, and every client would have to. **Recommended: a.**
+10. **Size.** 100 people with 200 devices for each encrypted channel. More is possible and needs another
+    way to send large changes. **Recommended: 100.**
+11. **When to call it secure.** a) Shown as "trial" until someone from outside has looked at it. b) No
+    such word. **Recommended: a.** The review costs money or a favour; §14 says what it should cover.
+
+## 14. Risks, and what an outside reviewer should look at
+
+The largest risks, in this order:
+
+1. **It is much machinery in four clients.** Most failures will not be broken cryptography but people who
+   cannot read: a lost state, a commit that was missed, a browser that forgot. Losing all devices loses
+   the history.
+2. **OpenMLS in the server** reads hostile input. A flaw there can end the process for everyone, where
+   our own rule says that no input may. Bounds on size before it, fuzzing, and a switch to turn the
+   feature off are needed before it is opened.
+3. **One member can stop a group** until a keeper restarts it (§4.5). The restart was designed, not tried.
+4. **The post-quantum suite** is a draft, in code that was not audited as far as we know.
+5. **The browser** stays the weakest place, and looks the same as the others.
+
+A reviewer should look at:
+
+- the step away from MLS's own messages: one exported key for a whole epoch, kept; XChaCha20-Poly1305 does
+  not commit to its key, and we rely on the signature over epoch and sealed bytes;
+- that outer signature by the identity beside the device's in MLS, and whether the two can be played
+  against each other;
+- the device statement as credential: replay, a device removed and stated again, time;
+- joining by external commit, and the rule that only an identity already in may do so;
+- the keepers' rule and the restart: whether an old keeper or an old generation can be brought back;
+- what a newcomer can be shown (§3), and whether the list and the code are enough in practice;
+- SFrame with clear bytes in front, the key id with its random part, the counter over several tracks;
+- what is deleted when: live and call keys, old states in IndexedDB, copies in memory and on disk.
+
+## 15. Left out, and why
+
+- **MLS's own messages**, standing proposals, pre-shared keys, sub-groups: not needed (§1, §4.4).
+- **A stock of one-time key packages.** One that is replaced is enough at this size. Until it is replaced,
+  someone who steals a device can open welcomes sent to it in that time.
+- **Roles and groups as lists**, guests, more than 100 people: decision 3.
+- **Turning an existing channel into an encrypted one.** What was written lies on the server. Make a new
+  one and delete the old.
+- **Detecting messages held back**, and a public log of devices (key transparency): with federation.
+- **Hiding who talks to whom**: another system altogether.
+- **Post-quantum signatures**: the identity would have to change first (ARCHITECTURE, "Encryption").
