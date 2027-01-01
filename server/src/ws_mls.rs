@@ -218,7 +218,7 @@ impl Conn {
     }
 
     /// An encrypted channel `me` may read. Any other is not there.
-    fn mls_channel(&self, me: &Member, id: &str) -> Reply {
+    pub(super) fn mls_channel(&self, me: &Member, id: &str) -> Reply {
         if !is_enc_channel(id) {
             return Err(Reject::not_found("Channel"));
         }
@@ -227,7 +227,7 @@ impl Conn {
     }
 
     /// Whether `me` keeps the encrypted channel `channel`, and may read it.
-    pub(super) fn keeps(&self, me: &Member, channel: &str) -> Reply<bool> {
+    fn keeps(&self, me: &Member, channel: &str) -> Reply<bool> {
         if self.mls_channel(me, channel).is_err() {
             return Ok(false);
         }

@@ -1859,7 +1859,13 @@ async fn keepers() {
     };
     let [o, m, x] = [&olivia.c.id, &mia.c.id, &max.c.id].map(Clone::clone);
     let list = json!({"t": "acl_get", "channel": channel});
-    assert_eq!(code_for(mia, list.clone()).await, "forbidden");
+    // Whoever is on the list may know it, and sets nothing by that.
+    mia.c.send(list.clone()).await;
+    let lists = mia.c.recv_t("acl").await["lists"].clone();
+    assert_eq!(lists["view"].as_array().unwrap().len(), 3);
+    let only =
+        json!({"k": "acl_set", "channel": channel, "perm": "view", "subjects": [format!("u:{m}")]});
+    assert_eq!(mia.c.refused(only).await, "forbidden");
     let out = olivia
         .machine
         .name_keepers(&channel, &[o.clone(), m.clone()], now())

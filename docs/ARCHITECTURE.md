@@ -511,8 +511,8 @@ its row in `ready`, with an empty `can`, no `last_seq` and no `read_seq`, and no
 `acl_set` of `view`, people alone (`u:{id}`), never empty. Somebody new comes onto it only with a keeper's commit
 or restart; taken off by an `act` as well, of a keeper, an admin or the owner. Whoever is on it goes by an `act` of their own
 whose list lacks them and is otherwise as it was, the last keeper too; the last person cannot, and the channel
-is deleted instead. Keepers may ask for it
-(`acl_get`). Such an `act` may have 8192 bytes, since a hundred people do not fit 4096.
+is deleted instead. Whoever is on it may ask
+for it (`acl_get`), since somebody on it may not be in the group yet. Such an `act` may have 8192 bytes, since a hundred people do not fit 4096.
 
 A channel is made by `channel_create` with `"enc":2`, `id` and `state` (the SHA-256 of the group's public
 state, `Founding::hash`) in the signed action, and the state itself beside it in the frame.
