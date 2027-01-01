@@ -235,10 +235,10 @@ export default {
 
   // Encrypted channels
   'android.encrypted.again':
-    'Encrypted channels do not open right now: this phone did not hand out the key to them. End the app and start it again. Everything else works as usual.',
+    'Encrypted channels do not work right now: this phone did not hand out the key to them. End the app and start it again. Everything else works as usual.',
   'android.encrypted.storage':
-    'Encrypted channels do not open here: nothing could be stored on this phone. Free some space, and start the app again.',
+    'Encrypted channels do not work here: this phone could not store anything. Free some space, and start the app again.',
   'android.encrypted.lost': 'This phone is a new device in your encrypted channels',
   'android.encrypted.lostWhy':
-    'Android no longer has the key to what you could read there. What was written before stays closed on this phone. Your other devices keep it.',
+    'Android no longer has the key to what you could read there. What was written before can no longer be read on this phone. Your other devices keep it.',
 };

@@ -115,7 +115,8 @@ fun ReadersPage(server: String, channel: String) {
             if (known == null) Hint(t(if (s.canManage) "encrypted.closedAdmin" else "encrypted.closed")) else {
                 Hint(t("encrypted.readersWhy"))
                 val keepers = known.readers.count { it.keeper }
-                if (keepers == 0) Hint(t("encrypted.keeperNone")) else if (keeper && keepers == 1) Hint(t("encrypted.keeperAlone"))
+                Hint(t(if (keepers == 0) "encrypted.keeperNone" else "encrypted.keeperWhy"))
+                if (keeper && keepers == 1) Hint(t("encrypted.keeperAlone"))
             }
         }
         if (known != null) {
