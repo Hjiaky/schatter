@@ -10,34 +10,12 @@ use openmls::prelude::{LeafNodeParameters, Proposal, ProposalIn};
 use openmls_traits::signatures::Signer as _;
 
 use crate::device::Device;
-use crate::group::{Founding, Made, Member, Outside, Place, Wish, With, join_config};
+use crate::group::{Made, Member, Outside, Place, Wish, With, join_config};
 use crate::proofs::{Dev, NOW, Srv, channel, dev, grown, one_group, server};
 use crate::store::Provider;
-use crate::wire::{State, read_info, read_tree, unpack};
+use crate::testing::{behind, string};
+use crate::wire::{read_info, read_tree};
 use crate::{Error, MAX_COMMIT, Refused, RustCrypto};
-
-/// A length as MLS writes it (RFC 9420, §2.1.2).
-fn length(n: usize) -> Vec<u8> {
-    match n {
-        0..64 => vec![n as u8],
-        64..16384 => ((n as u16) | 0x4000).to_be_bytes().to_vec(),
-        _ => ((n as u32) | 0x8000_0000).to_be_bytes().to_vec(),
-    }
-}
-
-fn behind(bytes: &[u8]) -> Vec<u8> {
-    [&length(bytes.len()), bytes].concat()
-}
-
-/// Where the string whose length stands at `at` begins and ends.
-fn string(bytes: &[u8], at: usize) -> (usize, usize) {
-    let size = 1usize << (bytes[at] >> 6);
-    let first = usize::from(bytes[at] & 0x3f);
-    let n = bytes[at + 1..at + size]
-        .iter()
-        .fold(first, |n, b| (n << 8) | usize::from(*b));
-    (at + size, at + size + n)
-}
 
 fn sign(device: &Device, label: &str, content: &[u8]) -> Vec<u8> {
     let label = format!("MLS 1.0 {label}");
@@ -324,72 +302,24 @@ fn the_largest_commit_costs_little() {
 }
 
 /// A founder alone in a tree of nothing: an empty place is one byte, so a
-/// state that is let in by its bytes has room for 390 000 of them.
+/// state that is let in by its bytes has room for half a million of them, and
+/// every look at it and every step from there on would hash them all.
 #[test]
 fn a_group_begins_small() {
     let crypto = Arc::new(RustCrypto::default());
     let founder = dev(&crypto, 1);
     let place = Place::new(&server(), &channel(), 1).unwrap();
     let (_, state) = Member::create(&crypto, &founder.device, place.clone(), NOW).unwrap();
-    let info = unpack(&state.info, 1 << 20).unwrap();
-    let tree = unpack(&state.tree, 1 << 20).unwrap();
-    let (from, to) = string(&tree, 0);
-    let t = Instant::now();
-    Outside::new(&crypto, place.clone(), &state).unwrap();
-    println!("a plain one: {:?}", t.elapsed());
-    // The leaf at the far end, and everything between empty: signed by the
-    // founder, as such a state has to be, with the right hash of that tree.
-    for height in [1, 18, 9] {
-        let last = (1u32 << height) - 1;
-        let nodes = [vec![0; 2 * last as usize], tree[from..to].to_vec()].concat();
-        let leaf = &tree[from + 2..to];
-        let hash = tree_hash(0, height, last, leaf);
-        let (_, id) = string(&info, 4 + 4);
-        let (at, end) = string(&info, id + 8);
-        assert_eq!(info[at..end], tree_hash(0, 0, 0, leaf));
-        let mut forged = info[..info.len() - SIGNATURE].to_vec();
-        forged[at..end].copy_from_slice(&hash);
-        // Who signed is the last of what is signed.
-        let signer = forged.len() - 4;
-        forged[signer..].copy_from_slice(&last.to_be_bytes());
-        let sig = sign(&founder.device, "GroupInfoTBS", &forged[4..]);
-        forged.extend(behind(&sig));
-        let state = State {
-            info: forged.as_slice().into(),
-            tree: behind(&nodes).as_slice().into(),
-        };
+    for height in [0, 1, 7, 8, 9, 18] {
+        let signs = |said: &[u8]| founder.device.sign(said).unwrap();
+        let state = crate::testing::empty_places(&state, height, &signs);
         let t = Instant::now();
         let took = Outside::new(&crypto, place.clone(), &state);
-        println!("{last} empty: {:?}, {took:?}", t.elapsed());
-        if let Ok(took) = &took {
-            let t = Instant::now();
-            println!(
-                "tree of {} in {:?}",
-                took.tree().unwrap().len(),
-                t.elapsed()
-            );
-        }
-        assert_eq!(took.is_ok(), height == 1, "{last}");
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
-        let _ = Founding::hash(&state);
+        println!("{height}: {:?}, {took:?}", t.elapsed());
+        // As wide as a group of 200 is, and no wider.
+        assert_eq!(took.is_ok(), height <= 8, "{height}");
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
     }
-}
-
-/// The hash of a tree of `height` with nothing in it but `leaf` at `last`
-/// (RFC 9420, §7.8).
-fn tree_hash(first: u32, height: u32, last: u32, leaf: &[u8]) -> Vec<u8> {
-    use sha2::Digest as _;
-    let all = if height == 0 {
-        let there: &[u8] = if first == last { leaf } else { &[] };
-        let is = u8::from(first == last);
-        [&[1][..], &first.to_be_bytes(), &[is], there].concat()
-    } else {
-        let half = 1 << (height - 1);
-        let left = tree_hash(first, height - 1, last, leaf);
-        let right = tree_hash(first + half, height - 1, last, leaf);
-        [vec![2, 0], behind(&left), behind(&right)].concat()
-    };
-    sha2::Sha384::digest(&all).to_vec()
 }
 
 /// The key to join with is one nobody has the other half of: a member signs

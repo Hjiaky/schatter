@@ -184,6 +184,20 @@ pub struct Budgets {
     /// leaving before it, written into the audit log for good, where
     /// leaving itself is free so that nobody is ever held on a server.
     pub joins: TokenBucket,
+    /// Changes of an encrypted channel's group: each is checked by OpenMLS
+    /// while everyone else waits (some 40 ms in the largest), goes to
+    /// everyone in the channel, and is work for each of their devices.
+    pub mls_commits: TokenBucket,
+    /// Coming into such a group by oneself. Nobody asks for a reason, so
+    /// without an end one member could push the log of commits past what is
+    /// kept, and cut off who is offline.
+    pub mls_joins: TokenBucket,
+    /// Stating a device or its new key package, and taking a device back:
+    /// each new one joins groups, each removed one has others commit.
+    pub mls_devices: TokenBucket,
+    pub mls_devices_gone: TokenBucket,
+    /// Saying that one cannot take a commit: the keepers are told.
+    pub mls_bad: TokenBucket,
     /// Held by whichever of the member's connections is waiting for its
     /// turn or having it: a member stands in the line once, however many
     /// connections they send from. Everyone else then waits behind as many
@@ -253,6 +267,13 @@ impl Budgets {
             // Three at once, then one every twenty minutes: joining,
             // leaving by mistake and coming back, not going in and out.
             joins: TokenBucket::new(3.0, 1.0 / 1200.0),
+            // Letting a hundred people in is a handful of commits.
+            mls_commits: TokenBucket::new(20.0, 0.1),
+            // At this rate one alone needs three days for 500.
+            mls_joins: TokenBucket::new(5.0, 1.0 / 600.0),
+            mls_devices: TokenBucket::new(10.0, 10.0 / 86_400.0),
+            mls_devices_gone: TokenBucket::new(10.0, 10.0 / 86_400.0),
+            mls_bad: TokenBucket::new(5.0, 1.0 / 60.0),
             line: tokio::sync::Mutex::new(()),
         }
     }
@@ -284,6 +305,11 @@ impl Budgets {
             &self.downloads,
             &self.download_bytes,
             &self.joins,
+            &self.mls_commits,
+            &self.mls_joins,
+            &self.mls_devices,
+            &self.mls_devices_gone,
+            &self.mls_bad,
         ]
         .iter()
         .all(|b| b.is_full())

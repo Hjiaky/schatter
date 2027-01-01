@@ -595,3 +595,44 @@ fn what_passed_by_is_gone() {
     let opened = w.open_as(late, 0, ID, &said, Kind::Ephemeral, false);
     assert!(!matches!(opened, Opened::Open { .. }), "{opened:?}");
 }
+
+/// The program ends between the joining and the word that it counts, which
+/// the server can wait for: the puppet is named all the same. (Found by
+/// `fuzz-mls`, `frames`.)
+#[test]
+fn a_puppet_is_named_after_a_reload() {
+    let mut w = World::with(&[1, 2, 3]);
+    let c = w.channel.clone();
+    let mut other = World::with(&[9, 1, 2, 3]);
+    other.pass(8 * DAY);
+    let _ = other.seal(0, What::Message, ID, None, "x");
+    other.settle();
+    other.server.forget_log(&c);
+    for at in 0..4 {
+        other.offline(at);
+    }
+    w.pass(8 * DAY);
+    for at in 0..3 {
+        w.offline(at);
+    }
+    std::mem::swap(&mut w.server, &mut other.server);
+    w.online(2);
+    let epoch = w.server.rooms[&c].at().epoch;
+    while let Some(frame) = w.server.next(2) {
+        let out = w.devs[2].machine.take(frame, w.now);
+        w.done(2, out);
+        if w.server.rooms[&c].at().epoch > epoch {
+            break;
+        }
+    }
+    w.crash(2);
+    w.online(2);
+    w.settle();
+    w.rest();
+    assert_eq!(
+        w.status(2),
+        Some(Status::Unproven {
+            strangers: vec![user(9)]
+        })
+    );
+}

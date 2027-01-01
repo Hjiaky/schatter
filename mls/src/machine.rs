@@ -272,6 +272,10 @@ struct Sent {
     hash: String,
     /// The group this device will be in, unless it is in it already.
     group: Option<Member>,
+    /// Whether this device had followed to the group it comes into, and so
+    /// saw everybody come. Noted here, for the program may end before the
+    /// answer.
+    saw: bool,
     fresh: bool,
     when: i64,
 }
@@ -462,6 +466,7 @@ impl Channel {
             out.num(sent.from.epoch);
             out.bytes(sent.hash.as_bytes());
             out.num(sent.fresh.into());
+            out.num(sent.saw.into());
             option(&mut out, sent.group.as_ref());
         }
         out.done()
@@ -505,6 +510,7 @@ impl Channel {
                 },
                 hash: from.text()?.to_owned(),
                 fresh: from.num()? != 0,
+                saw: from.num()? != 0,
                 group: option(&mut from)?,
                 when: 0,
             }),
@@ -1166,8 +1172,7 @@ impl Machine {
         }
         let change = match sent.group {
             Some(group) => {
-                // Whoever followed from outside has seen everybody come.
-                c.strangers = c.new_among(group.roster().people(), c.outside.is_some());
+                c.strangers = c.new_among(group.roster().people(), sent.saw);
                 c.group = Some(group);
                 c.lost = false;
                 c.cut = false;
@@ -1747,6 +1752,7 @@ impl Machine {
             },
             hash: said,
             group: Some(group),
+            saw: true,
             fresh: true,
             when: now,
         });
@@ -2084,19 +2090,19 @@ impl Machine {
 }
 
 impl Channel {
-    /// Somebody was taken out at the server. What is signed has to name
-    /// them; what nobody signed (a device away for 90 days) is the server's
+    /// Somebody was taken out at the server. What is signed has to say so
+    /// ([`takes_out`]); what nobody signed (a device away for 90 days) is the server's
     /// word, as the removal itself is.
     fn owe(&mut self, server: &str, users: Vec<String>, devices: Vec<String>, act: Option<&Act>) {
         let Some(group) = &self.group else {
             return;
         };
+        let channel = &group.place.channel;
         let signed = act.is_none_or(|a| {
             let by = a.user.as_deref().unwrap_or_default();
-            let names = |id: &String| id == by || a.act.contains(id.as_str());
             proto::one_line(&a.id)
                 && proto::verify(by, &proto::act_payload(server, &a.id, a.ts, &a.act), &a.sig)
-                && users.iter().all(names)
+                && users.iter().all(|user| takes_out(a, channel, user))
         });
         if !signed {
             return;
@@ -2109,6 +2115,28 @@ impl Channel {
         let devices = devices.into_iter().filter(|d| here.contains(d));
         self.owed_devices.extend(devices.take(MAX_DEVICES));
         self.dirty = true;
+    }
+}
+
+/// Whether the action `act` takes `user` out of `channel`: they left, were
+/// kicked or banned, or are not on the list of who may see it. That list
+/// names who stays.
+fn takes_out(act: &Act, channel: &str, user: &str) -> bool {
+    let Ok(said) = serde_json::from_str::<serde_json::Value>(&act.act) else {
+        return false;
+    };
+    match said["k"].as_str() {
+        Some("leave") => act.user.as_deref() == Some(user),
+        Some("kick" | "ban") => said["user"] == user,
+        Some("acl_set") => {
+            let stays = format!("u:{user}");
+            said["channel"] == channel
+                && said["perm"] == "view"
+                && said["subjects"]
+                    .as_array()
+                    .is_some_and(|list| !list.iter().any(|s| *s == stays))
+        }
+        _ => false,
     }
 }
 
@@ -2167,6 +2195,7 @@ fn send_commit(
         from,
         hash: hash(&made.commit),
         group,
+        saw: c.outside.is_some(),
         fresh,
         when: now,
     });
