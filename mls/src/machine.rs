@@ -309,6 +309,9 @@ struct Channel {
     /// last state it was in: a restart out of that leaves them out.
     went: BTreeSet<String>,
     strangers: Vec<String>,
+    /// Who was in when this device last had nobody waiting for a yes: whom
+    /// its person knows of. What a server shows meanwhile adds nobody.
+    vouched: BTreeSet<String>,
     /// Taken out, by somebody else.
     ended: Option<i64>,
     /// The last epoch before that: a welcome to it is an old one.
@@ -362,9 +365,10 @@ impl Channel {
     /// said yes to: who was not in with the last key there is, unless it
     /// `saw` everybody come, and who was waiting for that yes already.
     fn new_among(&self, people: BTreeSet<&str>, saw: bool) -> Vec<String> {
-        let known = self.keys.last_people();
-        let known = |p: &str| saw || self.keys.last().is_none() || known.contains(&p);
-        let new = |p: &&str| !known(p) || self.strangers.iter().any(|s| s == p);
+        let first = self.keys.last().is_none();
+        let known = |p: &str| first || self.vouched.contains(p);
+        let waits = |p: &str| self.strangers.iter().any(|s| s == p);
+        let new = |p: &&str| waits(p) || !(saw || known(p));
         people.into_iter().filter(new).map(str::to_owned).collect()
     }
 
@@ -408,6 +412,10 @@ impl Channel {
         if let Some(before) = self.now.replace(keys) {
             self.before = Some((before, now.saturating_add(LIVE_AFTER)));
         }
+        if self.strangers.is_empty() {
+            let people = group.roster();
+            self.vouched = people.people().into_iter().map(str::to_owned).collect();
+        }
         self.since = now;
         self.uninvited = false;
         self.dirty = true;
@@ -423,6 +431,7 @@ impl Channel {
         let keys = std::mem::take(&mut self.keys);
         *self = Self {
             strangers: std::mem::take(&mut self.strangers),
+            vouched: std::mem::take(&mut self.vouched),
             over: keys.last().or(self.over),
             keys,
             ended: Some(now),
@@ -441,6 +450,7 @@ impl Channel {
             over: self.keys.last().max(self.over),
             keys: self.keys,
             strangers: self.strangers,
+            vouched: self.vouched,
             dirty: true,
             ..Self::default()
         }
@@ -462,7 +472,14 @@ impl Channel {
         for time in [self.since, self.fresh, self.ended.unwrap_or(0)] {
             out.num(time.cast_unsigned());
         }
-        for list in [&self.owed, &self.owed_devices, &self.left, &self.went] {
+        let lists = [
+            &self.owed,
+            &self.owed_devices,
+            &self.left,
+            &self.went,
+            &self.vouched,
+        ];
+        for list in lists {
             out.count(list.len());
             list.iter().for_each(|id| out.bytes(id.as_bytes()));
         }
@@ -507,7 +524,7 @@ impl Channel {
                 .collect::<Option<BTreeSet<_>>>()
         };
         let (owed, owed_devices, left) = (list()?, list()?, list()?);
-        let (went, strangers) = (list()?, list()?);
+        let (went, vouched, strangers) = (list()?, list()?, list()?);
         let over = match from.num()? {
             0 => None,
             _ => Some(At {
@@ -545,6 +562,7 @@ impl Channel {
             left,
             went,
             strangers: strangers.into_iter().collect(),
+            vouched,
             ended: ended.then_some(ended_at),
             over,
             sent,
@@ -673,7 +691,12 @@ impl Machine {
             // One epoch alone without the rest is a start that was cut short:
             // nobody was to be looked at yet.
             if channels.contains_key(&id) || keys.first() == keys.last() {
-                channels.entry(id).or_default().keys = keys;
+                let c = channels.entry(id).or_default();
+                if c.vouched.is_empty() {
+                    let all = keys.last_people().into_iter();
+                    c.vouched = all.map(str::to_owned).collect();
+                }
+                c.keys = keys;
                 continue;
             }
             // What was beside the keys is gone, and with it who was still to
@@ -682,6 +705,7 @@ impl Machine {
             let strangers = all.map(str::to_owned).collect();
             let left = Channel {
                 strangers,
+                vouched: [user.to_owned()].into(),
                 keys,
                 ..Channel::default()
             };
@@ -1812,6 +1836,9 @@ impl Machine {
             && matches!(c.status(), Status::Unproven { .. })
         {
             c.strangers.clear();
+            let roster = c.group.as_ref().map(Member::roster);
+            let people = roster.iter().flat_map(Roster::people);
+            c.vouched = people.map(str::to_owned).collect();
             c.dirty = true;
         }
         self.finish(now, Out::default())

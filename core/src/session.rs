@@ -869,11 +869,17 @@ impl Handle {
 
     /// The person has looked at who is new
     /// ([`crate::wire::Access::Unproven`]) and says that it is right.
-    pub async fn accept(&self, channel: &str) -> Result<()> {
+    /// `strangers`: those they were shown. Where somebody else has come since,
+    /// this is refused (`enc_not_now`), and they have to look again.
+    pub async fn accept(&self, channel: &str, strangers: &[String]) -> Result<String> {
+        let strangers = people(strangers)?;
         let id = channel.to_owned();
-        self.press(channel, |_| Wish::Accept { channel: id })
-            .await
-            .map(drop)
+        self.press(channel, |act| Wish::Accept {
+            act,
+            channel: id,
+            strangers,
+        })
+        .await
     }
 
     /// Lets go of a channel that is missing or closed, with all that could be

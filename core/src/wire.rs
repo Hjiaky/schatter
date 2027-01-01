@@ -1140,7 +1140,8 @@ pub struct Message {
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub shut: Option<Shut>,
     /// Of one that was opened there: the stretch of the channel's life it was
-    /// written in, which rises with the order of the messages.
+    /// written in, which rises with the order of the messages. Of one without
+    /// a key ([`Shut::NoKey`]) what its author says it was.
     #[serde(skip)]
     pub epoch: Option<schatter_mls::At>,
 }
@@ -1520,7 +1521,8 @@ pub enum Access {
     },
     /// The server no longer has what happened while this device was away, and
     /// these people are new since. It can be read; nothing is written until
-    /// the person says that this is right ([`crate::Handle::accept`]).
+    /// the person says that this is right ([`crate::Handle::accept`], with
+    /// the names they were shown).
     Unproven {
         strangers: Vec<String>,
     },
@@ -1598,6 +1600,9 @@ pub struct Encrypted {
     pub waiting: Vec<String>,
     /// For a keeper: whom a repair lets in again, oneself included.
     pub repair: Vec<String>,
+    /// From where on this device can read: for [`crate::State::older`].
+    #[serde(skip)]
+    pub reads_from: Option<schatter_mls::At>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1639,17 +1644,16 @@ pub struct Line {
     pub what: What,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum What {
     LetIn {
         by: String,
         who: Vec<String>,
     },
-    /// `by` is a keeper whose device did it, which may have been asked to by
-    /// the server, after a kick for one. `None`: somebody else's was asked.
+    /// "is no longer in this channel", and by whom is not said: the device that
+    /// did it may have been asked to by the server, and nobody can tell.
     TakenOut {
-        by: Option<String>,
         who: Vec<String>,
     },
     Device {
@@ -1700,6 +1704,8 @@ pub enum Trouble {
 pub enum News {
     /// Whenever anything of it changed.
     Channel(Encrypted),
+    /// Each as it happens, and those that are kept once more with every
+    /// connection: [`crate::State`] has each once.
     Line {
         channel: String,
         line: Line,
@@ -2632,6 +2638,7 @@ mod passed_on {
             keeper: true,
             waiting: Vec::new(),
             repair: vec![user.clone()],
+            reads_from: None,
         }));
         let expected = serde_json::json!({"t": "encrypted", "e": "channel", "channel": channel,
             "name": "plans", "access": {"is": "broken", "why": "set_back"}, "missing": false,

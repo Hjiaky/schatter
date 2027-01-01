@@ -2054,14 +2054,14 @@ It holds the server to what the server holds clients to:
   - **The disk.** Each thing is a file, written beside the old one, synced and renamed over it, and only then is
     anything sent. If that fails nothing is sent, and the channels are `Broken` until the next connection begins
     again from the disk. Files are sealed with the program's key if it gave one, and those that were not are
-    sealed when they are next opened. One sealed with another key than it gave is left alone
-    (`Trouble::Locked`), one that does not read is put aside as `.bad`, and a device that does not read begins
+    sealed when they are next opened. Unless a sealed file opens with the key it gave,
+    nothing in the folder is touched (`Trouble::Locked`); one that does not read beside those that do is put aside as `.bad`, and a device that does not read begins
     anew with the keys it had. The folder has a lock: a second program gets `Trouble::InUse`.
   - **What ends a channel.** A signed `mls_gone` that is not from before this person came in closes it; its text
     keys go after 30 days, if the program connects to that server by then. One's own leaving or deleting
     removes all of it once the server has confirmed. Anything else that makes it go (a `ready` without it, a
     `channel_deleted`, the feature no longer listed, no answer to `mls_hello` in 30 seconds) is *missing*, and
-    the keys stay. For a server that is taken off the list a program calls `Devices::forget`.
+    the keys stay. A server that is only taken off the list keeps its keys; `Devices::forget` is for an explicit wish.
   - **Work and threads.** A step that changes a group runs on tokio's blocking threads, one at a time for each
     session, and no frame is read meanwhile; 64 commits are taken from one answer, and the rest is asked for
     again. Besides, there are the threads of `rayon` (see "What the library does by itself").
@@ -2072,7 +2072,14 @@ It holds the server to what the server holds clients to:
     So `State` keeps the channel over a lost connection and every `ready` until `mls_ready` has answered (or 30
     seconds went by), and afterwards `State::encrypted` still has it, as there, missing, or closed with how and
     by whom. Only one the person was never in is not there at all.
-  - Lines are kept in memory, 100 a channel, and are gone when the program ends.
+  - **Lines** ("Olivia let Mo in") are kept in the same folder, the newest 200 of a channel, and go with its keys.
+    That somebody was taken out names nobody: the device that did it may have been asked to by the server.
+  - **A device that was taken back** from another one says so at once (`no_device`, `ref` `mls_device`, as at each
+    connection after it) and writes nothing more. `Devices::renew` lets go of the device's own file alone: the next
+    session is a new device with the text keys, the lines and the rest. Whoever the person had not said yes to
+    stays `Unproven` (`Machine::open`). The same holds where that file was damaged.
+  - **A list is signed** (letting in, taking out, leaving) as the server gives it at the press (`acl_get`), but
+    for what the press is about, and not at all where it lacks somebody who is in the group.
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
   log of at most 2000 messages per channel, of at most 24 channels as the
@@ -5055,6 +5062,11 @@ numbers:
       4096 bytes `limits.meta` names. The server takes 8192 for these; a
       client has to know that.
 
+    And on the side of the core:
+    - A keeper who lets somebody in, or takes somebody out, signs the server's list as they last heard it, with
+      that change. A server can have a name signed onto it that way. Who is on the list gets sealed bytes and
+      no key: that takes the keeper's own commit, which names whom they pressed for.
+    - The keys of a channel that ended go after 30 days only if the program connects to that server by then.
 45. Encrypted channels (see
     [Encrypted channels](#encrypted-channels-a-trial)), as somebody who did not write them
     left them. The tests named here are in `mls/tests/hostile.rs` and `mls/src/crafted.rs`; those of what

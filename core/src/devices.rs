@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::identity::{Identity, random_bytes};
-use crate::wire::{Ended, Trouble};
+use crate::wire::{Ended, Line, Trouble, What};
 
 /// One program's devices: one for each of its identities on each server.
 /// One of these for the whole program, handed to every session
@@ -88,9 +88,11 @@ impl Devices {
         self.path(server, user).join(DEVICE).exists()
     }
 
-    /// Deletes all that is kept of an identity on a server, keys and all: for
-    /// a server the person took off their list. Whoever leaves one by
-    /// [`crate::wire::Action::Leave`] need not ask for it.
+    /// Deletes all that is kept of an identity on a server, keys and all: where
+    /// the person asked for just that. **Not for a server that is taken off
+    /// the list**: they are a member there still, and the history has to be
+    /// there when they add it again. Whoever leaves one by
+    /// [`crate::wire::Action::Leave`] need not ask for it either.
     pub async fn forget(&self, server: &str, user: &str) -> io::Result<()> {
         if !proto::is_hex(server, 64) || !proto::is_hex(user, 64) {
             return Ok(());
@@ -106,16 +108,52 @@ impl Devices {
         }
     }
 
+    /// "Use this device again", after it was taken back from another one
+    /// (`no_device`): with the next session it is a new device, which can
+    /// still read what this one could. Connect anew afterwards. Whoever the
+    /// person had not said yes to ([`crate::wire::Access::Unproven`]) is asked
+    /// about again.
+    pub async fn renew(&self, server: &str, user: &str) -> Result<(), Trouble> {
+        if !proto::is_hex(server, 64) || !proto::is_hex(user, 64) {
+            return Ok(());
+        }
+        let slot = self.slot(server, user);
+        let mut place = slot.lock_owned().await;
+        place.session = place.session.wrapping_add(1);
+        let (devices, server, user) = (self.clone(), server.to_owned(), user.to_owned());
+        let done = tokio::task::spawn_blocking(move || match place.room.take() {
+            // Without its device's file the folder is a new device's, which
+            // takes over the rest: what can be read, and who is still to be
+            // looked at.
+            Some(room) => room.folder.put(DEVICE, None),
+            None => devices.folder(&server, &user)?.put(DEVICE, None),
+        });
+        done.await.unwrap_or(Err(Trouble::Storage))
+    }
+
+    fn folder(&self, server: &str, user: &str) -> Result<Folder, Trouble> {
+        let bound = format!("schatter-store-v1\n{server}\n{user}");
+        Folder::open(self.path(server, user), self.0.key.clone(), bound)
+    }
+
     /// Opens what there is, or begins a new device.
     pub(crate) fn open(&self, me: &Identity, server: &str, now: i64) -> Result<Room, Trouble> {
-        let folder = Folder::open(self.path(server, me.id()), self.0.key.clone(), {
-            format!("schatter-store-v1\n{server}\n{}", me.id())
-        })?;
+        let folder = self.folder(server, me.id())?;
         let mut stored = folder.read()?;
-        let more = stored
+        let more: More = stored
             .remove(MORE)
             .and_then(|text| serde_json::from_slice(&text).ok())
             .unwrap_or_default();
+        let mut lines = BTreeMap::new();
+        stored.retain(|key, text| {
+            let of = key.strip_prefix("lines/");
+            if let Some(channel) = of
+                && let Ok(all) = serde_json::from_slice::<Vec<KeptLine>>(text)
+            {
+                lines.insert(channel.to_owned(), all);
+            }
+            of.is_none()
+        });
         let machine = |stored: &BTreeMap<String, Zeroizing<Vec<u8>>>| {
             let signer = me.clone();
             let stored = stored.iter().map(|(k, v)| (k.clone(), v.clone()));
@@ -126,7 +164,7 @@ impl Devices {
             // The device is lost, and with it its place in every group. What
             // it could read it still can, and it comes in anew.
             Err(MlsError::Damaged) => {
-                stored.retain(|key, _| key.starts_with("keys/"));
+                stored.remove(DEVICE);
                 machine(&stored)
             }
             made => made,
@@ -137,6 +175,7 @@ impl Devices {
             folder,
             more,
             written: Written::default(),
+            lines,
         };
         room.write(&out.store)?;
         Ok(room)
@@ -160,15 +199,59 @@ pub(crate) struct More {
     pub devices: BTreeSet<String>,
 }
 
+/// A line of a channel, as it is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct KeptLine {
+    at: i64,
+    epoch: Option<At>,
+    what: What,
+}
+
 /// A device on one server: the machine, and its disk.
 pub(crate) struct Room {
     pub machine: Machine,
     folder: Folder,
     pub more: More,
     pub written: Written,
+    /// The last lines of each channel. They go with its keys.
+    lines: BTreeMap<String, Vec<KeptLine>>,
 }
 
 impl Room {
+    /// Adds lines to those of a channel, and writes them down.
+    pub fn add_lines(&mut self, channel: &str, new: &[Line]) -> Result<(), Trouble> {
+        // Of one that was let go of in the same step nothing is kept.
+        if !self.machine.channels().any(|c| c == channel) {
+            return Ok(());
+        }
+        let lines = self.lines.entry(channel.to_owned()).or_default();
+        lines.extend(new.iter().map(|line| KeptLine {
+            at: line.at,
+            epoch: line.epoch,
+            what: line.what.clone(),
+        }));
+        let over = lines.len().saturating_sub(crate::state::MAX_LINES);
+        lines.drain(..over);
+        let text = serde_json::to_vec(lines).map_err(|_| Trouble::Storage)?;
+        self.folder.put(&format!("lines/{channel}"), Some(&text))
+    }
+
+    pub fn lines(&self) -> Vec<(String, Line)> {
+        let all = self.lines.iter();
+        all.flat_map(|(channel, lines)| {
+            lines.iter().map(|line| {
+                let line = Line {
+                    at: line.at,
+                    after: 0,
+                    epoch: line.epoch,
+                    what: line.what.clone(),
+                };
+                (channel.clone(), line)
+            })
+        })
+        .collect()
+    }
+
     /// Does something with the machine and writes down what it says, all of
     /// it, before anybody hears of the rest.
     pub fn step<T>(
@@ -184,6 +267,10 @@ impl Room {
         for put in all {
             self.folder
                 .put(&put.key, put.value.as_ref().map(|v| v.as_slice()))?;
+            if let (Some(channel), None) = (put.key.strip_prefix("keys/"), &put.value) {
+                self.lines.remove(channel);
+                self.folder.put(&format!("lines/{channel}"), None)?;
+            }
         }
         Ok(())
     }
@@ -252,7 +339,7 @@ fn trouble(_: io::Error) -> Trouble {
 fn known(name: &str) -> Option<String> {
     match name.split_once('-') {
         None => (name == DEVICE || name == MORE).then(|| name.to_owned()),
-        Some((kind @ ("group" | "keys"), id)) if proto::is_enc_channel(id) => {
+        Some((kind @ ("group" | "keys" | "lines"), id)) if proto::is_enc_channel(id) => {
             Some(format!("{kind}/{id}"))
         }
         Some(_) => None,
@@ -292,8 +379,15 @@ impl Folder {
 
     /// All there is. What lies there unsealed though there is a key now is
     /// sealed.
+    ///
+    /// Nothing is touched before it is known that the key is the right one,
+    /// and that is known from a sealed file that opens with it. Where none
+    /// does, the keyring may have answered late or with another key, and what
+    /// does not open is whole ([`Trouble::Locked`]).
     fn read(&self) -> Result<BTreeMap<String, Zeroizing<Vec<u8>>>, Trouble> {
         let mut all = BTreeMap::new();
+        let (mut plain, mut shut, mut damaged) = (Vec::new(), Vec::new(), Vec::new());
+        let mut right = false;
         for entry in fs::read_dir(&self.dir).map_err(trouble)? {
             let entry = entry.map_err(trouble)?;
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -309,20 +403,26 @@ impl Folder {
                 .map_err(trouble)?;
             match self.unpack(&key, &bytes) {
                 Some((value, sealed)) => {
-                    if !sealed && self.key.is_some() {
-                        self.put(&key, Some(&value))?;
+                    right |= sealed;
+                    if !sealed {
+                        plain.push(key.clone());
                     }
                     all.insert(key, value);
                 }
-                // Sealed with another key than the one there is, or none:
-                // nothing new is begun in its place.
-                None if key == DEVICE && bytes.first() == Some(&1) => {
-                    return Err(Trouble::Locked);
-                }
-                // Damaged. Put aside and not written over.
-                None => {
-                    let _ = fs::rename(entry.path(), entry.path().with_extension("bad"));
-                }
+                None if bytes.first() == Some(&1) => shut.push(entry.path()),
+                None => damaged.push(entry.path()),
+            }
+        }
+        if !shut.is_empty() && !right {
+            return Err(Trouble::Locked);
+        }
+        // Put aside and not written over.
+        for path in shut.into_iter().chain(damaged) {
+            let _ = fs::rename(&path, path.with_extension("bad"));
+        }
+        if self.key.is_some() {
+            for key in plain {
+                self.put(&key, all.get(&key).map(|v| v.as_slice()))?;
             }
         }
         Ok(all)
@@ -465,6 +565,50 @@ mod tests {
             assert_eq!(folder.read().err(), Some(Trouble::Locked));
             assert!(dir.join(DEVICE).exists());
         }
+        // Whatever lies beside what cannot be opened, whichever comes first,
+        // and where the device itself is gone or lies open.
+        let id = "ab".repeat(16);
+        let names = [
+            DEVICE,
+            MORE,
+            &keys,
+            &format!("group/{id}"),
+            &format!("lines/{id}"),
+        ];
+        let whole = open(&dir, Some([1; 32])).unwrap();
+        for name in names {
+            whole.put(name, Some(b"secret")).unwrap();
+        }
+        drop(whole);
+        for state in 0..3 {
+            let first = fs::read(dir.join(DEVICE)).unwrap();
+            match state {
+                1 => fs::write(dir.join(DEVICE), b"\0secret").unwrap(),
+                2 => fs::remove_file(dir.join(DEVICE)).unwrap(),
+                _ => {}
+            }
+            let there = || {
+                let all = fs::read_dir(&dir).unwrap();
+                let all = all.map(|e| e.unwrap().path());
+                all.map(|p| (fs::read(&p).unwrap(), p))
+                    .collect::<BTreeSet<_>>()
+            };
+            let before = there();
+            for key in [None, Some([2; 32])] {
+                let folder = open(&dir, key).unwrap();
+                assert_eq!(folder.read().err(), Some(Trouble::Locked), "{state}");
+                assert!(there() == before, "{state}: something was touched");
+            }
+            fs::write(dir.join(DEVICE), first).unwrap();
+        }
+        let folder = open(&dir, Some([1; 32])).unwrap();
+        assert_eq!(folder.read().unwrap().len(), names.len());
+        for name in &names[1..] {
+            if *name != keys {
+                folder.put(name, None).unwrap();
+            }
+        }
+        drop(folder);
         // One damaged, or put in another's place, is put aside.
         let folder = open(&dir, Some([1; 32])).unwrap();
         fs::copy(dir.join(DEVICE), folder.path(&keys)).unwrap();

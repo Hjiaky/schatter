@@ -14,7 +14,7 @@
 //! computes and writes to the disk; what it has to send leaves only when
 //! that is done.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use schatter_mls::machine::{Came, Kind, NotSealed, Opened, Shut as MlsShut, Why};
@@ -67,7 +67,7 @@ const SLACK: i64 = 10 * 60 * 1000;
 
 /// What a program asks of its encrypted channels, through a
 /// [`crate::Handle`].
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum Wish {
     Say(Unsent),
     /// Makes one.
@@ -101,7 +101,9 @@ pub(crate) enum Wish {
         channel: String,
     },
     Accept {
+        act: String,
         channel: String,
+        strangers: Vec<String>,
     },
     Forget {
         channel: String,
@@ -109,6 +111,19 @@ pub(crate) enum Wish {
     RemoveDevice {
         key: String,
     },
+}
+
+impl Wish {
+    /// The id and the channel of a press that waits for those before it.
+    fn pressed(&self) -> Option<(&str, &str)> {
+        match self {
+            Wish::LetIn { act, channel, .. }
+            | Wish::TakeOut { act, channel, .. }
+            | Wish::Leave { act, channel }
+            | Wish::Keepers { act, channel, .. } => Some((act, channel)),
+            _ => None,
+        }
+    }
 }
 
 /// Something written, until the server has it.
@@ -220,7 +235,6 @@ impl Known {
         }
         if !change.gone.is_empty() {
             lines.push(What::TakenOut {
-                by: self.keepers.contains(by).then(|| by.clone()),
                 who: change.gone.clone(),
             });
         }
@@ -358,8 +372,20 @@ pub(crate) struct Enc {
 
     unsent: VecDeque<Unsent>,
     later: VecDeque<Later>,
+    /// Lines that are to be written down.
+    new_lines: Vec<(String, Line)>,
     acts: HashMap<String, Then>,
+    /// Presses that wait for a channel's list, as the server has it now: it is
+    /// signed but for what they are about. And since when.
+    asking: HashMap<String, (Wish, i64)>,
     presses: HashMap<String, Press>,
+    /// This device was taken back from another one: nothing more is written
+    /// with it.
+    taken_back: bool,
+    /// Presses that wait for the one before them, and since when.
+    queue: Vec<(String, Wish, i64)>,
+    /// The one that is being tried.
+    trying: Option<(Wish, i64)>,
 
     /// Channels whose unread messages are still to be counted, and those
     /// that were.
@@ -399,8 +425,13 @@ impl Enc {
             mods: HashSet::new(),
             unsent: VecDeque::new(),
             later: VecDeque::new(),
+            new_lines: Vec::new(),
             acts: HashMap::new(),
+            asking: HashMap::new(),
             presses: HashMap::new(),
+            taken_back: false,
+            queue: Vec::new(),
+            trying: None,
             to_count: VecDeque::new(),
             counted: HashSet::new(),
             left: COUNT_ALL,
@@ -440,6 +471,7 @@ impl Enc {
             Ok(Err(why)) => return self.trouble(why),
             Err(_) => return self.trouble(Trouble::Storage),
         }
+        let lines = self.with(|room| Ok(room.lines())).await;
         let served = self.served;
         self.step(move |machine, now| {
             machine.disconnected();
@@ -458,17 +490,35 @@ impl Enc {
             }
         }
         self.look_at_all().await;
+        // After the channels they stand in.
+        for (channel, line) in lines.unwrap_or_default() {
+            self.news(News::Line { channel, line });
+        }
+    }
+
+    /// This device is no longer one of its person's. What is written from
+    /// here on is refused, and so is what waited.
+    fn take_back(&mut self) {
+        self.taken_back = true;
+        self.refuse_all("no_device", "This device was taken back.");
     }
 
     fn trouble(&mut self, why: Trouble) {
         self.slot = None;
         self.news(News::Trouble { why });
-        for unsent in std::mem::take(&mut self.unsent) {
-            self.refuse(
-                &unsent.id,
-                "enc_closed",
-                "This device cannot keep its keys.",
-            );
+        self.refuse_all("enc_closed", "This device cannot keep its keys.");
+    }
+
+    fn refuse_all(&mut self, code: &str, message: &str) {
+        let unsent = std::mem::take(&mut self.unsent).into_iter().map(|u| u.id);
+        let presses = self.presses.drain().map(|(_, p)| p.act);
+        let queue = std::mem::take(&mut self.queue).into_iter();
+        let queue = queue.filter_map(|(_, wish, _)| Some(wish.pressed()?.0.to_owned()));
+        let asking = self.asking.drain();
+        let asking = asking.filter_map(|(_, (wish, _))| Some(wish.pressed()?.0.to_owned()));
+        let all: Vec<String> = unsent.chain(presses).chain(queue).chain(asking).collect();
+        for id in all {
+            self.refuse(&id, code, message);
         }
     }
 
@@ -537,17 +587,30 @@ impl Enc {
             .with(move |room| room.step(|machine| what(machine, now)))
             .await?;
         // What the steps after this one lead to is done in `settle`.
-        self.take_in(out);
+        self.take_in(out).await;
         Some(answer)
     }
 
-    fn take_in(&mut self, out: Out) {
+    /// Sends and tells what was written down.
+    async fn take_in(&mut self, out: Out) {
         self.wake = out.wake;
         for request in &out.send {
             self.push(request);
         }
         for told in out.tell {
             self.say(told);
+        }
+        let mut lines: BTreeMap<String, Vec<Line>> = BTreeMap::new();
+        for (channel, line) in std::mem::take(&mut self.new_lines) {
+            lines.entry(channel).or_default().push(line);
+        }
+        if !lines.is_empty() {
+            self.with(move |room| {
+                lines
+                    .iter()
+                    .try_for_each(|(channel, lines)| room.add_lines(channel, lines))
+            })
+            .await;
         }
     }
 
@@ -639,14 +702,16 @@ impl Enc {
     }
 
     fn line(&mut self, channel: &str, epoch: Option<At>, what: What) {
+        let line = Line {
+            at: now_ms(),
+            after: 0,
+            epoch,
+            what,
+        };
+        self.new_lines.push((channel.to_owned(), line.clone()));
         self.news(News::Line {
             channel: channel.to_owned(),
-            line: Line {
-                at: now_ms(),
-                after: 0,
-                epoch,
-                what,
-            },
+            line,
         });
     }
 
@@ -732,10 +797,12 @@ impl Enc {
                 })?;
                 let name = room.more.names.get(&id).cloned();
                 let ended = room.more.ended.get(&id).map(|(_, why)| why.clone());
-                Ok((status, readers, me, repair, name.unwrap_or_default(), ended))
+                let from = room.machine.reads_from(&id);
+                let name = name.unwrap_or_default();
+                Ok((status, readers, me, repair, name, ended, from))
             })
             .await;
-        let Some((status, readers, me, repair, name, ended)) = seen else {
+        let Some((status, readers, me, repair, name, ended, reads_from)) = seen else {
             return;
         };
         if status.is_none() {
@@ -810,6 +877,7 @@ impl Enc {
             code: code.unwrap_or_default(),
             waiting,
             repair,
+            reads_from,
         };
         if self.told.get(&channel) != Some(&now) {
             if now.access == Access::Open && self.counted.insert(channel.clone()) {
@@ -915,9 +983,15 @@ impl Enc {
                     let people = people.filter_map(|s| s.strip_prefix("u:"));
                     let people = people.filter(|u| proto::is_hex(u, 64));
                     let people = people.take(schatter_mls::rules::MAX_PEOPLE);
-                    let list = people.map(str::to_owned).collect();
-                    self.lists.insert(channel.clone(), list);
+                    let list: Vec<String> = people.map(str::to_owned).collect();
+                    self.lists.insert(channel.clone(), list.clone());
                     self.look_at(channel.clone()).await;
+                    let channel = channel.clone();
+                    if let Some((wish, since)) = self.asking.remove(&channel) {
+                        self.with_list(wish, since, list).await;
+                        self.settle(Some(&channel)).await;
+                        self.next_presses(&channel).await;
+                    }
                 }
             }
             Frame::Message { m } if proto::is_enc_channel(&m.channel) => {
@@ -1057,7 +1131,13 @@ impl Enc {
                 }
                 about = Some(channel.clone());
             }
-            Mls::MlsDevice { .. } => {}
+            Mls::MlsDevice { device, gone } => {
+                let here = self.own.iter().find(|d| d.here);
+                if *gone && here.is_some_and(|d| d.key == device.device.key) {
+                    self.refuse("mls_device", "no_device", "This device was taken back.");
+                    self.take_back();
+                }
+            }
         }
         let whole = matches!(frame, Mls::MlsReady { .. });
         self.step(move |machine, now| ((), machine.take(frame, now)))
@@ -1067,6 +1147,9 @@ impl Enc {
             self.again = 0;
         }
         self.settle(about.as_deref()).await;
+        if let Some(channel) = about {
+            self.next_presses(&channel).await;
+        }
     }
 
     /// Channels this device was to make, and the server does not have: what
@@ -1250,6 +1333,9 @@ impl Enc {
             self.look_at(id).await;
             return Some(frame);
         }
+        if id == "mls_device" && code == "no_device" {
+            self.take_back();
+        }
         // Of what goes on between the groups and the server a person hears
         // nothing. That a device is one too many they do.
         if id.starts_with("mls_") && !id.starts_with("mls_device") {
@@ -1330,7 +1416,11 @@ impl Enc {
                 false
             }
             Opened::Shut { why } => {
+                let outer = m.meta.as_deref().and_then(Outer::read);
                 close(m, shut_of(why));
+                if why == MlsShut::NoKey {
+                    m.epoch = outer.map(|o| o.of.unwrap_or(o.at));
+                }
                 true
             }
         }
@@ -1560,8 +1650,62 @@ impl Enc {
 
     // ------------------------------------------------------------- writing
 
-    /// What a program wants.
+    /// What a program wants. Presses of one channel are done one after the
+    /// other.
     pub async fn wish(&mut self, wish: Wish) {
+        if let Some((_, channel)) = wish.pressed() {
+            let channel = channel.to_owned();
+            // What it does is worked out from who is in by then.
+            let busy = self.is_busy(&channel);
+            if busy && self.queue.len() < MAX_UNSENT {
+                self.queue.push((channel, wish, now_ms()));
+                return;
+            }
+        }
+        self.try_wish(wish, now_ms()).await;
+    }
+
+    fn is_busy(&self, channel: &str) -> bool {
+        self.presses.contains_key(channel)
+            || self.asking.contains_key(channel)
+            || self.queue.iter().any(|(of, ..)| of == channel)
+    }
+
+    /// Goes on with the presses that waited for a channel.
+    async fn next_presses(&mut self, channel: &str) {
+        let all = std::mem::take(&mut self.queue);
+        let (now, later) = all.into_iter().partition(|(of, ..)| of == channel);
+        self.queue = later;
+        let now: Vec<_> = now;
+        for (of, wish, since) in now {
+            match self.is_busy(&of) {
+                true => self.queue.push((of, wish, since)),
+                false => self.try_wish(wish, since).await,
+            }
+        }
+    }
+
+    async fn try_wish(&mut self, wish: Wish, since: i64) {
+        let id = match &wish {
+            Wish::Say(unsent) => Some(&unsent.id),
+            Wish::Create { act, .. } | Wish::Restart { act, .. } => Some(act),
+            _ => None,
+        };
+        if self.taken_back
+            && let Some(id) = id.map(String::as_str).or(wish.pressed().map(|p| p.0))
+        {
+            let id = id.to_owned();
+            return self.refuse(&id, "no_device", "This device was taken back.");
+        }
+        if let Some((act, channel)) = wish.pressed() {
+            let told = self.told.get(channel).map(|c| &c.access);
+            let leaves = matches!(wish, Wish::Leave { .. });
+            if !leaves && matches!(told, Some(Access::Unproven { .. })) {
+                let act = act.to_owned();
+                return self.refuse(&act, "enc_not_now", "Look at who is new first.");
+            }
+        }
+        self.trying = wish.pressed().is_some().then(|| (wish.clone(), since));
         let about = match wish {
             Wish::Say(unsent) => {
                 // Said again under the same id: once is enough.
@@ -1579,21 +1723,8 @@ impl Enc {
                 self.create(act, channel.clone(), name).await;
                 channel
             }
-            Wish::LetIn {
-                act,
-                channel,
-                users,
-            } => {
-                self.change(act, channel.clone(), users, true).await;
-                channel
-            }
-            Wish::TakeOut {
-                act,
-                channel,
-                users,
-            } => {
-                self.change(act, channel.clone(), users, false).await;
-                channel
+            Wish::LetIn { .. } | Wish::TakeOut { .. } | Wish::Leave { .. } => {
+                return self.ask_list(wish, since);
             }
             Wish::Keepers {
                 act,
@@ -1620,23 +1751,30 @@ impl Enc {
                 self.restart(act, channel.clone(), without).await;
                 channel
             }
-            Wish::Leave { act, channel } => {
-                let me = self.me.id().to_owned();
-                let mut list = self.people(&channel);
-                // Not knowing who is in, it would sign that nobody is.
-                if !list.contains(&me) {
-                    return self.refuse(&act, "enc_not_now", "You are not in this channel.");
+            Wish::Accept {
+                act,
+                channel,
+                strangers,
+            } => {
+                self.look_at(channel.clone()).await;
+                let now = self.told.get(&channel).map(|c| &c.access);
+                let all = match now {
+                    Some(Access::Unproven { strangers: now }) => {
+                        now.iter().all(|u| strangers.contains(u))
+                    }
+                    _ => false,
+                };
+                if !all {
+                    return self.refuse(&act, "enc_not_now", "Somebody else is new as well.");
                 }
-                list.retain(|u| *u != me);
-                let signed = self.sign_list(&act, &channel, &list);
-                self.acts.insert(act, Then::Forget(channel.clone()));
-                self.send_act(signed, None);
-                channel
-            }
-            Wish::Accept { channel } => {
                 let id = channel.clone();
-                self.step(move |machine, now| ((), machine.accept(&id, now)))
+                let done = self
+                    .step(move |machine, now| ((), machine.accept(&id, now)))
                     .await;
+                match done {
+                    Some(()) => self.tell.push_back(Frame::Acted { id: act }),
+                    None => self.refuse(&act, "enc_closed", "This device cannot keep that."),
+                }
                 channel
             }
             Wish::Forget { channel } => return self.let_go(channel).await,
@@ -1651,13 +1789,85 @@ impl Enc {
         self.settle(Some(&about)).await;
     }
 
-    /// Everybody who is in a channel or on its list, as far as is known.
-    fn people(&self, channel: &str) -> Vec<String> {
-        let Some(told) = self.told.get(channel) else {
-            return Vec::new();
+    /// Asks for the list a press changes.
+    fn ask_list(&mut self, wish: Wish, since: i64) {
+        let Some((act, channel)) = wish.pressed() else {
+            return;
         };
-        let readers = told.readers.iter().map(|r| r.user.clone());
-        readers.chain(told.waiting.iter().cloned()).collect()
+        let (act, channel) = (act.to_owned(), channel.to_owned());
+        let me = self.me.id();
+        let told = self.told.get(&channel);
+        let may = match &wish {
+            Wish::LetIn { .. } => told.is_some_and(|c| c.keeper),
+            // Nobody can take themselves out of a group: that is to leave.
+            Wish::TakeOut { users, .. } => {
+                told.is_some_and(|c| c.keeper) && !users.iter().any(|u| u == me)
+            }
+            _ => told.is_some_and(|c| !c.readers.is_empty()),
+        };
+        if !may {
+            return self.refuse(&act, "enc_not_now", "That is not possible as things stand.");
+        }
+        self.push(&Request::AclGet {
+            channel: channel.clone(),
+        });
+        self.asking.insert(channel, (wish, since));
+    }
+
+    /// The list a press waited for is here. It is signed but for what the
+    /// press is about, and not at all where it lacks somebody who is in: that
+    /// would take them out with this person's signature.
+    async fn with_list(&mut self, wish: Wish, since: i64, mut list: Vec<String>) {
+        let (act, channel, users, come) = match &wish {
+            Wish::LetIn {
+                act,
+                channel,
+                users,
+            } => (act, channel, users.clone(), true),
+            Wish::TakeOut {
+                act,
+                channel,
+                users,
+            } => (act, channel, users.clone(), false),
+            Wish::Leave { act, channel } => (act, channel, vec![self.me.id().to_owned()], false),
+            _ => return,
+        };
+        let (act, channel) = (act.clone(), channel.clone());
+        let readers = self.told.get(&channel).map_or(&[][..], |c| &c.readers);
+        let goes = |user: &String| !come && users.contains(user);
+        let whole = readers
+            .iter()
+            .all(|r| goes(&r.user) || list.contains(&r.user));
+        if readers.is_empty() || !whole {
+            return self.refuse(&act, "enc_not_now", "Try again in a moment.");
+        }
+        let inside = |user: &String| readers.iter().any(|r| r.user == *user);
+        let only_list = users.iter().all(|u| inside(u) == come);
+        if come {
+            list.extend(users.iter().cloned());
+        } else {
+            list.retain(|u| !users.contains(u));
+        }
+        let signed = self.sign_list(&act, &channel, &list);
+        if matches!(wish, Wish::Leave { .. }) {
+            self.acts.insert(act, Then::Forget(channel));
+            return self.send_act(signed, None);
+        }
+        // Where nobody in the group changes, the list alone.
+        if only_list {
+            return self.send_act(signed, None);
+        }
+        let (id, people) = (channel.clone(), users.clone());
+        let what = match come {
+            true => Pressed::LetIn,
+            false => Pressed::TakeOut,
+        };
+        self.trying = Some((wish, since));
+        self.press(act, &channel, what, users, move |machine, now| match come {
+            true => machine.let_in(&id, &people, signed, now),
+            false => machine.take_out(&id, &people, signed, now),
+        })
+        .await;
     }
 
     /// The signed action that makes the server's list what it is to be.
@@ -1716,7 +1926,7 @@ impl Enc {
         let Some((Some(state), out, name)) = made else {
             return self.refuse(&act, "enc_closed", "No channel can be made here.");
         };
-        self.take_in(out);
+        self.take_in(out).await;
         let Ok(hash) = schatter_mls::Founding::hash(&state) else {
             return self.refuse(&act, "enc_closed", "No channel can be made here.");
         };
@@ -1727,38 +1937,6 @@ impl Enc {
         let signed = self.sign_act(&act, text.to_string());
         self.acts.insert(act, Then::Made(channel));
         self.send_act(signed, Some(&state));
-    }
-
-    /// Lets people in, or takes them out. Where that changes nobody in the
-    /// group, the list alone.
-    async fn change(&mut self, act: String, channel: String, users: Vec<String>, come: bool) {
-        let told = self.told.get(&channel).filter(|c| c.keeper);
-        // Nobody can take themselves out of a group.
-        let Some(told) = told.filter(|_| come || !users.iter().any(|u| u == self.me.id())) else {
-            return self.refuse(&act, "enc_not_now", "Only a keeper can do that.");
-        };
-        let inside = |user: &String| told.readers.iter().any(|r| r.user == *user);
-        let only_list = users.iter().all(|u| inside(u) == come);
-        let mut list = self.people(&channel);
-        if come {
-            list.extend(users.iter().cloned());
-        } else {
-            list.retain(|u| !users.contains(u));
-        }
-        let signed = self.sign_list(&act, &channel, &list);
-        if only_list {
-            return self.send_act(signed, None);
-        }
-        let (id, people) = (channel.clone(), users.clone());
-        let what = match come {
-            true => Pressed::LetIn,
-            false => Pressed::TakeOut,
-        };
-        self.press(act, &channel, what, users, move |machine, now| match come {
-            true => machine.let_in(&id, &people, signed, now),
-            false => machine.take_out(&id, &people, signed, now),
-        })
-        .await;
     }
 
     async fn restart(&mut self, act: String, channel: String, without: Vec<String>) {
@@ -1807,11 +1985,29 @@ impl Enc {
             })
             .await;
         if done != Some(true) {
+            // Where the disk failed, all that waited was answered with that.
+            if !self.presses.contains_key(channel) {
+                return;
+            }
             match before {
                 Some(before) => self.presses.insert(channel.to_owned(), before),
                 None => self.presses.remove(channel),
             };
+            // A keeper in an open channel is refused for one reason: the
+            // group is still at work on the press before.
+            let told = self.told.get(channel);
+            let can = told.is_some_and(|c| c.keeper && c.access == Access::Open);
+            let can = can && self.slot.is_some();
+            if let Some((wish, since)) = self.trying.take()
+                && can
+                && now_ms() < since.saturating_add(PRESS_PATIENCE)
+            {
+                self.queue.push((channel.to_owned(), wish, since));
+                return;
+            }
             self.refuse(&act, "enc_not_now", "That is not possible as things stand.");
+        } else if let Some(before) = before {
+            self.refuse(&before.act, "enc_not_now", "Another press took its place.");
         }
     }
 
@@ -1862,7 +2058,7 @@ impl Enc {
                 continue;
             };
             let later = self.again;
-            self.take_in(out);
+            self.take_in(out).await;
             match sealed {
                 Ok(sealed) => {
                     let at = Outer::read(&sealed.meta).map(|o| o.at);
@@ -2103,7 +2299,9 @@ impl Enc {
     pub fn rest(&self) -> Option<Duration> {
         let slot = self.slot.is_some();
         let late = self.later.iter().filter(|l| l.held).map(|l| l.since);
-        let pressed = self.presses.values().map(|p| p.since);
+        let asking = self.asking.values().map(|(_, since)| *since);
+        let pressed = self.presses.values().map(|p| p.since).chain(asking);
+        let pressed = pressed.chain(self.queue.iter().map(|(.., since)| *since));
         let next = [
             self.wake.filter(|_| slot),
             self.hello.map(|at| at.saturating_add(PATIENCE)),
@@ -2137,6 +2335,16 @@ impl Enc {
             .filter(|(_, p)| now >= p.since.saturating_add(PRESS_PATIENCE))
             .map(|(channel, _)| channel.clone())
             .collect();
+        let patience = |since: i64| now >= since.saturating_add(PRESS_PATIENCE);
+        let late = self.asking.extract_if(|_, (_, since)| patience(*since));
+        let mut waited: Vec<Wish> = late.map(|(_, (wish, _))| wish).collect();
+        let late = self.queue.extract_if(.., |(.., since)| patience(*since));
+        waited.extend(late.map(|(_, wish, _)| wish));
+        for wish in waited {
+            if let Some((act, _)) = wish.pressed() {
+                self.refuse(act, "enc_not_now", "The server did not take it.");
+            }
+        }
         for channel in old {
             if let Some(press) = self.presses.remove(&channel) {
                 self.refuse(&press.act, "enc_not_now", "The server did not take it.");
