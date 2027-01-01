@@ -96,12 +96,12 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   back, and after a lost connection with the page open, when the server calls the conversation a
   channel: what is said in the head, what is marked, what becomes of a message that was on its way
   as the connection went, and that no text, file name or file is in a frame
-  or in the server's data directory; `SEALED_SHOTS=DIR` keeps pictures); `node e2e/encrypted.mjs` (17 steps: an
+  or in the server's data directory; `SEALED_SHOTS=DIR` keeps pictures); `node e2e/encrypted.mjs` (18 steps: an
   encrypted channel, with four people on six devices: made and let into with the keyboard alone,
   who comes sees nothing from before and who goes nothing from after, a second device, two windows
   of one browser of which the one that led is closed, a page loaded again in the middle of a change,
   a device removed and used again, a server set back to a backup and repaired, one that lost what
-  happened meanwhile, the owner who is not in it, a browser without Web Locks, and that no text is in a
+  happened meanwhile, somebody who leaves, the owner who is not in it, a browser without Web Locks, and that no text is in a
   frame or in the server's data directory; `ENCRYPTED_SHOTS=DIR` keeps pictures,
   `ENCRYPTED_LOUD=1` says how each page stood when it failed). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
   `node e2e/showcase.mjs`, which takes the pictures of the README (`docs/readme`) again.

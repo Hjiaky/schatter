@@ -3557,6 +3557,8 @@ The web client holds a server to what the Rust core does (see
     is one transaction, and nothing of it is sent before that is on the disk.
     If it cannot be stored, the worker ends and begins again from what is
     there, after 5 s and then twice as long each time, five times.
+    The list behind the bell and what is remembered of one's own messages
+    are kept without the words of such a channel.
   - Several windows of a browser are one device. The one that holds a Web Lock
     has the module; the others ask it over a `BroadcastChannel`. Its lock
     falls to the next when it goes. A browser without Web Locks, which a page

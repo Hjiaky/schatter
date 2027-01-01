@@ -301,7 +301,7 @@ try {
   await window2.getByTestId('readers-out-go').click();
   await window2.getByTestId(`reader-${adaId}`).waitFor({ state: 'detached' });
   await window2.keyboard.press('Escape');
-  await happened(olivia, 'Mo took Ada out');
+  await happened(olivia, 'Ada is no longer in this channel');
   await ada.getByTestId('channel-plans').waitFor({ state: 'detached' });
   await ada.getByTestId('encrypted-left').waitFor();
   must((await ada.getByTestId('composer').count()) === 0, 'who was writing there goes on writing in another channel');
@@ -398,6 +398,28 @@ try {
   await reads(window2, 'And on we go.');
   step('where the server no longer has what happened, who is new is named, and nothing is written before a yes');
 
+  // ---- Ada leaves by herself, and what she could read is gone from her browser
+  await openChannel(ada);
+  await reads(ada, 'Welcome, Ben.');
+  await ada.getByTestId('channel-seal').click();
+  await ada.getByTestId('leave').click();
+  await ada.getByTestId('readers-leave-go').click();
+  await ada.getByTestId('encrypted-left').waitFor();
+  await happened(olivia, 'Ada is no longer in this channel');
+  const kept = () =>
+    ada.evaluate(async () => {
+      const { name } = (await indexedDB.databases()).find((d) => d.name.startsWith('schatter-mls.'));
+      const db = await new Promise((ok) => (indexedDB.open(name).onsuccess = (e) => ok(e.target.result)));
+      const keys = await new Promise((ok) => (db.transaction('kept').objectStore('kept').getAllKeys().onsuccess = (e) => ok(e.target.result)));
+      db.close();
+      return keys;
+    });
+  await waitFor('her keys to go', async () => !(await kept()).some((k) => k.includes('/')));
+  must((await ada.getByTestId('encrypted-missing').count()) === 0, 'who left is told that the channel is missing');
+  await write(olivia, 'Ada has left us.');
+  await reads(window2, 'Ada has left us.');
+  step('who leaves is out, and the keys go from their browser at once');
+
   // ---- the owner is not in every one
   const nameKeeper = async () => {
     await olivia.getByTestId('channel-seal').click();
@@ -439,13 +461,17 @@ try {
   for (const page of [olivia, window2, ada]) {
     for (const f of [...page.sent, ...page.received]) for (const text of secrets) must(!f.includes(text), `"${text}" is in a frame`);
   }
+  for (const page of [olivia, window2, ada]) {
+    const kept = await page.evaluate(() => JSON.stringify({ ...localStorage }));
+    for (const text of secrets) must(!kept.includes(text), `"${text}" lies open in a browser's storage`);
+  }
   const walk = (dir) => readdirSync(dir).flatMap((f) => (statSync(join(dir, f)).isDirectory() ? walk(join(dir, f)) : [join(dir, f)]));
   for (const file of walk(server.dataDir)) {
     const bytes = readFileSync(file);
     for (const text of secrets) must(!bytes.includes(text), `"${text}" is in ${file}`);
   }
   must(!server.log.includes('panick'), server.log);
-  step('nothing that was written is in a frame or in the server’s data directory');
+  step('nothing that was written is in a frame, in the server’s data directory, or open in a browser’s storage');
 
   // ---- deleted
   await channelMenu(olivia, 'plans', 'cm-delete');

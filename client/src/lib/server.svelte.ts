@@ -3117,7 +3117,7 @@ export class ServerConn {
     this.saveMineSoon();
   }
 
-  /** Written once for a burst: history brings many at once. */
+  /** Written once for a burst: history brings many at once. Of an encrypted channel without the words: here they would lie open. */
   private saveMineSoon(): void {
     if (this.mineTimer) return;
     const key = this.mineKey;
@@ -3125,7 +3125,7 @@ export class ServerConn {
     this.mineTimer = setTimeout(() => {
       this.mineTimer = null;
       if (this.mineFor !== `${key} ${user}`) return;
-      saveJson(key, { user, items: [...this.mine].map(([id, m]) => [id, m.channel, m.text]) });
+      saveJson(key, { user, items: [...this.mine].map(([id, m]) => [id, m.channel, isEncrypted(m.channel) ? '' : m.text]) });
     }, 1000);
   }
 

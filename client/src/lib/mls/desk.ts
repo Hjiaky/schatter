@@ -36,8 +36,9 @@ export interface Held {
 }
 /** What happened in a channel, `at` the epoch it led to: a line before the messages of that one. */
 export type Line = { at: At } & (
-  | { k: 'letIn' | 'takenOut' | 'keeper'; by: string; who: string[] }
-  | { k: 'keeperGone'; who: string[] }
+  | { k: 'letIn' | 'keeper'; by: string; who: string[] }
+  /** Whoever made the change may only have been asked to: for one who left, or whom an admin took out. */
+  | { k: 'takenOut' | 'keeperGone'; who: string[] }
   | { k: 'device' | 'deviceGone'; who: string[]; kind: string }
   | { k: 'restarted'; by: string }
   | { k: 'missed' }
@@ -126,7 +127,7 @@ export function linesOf(change: Change, at: At, before: Readers | null): Line[] 
   for (const d of joined ? [by, ...added] : added) {
     if (!let_in.includes(d.user) && !known.has(d.key)) lines.push({ at, k: 'device', who: [d.user], kind: d.kind });
   }
-  if (gone.length) lines.push({ at, k: 'takenOut', by: by.user, who: gone });
+  if (gone.length) lines.push({ at, k: 'takenOut', who: gone });
   for (const d of removed) if (!gone.includes(d.user)) lines.push({ at, k: 'deviceGone', who: [d.user], kind: d.kind });
   if (keepers && before) {
     const more = keepers.filter((k) => !before.keepers.includes(k));

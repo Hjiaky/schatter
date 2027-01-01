@@ -92,7 +92,7 @@ export default {
 
   // Lines in the channel.
   'encrypted.line.letIn': '{name} let {who} in',
-  'encrypted.line.takenOut': '{name} took {who} out',
+  'encrypted.line.takenOut': '{who} is no longer in this channel',
   'encrypted.line.device': '{name} uses a new device ({kind})',
   'encrypted.line.deviceGone': 'A device of {name} was removed ({kind})',
   'encrypted.line.keeper': '{name} made {who} a keeper',

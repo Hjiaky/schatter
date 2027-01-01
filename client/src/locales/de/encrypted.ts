@@ -93,7 +93,7 @@ const de: Record<keyof typeof en, string> = {
 
   // Lines in the channel.
   'encrypted.line.letIn': '{name} hat {who} eingelassen',
-  'encrypted.line.takenOut': '{name} hat {who} herausgenommen',
+  'encrypted.line.takenOut': '{who} ist nicht mehr in diesem Kanal',
   'encrypted.line.device': '{name} benutzt ein neues Gerät ({kind})',
   'encrypted.line.deviceGone': 'Ein Gerät von {name} wurde entfernt ({kind})',
   'encrypted.line.keeper': '{name} hat {who} zum Hüter gemacht',

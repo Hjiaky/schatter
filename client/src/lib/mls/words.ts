@@ -35,7 +35,7 @@ export function lineText(conn: ServerConn, line: Line): string {
     case 'letIn':
       return t('encrypted.line.letIn', { name: conn.memberName(line.by), who: names(line.who) });
     case 'takenOut':
-      return t('encrypted.line.takenOut', { name: conn.memberName(line.by), who: names(line.who) });
+      return t('encrypted.line.takenOut', { who: names(line.who) });
     case 'device':
       return t('encrypted.line.device', { name: names(line.who), kind: kindName(line.kind) });
     case 'deviceGone':

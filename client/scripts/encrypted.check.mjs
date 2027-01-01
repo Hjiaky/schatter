@@ -231,7 +231,7 @@ await check('the lines say what happened, and nothing where nothing did', () => 
   assert.deepEqual(said({ let_in: ['c'], added: [dev('c', '3'), dev('c', '4')] }), [{ k: 'letIn', by: 'a', who: ['c'] }]);
   assert.deepEqual(said({ by: dev('b', '9', 'android'), joined: true }), [{ k: 'device', who: ['b'], kind: 'android' }]);
   assert.deepEqual(said({ by: dev('b', '2'), joined: true }), [], 'its own place again');
-  assert.deepEqual(said({ gone: ['b'], removed: [dev('b', '2')], keepers: ['a'] }), [{ k: 'takenOut', by: 'a', who: ['b'] }]);
+  assert.deepEqual(said({ gone: ['b'], removed: [dev('b', '2')], keepers: ['a'] }), [{ k: 'takenOut', who: ['b'] }]);
   assert.deepEqual(said({ keepers: ['a', 'b'] }), [{ k: 'keeper', by: 'a', who: ['b'] }]);
   assert.deepEqual(said({ keepers: [] }), [{ k: 'keeperGone', who: ['a'] }]);
 });
