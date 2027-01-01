@@ -2038,7 +2038,7 @@ It holds the server to what the server holds clients to:
   `State::encrypted` (how a channel stands, who can read it with which devices, the code, who waits),
   `State::lines`, `State::missing` and `State::devices`.
   - **Writing** is `say`, `edit` and `ephemeral` as everywhere. What is written while the channel is not ready
-    waits, 256 at most, and goes out in its order; what the server calls stale is sealed and sent again under
+    waits, 256 at most and for two minutes (`enc_late`), and goes out in its order; what the server calls stale is sealed and sent again under
     the same id at the next epoch. Only an echo with this person's own signature counts as sent. What cannot go
     out is heard as an `error` with its id and a `code` of the session's own (`enc_closed`, `enc_no_key`,
     `enc_invalid`), a press as `acted` or an `error` (`enc_not_now`, `enc_no_device` besides).
@@ -2075,10 +2075,11 @@ It holds the server to what the server holds clients to:
   - **Lines** ("Olivia let Mo in") are kept in the same folder, the newest 200 of a channel, and go with its keys.
     That somebody was taken out names nobody: the device that did it may have been asked to by the server.
   - **A device that was taken back** from another one says so at once (`no_device`, `ref` `mls_device`, as at each
-    connection after it) and writes nothing more. `Devices::renew` makes a new device of it that keeps the text
-    keys, the lines and what lies beside them. Its keys know everybody in them, so whoever the person had not said
-    yes to is kept apart (`held` in `more`), and the channel stays `Unproven` until they do. The same holds
-    where the device's own file was damaged.
+    connection after it) and writes nothing more. `Devices::renew` lets go of the device's own file alone: the next
+    session is a new device with the text keys, the lines and the rest. Whoever the person had not said yes to
+    stays `Unproven` (`Machine::open`). The same holds where that file was damaged.
+  - **A list is signed** (letting in, taking out, leaving) as the server gives it at the press (`acl_get`), but
+    for what the press is about, and not at all where it lacks somebody who is in the group.
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
   log of at most 2000 messages per channel, of at most 24 channels as the
@@ -3656,6 +3657,13 @@ The web client holds a server to what the Rust core does (see
     the last look at each frame (`sendRaw`) has to hold where no such
     channels are listed too. The same rule as `mls/src/exit.rs`, by the same
     vectors, and by 6000 damaged frames in `encrypted.check.mjs`.
+  - A device that begins anew (renewed, damaged or gone) keeps of a channel
+    its keys and whom its person has not said yes to. Where a channel's entry
+    does not read and its keys do, everybody in it is asked about
+    (`Machine::open`), since who was left to look at is not known any more.
+  - Letting in, taking out and leaving sign a list made from the server's
+    newest one, asked for at that moment. Nothing is signed if that one leaves
+    out somebody who is in the group and is not the one to go.
   - State and keys lie in IndexedDB, one database for each server and
     identity, each value sealed with a key that follows from the identity's
     secret (`shelf.ts`): in the desktop app it is closed where the identity

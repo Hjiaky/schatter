@@ -422,6 +422,7 @@ impl Channel {
     fn end(&mut self, now: i64) {
         let keys = std::mem::take(&mut self.keys);
         *self = Self {
+            strangers: std::mem::take(&mut self.strangers),
             over: keys.last().or(self.over),
             keys,
             ended: Some(now),
@@ -430,6 +431,19 @@ impl Channel {
             dirty: true,
             ..Self::default()
         };
+    }
+
+    /// For a new device in the place of the one that was here: what can be
+    /// read stays, and so does who has to be looked at before anything is
+    /// written. To begin anew is no way around that yes.
+    fn inherited(self) -> Self {
+        Self {
+            over: self.keys.last().max(self.over),
+            keys: self.keys,
+            strangers: self.strangers,
+            dirty: true,
+            ..Self::default()
+        }
     }
 
     fn save(&self) -> Zeroizing<Vec<u8>> {
@@ -621,7 +635,8 @@ impl Machine {
     ///
     /// A channel whose state does not read is joined again; its keys count
     /// by themselves. An error where the device itself does not read: to go
-    /// on is to begin as a new one, with nothing stored.
+    /// on is to begin as a new one, with all that is stored but the device.
+    /// The same takes the place of one that its person removed.
     pub fn open(
         server: &str,
         user: &str,
@@ -652,11 +667,33 @@ impl Machine {
             }
         }
         for (id, value) in keys {
-            if let Some(keys) = Keyring::read(&value) {
+            let Some(keys) = Keyring::read(&value) else {
+                continue;
+            };
+            // One epoch alone without the rest is a start that was cut short:
+            // nobody was to be looked at yet.
+            if channels.contains_key(&id) || keys.first() == keys.last() {
                 channels.entry(id).or_default().keys = keys;
+                continue;
             }
+            // What was beside the keys is gone, and with it who was still to
+            // be looked at: then it is everybody.
+            let all = keys.last_people().into_iter().filter(|p| *p != user);
+            let strangers = all.map(str::to_owned).collect();
+            let left = Channel {
+                strangers,
+                keys,
+                ..Channel::default()
+            };
+            channels.insert(id, left.inherited());
         }
         let fresh = mine.is_none();
+        if fresh {
+            channels = channels
+                .into_iter()
+                .map(|(id, c)| (id, c.inherited()))
+                .collect();
+        }
         let (device, package, old) = match mine {
             Some(bytes) => read_device(&bytes).ok_or(Error::Damaged)?,
             None => {
@@ -668,7 +705,7 @@ impl Machine {
         if device.statement.user != user || !device.statement.holds(server) {
             return Err(Error::Damaged);
         }
-        let machine = Self {
+        let mut machine = Self {
             crypto,
             server: server.to_owned(),
             device,
@@ -683,6 +720,7 @@ impl Machine {
         let mut out = Out::default();
         if fresh {
             out.store.push(machine.saved());
+            out = machine.finish(now, out);
         }
         Ok((machine, out))
     }

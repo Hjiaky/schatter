@@ -670,6 +670,26 @@ async fn who_has_no_device_cannot_be_let_in() {
     let went = |w: &What| matches!(w, What::TakenOut { .. });
     assert_eq!(olivia.lines(&c).iter().filter(|w| went(w)).count(), 2);
     mo.people(&c, 2).await;
+    // Somebody on the server's list who waits to be let in stays on it; and
+    // where it lacks somebody who is in, it is not signed.
+    let waits = Identity::generate("x").unwrap().id().to_owned();
+    let on_list = |user: &str, on: bool| {
+        let mut hub = server.lock();
+        let list = &mut hub.mls.rooms.get_mut(&c).unwrap().list;
+        match on {
+            true => list.insert(user.to_owned()),
+            false => list.remove(user),
+        }
+    };
+    on_list(&waits, true);
+    olivia.let_in(&c, &her).await;
+    assert!(on_list(&waits, false), "it was still there");
+    on_list(&mo.id(), false);
+    let act = olivia.session().take_out(&c, &her).await.unwrap();
+    assert_eq!(olivia.refused(&act).await, "enc_not_now");
+    on_list(&mo.id(), true);
+    let act = olivia.session().take_out(&c, &her).await.unwrap();
+    olivia.acted(&act).await;
     // Another keeper can, and the first one is one still.
     let both = [olivia.id(), mo.id()];
     let act = olivia.session().name_keepers(&c, &both).await.unwrap();

@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use schatter_mls::machine::Put;
-use schatter_mls::{At, Error as MlsError, Machine, Out, Status};
+use schatter_mls::{At, Error as MlsError, Machine, Out};
 use schatter_proto as proto;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -122,18 +122,11 @@ impl Devices {
         place.session = place.session.wrapping_add(1);
         let (devices, server, user) = (self.clone(), server.to_owned(), user.to_owned());
         let done = tokio::task::spawn_blocking(move || match place.room.take() {
-            Some(mut room) => {
-                // What is wrong on this connection hides who is not proven.
-                room.machine.disconnected();
-                let all: Vec<String> = room.machine.channels().map(str::to_owned).collect();
-                for id in all {
-                    if let Some(Status::Unproven { strangers }) = room.machine.status(&id) {
-                        room.note(|more| drop(more.strangers.insert(id, strangers)))?;
-                    }
-                }
-                room.folder.renew()
-            }
-            None => devices.folder(&server, &user)?.renew(),
+            // Without its device's file the folder is a new device's, which
+            // takes over the rest: what can be read, and who is still to be
+            // looked at.
+            Some(room) => room.folder.put(DEVICE, None),
+            None => devices.folder(&server, &user)?.put(DEVICE, None),
         });
         done.await.unwrap_or(Err(Trouble::Storage))
     }
@@ -167,13 +160,11 @@ impl Devices {
             let sign = Box::new(move |text: &str| signer.sign(text));
             Machine::open(server, me.id(), &self.0.kind, stored, sign, now)
         };
-        let mut anew = !stored.contains_key(DEVICE);
         let (machine, out) = match machine(&stored) {
             // The device is lost, and with it its place in every group. What
             // it could read it still can, and it comes in anew.
             Err(MlsError::Damaged) => {
-                anew = true;
-                stored.retain(|key, _| key.starts_with("keys/"));
+                stored.remove(DEVICE);
                 machine(&stored)
             }
             made => made,
@@ -186,15 +177,6 @@ impl Devices {
             written: Written::default(),
             lines,
         };
-        // A new device with the keys of one before it counts everybody in those
-        // as known. Who was not is held back here.
-        if anew {
-            room.note(|more| {
-                for (channel, strangers) in std::mem::take(&mut more.strangers) {
-                    more.held.entry(channel).or_default().extend(strangers);
-                }
-            })?;
-        }
         room.write(&out.store)?;
         Ok(room)
     }
@@ -213,10 +195,6 @@ pub(crate) struct More {
     pub ended: BTreeMap<String, (i64, Ended)>,
     /// Channels that were to be made, until the server is seen to have them.
     pub making: BTreeSet<String>,
-    /// Who is new in a channel and not said yes to, as the machine has it.
-    pub strangers: BTreeMap<String, Vec<String>>,
-    /// The same, of a device before this one.
-    pub held: BTreeMap<String, Vec<String>>,
     /// One's own devices that the person was told of.
     pub devices: BTreeSet<String>,
 }
@@ -240,19 +218,6 @@ pub(crate) struct Room {
 }
 
 impl Room {
-    /// Who is in a channel that a device before this one was not told yes to.
-    pub fn held(&self, channel: &str) -> Vec<String> {
-        let Some(held) = self.more.held.get(channel) else {
-            return Vec::new();
-        };
-        // Who is in is not known yet: then all of them.
-        let roster = self.machine.readers(channel).map(|(roster, _)| roster);
-        let here = held
-            .iter()
-            .filter(|u| roster.as_ref().is_none_or(|r| r.has(u)));
-        here.cloned().collect()
-    }
-
     /// Adds lines to those of a channel, and writes them down.
     pub fn add_lines(&mut self, channel: &str, new: &[Line]) -> Result<(), Trouble> {
         // Of one that was let go of in the same step nothing is kept.
@@ -401,20 +366,6 @@ impl Folder {
             bound,
             _lock: lock,
         })
-    }
-
-    /// Lets go of the device and its places, and keeps what it could read.
-    /// The device goes last: without it the rest would be another's.
-    fn renew(&self) -> Result<(), Trouble> {
-        for entry in fs::read_dir(&self.dir).map_err(trouble)? {
-            let name = entry.map_err(trouble)?.file_name();
-            if let Some(key) = known(&name.to_string_lossy())
-                && key.starts_with("group/")
-            {
-                self.put(&key, None)?;
-            }
-        }
-        self.put(DEVICE, None)
     }
 
     fn path(&self, key: &str) -> PathBuf {

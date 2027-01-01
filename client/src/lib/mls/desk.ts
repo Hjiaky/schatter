@@ -161,7 +161,7 @@ export class Desk {
   #held = new Map<string, Held>();
   #lines = new Map<string, Line[]>();
   /** What is kept of a channel beside its keys: its name, and since when it is known. */
-  #notes = new Map<string, { name: string; since: number }>();
+  #notes = new Map<string, { name: string; since: number; over?: true }>();
   /** Channels made here of which the server has not said yet that they are there. */
   #made = new Set<string>();
   /** One's own devices, as last seen. */
@@ -190,9 +190,10 @@ export class Desk {
         opened = open(mine);
       } catch (e) {
         if (!kept.has('device')) throw e;
-        // The device does not read any more: this is a new one from here on. What it could read stays.
-        for (const [key] of mine) if (!key.startsWith('keys/')) puts.push([key, null]);
-        opened = open(mine.filter(([key]) => key.startsWith('keys/')));
+        // The device does not read any more: this is a new one from here on. What it could read stays,
+        // and whom its person has not said yes to (`Machine::open`).
+        puts.push(['device', null]);
+        opened = open(mine.filter(([key]) => key !== 'device'));
       }
       for (const [key, value] of kept) {
         const [what, id] = key.split('/');
@@ -205,6 +206,10 @@ export class Desk {
       await this.#done(opened.out, puts);
       this.#say({ t: 'device', key: this.#key });
       for (const [channel, lines] of this.#lines) this.#say({ t: 'lines', channel, lines });
+      // A new device knows of no ending: those there were hold for it too.
+      if (!kept.has('device') || puts.length) {
+        for (const [channel, note] of this.#notes) if (note.over) await this.#now({ f: 'ended', channel });
+      }
       await this.#now({ f: 'connected' });
     });
   }
@@ -242,7 +247,7 @@ export class Desk {
     return this.#after(async () => {
       const had = this.#notes.get(channel);
       if (!this.#held.has(channel) || had?.name === name) return;
-      const note = { name: name.slice(0, MAX_NAME), since: had?.since ?? Date.now() };
+      const note = { ...had, name: name.slice(0, MAX_NAME), since: had?.since ?? Date.now() };
       this.#notes.set(channel, note);
       await this.#shelf.write([[`note/${channel}`, packed(note)]]);
     });
@@ -257,7 +262,9 @@ export class Desk {
     return this.#after(async () => {
       const since = this.#notes.get(channel)?.since ?? 0;
       if (ts < since - CLOCKS_MS) return false;
-      await this.#now({ f: 'ended', channel });
+      const note = { name: '', since, ...this.#notes.get(channel), over: true as const };
+      this.#notes.set(channel, note);
+      await this.#now({ f: 'ended', channel }, [[`note/${channel}`, packed(note)]]);
       return true;
     });
   }
@@ -266,7 +273,7 @@ export class Desk {
   renew(): Promise<void> {
     return this.#after(async () => {
       const kept = (await this.#shelf.read()).map(([key]) => key);
-      await this.#store(kept.filter((key) => key === 'device' || key === 'own' || key.startsWith('group/')).map((key) => [key, null]));
+      await this.#store(['device', 'own'].filter((key) => kept.includes(key)).map((key) => [key, null]));
       this.stop();
     });
   }
@@ -367,7 +374,11 @@ export class Desk {
       const at = { generation: held?.at?.generation ?? 0, epoch: (held?.at?.epoch ?? -1) + 1 };
       if (e.e === 'change') {
         line(channel, linesOf(e.change, e.at, held?.readers ?? null));
-        if (e.change.let_in.includes(this.#who.user)) {
+        if (e.change.gone.includes(this.#who.user)) {
+          const note = { name: '', since: 0, ...this.#notes.get(channel), over: true as const };
+          this.#notes.set(channel, note);
+          more.push([`note/${channel}`, packed(note)]);
+        } else if (e.change.let_in.includes(this.#who.user)) {
           // Let in, perhaps again: what ended it before this is over.
           const note = { name: this.#notes.get(channel)?.name ?? '', since: Date.now() };
           this.#notes.set(channel, note);
