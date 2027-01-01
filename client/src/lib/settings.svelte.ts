@@ -267,6 +267,16 @@ function load(): SettingsData {
 export class Settings {
   data = $state<SettingsData>(load());
 
+  constructor() {
+    // The push subscription is the browser's, not a tab's: switched off in one tab, another that
+    // still had it on would subscribe again (lib/push.ts).
+    globalThis.addEventListener?.('storage', (e) => {
+      if (e.key !== KEY) return;
+      const { push, notifications, dnd } = load();
+      Object.assign(this.data, { push, notifications, dnd });
+    });
+  }
+
   save(): void {
     i18n.use(this.data.language);
     if (saveJson(KEY, $state.snapshot(this.data))) forgetJson(OLD_MEMBERS_KEY);

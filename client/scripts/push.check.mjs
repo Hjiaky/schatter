@@ -58,7 +58,7 @@ const serviceWorker = {
     return reg;
   },
 };
-Object.defineProperty(globalThis, 'navigator', { value: { serviceWorker }, configurable: true });
+Object.defineProperty(globalThis, 'navigator', { value: { serviceWorker, locks: { request: (_, run) => run() } }, configurable: true });
 const send = (m) => log.push(m);
 const run = async (want) => {
   log = [];

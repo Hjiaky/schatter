@@ -32,20 +32,31 @@ const messages = async (page) => {
 // What a browser with a push service would answer, with a key that is one.
 const standIn = () => {
   const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  let sub = null;
+  // One for every page of this browser, as the real one is.
+  const load = () => {
+    const kept = JSON.parse(localStorage.getItem('e2e.sub') ?? 'null');
+    return (
+      kept && {
+        endpoint: kept.endpoint,
+        options: { applicationServerKey: Uint8Array.from(kept.key).buffer },
+        toJSON: () => ({ keys: kept.keys }),
+        unsubscribe: async () => (localStorage.removeItem('e2e.sub'), true),
+      }
+    );
+  };
   window.__refuse = false;
-  PushManager.prototype.getSubscription = async () => sub;
+  PushManager.prototype.getSubscription = async () => load();
   PushManager.prototype.subscribe = async ({ applicationServerKey }) => {
     const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
     const p256dh = b64(await crypto.subtle.exportKey('raw', pair.publicKey));
     const host = window.__refuse ? 'push.evil.example' : 'fcm.googleapis.com';
-    sub = {
+    const kept = {
       endpoint: `https://${host}/fcm/send/${crypto.randomUUID()}`,
-      options: { applicationServerKey: Uint8Array.from(atob(applicationServerKey.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)).buffer },
-      toJSON: () => ({ keys: { p256dh, auth: b64(crypto.getRandomValues(new Uint8Array(16))) } }),
-      unsubscribe: async () => ((sub = null), true),
+      key: [...atob(applicationServerKey.replace(/-/g, '+').replace(/_/g, '/'))].map((c) => c.charCodeAt(0)),
+      keys: { p256dh, auth: b64(crypto.getRandomValues(new Uint8Array(16))) },
     };
-    return sub;
+    if (!localStorage.getItem('e2e.sub')) localStorage.setItem('e2e.sub', JSON.stringify(kept));
+    return load();
   };
 };
 
@@ -119,11 +130,13 @@ try {
   await fresh.goto(`${base}/#open=${other}`);
   await waitFor('the channel in a new page', () => fresh.evaluate((c) => window.__schatter?.active?.activeChannel === c, other));
   if (new URL(fresh.url()).hash) throw new Error('the address still names the channel');
-  await fresh.close();
   step('a tap leads to the channel, in the page that is open or in a new one');
 
   // Do not disturb holds these back too, and ends with a new subscription.
-  const dnd = (on) => page.evaluate((v) => (window.__schatter.settings.data.dnd = v), on);
+  const dnd = (on) => page.evaluate((v) => {
+    window.__schatter.settings.data.dnd = v;
+    window.__schatter.settings.save();
+  }, on);
   await dnd(true);
   await waitFor('no subscription', () => subs().length === 0);
   if ((await registered(page)).length) throw new Error('the worker stayed');
@@ -133,6 +146,12 @@ try {
 
   await toggle.uncheck();
   await waitFor('nothing left', async () => subs().length === 0 && (await registered(page)).length === 0);
+  // The other page follows, and does not subscribe again when it next connects.
+  await fresh.evaluate(() => window.__schatter.home.reconnect());
+  await waitFor('the other page back', () => fresh.evaluate(() => window.__schatter.home.status === 'ready'));
+  await fresh.waitForTimeout(1000);
+  if (subs().length || (await registered(page)).length) throw new Error('another page switched it on again');
+  await fresh.close();
   step('switched off, the server forgets the browser and the worker is gone');
 
   await page.evaluate(() => (window.__refuse = true));

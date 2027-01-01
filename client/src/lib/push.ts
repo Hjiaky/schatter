@@ -31,9 +31,15 @@ function activated(reg: ServiceWorkerRegistration): Promise<void> {
 const base64url = (b: ArrayBuffer | null): string =>
   btoa(String.fromCharCode(...new Uint8Array(b ?? new ArrayBuffer(0)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
-/** Brings the browser and the server to what is wanted; `null`: no worker, no subscription, no words. */
+/**
+ * Brings the browser and the server to what is wanted; `null`: no worker, no subscription, no words.
+ * One tab at a time: they share all of it, and one taking it down would cross another setting it up.
+ */
 export async function syncPush(want: PushWanted | null, send: (msg: ClientMsg) => void): Promise<void> {
-  if (!canPush()) return;
+  if (canPush()) await navigator.locks.request(CACHE, () => sync(want, send));
+}
+
+async function sync(want: PushWanted | null, send: (msg: ClientMsg) => void): Promise<void> {
   if (!want) {
     const reg = await navigator.serviceWorker.getRegistration(PUSH_SCOPE);
     if (!reg) return;
