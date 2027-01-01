@@ -1779,11 +1779,18 @@ export class ServerConn {
     this.loadAcl(channel);
   }
 
-  /** Leaves an encrypted channel: our name goes from its list, and one of the others takes our devices out. */
-  leaveChannel(channel: string): void {
-    const me = this.me?.id ?? '';
-    const act = this.listAct(channel, [...this.inside(channel), ...this.listed(channel)].filter((u) => u !== me));
-    if (act) this.send({ t: 'act', ...act });
+  /**
+   * Leaves an encrypted channel: our name goes from its list, and one of the others takes our
+   * devices out. The list is asked for, or we would sign back in whoever was just taken off it. One
+   * that leaves out somebody who is still in is not signed: it would take them out under our name.
+   */
+  async leaveChannel(channel: string): Promise<void> {
+    delete this.acl[channel];
+    this.loadAcl(channel);
+    for (let i = 0; i < 50 && !this.acl[channel]; i++) await new Promise((r) => setTimeout(r, 100));
+    const listed = this.listed(channel);
+    const act = this.inside(channel).every((u) => listed.includes(u)) && this.listAct(channel, listed.filter((u) => u !== this.me?.id));
+    if (!act || !this.send({ t: 'act', ...act })) throw new Error(t('encrypted.busy'));
   }
 
   async nameKeepers(channel: string, keepers: string[]): Promise<void> {
