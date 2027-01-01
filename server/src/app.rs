@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use schatter_proto::is_enc_channel;
 use tokio::sync::{Notify, mpsc};
 
 use crate::auth::ServerKey;
@@ -180,14 +181,30 @@ fn names(subject: &str, member: &Member) -> bool {
 pub fn listed(lists: &db::Lists, user: &Member, perm: Perm, channel: &str) -> bool {
     // Nothing can be done in a channel one cannot see, whatever the list
     // for that other thing says.
-    (perm == Perm::View || granted(lists, user, Perm::View, channel))
-        && granted(lists, user, perm, channel)
+    reads(lists, user, channel) && (perm == Perm::View || granted(lists, user, perm, channel))
+}
+
+/// Whether `user` may read `channel`. In an encrypted one that is its own
+/// list of people and nothing else: no role, no default, and where the list
+/// is empty nobody.
+fn reads(lists: &db::Lists, user: &Member, channel: &str) -> bool {
+    if !is_enc_channel(channel) {
+        return granted(lists, user, Perm::View, channel);
+    }
+    let own = lists.own(channel, Perm::View.as_str());
+    own.iter().any(|s| s.strip_prefix("u:") == Some(&user.id))
+}
+
+/// Whether `user` sees that `channel` is there, by its name and who is in
+/// it: whoever reads it, and of an encrypted one also who runs the server.
+pub fn sees(lists: &db::Lists, user: &Member, channel: &str) -> bool {
+    reads(lists, user, channel) || (is_enc_channel(channel) && user.role >= Role::Admin)
 }
 
 /// All that `user` may do in `channel`, by the rule of [`listed`]; empty
-/// if they may not see it.
+/// if they may not read it.
 pub fn all_listed(lists: &db::Lists, user: &Member, channel: &str) -> Vec<&'static str> {
-    if !granted(lists, user, Perm::View, channel) {
+    if !reads(lists, user, channel) {
         return Vec::new();
     }
     let may = Perm::ALL
@@ -199,6 +216,9 @@ pub fn all_listed(lists: &db::Lists, user: &Member, channel: &str) -> Vec<&'stat
 /// Whether there are members who do not see `channel`. In guest mode,
 /// guests are not counted: they see none that is not opened to them.
 pub fn restricted(lists: &db::Lists, channel: &str) -> bool {
+    if is_enc_channel(channel) {
+        return true;
+    }
     let list = lists.subjects(channel, Perm::View.as_str());
     !list.is_empty()
         && !list
@@ -248,9 +268,19 @@ struct Session {
     /// whoever comes back through an invite meanwhile comes online anew,
     /// and everyone is told.
     leaving: bool,
+    /// Which of its person's devices this is (`mls_hello`), by its word.
+    /// Without one it is told nothing of encrypted channels: its client
+    /// does not know of them.
+    device: Option<String>,
 }
 
 impl Session {
+    /// Whether what belongs to `channel` may go to this connection, if it
+    /// may go to its person.
+    fn knows(&self, channel: &str) -> bool {
+        self.device.is_some() || !is_enc_channel(channel)
+    }
+
     /// Whether this is a connection of `user` that makes them be here.
     fn of(&self, user: &str) -> bool {
         !self.leaving && self.user == user
@@ -531,6 +561,8 @@ pub struct App {
     pub tickets: crate::files::Tickets,
     /// Files of ephemeral messages on their way through.
     pub relays: crate::ephemeral::Relays,
+    /// Whose turn it is in encrypted channels.
+    pub rooms: crate::rooms::Rooms,
     pub key: ServerKey,
     pub voice: VoiceHandle,
     /// Connections per client address as a trusted proxy reports it.
@@ -614,6 +646,7 @@ impl App {
             native,
             tickets: crate::files::Tickets::default(),
             relays: crate::ephemeral::Relays::default(),
+            rooms: crate::rooms::Rooms::default(),
             key,
             voice,
             hub: Mutex::new(Hub {
@@ -704,6 +737,7 @@ impl App {
                     "table" => tables_on,
                     "table_switch" => !self.cfg.no_tables,
                     "cases" => cases_on,
+                    "mls" => self.cfg.trial_encrypted_channels,
                     _ => true,
                 })
                 .filter(|f| self.cfg.lists(f))
@@ -850,6 +884,7 @@ impl App {
                 since: db::now_ms(),
                 active_at: db::now_ms(),
                 leaving: false,
+                device: None,
             },
         );
         Some((id, came_online))
@@ -966,7 +1001,7 @@ impl App {
     /// For everything that belongs to one channel: goes to the sessions
     /// whose user may view it.
     pub fn broadcast_channel(&self, channel: &str, msg: &ServerMsg) {
-        self.broadcast_to(&self.viewers(channel), msg);
+        self.broadcast_to(channel, &self.viewers(channel), msg);
     }
 
     /// For what is said about the message `seq` of `channel` after it was
@@ -974,10 +1009,22 @@ impl App {
     /// exist (an edit carries its new text).
     pub fn broadcast_about(&self, channel: &str, seq: i64, msg: &ServerMsg) {
         let of_dm = || self.db.dm_members(channel).is_ok_and(|two| !two.is_empty());
-        if !self.guests_on() || of_dm() {
+        let encrypted = is_enc_channel(channel);
+        if !encrypted && (!self.guests_on() || of_dm()) {
             return self.broadcast_channel(channel, msg);
         }
-        let late = match self.db.guests_after(seq) {
+        let late = || {
+            let mut late = match self.guests_on() {
+                true => self.db.guests_after(seq)?,
+                false => HashSet::new(),
+            };
+            // An encrypted channel begins for each when they came into it.
+            if encrypted {
+                late.extend(self.db.mls_after(channel, seq)?);
+            }
+            Ok::<_, anyhow::Error>(late)
+        };
+        let late = match late() {
             Ok(late) => late,
             // Not known whom it is not for: nobody is told, and each finds
             // it at the next look.
@@ -985,7 +1032,7 @@ impl App {
         };
         let mut viewers = self.viewers(channel).unwrap_or_else(|| self.online_users());
         viewers.retain(|user| !late.contains(user));
-        self.broadcast_to(&Some(viewers), msg);
+        self.broadcast_to(channel, &Some(viewers), msg);
     }
 
     /// Tells whoever may read the message `msg` what files it has now.
@@ -1024,10 +1071,27 @@ impl App {
         self.viewers(channel)
     }
 
-    /// To the sessions of these people; `None`: to everyone.
-    pub fn broadcast_to(&self, viewers: &Option<HashSet<String>>, msg: &ServerMsg) {
+    /// Who sees that `channel` is there ([`sees`]), which of an encrypted
+    /// one is more than who reads it. `None`: everyone.
+    pub fn seers(&self, channel: &str) -> Option<HashSet<String>> {
+        let mut seers = self.viewers(channel)?;
+        if is_enc_channel(channel) {
+            let roles = [Role::Admin, Role::Owner].map(Role::as_str);
+            match self.db.members_among(&roles, &[], &[], true) {
+                Ok(admins) => seers.extend(admins),
+                Err(e) => tracing::error!("reading who runs the server: {e:#}"),
+            }
+        }
+        Some(seers)
+    }
+
+    /// What is about `channel`, to the sessions of these people; `None`: of
+    /// everyone. Of an encrypted one, only to those that know of them.
+    pub fn broadcast_to(&self, channel: &str, viewers: &Option<HashSet<String>>, msg: &ServerMsg) {
         let frame = frame(msg);
-        for s in self.hub().sessions.values().filter(|s| !s.leaving) {
+        let hub = self.hub();
+        let here = hub.sessions.values().filter(|s| !s.leaving);
+        for s in here.filter(|s| s.knows(channel)) {
             if viewers.as_ref().is_none_or(|v| v.contains(&s.user)) {
                 s.out.push(frame.clone());
             }
@@ -1055,6 +1119,15 @@ impl App {
         // read as "everyone may": what is said about it goes to nobody.
         if !self.db.channel_exists(channel).unwrap_or(false) {
             return Some(HashSet::new());
+        }
+        if is_enc_channel(channel) {
+            return Some(match self.db.mls_list(channel) {
+                Ok(list) => list.into_iter().collect(),
+                Err(e) => {
+                    tracing::error!("reading the access list of {channel}: {e:#}");
+                    HashSet::new()
+                }
+            });
         }
         // In guest mode a guest is meant only by the channel's own list;
         // the default, and that there is none, are about members.
@@ -1110,6 +1183,10 @@ impl App {
     ///
     /// A direct-message conversation belongs to its two members and nobody
     /// else, whatever their role, and there is nothing to moderate in it.
+    ///
+    /// An encrypted channel belongs to whom its list names, whatever their
+    /// role: here `Perm::View` is reading it. Who sees no more than that it
+    /// is there is [`App::sees`].
     pub fn allowed(&self, user: &Member, perm: Perm, channel: &str) -> bool {
         match self.db.dm_members(channel) {
             Ok(two) if !two.is_empty() => {
@@ -1123,7 +1200,7 @@ impl App {
                 return false;
             }
         }
-        if user.role >= Role::Admin {
+        if user.role >= Role::Admin && !is_enc_channel(channel) {
             return true;
         }
         match self.db.lists(Some(channel)) {
@@ -1133,6 +1210,12 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Whether `user` sees that `channel` is there, read it or not.
+    pub fn sees(&self, user: &Member, channel: &str) -> bool {
+        self.allowed(user, Perm::View, channel)
+            || (is_enc_channel(channel) && user.role >= Role::Admin)
     }
 
     /// Whether the conversation `channel` is there for `user`. To a guest
@@ -1177,13 +1260,65 @@ impl App {
         }
     }
 
-    /// The connections of these people (`None`: of everyone), with whose
-    /// they are.
-    pub fn sessions_of(&self, viewers: &Option<HashSet<String>>) -> HashMap<SessionId, String> {
+    /// The same, to their connections that said which device they are, or to
+    /// the others.
+    pub fn send_to_devices(&self, user: &str, devices: bool, msg: &ServerMsg) {
+        let frame = frame(msg);
+        let hub = self.hub();
+        let of = hub.sessions.values().filter(|s| s.of(user));
+        for s in of.filter(|s| s.device.is_some() == devices) {
+            s.out.push(frame.clone());
+        }
+    }
+
+    /// Whether `user` has a connection that said which device it is, or
+    /// one that did not.
+    pub fn has_sessions(&self, user: &str, devices: bool) -> bool {
+        let hub = self.hub();
+        let mut of = hub.sessions.values().filter(|s| s.of(user));
+        of.any(|s| s.device.is_some() == devices)
+    }
+
+    /// Which device a connection is: said once and not again. Returns
+    /// whether this was that once.
+    pub fn set_device(&self, session: SessionId, key: &str) -> bool {
+        let mut hub = self.hub();
+        let s = hub.sessions.get_mut(&session);
+        let Some(s) = s.filter(|s| s.device.is_none()) else {
+            return false;
+        };
+        s.device = Some(key.to_owned());
+        true
+    }
+
+    pub fn device_of(&self, session: SessionId) -> Option<String> {
+        self.hub().sessions.get(&session)?.device.clone()
+    }
+
+    /// The connections that said which device they are, with whose and
+    /// which that is.
+    pub fn devices_here(&self) -> Vec<(SessionId, String, String)> {
+        let hub = self.hub();
+        let here = hub.sessions.iter().filter(|(_, s)| !s.leaving);
+        here.filter_map(|(id, s)| Some((*id, s.user.clone(), s.device.clone()?)))
+            .collect()
+    }
+
+    /// The connections of these people (`None`: of everyone) that are told
+    /// of `channel`, with whose they are.
+    pub fn sessions_of(
+        &self,
+        channel: &str,
+        viewers: &Option<HashSet<String>>,
+    ) -> HashMap<SessionId, String> {
         self.hub()
             .sessions
             .iter()
-            .filter(|(_, s)| !s.leaving && viewers.as_ref().is_none_or(|v| v.contains(&s.user)))
+            .filter(|(_, s)| {
+                !s.leaving
+                    && s.knows(channel)
+                    && viewers.as_ref().is_none_or(|v| v.contains(&s.user))
+            })
             .map(|(id, s)| (*id, s.user.clone()))
             .collect()
     }
@@ -1496,12 +1631,14 @@ impl App {
             // Everyone sees the new channel.
             return;
         };
+        let left = old;
         let old = self.audience(old).unwrap_or_else(|| self.online_users());
         let told: HashSet<String> = old.difference(&new).cloned().collect();
         if told.is_empty() {
             return;
         }
         self.broadcast_to(
+            left,
             &Some(told),
             &ServerMsg::VoiceState {
                 state: VoiceState {
@@ -2435,6 +2572,7 @@ mod tests {
             ip: None,
             since: 0,
             active_at: 0,
+            device: None,
             leaving: false,
         };
         let mut hub = Hub {

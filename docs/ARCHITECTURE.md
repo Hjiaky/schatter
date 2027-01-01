@@ -66,7 +66,7 @@ Beside them, in Rust: `proto/` (`schatter-proto`) holds what both sides must
 agree on byte for byte, the strings that get signed, and the server takes
 them from there; `core/` (`schatter-core`) is the core of a client that is
 not a browser. See [The Rust core](#the-rust-core). `mls/` (`schatter-mls`)
-holds [encrypted channels](#encrypted-channels-planned-not-served) for server
+holds [encrypted channels](#encrypted-channels-a-trial) for server
 and clients alike, and the sealing that direct messages use already.
 
 The client holds the user's key, a list of servers, and one connection per
@@ -4968,7 +4968,7 @@ Roughly in order. Each step is usable on its own.
    key and so without forward secrecy; they carry the number of their form
    (`enc`), so that they can move to these keys.
    Design: [design/channel-encryption.md](design/channel-encryption.md). Begun:
-   the foundation ([Encrypted channels](#encrypted-channels-planned-not-served)),
+   the foundation ([Encrypted channels](#encrypted-channels-a-trial)),
    which nothing uses yet.
 5. **Federation.** Built on the fact that identities and messages are already
    server-independent:

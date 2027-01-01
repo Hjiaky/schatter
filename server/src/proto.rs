@@ -49,7 +49,9 @@ pub const MAX_FRAME_LEN: usize = MAX_AVATAR_LEN / 3 * 4 + 4096;
 /// action switch anything; `cases` while cases are on (the owner's
 /// setting), next to `cases_switch`, which says that this server has
 /// cases to switch. `case_craft` is listed with it, cases on or off: a
-/// client says why it cannot be done then, rather than not offer it.
+/// client says why it cannot be done then, rather than not offer it. And
+/// `mls`, encrypted channels, only where the operator tries them out
+/// (`--trial-encrypted-channels`).
 pub const FEATURES: &[&str] = &[
     "msg2",
     "act",
@@ -86,11 +88,20 @@ pub const FEATURES: &[&str] = &[
     "dm_enc",
     "simulcast",
     "call",
+    "mls",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
 /// Entries one access list can hold.
 pub const MAX_ACL_SUBJECTS: usize = 100;
+/// Encrypted channels a server can have, and ids of such that it remembers,
+/// those of deleted ones among them: an id is never taken twice.
+pub const MAX_ENC_CHANNELS: usize = 50;
+pub const MAX_ENC_IDS: usize = 10_000;
+/// Longest `act` that says who is in an encrypted channel, in bytes: the
+/// list names each person, and a hundred of them do not fit
+/// [`MAX_META_LEN`].
+pub const MAX_ENC_ACT_LEN: usize = 8192;
 
 /// Members one message can ping by name.
 pub const MAX_MENTIONS: usize = 20;
@@ -854,6 +865,9 @@ pub enum ClientMsg {
         ts: i64,
         act: String,
         sig: String,
+        /// Of a `channel_create` with `enc`: what its group begins with.
+        #[serde(default)]
+        state: Option<schatter_mls::wire::State>,
     },
     /// Delete a message: one's own, or as a moderator. `sig` is over
     /// [`crate::auth::delete_payload`].
@@ -1196,6 +1210,9 @@ pub enum ClientMsg {
         id: String,
         data: String,
     },
+    /// What is about encrypted channels (feature `mls`).
+    #[serde(untagged)]
+    Mls(Box<schatter_mls::wire::Request>),
 }
 
 /// What an `act` frame can state, tagged by `k`. Fields this version does
@@ -1266,11 +1283,19 @@ pub enum Action {
     /// `view`: who may see it, as in [`Action::AclSet`]; given here, the
     /// channel is never there for anyone else, not even for the moment
     /// between making it and closing it.
+    /// `enc`: an encrypted one, with the `id` its maker chose and the hash
+    /// of what its group begins with ([`schatter_mls::Founding::hash`]).
     ChannelCreate {
         name: String,
         kind: ChannelKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enc: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<String>,
     },
     ChannelDelete {
         id: String,
@@ -1724,4 +1749,29 @@ pub enum ServerMsg {
     CaseCrafted {
         item: Item,
     },
+    /// The answer to `mls_hello`: the member's own devices, and where the
+    /// group of each encrypted channel stands that they may read.
+    MlsReady {
+        devices: Vec<OwnDevice>,
+        channels: Vec<schatter_mls::wire::Head>,
+    },
+    /// This member is no longer in that encrypted channel, or it was
+    /// deleted, by the signed action `act`: as it happens, and again after
+    /// each `mls_hello` for ninety days.
+    MlsGone {
+        channel: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        act: Option<schatter_mls::wire::Act>,
+    },
+    /// What else is about encrypted channels.
+    #[serde(untagged)]
+    Mls(schatter_mls::wire::Frame),
+}
+
+/// One of the member's own devices, and when it was last here.
+#[derive(Debug, Clone, Serialize)]
+pub struct OwnDevice {
+    #[serde(flatten)]
+    pub own: schatter_mls::wire::Own,
+    pub seen: i64,
 }

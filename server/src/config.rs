@@ -150,6 +150,13 @@ pub struct Config {
     #[arg(long, env = "SCHATTER_NO_TABLES")]
     pub no_tables: bool,
 
+    /// A trial: encrypted text channels, which this server cannot read. Not
+    /// every client can open them yet, and nobody from outside has looked
+    /// at them: for trying out, not for what must not be lost. Without it
+    /// nobody is told of those there are.
+    #[arg(long, env = "SCHATTER_TRIAL_ENCRYPTED_CHANNELS")]
+    pub trial_encrypted_channels: bool,
+
     /// Whether a new server starts in guest mode, with a lobby: whoever
     /// joins is a guest, sees only what is open to guests, and nothing
     /// from before they came, until a moderator makes them a member. Read
@@ -365,6 +372,15 @@ impl Config {
         if self.storage_member_mb == Some(0) {
             out.push(
                 "--storage-member-mb 0: one member may fill the room for files for everyone."
+                    .to_owned(),
+            );
+        }
+        if self.trial_encrypted_channels {
+            out.push(
+                "--trial-encrypted-channels: encrypted channels are a trial. Not every client \
+                 can open them yet, and nobody from outside has looked at them. After a backup \
+                 is put back, each waits for one of its keepers to begin it anew: look at who \
+                 was removed since."
                     .to_owned(),
             );
         }
