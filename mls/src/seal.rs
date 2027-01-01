@@ -91,10 +91,7 @@ impl Sealer {
         text: &str,
         nonce: [u8; NONCE],
     ) -> Option<String> {
-        if !proto::one_line(meta) {
-            return None;
-        }
-        if text.chars().count() > MAX_CHARS {
+        if !fits(meta, text) {
             return None;
         }
         let len = meta.len().checked_add(1)?.checked_add(text.len())?;
@@ -128,11 +125,7 @@ impl Sealer {
             return None;
         }
         let (meta, text) = std::str::from_utf8(inside).ok()?.split_once('\n')?;
-        (proto::one_line(meta)
-            && meta.len() <= MAX_INNER_META
-            && !text.contains('\0')
-            && text.chars().count() <= MAX_CHARS)
-            .then(|| (meta.to_owned(), text.to_owned()))
+        fits(meta, text).then(|| (meta.to_owned(), text.to_owned()))
     }
 
     /// A file, filled up and sealed whole.
@@ -156,6 +149,15 @@ impl Sealer {
         plain.truncate(usize::try_from(size).ok()?);
         Some(std::mem::take(&mut *plain))
     }
+}
+
+/// Whether a text can be sealed, and so be opened: the same for both, or what
+/// went out would open for nobody.
+fn fits(meta: &str, text: &str) -> bool {
+    proto::one_line(meta)
+        && meta.len() <= MAX_INNER_META
+        && !text.contains('\0')
+        && text.chars().count() <= MAX_CHARS
 }
 
 /// Whether `text` says nothing: white space alone, by what either client

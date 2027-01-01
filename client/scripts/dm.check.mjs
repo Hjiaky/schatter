@@ -50,6 +50,9 @@ for (const n of [0, 1, 100, 125, 126, 2000, MAX_CHARS]) for (const c of ['x', 'ð
 for (const c of ['x', 'ðŸ¦€']) assert.equal(talk.seal('msg', ada.id, 'samesamesamesame1', '', c.repeat(MAX_CHARS + 1)), null);
 assert.equal(talk.seal('msg', ada.id, 'samesamesamesame1', 'x'.repeat(24_574), ''), null, 'more than the largest size');
 assert.equal(talk.seal('msg', ada.id, 'samesamesamesame1', '{\n}', 'x'), null, 'a meta of two lines');
+// What would open for nobody is not sealed.
+assert.equal(talk.seal('msg', ada.id, 'samesamesamesame1', '', 'a\0b'), null, 'a text with a zero in it');
+assert.equal(talk.seal('msg', ada.id, 'samesamesamesame1', 'x'.repeat(4097), 'x'), null, 'a meta of more than is read');
 // Any byte changed anywhere, and any length: null, and nothing thrown.
 const raw = fromBase64(one);
 for (let i = 0; i < raw.length; i++) {

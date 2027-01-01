@@ -650,3 +650,15 @@ fn a_puppet_is_named_after_a_reload() {
         })
     );
 }
+
+/// What is sealed opens, or is not sealed: a text nobody could open is not
+/// sent. (Found by `fuzz-mls`, `message`.)
+#[test]
+fn what_is_sealed_opens() {
+    let mut w = World::with(&[1]);
+    let long = format!(r#"{{"at":["{}"]}}"#, "x".repeat(4090));
+    for (meta, text) in [(None, "a\0b"), (Some(long.as_str()), "x")] {
+        let sealed = w.seal(0, What::Message, ID, meta, text);
+        assert_eq!(sealed, Err(NotSealed::Invalid));
+    }
+}

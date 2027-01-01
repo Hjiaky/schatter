@@ -60,9 +60,19 @@ pub struct Shared {
     pub hub: Arc<Mutex<Hub>>,
     pub key: Identity,
     pub url: String,
+    /// What lets somebody in, where the server is a real one.
+    pub invite: Option<String>,
+    pub claim: Option<String>,
 }
 
 impl Shared {
+    /// The way to a server that runs elsewhere. Of the hub there is nothing.
+    pub async fn to(url: &str) -> Self {
+        let mut shared = Self::start().await;
+        shared.url = url.to_owned();
+        shared
+    }
+
     pub async fn start() -> Self {
         let key = Identity::generate("server").unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -83,7 +93,13 @@ impl Shared {
             mute: false,
             circles: false,
         }));
-        let shared = Self { hub, key, url };
+        let shared = Self {
+            hub,
+            key,
+            url,
+            invite: None,
+            claim: None,
+        };
         let me = shared.clone();
         tokio::spawn(async move {
             for n in 0.. {
@@ -117,6 +133,8 @@ impl Shared {
     pub fn options(&self, devices: &Devices) -> Options {
         let mut options = Options::new(&self.url);
         options.devices = Some(devices.clone());
+        options.invite.clone_from(&self.invite);
+        options.claim.clone_from(&self.claim);
         options
     }
 

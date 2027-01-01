@@ -2,4 +2,4 @@ target/
 artifacts/
 corpus/
 coverage/
-logs/
+logs*/
