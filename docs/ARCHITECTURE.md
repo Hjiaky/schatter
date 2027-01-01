@@ -3754,8 +3754,9 @@ What the rules above amount to today:
 - **Encrypted channels** (only under `--trial-encrypted-channels`). Every
   part of a commit is measured before it is decoded, and paid for before
   OpenMLS sees it: 20 commits at once and one every ten seconds, coming in
-  by oneself 10 at once and one every ten minutes for each channel, and 60
-  at once and one every 30 seconds over all of them, stating a device or a new
+  by oneself, and whatever else nobody asked for and no keeper made, 10 at
+  once and one every ten minutes for each channel, of 2.5 MB at once and 50
+  bytes a second, and 60 at once and one every 30 seconds over all of them, stating a device or a new
   key package and taking a device back 10 a day each, `mls_bad` 5 at once
   and one a minute; what goes out to everyone draws on `relay`, and what is
   asked for on `reads`, one for every 512 kB. Ten devices a person, 200 a
@@ -4980,9 +4981,10 @@ numbers:
       is kept for 30 days after it was used. Who takes the device in that time, and has what the server
       passed on, opens the welcome again, and with it the ephemeral messages since
       (`what_passed_by_is_gone`).
-    - **One member can empty the log in ten hours, and not in three days.** A joining may have 256 kB, and
-      the server cannot see that it says nothing (`a_joining_of_256_kb`): 64 of them are the 16 MB kept of a
-      channel. Whoever is offline misses what was written meanwhile. The budget would have to count bytes.
+    - **A keeper can empty the log in minutes.** What a keeper commits is held to the budget for commits
+      alone: letting people in and out is theirs. Whoever is offline then misses what was written
+      meanwhile. Anybody else needs days for it, by number and by bytes, also with
+      the ten devices a day they may take back, which others then have a reason to take out.
     - **A key to join with that is none.** A member can sign one, and nobody outside can tell. The next
       device that joins is out of step with everybody, and is the one that is named for it
       (`a_key_to_join_with_that_is_none`). It mends itself as any other bad commit does.
