@@ -1736,7 +1736,7 @@ async fn devices_and_budgets_have_an_end() {
     assert_eq!(code_for(mia, state("AAAA")).await, "rate_limited");
 
     // Every other budget, used up: refused before anything is done.
-    while budgets.mls_joins.take(&channel) {}
+    while budgets.mls_joins.take(&channel, 0) {}
     assert_eq!(code_for(mia, frame).await, "rate_limited");
     while budgets.mls_commits.take() {}
     let at = group(&app, &channel).0;
@@ -1859,7 +1859,13 @@ async fn keepers() {
     };
     let [o, m, x] = [&olivia.c.id, &mia.c.id, &max.c.id].map(Clone::clone);
     let list = json!({"t": "acl_get", "channel": channel});
-    assert_eq!(code_for(mia, list.clone()).await, "forbidden");
+    // Whoever is on the list may know it, and sets nothing by that.
+    mia.c.send(list.clone()).await;
+    let lists = mia.c.recv_t("acl").await["lists"].clone();
+    assert_eq!(lists["view"].as_array().unwrap().len(), 3);
+    let only =
+        json!({"k": "acl_set", "channel": channel, "perm": "view", "subjects": [format!("u:{m}")]});
+    assert_eq!(mia.c.refused(only).await, "forbidden");
     let out = olivia
         .machine
         .name_keepers(&channel, &[o.clone(), m.clone()], now())
@@ -2030,4 +2036,47 @@ async fn a_new_device_in_many_channels() {
             open(&new)
         );
     }
+}
+
+/// One's own device, taken out without a word and put in again, is a commit
+/// like coming in by oneself: it has an end. What was asked for has none
+/// of that.
+#[tokio::test(flavor = "multi_thread")]
+async fn commits_nobody_asked_for_have_an_end() {
+    let (server, app, channel, mut devs) = room(&["Mia"]).await;
+    let [olivia, mia] = &mut devs[..] else {
+        unreachable!()
+    };
+    let mut second = back(&server, &mia.c.key, BTreeMap::new()).await;
+    agree(&mut [olivia, mia, &mut second], &channel).await;
+    let key = second.machine.device().key.clone();
+    let budgets = app.budgets(&mia.c.id);
+    while budgets.mls_joins.take(&channel, 0) {}
+
+    mia.held = Some(Vec::new());
+    let due = Frame::MlsDue {
+        channel: channel.clone(),
+        users: vec![],
+        devices: vec![key.clone()],
+        act: None,
+    };
+    let out = mia.machine.take(due, now());
+    mia.done(out).await;
+    let commit = commit_of(mia, &channel).await;
+    let before = held(&server, &app, &channel);
+    assert_eq!(code_for(mia, commit.clone()).await, "rate_limited");
+    assert_eq!(held(&server, &app, &channel), before);
+
+    // The device is taken back first: then the same commit is due.
+    olivia.held = Some(Vec::new());
+    let ts = now();
+    let payload = schatter_proto::device_del_payload(&mia.c.server_id, &key, ts);
+    let sig = mia.c.sign(&payload);
+    let del = json!({"t": "mls_device_del", "key": key, "ts": ts, "sig": sig});
+    mia.c.send(del).await;
+    mia.c.send(commit).await;
+    until(&mut [olivia, mia], "the device goes", |_| {
+        app.db.mls_leaves(&channel).unwrap().len() == 2
+    })
+    .await;
 }
