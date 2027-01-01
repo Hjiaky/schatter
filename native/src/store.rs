@@ -1167,6 +1167,13 @@ impl Store {
         pins
     }
 
+    /// What this program is in encrypted channels, and where it keeps the
+    /// keys of what it can read there: `channels/`, in files sealed with a
+    /// key of their own ([`seal`]: `channels_key`).
+    pub fn devices(&self) -> schatter_core::Devices {
+        schatter_core::Devices::new("native", self.dir.join(seal::CHANNELS), self.channels_key())
+    }
+
     /// The notifications behind the bell, for `user` (`inbox.rs`); none
     /// if the file is not there, not readable or another identity's.
     pub fn inbox(&self, user: &str) -> crate::inbox::Inbox {

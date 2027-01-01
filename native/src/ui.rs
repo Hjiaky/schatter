@@ -17,6 +17,7 @@ pub mod commands;
 pub mod copy;
 pub mod dialogs;
 pub mod emoji;
+mod encrypted;
 pub mod film;
 mod fuse;
 pub mod game;
@@ -299,6 +300,8 @@ pub struct Server {
     pub invite_asked: Option<(i64, i64)>,
     /// What was last said of this server, shown while it is open.
     pub(crate) notice: Option<Notice>,
+    /// Encrypted channels: what its connection said of them.
+    pub(crate) enc: encrypted::Enc,
 }
 
 /// A poke that reached this client: who wants attention, and their line.
@@ -389,6 +392,31 @@ impl Server {
             invites: HashMap::new(),
             invite_asked: None,
             notice: None,
+            enc: Default::default(),
+        }
+    }
+
+    /// The channel looked at, after the server said which there are: the one
+    /// there was, or, where that is gone or there was none, the first.
+    fn settle_selected(&mut self) {
+        let Some(state) = &self.state else { return };
+        // An encrypted one that is gone stays the one that is open, and is said
+        // to be gone: nothing takes its place by itself (`encrypted.rs`).
+        let stays = self.selected.as_ref().is_some_and(|id| {
+            schatter_proto::is_enc_channel(id)
+                // A voice channel only where the server writes in it.
+                || state.channel(id).is_some_and(|c| has_chat(state, c))
+                || state.dms.iter().any(|d| d.channel == *id)
+        });
+        if !stays {
+            // Without a text channel, what is written in a voice channel:
+            // a guest's lobby. Its voice is joined by who presses for it.
+            let chats = state.server.has("voice_text");
+            self.selected = state
+                .channels_of(ChannelKind::Text)
+                .chain(state.channels_of(ChannelKind::Voice).filter(|_| chats))
+                .next()
+                .map(|c| c.id.clone());
         }
     }
 
@@ -704,9 +732,14 @@ fn settle_reads(
     if let Some(marks) = settled.keep {
         let _ = store.save_read_marks(&id, &marks);
     }
+    let may = |id: &str| {
+        // One that is not ours to read has nothing that could be read.
+        !schatter_proto::is_enc_channel(id) || state.channel(id).is_some_and(|c| c.can("view"))
+    };
     settled
         .tell
         .into_iter()
+        .filter(|(channel, _)| may(channel))
         .map(|(channel, seq)| Request::Read { channel, seq })
         .collect()
 }
@@ -1124,6 +1157,8 @@ pub enum Dialog {
     Confirm(dialogs::Confirm),
     Invite(dialogs::InviteDialog),
     CreateChannel(dialogs::CreateChannel),
+    /// Who can read an encrypted channel.
+    Readers(encrypted::Readers),
     Notifications(dialogs::Notify),
     Moderate(dialogs::Moderate),
     Moderation(dialogs::Moderation),
@@ -1164,6 +1199,7 @@ impl Dialog {
             Dialog::Confirm(_) => "confirm",
             Dialog::Invite(_) => "invite",
             Dialog::CreateChannel(_) => "create-channel",
+            Dialog::Readers(_) => "readers",
             Dialog::Notifications(_) => "notifications",
             Dialog::Moderate(_) => "moderate",
             Dialog::Moderation(_) => "moderation",
@@ -2282,8 +2318,10 @@ impl Client {
                 self.cases_ready(&server, ready.cases.as_ref());
                 let store = self.store.clone();
                 let mut reads = Vec::new();
+                let mut edits = Vec::new();
                 if let Some(s) = self.server_mut(&server) {
                     s.gone_to_as(&ready.me.id);
+                    edits = s.enc.begin();
                     let before = reads_of(
                         s.state
                             .as_ref()
@@ -2335,7 +2373,17 @@ impl Client {
                     self.after_ready(tx);
                 }
                 self.tables_now(&server);
+                // An edit that waited for a key when the connection went.
+                for (channel, id, text) in edits {
+                    let why = t("core.conn.lostMessage");
+                    self.edit_refused(&server, &channel, &id, &text, why, tx);
+                }
             }
+            Update::EncAsked {
+                server,
+                channel,
+                act,
+            } => self.enc_asked(&server, channel, act, tx),
             Update::Frame { server, frame } => {
                 // Whether the server has tables shows in these.
                 let tables = matches!(*frame, Frame::Server { .. } | Frame::Ready(_));
@@ -2713,26 +2761,12 @@ impl Client {
         let Some(s) = self.server_mut(&key) else {
             return;
         };
-        let Some(state) = &s.state else {
+        if s.state.is_none() {
             self.rows = std::rc::Rc::new(Vec::new());
             self.rows_for = None;
             return;
-        };
-        // A voice channel only where the server writes in it.
-        let still_there = s.selected.as_ref().is_some_and(|id| {
-            state.channel(id).is_some_and(|c| has_chat(state, c))
-                || state.dms.iter().any(|d| d.channel == *id)
-        });
-        if !still_there {
-            // Without a text channel, what is written in a voice channel:
-            // a guest's lobby. Its voice is joined by who presses for it.
-            let chats = state.server.has("voice_text");
-            s.selected = state
-                .channels_of(ChannelKind::Text)
-                .chain(state.channels_of(ChannelKind::Voice).filter(|_| chats))
-                .next()
-                .map(|c| c.id.clone());
         }
+        s.settle_selected();
         if let Some(channel) = self.server(&key).and_then(|s| s.selected.clone()) {
             self.select(channel, tx);
         } else {
@@ -2806,6 +2840,13 @@ impl Client {
         }
         let was_guest = state.is_guest();
         let changed = state.apply(&frame);
+        if self.enc_frame(&key, &frame, tx) {
+            return;
+        }
+        let Some(s) = self.server_mut(&key) else {
+            return;
+        };
+        let Some(state) = &mut s.state else { return };
         // Whether it was asked for or is read again: what is there did get
         // through.
         if let Frame::History { messages, .. } | Frame::Messages { messages, .. } = &frame {
@@ -3013,7 +3054,7 @@ impl Client {
                         };
                         let files: Vec<String> = m.files.iter().map(|f| f.n.clone()).collect();
                         let words = match m.seal {
-                            schatter_core::Seal::Shut => t("chat.sealed.shut"),
+                            schatter_core::Seal::Shut => encrypted::shut_text(m.shut),
                             _ => markup::plain(&m.content, &|id| state.name_of(id)),
                         };
                         let body = note_body(words, &files);
@@ -3439,14 +3480,14 @@ impl Client {
                     && let Some(s) = self.server_mut(&key)
                 {
                     if let Some(p) = s.pending.iter_mut().find(|p| p.id == r) {
-                        p.failed = Some(cut(message, 200));
+                        p.failed = Some(cut(&encrypted::refusal(code, message), 200));
                     }
                     if let Some(e) = s
                         .eph_mut(r)
                         .filter(|e| e.mine && e.to.is_none() || e.sending)
                     {
                         e.sending = false;
-                        e.failed = Some(cut(message, 200));
+                        e.failed = Some(cut(&encrypted::refusal(code, message), 200));
                     }
                     s.acting.remove(r);
                 }
@@ -3457,7 +3498,7 @@ impl Client {
                     && reference.as_deref() != Some("voice_join")
                     && !matches!(code.as_str(), "kicked" | "banned")
                 {
-                    self.say_on(Some(&key), message, true);
+                    self.say_on(Some(&key), &encrypted::refusal(code, message), true);
                 }
                 // Only an error about a message of ours changes a row: any
                 // other is said above, and the rows stay.
@@ -3805,6 +3846,7 @@ impl Client {
     /// that were read, marks that faded.
     fn second(&mut self, _tx: &mut Tx) -> bool {
         self.save_inbox();
+        self.enc_second();
         let mut changed = false;
         self.tell_read();
         if self.hand_back_in > 0 {
@@ -3855,7 +3897,14 @@ impl Client {
                 changed = true;
             }
             for p in &mut s.pending {
-                if p.failed.is_none() && p.at.elapsed() > SEND_WITHIN {
+                // Into an encrypted channel the core sends until it says that
+                // it will not: called failed here, it could go out after all.
+                let waits = schatter_proto::is_enc_channel(&p.channel);
+                // (That it waits is said after as long, in its row.)
+                let since = p.at.elapsed();
+                changed |=
+                    waits && since > SEND_WITHIN && since < SEND_WITHIN + Duration::from_secs(3);
+                if !waits && p.failed.is_none() && p.at.elapsed() > SEND_WITHIN {
                     p.failed = Some(t("core.msg.sendingFailed"));
                     changed = true;
                 }
@@ -5443,7 +5492,11 @@ impl Client {
                 ('e', false) => {
                     let can = self.editing.is_none()
                         && self.active_server().is_some_and(|s| s.has("eph"))
-                        && self.rows_for.is_some();
+                        && self.rows_for.as_ref().is_some_and(|(k, c)| {
+                            // Not where there is no line to write in.
+                            !schatter_proto::is_enc_channel(c)
+                                || self.server(k).is_some_and(|s| s.writes_in(c))
+                        });
                     if can || self.eph {
                         self.toggle_eph();
                         self.trace(|| format!("ephemeral {}", self.eph));
@@ -5621,6 +5674,12 @@ impl Client {
             .h_full()
             .fill(self.th.surface)
             .children(self.notices_view(cx));
+        // The open channel was an encrypted one and is gone.
+        let left = self
+            .active_server()
+            .filter(|_| has_channel)
+            .and_then(Server::left);
+        let has_channel = has_channel && left.is_none();
         // With a channel open, the chat shows them under its header.
         if !has_channel {
             // A notice is seen wherever one is, not only under a channel.
@@ -5638,7 +5697,9 @@ impl Client {
                 .children(self.stage_view(cx))
                 .children(self.game_panel(cx));
         }
-        main.child(if has_channel {
+        main.child(if let Some(words) = left {
+            self.left_view(words)
+        } else if has_channel {
             self.chat(cx)
         } else if self.dm_view {
             self.dm_pick(cx)

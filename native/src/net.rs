@@ -64,6 +64,26 @@ pub struct SelfView {
     pub servers: Vec<Key>,
 }
 
+/// What is asked of encrypted channels: the core's calls of these names.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EncAsk {
+    /// Makes one called so.
+    Create(String),
+    LetIn(Vec<String>),
+    TakeOut(Vec<String>),
+    Keepers(Vec<String>),
+    /// Begins it anew, without these people.
+    Restart(Vec<String>),
+    Leave,
+    Accept,
+    Forget,
+    /// Takes one of one's own devices back.
+    RemoveDevice(String),
+    /// Begins the connection again: whether this device is taken a server
+    /// says only to a new one.
+    Anew,
+}
+
 /// What the window asks for.
 #[derive(Debug)]
 pub enum Cmd {
@@ -167,6 +187,14 @@ pub enum Cmd {
         server: Key,
         id: String,
         action: Action,
+    },
+    /// Something about the encrypted channel `channel` (empty where it is
+    /// about none). The window is told the id by which the answer comes
+    /// ([`Update::EncAsked`]).
+    Enc {
+        server: Key,
+        channel: String,
+        ask: EncAsk,
     },
     /// An ephemeral message, under the id the window chose. Its files are
     /// read from where they are and go after it in pieces, each when the
@@ -738,6 +766,14 @@ pub enum Update {
         to: String,
     },
     /// A message could not be sent.
+    /// What was asked of an encrypted channel went out: with the id its
+    /// answer names, if there will be one. Or why it did not. `channel` is
+    /// that of a new one, which has its id only now, and else empty.
+    EncAsked {
+        server: Key,
+        channel: String,
+        act: Result<Option<String>, String>,
+    },
     NotSent {
         server: Key,
         id: String,
@@ -1544,6 +1580,9 @@ struct Worker {
     /// Whom nothing is written to in the clear any more, for every session
     /// ([`Store::pins`]).
     pins: schatter_core::Pins,
+    /// What this program is in encrypted channels, and its keys there: one
+    /// for the whole program, for every connection ([`Store::devices`]).
+    devices: schatter_core::Devices,
     eph_held: u64,
     eph_out: HashMap<(Key, String), EphOut>,
     /// A picture for the card is being made: one at a time.
@@ -1682,6 +1721,7 @@ impl Worker {
         let first = Own::kept(&store, identity, true);
         let prefs = store.prefs();
         let pins = store.pins();
+        let devices = store.devices();
         schatter_audio::choose(&prefs.input_device, &prefs.output_device);
         Self {
             first,
@@ -1737,6 +1777,7 @@ impl Worker {
             sending: BTreeMap::new(),
             eph_in: HashMap::new(),
             pins,
+            devices,
             eph_held: 0,
             eph_out: HashMap::new(),
             card_making: Arc::new(AtomicBool::new(false)),
@@ -1852,6 +1893,20 @@ impl Worker {
             conn.has_avatar = false;
         }
         self.connect(server);
+    }
+
+    /// Deletes what is kept for encrypted channels of the identity `who` on
+    /// the server with this key, unless another entry of the list is the same
+    /// server and goes there as the same person.
+    async fn forget_device(&self, server_id: &str, who: &str) {
+        let same = |(key, conn): (&Key, &Conn)| {
+            conn.pin.as_deref() == Some(server_id) && self.own_on(key).identity.id() == who
+        };
+        if !self.conns.iter().any(same)
+            && let Err(e) = self.devices.forget(server_id, who).await
+        {
+            self.tell(Update::Notice(e.to_string()));
+        }
     }
 
     fn tell(&self, update: Update) {
@@ -2197,6 +2252,7 @@ impl Worker {
         options.claim = conn.claim.clone();
         options.expect_server = conn.pin.clone();
         options.pins = self.pins.clone();
+        options.devices = Some(self.devices.clone());
         let tx = self.net_tx.clone();
         let key = server.to_owned();
         tokio::spawn(async move {
@@ -2823,7 +2879,11 @@ impl Worker {
                     self.end_call().await;
                     self.voice_status();
                 }
+                let who = self.own_on(&server).identity.id().to_owned();
                 let id = self.conns.remove(&server).and_then(|c| c.pin.clone());
+                if let Some(id) = &id {
+                    self.forget_device(id, &who).await;
+                }
                 if let Err(e) = self.store.remove(&server) {
                     self.tell(Update::Notice(e));
                 }
@@ -2943,10 +3003,15 @@ impl Worker {
                 self.others.remove(at);
                 self.voice_ends_on(&servers).await;
                 for server in servers {
+                    let mut pin = None;
                     if let Some(conn) = self.conns.get_mut(&server) {
                         conn.who = String::new();
+                        pin.clone_from(&conn.pin);
                     }
                     self.reconnect(&server);
+                    if let Some(pin) = pin {
+                        self.forget_device(&pin, &id).await;
+                    }
                 }
                 self.tell_selves();
             }
@@ -3092,6 +3157,36 @@ impl Worker {
                 });
                 if !sending {
                     self.tell(Update::Notice("Not connected.".into()));
+                }
+            }
+            Cmd::Enc {
+                server,
+                ask: EncAsk::Anew,
+                ..
+            } => self.reconnect(&server),
+            Cmd::Enc {
+                server,
+                channel,
+                ask,
+            } => {
+                let updates = self.updates.clone();
+                let to = server.clone();
+                let sending = self.send_to(&to, |handle| async move {
+                    let (channel, act) = enc_asked(&handle, channel, ask).await;
+                    let _ = updates
+                        .send(Update::EncAsked {
+                            server,
+                            channel,
+                            act,
+                        })
+                        .await;
+                });
+                if !sending {
+                    self.tell(Update::EncAsked {
+                        server: to,
+                        channel: String::new(),
+                        act: Err(crate::ui::i18n::t("core.conn.notConnected")),
+                    });
                 }
             }
             Cmd::React {
@@ -5975,10 +6070,39 @@ fn not_asked(e: &Error) -> Option<String> {
     matches!(e, Error::ManyTalks).then(|| crate::ui::i18n::t("sidebar.dm.full"))
 }
 
+/// Asks an encrypted channel for something: the id of a new one (else
+/// nothing), and the id its answer will name, if one will come.
+async fn enc_asked(
+    handle: &Handle,
+    channel: String,
+    ask: EncAsk,
+) -> (String, Result<Option<String>, String>) {
+    let c = channel.as_str();
+    let act = match ask {
+        EncAsk::Create(name) => match handle.create_encrypted(&name).await {
+            Ok((act, channel)) => return (channel, Ok(Some(act))),
+            Err(e) => Err(e),
+        },
+        EncAsk::LetIn(users) => handle.let_in(c, &users).await.map(Some),
+        EncAsk::TakeOut(users) => handle.take_out(c, &users).await.map(Some),
+        EncAsk::Keepers(keepers) => handle.name_keepers(c, &keepers).await.map(Some),
+        EncAsk::Restart(without) => handle.restart(c, &without).await.map(Some),
+        EncAsk::Leave => handle.leave_channel(c).await.map(Some),
+        EncAsk::Accept => handle.accept(c).await.map(|()| None),
+        EncAsk::Forget => handle.forget_channel(c).await.map(|()| None),
+        EncAsk::RemoveDevice(key) => handle.remove_device(&key).await.map(|()| None),
+        EncAsk::Anew => Ok(None),
+    };
+    (String::new(), act.map_err(|e| unsent(&e)))
+}
+
 /// Why what was written did not go out, to be read beside it.
 fn unsent(e: &Error) -> String {
     match e {
         Error::InDoubt => crate::ui::i18n::t("chat.sealed.doubt"),
+        Error::Unsealed => crate::ui::i18n::t("encrypted.stopped"),
+        Error::NoDevice => crate::ui::i18n::t("encrypted.notNow"),
+        Error::Closed => crate::ui::i18n::t("core.conn.notConnected"),
         e => e.to_string(),
     }
 }

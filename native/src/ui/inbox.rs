@@ -20,7 +20,7 @@ use crate::net::{Cmd, ConnStatus};
 /// carries (`ServerConn.wordsOf`).
 pub fn words_of(state: &State, m: &Message) -> String {
     let words = if m.seal == schatter_core::Seal::Shut {
-        t("chat.sealed.shut")
+        super::encrypted::shut_text(m.shut)
     } else if m.content.is_empty() {
         files_of(m.meta.as_deref())
     } else {
@@ -90,7 +90,9 @@ impl Client {
         let back = s
             .last_text
             .clone()
-            .filter(|c| state.channel(c).is_some())
+            // An encrypted one that is gone meanwhile is said to be gone, and
+            // no other opened in its place.
+            .filter(|c| state.channel(c).is_some() || schatter_proto::is_enc_channel(c))
             .or_else(|| {
                 state
                     .channels_of(schatter_core::wire::ChannelKind::Text)

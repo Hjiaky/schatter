@@ -48,6 +48,9 @@ type At = (String, String);
 /// beside it: when the keyring was last found locked at a start.
 const TRIAL: &str = "identity.keyring.json";
 
+/// The folder of what is kept for encrypted channels (`schatter_core::Devices`).
+pub(super) const CHANNELS: &str = "channels";
+
 /// What the person chose about the sealing (`{"choice":"off"}`).
 const CHOICE: &str = "keyring.json";
 
@@ -327,6 +330,65 @@ impl Store {
             .count()
     }
 
+    /// The file with the key what is kept for encrypted channels is sealed
+    /// with: an identity that is nobody's, whose secret is that key. So it
+    /// lies on the disk as one's own identities do, is sealed and laid open
+    /// with them, and no change of either loses what could be read there.
+    fn channels_file(&self) -> PathBuf {
+        self.dir.join(CHANNELS).join("identity.json")
+    }
+
+    /// That key, made the first time. `None` where it does not open or could
+    /// not be kept: sealed with it, nothing there is read or begun anew then.
+    pub(super) fn channels_key(&self) -> Option<[u8; 32]> {
+        let _files = self.identity_files();
+        let path = self.channels_file();
+        let text = match read(&path) {
+            Ok(text) => text.map(zeroize::Zeroizing::new),
+            Err(e) => {
+                log::warn!("{}: {e}", path.display());
+                return None;
+            }
+        };
+        let identity = match text.map(|text| self.open_text(&text)) {
+            Some(Ok(identity)) => identity,
+            Some(Err(why @ Unopened::Shut(_))) => {
+                log::warn!("the keys of encrypted channels: {why}");
+                return None;
+            }
+            // Without it nothing there can be read again. Put aside, and the
+            // device begins anew.
+            Some(Err(Unopened::Not(why))) => {
+                log::warn!("the keys of encrypted channels: {why}");
+                let now = crate::ui::time::now_ms();
+                let aside = self.dir.join(format!("{CHANNELS}.unreadable.{now}"));
+                std::fs::rename(self.dir.join(CHANNELS), aside).ok()?;
+                self.new_channels_key(&path)?
+            }
+            None => self.new_channels_key(&path)?,
+        };
+        let hex = zeroize::Zeroizing::new(identity.secret_hex());
+        let mut key = [0; 32];
+        for (byte, pair) in key.iter_mut().zip(hex.as_bytes().chunks(2)) {
+            *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+        }
+        Some(key)
+    }
+
+    fn new_channels_key(&self, path: &Path) -> Option<Identity> {
+        let made = Identity::generate("").ok()?;
+        let dir = path.parent()?;
+        std::fs::create_dir_all(dir).ok()?;
+        super::private(dir, 0o700);
+        match self.write_identity(path, &made) {
+            Ok(()) => Some(made),
+            Err(e) => {
+                log::warn!("no key for encrypted channels: {e}");
+                None
+            }
+        }
+    }
+
     /// The files of `identities/`.
     fn slots(&self) -> Vec<PathBuf> {
         let Ok(entries) = std::fs::read_dir(self.dir.join(IDENTITIES)) else {
@@ -395,7 +457,9 @@ impl Store {
             }
         }
         // The others where it goes without a question of its own.
-        for other in self.slots().iter().filter_map(|path| at(path)) {
+        let mut others = self.slots();
+        others.push(self.channels_file());
+        for other in others.iter().filter_map(|path| at(path)) {
             if let Err(why) = self.find_key(&other, false) {
                 log::warn!(
                     "an identity beside the first is sealed: the keyring is {}",
@@ -481,6 +545,7 @@ impl Store {
         let mut all = vec![self.dir.join("identity.json")];
         all.extend(self.slots());
         all.extend(self.previous());
+        all.push(self.channels_file());
         // Sealed where they are: whose they are is not lost with them.
         all.extend(self.left_behind());
         let mut left = 0;
@@ -576,6 +641,7 @@ impl Store {
         let _files = self.identity_files();
         let mut mains = vec![self.dir.join("identity.json")];
         mains.extend(self.slots());
+        mains.push(self.channels_file());
         for main in mains {
             let whole = matches!(read(&main), Ok(Some(text)) if IdentityFile::read(&text).is_ok());
             let dir = main.parent().filter(|_| whole);
@@ -648,6 +714,7 @@ impl Store {
         let mut others = self.slots();
         others.extend(self.previous());
         others.extend(self.left_behind());
+        others.push(self.channels_file());
         // Asked before the files are held: it may take long.
         for file in others.iter().filter_map(|path| sealed(&read(path).ok()??)) {
             if self
