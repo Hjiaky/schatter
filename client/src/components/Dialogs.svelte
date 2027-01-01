@@ -13,6 +13,7 @@
   import GuestMode from './GuestMode.svelte';
   import IdentityExport from './IdentityExport.svelte';
   import IdentityUnlock from './IdentityUnlock.svelte';
+  import Readers from './Readers.svelte';
   import SubjectPicker from './SubjectPicker.svelte';
   import VisibleTo from './VisibleTo.svelte';
   import FileBrowser from './FileBrowser.svelte';
@@ -41,6 +42,9 @@
   // Who sees a new channel, once chosen; until then it is what applies without a list.
   let visible = $state<Visible | null>(null);
   let named = $state<string[]>([]);
+  /** The new channel is to be encrypted: chosen here, and never again. */
+  let encrypt = $state(false);
+  let making = $state(false);
   let copied = $state(false);
   let expires = $state(604800);
   let uses = $state(0);
@@ -64,6 +68,8 @@
         kind = d.channelKind;
         visible = null;
         named = [];
+        encrypt = false;
+        making = false;
         if (d.conn.has('guests')) d.conn.loadAcl('');
       }
       if (d?.kind === 'invite') {
@@ -106,11 +112,25 @@
     e.preventDefault();
     if (dialog?.kind !== 'create-channel') return;
     const name = cleanName(text);
-    if (!name || nameProblem) return;
+    if (!name || nameProblem || making) return;
+    if (encrypting) {
+      making = true;
+      error = null;
+      dialog.conn.createEncrypted(name).then(
+        () => close(),
+        (e: Error) => {
+          making = false;
+          error = e.message;
+        },
+      );
+      return;
+    }
     if (visible === 'custom' && !named.length) return;
     dialog.conn.createChannel(name, kind, visible ? subjectsFor(visible, named) : null);
     close();
   }
+
+  const encrypting = $derived(encrypt && kind === 'text' && dialog?.kind === 'create-channel' && dialog.conn.canEncrypt);
 
   function renameServer(e: SubmitEvent) {
     e.preventDefault();
@@ -317,7 +337,28 @@
         />
       </label>
       {#if nameProblem}<p class="error-text" role="alert" data-testid="name-error">{nameProblem}</p>{/if}
-      {#if dialog.conn.has('guests')}
+      {#if kind === 'text' && dialog.conn.canEncrypt}
+        {@const trouble = dialog.conn.enc.trouble}
+        <div class="field" data-testid="encrypt">
+          <label class="check">
+            <input type="checkbox" data-testid="encrypt-switch" bind:checked={encrypt} disabled={!!trouble || !dialog.conn.enc.key} />
+            <span>{t('encrypted.make')} <span class="hint">({t('encrypted.trial')})</span></span>
+          </label>
+          {#if trouble}
+            <p class="hint" data-testid="encrypt-cannot">{t(trouble === 'lacks' ? 'encrypted.cannot' : trouble === 'storage' ? 'encrypted.cannotStore' : 'encrypted.cannotEnded')}</p>
+          {:else if encrypting}
+            <div class="told" data-testid="encrypt-told">
+              <p>{t('encrypted.makeWhy')}</p>
+              <p>{t('encrypted.makePrice')}</p>
+              <p>{t('encrypted.makeNotYet')}</p>
+              <p>{t('encrypted.trialWhy')}</p>
+              <p>{t('encrypted.makeThen')}</p>
+            </div>
+          {/if}
+        </div>
+      {/if}
+      {#if error}<p class="error-text" role="alert">{error}</p>{/if}
+      {#if dialog.conn.has('guests') && !encrypting}
         {@const c = dialog.conn}
         <VisibleTo conn={c} value={visible ?? visibleOf(undefined, c.acl['']?.view, c.guestMode)} onchoose={(v) => (visible = v)} />
         {#if visible === 'custom'}<SubjectPicker conn={c} bind:chosen={named} />{/if}
@@ -326,7 +367,7 @@
         <button
           class="btn primary"
           data-testid="channel-create-submit"
-          disabled={!text.trim() || !!nameProblem || (visible === 'custom' && !named.length)}
+          disabled={!text.trim() || !!nameProblem || making || (!encrypting && visible === 'custom' && !named.length)}
         >
           {t('common.create')}
         </button>
@@ -467,6 +508,8 @@
   <Modal title={t('dialogs.giftCases.title', { name: dialog.conn.memberName(dialog.user) })} onclose={close}>
     <GiftCases conn={dialog.conn} user={dialog.user} />
   </Modal>
+{:else if dialog?.kind === 'readers'}
+  <Readers conn={dialog.conn} channel={dialog.channel} onclose={close} />
 {:else if dialog?.kind === 'channel-settings'}
   <ChannelSettings conn={dialog.conn} channel={dialog.channel} onclose={close} />
 {:else if dialog?.kind === 'groups'}
@@ -704,6 +747,17 @@
     justify-content: flex-end;
     gap: var(--s2);
     margin-top: var(--s2);
+  }
+
+  /* What an encrypted channel does and does not do, set off from the form. */
+  .told {
+    display: grid;
+    gap: var(--s2);
+    padding: var(--s3);
+    border-radius: var(--radius-s);
+    background: var(--fill);
+    font-size: var(--fs-s);
+    color: var(--text-2);
   }
 
   .body {

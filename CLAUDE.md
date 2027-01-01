@@ -71,6 +71,7 @@ pnpm --dir client test
 node e2e/smoke.mjs   # needs `pnpm --dir client build` and `cargo build`
 node e2e/older.mjs   # the client against a server that lists fewer features; same needs
 node e2e/hostile.mjs   # the client against a server that lies; same needs
+node e2e/encrypted.mjs   # encrypted channels, several people and devices; same needs
 node e2e/render.mjs   # what a hostile server can make the page draw; same needs
 node e2e/bots.mjs   # who is a bot, and what the buttons under its messages do; same needs
 node e2e/voice-local.mjs   # what the browser's voice keeps running; same needs

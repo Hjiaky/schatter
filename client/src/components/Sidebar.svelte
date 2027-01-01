@@ -2,6 +2,7 @@
   import { app } from '../lib/app.svelte';
   import { t, tn } from '../lib/i18n.svelte';
   import { dismissable, held } from '../lib/actions';
+  import { isEncrypted } from '../lib/mls/exit';
   import { person } from '../lib/people.svelte';
   import { isolated, type Channel } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
@@ -98,6 +99,20 @@
   /** A finger that rests on the row opens the menu too, where the browser makes no `contextmenu` of it (Safari on an iPhone). */
   function holdChannel(node: HTMLElement, id: string) {
     if (conn) channelMenu = { conn, id, at: null, anchor: node };
+  }
+
+  /** What could be read there goes for good: asked first. */
+  function confirmForget(id: string, name: string) {
+    if (!conn) return;
+    const target = conn;
+    app.dialog = {
+      kind: 'confirm',
+      title: t('encrypted.missingForget'),
+      body: t('encrypted.missingForgetWhy', { name: name || id.slice(0, 8) }),
+      action: t('encrypted.missingForget'),
+      danger: true,
+      run: () => target.forgetChannel(id),
+    };
   }
 
   function confirmDelete(c: Channel) {
@@ -274,6 +289,12 @@
         <p class="hint empty" data-testid="dms-empty">{t('sidebar.dm.none')}</p>
       {/each}
     {:else if conn && ready}
+      {#each Object.entries(conn.enc.missing) as [id, name] (id)}
+        <div class="missing" role="alert" data-testid="encrypted-missing">
+          <p>{t('encrypted.missing', { name: name || id.slice(0, 8) })}</p>
+          <button class="btn quiet" data-testid="encrypted-forget" onclick={() => confirmForget(id, name)}>{t('encrypted.missingForget')}</button>
+        </div>
+      {/each}
       <!-- To a guest who sees none, the heading would say that there is something. -->
       <section hidden={conn.isGuest && conn.textChannels.length === 0} aria-label={t('sidebar.section.textChannels')}>
         <div class="section-head">
@@ -298,12 +319,17 @@
               oncontextmenu={(e) => openChannelMenu(e, c)}
               use:held={(node) => holdChannel(node, c.id)}
             >
-              <span class="glyph"><Icon name={c.restricted ? 'lock' : 'hash'} size={16} /></span>
+              <!-- The lock stands for an encrypted channel alone, by its id: whatever else a server says of a channel looks otherwise. -->
+              {#if isEncrypted(c.id)}
+                <span class="glyph sealed" role="img" aria-label={t('encrypted.lock')} title={t('encrypted.lock')} data-testid="lock-{c.name}"><Icon name="lock" size={16} /></span>
+              {:else}
+                <span class="glyph"><Icon name={c.restricted ? 'eye-off' : 'hash'} size={16} /></span>
+              {/if}
               <span class="truncate">{c.name}</span>
               {@render forGuests(conn, c)}
               {#if conn.mentions[c.id]}
                 <span class="count" data-testid="mention-badge" aria-label={tn('sidebar.mentions', conn.mentions[c.id])}>
-                  {conn.mentions[c.id]}
+                  {conn.mentions[c.id]}{conn.mentionsMore[c.id] ? '+' : ''}
                 </span>
               {:else if conn.isUnread(c)}<span class="dot" aria-label={t('sidebar.unread')}></span>{/if}
             </button>
@@ -476,6 +502,11 @@
           {#if c.kind === 'text' && on.managedChannels.some((x) => x.id === c.id)}
             <button class="menu-item" role="menuitem" data-testid="cm-files" onclick={() => pick(() => (app.dialog = { kind: 'files', conn: on, channel: c.id }))}>
               {t('sidebar.menu.files')}
+            </button>
+          {/if}
+          {#if isEncrypted(c.id)}
+            <button class="menu-item" role="menuitem" data-testid="cm-readers" onclick={() => pick(() => (app.dialog = { kind: 'readers', conn: on, channel: c.id }))}>
+              {t('encrypted.readers')}
             </button>
           {/if}
           {#if on.canManage && on.has('acl')}
@@ -1216,5 +1247,19 @@
 
   .voice-actions .leave:hover {
     background: var(--danger-soft);
+  }
+
+  .glyph.sealed {
+    color: var(--accent);
+  }
+
+  .missing {
+    display: grid;
+    gap: var(--s2);
+    margin: 0 var(--s2) var(--s3);
+    padding: var(--s3);
+    border-radius: var(--radius-s);
+    background: var(--danger-soft);
+    font-size: var(--fs-s);
   }
 </style>
