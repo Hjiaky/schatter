@@ -3027,7 +3027,7 @@ draw the pictures out of cases as Chromium does
   for another place, and nowhere with `$SCHATTER_NATIVE_DIR` alone) and
   takes it over: the identity, the servers in their order with the keys
   each had on the first visit and the one looked at last, the settings
-  that mean the same here, one's picture, and the conversations put away
+  that mean the same here and the contacts, one's picture, and the conversations put away
   in the page before servers kept the archive, which are put away once
   with `dm_archive` on the first `ready` of their server that offers it,
   what is unread left out (`migrate.rs`, `archived.json`). The desktop
@@ -3471,6 +3471,15 @@ The web client holds a server to what the Rust core does (see
   off the list. Whose a conversation is stays known for as long as the page is
   open. As in the core one answer decides what goes out, what the head says
   and what is taken for a channel (`peerOf`), and in doubt nothing goes out.
+- Whom someone saved as a contact is theirs alone: kept on the device
+  (`schatter.contacts` in the browser's storage, `contacts` in the native
+  client's `settings.json` and in Android's preferences), sent to no server
+  and set by none. It goes by the key, so it holds on every server and for
+  nobody who takes the same name or picture. The name of that time is kept
+  by the rule for names, 32 characters at most, and shown where it is
+  another now; 500 people are kept, and what does not read is left out. Like
+  the volumes of people it belongs to the device: another identity, or a
+  server taken off the list, leaves it. Who gets at the disk can read it.
 - A server that lets the client in and drops it within 30 s is tried
   again with growing waits, and given up on after 8 rounds, like one that
   cannot be reached.

@@ -2468,6 +2468,29 @@ async fn the_cards() {
     assert_eq!(String::from_utf8(copied.stdout).unwrap(), olivia.id());
     xdotool(&["key", "Escape"]);
     tokio::time::sleep(Duration::from_millis(300)).await;
+    // Saved as a contact, by the fourth entry of her menu: kept here by her
+    // key, with the name of now, and her card has the check.
+    xdotool(&["mousemove", "1350", "141", "click", "3"]);
+    app.expect("Olivia's menu", |l| l == "TRACE person menu Olivia")
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    xdotool(&["key", "Home", "Down", "Down", "Down"]);
+    screenshot("cards-3d-contact-menu");
+    xdotool(&["key", "Return"]);
+    app.expect("a contact", |l| l == "TRACE contacts 1").await;
+    let kept: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(app_dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(
+        kept["contacts"],
+        serde_json::json!({ (olivia.id()): "Olivia" })
+    );
+    click(1350, 141);
+    app.expect("the contact's card", |l| l == "TRACE card Olivia")
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("cards-3e-contact");
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
 
     // The profile: the band of the card, with what changes and removes it.
     xdotool(&["key", "ctrl+comma"]);

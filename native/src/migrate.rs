@@ -13,7 +13,7 @@
 //!
 //! Taken: the identity, the servers (in their order, with the keys they
 //! had on the first visit, and the one looked at last), the settings that
-//! mean the same here, one's picture, and one's own sounds of the
+//! mean the same here, the contacts, one's picture, and one's own sounds of the
 //! soundboard, which are in IndexedDB (a format of Chromium's own, with
 //! values serialized by V8: `idb.rs`). Not taken: what only a page keeps
 //! (drafts, what was read, the inbox). Nothing of the desktop app's is changed or
@@ -216,6 +216,10 @@ pub fn find(dir: &Path) -> Result<Found, String> {
     found.settings = value("schatter.settings")
         .and_then(Result::ok)
         .filter(Value::is_object);
+    // Contacts have a key of their own there and are among the settings here.
+    if let Some(Ok(contacts)) = value("schatter.contacts") {
+        found.settings.get_or_insert_with(|| serde_json::json!({}))["contacts"] = contacts;
+    }
     if let Some(Ok(Value::String(url))) = value("schatter.avatar") {
         found.avatar = picture(&url);
     }
@@ -554,6 +558,9 @@ pub fn prefs_from(web: &Value, base: Prefs) -> Prefs {
                 }
             }
         }
+    }
+    if let Some(kept) = web.get("contacts") {
+        p.contacts = crate::store::contacts_of(kept);
     }
     if let Some(v) = text("mode") {
         p.push_to_talk = v == "ptt";
@@ -1046,6 +1053,7 @@ mod tests {
             "theme": "no such theme", "language": "xx", "cueVolume": 99, "mode": "open",
             "gateHold": 100000, "pttKey": "Backquote", "screenFps": 7, "screenMbit": 12,
             "volumes": {"short": 1, ("ef".repeat(32)): 5},
+            "contacts": {"short": "Eve", ("ef".repeat(32)): "Ada"},
             "noiseSuppression": false, "pttElsewhere": true, "desktopKeys": {"mute": "Control+Alt+M", "deafen": null},
         });
         let p = prefs_from(&web, Prefs::default());
@@ -1065,6 +1073,7 @@ mod tests {
         }
         assert_eq!((p.screen_fps, p.screen_mbit), (30, 12));
         assert_eq!(p.volumes.len(), 1);
+        assert_eq!(p.contacts, [("ef".repeat(32), "Ada".to_owned())].into());
         assert_eq!(p.volumes.values().next(), Some(&2.0));
         assert_eq!(p.global_mute.as_deref(), Some("Control+Alt+M"));
         assert!(!p.push_to_talk);

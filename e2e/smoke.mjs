@@ -1931,6 +1931,36 @@ try {
   await card.waitFor({ state: 'detached' });
   step('a right click on a person opens their menu, and the menu leads to the card');
 
+  // A contact is one's own: saved here, with a check on the card, and nobody is told.
+  {
+    const told = olivia.sent.length;
+    await olivia.getByTestId(`member-${gusId}`).click();
+    await cardOf(gusId).waitFor();
+    const contact = async () => {
+      await olivia.getByTestId('member-menu').click();
+      await menuOf(gusId).getByTestId('member-contact').click();
+      await menuOf(gusId).waitFor({ state: 'detached' });
+    };
+    const nameEnds = () => cardOf(gusId).locator('h3').evaluate((h) => h.getBoundingClientRect().right);
+    const before = await nameEnds();
+    await contact();
+    const check = cardOf(gusId).getByTestId('card-contact');
+    await check.waitFor();
+    const at = await check.boundingBox();
+    const edge = await cardOf(gusId).getByTestId('card-status').boundingBox();
+    if (Math.abs(at.x + at.width - edge.x - edge.width) > 1) throw new Error('the check does not stand at the edge of the card');
+    if ((await nameEnds()) !== before || at.x < before) throw new Error(`a name could reach the place of the check (${before}, ${at.x})`);
+    await shot(olivia, 'card-contact');
+    if ((await focusOn()) !== 'member-menu') throw new Error(`after the contact was saved the focus is on ${await focusOn()}`);
+    if (olivia.sent.slice(told).some((f) => f.includes(gusId) && !f.includes('"presence_get"'))) throw new Error('the server was told something about a contact');
+    await contact();
+    await check.waitFor({ state: 'detached' });
+    await olivia.keyboard.press('Escape');
+    await card.waitFor({ state: 'detached' });
+    if ((await olivia.evaluate(() => localStorage.getItem('schatter.contacts'))) !== '{}') throw new Error('a contact that was removed is still kept');
+    step('someone is saved as a contact and let go of again, on this device alone');
+  }
+
   // The keyboard: Enter on a person opens the card and the focus goes into it; its last button
   // opens the menu, the arrow keys walk it, and Escape closes the menu first, then the card,
   // and gives the focus back each time.

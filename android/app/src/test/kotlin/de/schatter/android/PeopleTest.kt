@@ -156,6 +156,29 @@ class PeopleTest {
     }
 
     @Test
+    fun aContactIsSavedForOneselfAloneAndARenameShows() {
+        card(Water.mei)
+        val sent = door.commands().size
+        compose.onNodeWithContentDescription("Saved by you as a contact").assertDoesNotExist()
+        press("Save contact")
+        compose.onNodeWithContentDescription("Saved by you as a contact").assertExists()
+        assertEquals(mapOf(Water.mei to "Mei"), app.store.contacts.value)
+        none("Saved as Mei")
+        assertEquals("no server is told", sent, door.commands().size)
+        // Somebody else with the name is not the contact; the contact is, whatever they are called.
+        tell(Crowd.state(members = listOf(Crowd.me("owner"), Water.member(Water.mei, "Mei ✓"), Water.member(Crowd.ines, "Mei"))))
+        until { compose.onAllNodesWithText("Saved as Mei").fetchSemanticsNodes().isNotEmpty() }
+        app.nav.instead(Place.Person(Water.URL, Crowd.ines))
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Saved by you as a contact").assertDoesNotExist()
+        app.nav.instead(Place.Person(Water.URL, Water.mei))
+        compose.waitForIdle()
+        press("Remove contact")
+        compose.onNodeWithContentDescription("Saved by you as a contact").assertDoesNotExist()
+        assertEquals(emptyMap<String, String>(), app.store.contacts.value)
+    }
+
+    @Test
     fun aGuestIsToldNothingOfHowOthersAreConnected() {
         card(Water.mei, Crowd.state("member"))
         none("Connection details"); none("Message"); none("Poke")

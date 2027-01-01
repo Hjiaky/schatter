@@ -6,6 +6,7 @@
   // docs/design/identity.md, section 9.2.
   import { untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
+  import { contacts } from '../lib/contacts.svelte';
   import { formatNumber, t, tn, type Key } from '../lib/i18n.svelte';
   import { cardLook } from '../lib/look';
   import { people } from '../lib/people.svelte';
@@ -247,6 +248,13 @@
     if (to?.isConnected) to.focus({ preventScroll: true });
   }
 
+  /** Puts the menu away and gives the focus back to what opened it. */
+  function leaveMenu() {
+    const to = menu?.fromCard ? moreButton : menu?.anchor;
+    people.closeMenu();
+    back(to);
+  }
+
   function onDown(e: PointerEvent) {
     const target = e.target as Node;
     const inMenu = !!menuBox?.contains(target);
@@ -264,12 +272,7 @@
     if (e.key !== 'Escape' || (!menu && !card)) return;
     e.stopPropagation();
     e.preventDefault();
-    if (menu) {
-      const to = menu.fromCard ? moreButton : menu.anchor;
-      people.closeMenu();
-      back(to);
-      return;
-    }
+    if (menu) return leaveMenu();
     const to = card?.pinned || cardBox?.contains(document.activeElement) ? card?.anchor : null;
     people.close();
     back(to);
@@ -326,6 +329,15 @@
 
   async function copyId(id: string) {
     copied = await copyText(id);
+  }
+
+  /** The menu goes and the card, where it is open, stays: that is where the check is. */
+  function toggleContact() {
+    if (!menu) return;
+    const { conn, id } = menu;
+    if (contacts.has(id)) contacts.remove(id);
+    else if (!contacts.save(id, conn.memberName(id))) conn.notice = t('people.contactNotKept');
+    leaveMenu();
   }
 
   function setRole(role: Role) {
@@ -390,6 +402,8 @@
       live={status.live}
       {speaking}
       away={!!member && !member.online}
+      contact={self ? undefined : contacts.has(id)}
+      savedAs={self ? undefined : contacts.savedAs(id, name)}
     >
       {#snippet actions()}
         {#if self}
@@ -602,6 +616,11 @@
           {/if}
         </div>
       {/if}
+    {/if}
+    {#if !aboutSelf}
+      <button class="menu-item" role="menuitem" data-testid="member-contact" onclick={toggleContact}>
+        {contacts.has(id) ? t('people.removeContact') : t('people.saveContact')}
+      </button>
     {/if}
     {#if about}
       {#if conn.has('dm') && !aboutSelf}

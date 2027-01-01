@@ -53,6 +53,17 @@ pub fn clean(raw: &str) -> String {
     spaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A name as a contact keeps it and is compared by: as a server would take
+/// it, or none; of a longer one its beginning (`contactName`).
+pub fn of_contact(name: &str) -> String {
+    const MAX: usize = 32;
+    let cut: String = name.chars().take(MAX).collect();
+    match problem(&cut, MAX) {
+        None => cut.trim_matches(is_space).to_owned(),
+        Some(_) => String::new(),
+    }
+}
+
 /// Why a server that allows `max` characters refuses this name, or `None`
 /// where it takes it.
 pub fn problem(name: &str, max: usize) -> Option<Problem> {

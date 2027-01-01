@@ -29,6 +29,8 @@
     live = false,
     speaking = false,
     away = false,
+    contact,
+    savedAs,
     actions,
     extra,
   }: {
@@ -56,6 +58,10 @@
     live?: boolean;
     speaking?: boolean;
     away?: boolean;
+    /** Whether whoever looks saved them as a contact; undefined where nobody can (one's own card). */
+    contact?: boolean;
+    /** The name they were saved with, where it is another now. */
+    savedAs?: string;
     actions?: Snippet;
     extra?: Snippet;
   } = $props();
@@ -87,7 +93,17 @@
       <Avatar {id} {name} size={64} {src} {bot} {speaking} dim={away} />
     </span>
     <div class="who">
-      <h3 class="truncate selectable">{name}</h3>
+      <!-- The check has a place at the card's edge that is kept free without one too: no name
+           reaches it, so what stands there is the app's word and not the name's. -->
+      <div class="name" class:marked={contact !== undefined}>
+        <h3 class="truncate selectable">{name}</h3>
+        {#if contact}
+          <span class="contact" role="img" data-testid="card-contact" aria-label={t('people.contact')} title={t('people.contact')}>
+            <Icon name="check" size={12} />
+          </span>
+        {/if}
+      </div>
+      {#if savedAs}<p class="hint truncate" data-testid="card-saved-as" title={t('people.contactAs', { name: savedAs })}>{t('people.contactAs', { name: savedAs })}</p>{/if}
       <p class="hint key">
         <span class="short">
           <span class="mono" title={fullKey} data-testid="card-key">{key}</span>
@@ -146,6 +162,7 @@
   }
 
   .who {
+    flex: 1;
     min-width: 0;
     display: grid;
     gap: 2px;
@@ -164,6 +181,22 @@
     font-size: var(--fs-l);
     font-weight: var(--w-strong);
     line-height: 1.3;
+  }
+
+  .name.marked {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--h-count);
+    align-items: center;
+    gap: var(--s2);
+  }
+
+  .contact {
+    display: grid;
+    place-items: center;
+    height: var(--h-count);
+    border-radius: 50%;
+    color: var(--on-accent);
+    background: var(--accent);
   }
 
   /* What does not fit beside the key goes under it; the key itself stays in one line. */

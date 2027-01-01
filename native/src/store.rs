@@ -146,6 +146,10 @@ pub struct Prefs {
     /// How loud each voice is played, 0..2, by user.
     pub volumes: BTreeMap<String, f32>,
     pub screen_volumes: BTreeMap<String, f32>,
+    /// Whom this person saved as a contact, for themselves alone: by key,
+    /// with the name they had then. No server is told.
+    #[serde(deserialize_with = "contacts")]
+    pub contacts: BTreeMap<String, String>,
     /// Push to talk: only while the key is held is anything sent.
     pub push_to_talk: bool,
     /// The key for push to talk, as the window names keys (`settings::key_name`) (`` ` ``, `f8`, …).
@@ -297,6 +301,7 @@ impl Default for Prefs {
             noticed: BTreeMap::new(),
             volumes: BTreeMap::new(),
             screen_volumes: BTreeMap::new(),
+            contacts: BTreeMap::new(),
             push_to_talk: false,
             ptt_key: "`".into(),
             ptt_elsewhere: false,
@@ -360,8 +365,40 @@ pub enum OwnSoundError {
 
 /// Voices whose volume is kept, at most.
 const MAX_VOLUMES: usize = 512;
+/// People saved as a contact, at most, as in the web client.
+pub const MAX_CONTACTS: usize = 500;
+
+/// Contacts as stored, whatever was stored: someone whose name does not
+/// read stays one without it, and the other settings are read all the same.
+fn contacts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    serde_json::Value::deserialize(d).map(|stored| contacts_of(&stored))
+}
+
+pub fn contacts_of(stored: &serde_json::Value) -> BTreeMap<String, String> {
+    let Some(stored) = stored.as_object() else {
+        return BTreeMap::new();
+    };
+    stored
+        .iter()
+        .filter(|(id, _)| is_key(id))
+        .take(MAX_CONTACTS)
+        .map(|(id, name)| {
+            let name = crate::names::of_contact(name.as_str().unwrap_or_default());
+            (id.clone(), name)
+        })
+        .collect()
+}
 
 impl Prefs {
+    /// The name a contact was saved with, where they are called something
+    /// else now.
+    pub fn saved_as(&self, user: &str, now: &str) -> Option<&str> {
+        self.contacts
+            .get(user)
+            .filter(|name| !name.is_empty() && **name != crate::names::of_contact(now))
+            .map(String::as_str)
+    }
+
     /// The same settings, held to what they may be.
     pub fn sane(mut self) -> Self {
         let d = Self::default();
@@ -2418,6 +2455,39 @@ mod tests {
         assert_eq!(kept[0], "program 469");
         assert_eq!(kept[30], "program 499");
         assert_eq!(kept[31], "é".repeat(80));
+        // Contacts: whatever is stored for them, the rest is read, and of
+        // them what reads.
+        let (ada, eve) = ("ab".repeat(32), "cd".repeat(32));
+        for stored in ["7", "null", r#"["x"]"#, r#"{"x":"Ada"}"#] {
+            std::fs::write(
+                dir.join("settings.json"),
+                format!(r#"{{"theme":"plum","contacts":{stored}}}"#),
+            )
+            .unwrap();
+            let read = store.prefs();
+            assert!(read.contacts.is_empty(), "{stored}");
+            assert_eq!(read.theme, "plum", "{stored}");
+        }
+        std::fs::write(
+            dir.join("settings.json"),
+            serde_json::json!({ "contacts": { &ada: "Ada", &eve: 5 } }).to_string(),
+        )
+        .unwrap();
+        let read = store.prefs();
+        assert_eq!(read.saved_as(&ada, "Ada"), None);
+        assert_eq!(read.saved_as(&ada, "Eve"), Some("Ada"));
+        assert!(read.contacts.contains_key(&eve));
+        assert_eq!(read.saved_as(&eve, "Ada"), None);
+        // As many as are kept, with the longest names, are read again.
+        let mut full = Prefs::default();
+        let id = |n: usize| format!("{n:064x}");
+        full.contacts = (0..MAX_CONTACTS)
+            .map(|n| (id(n), "\u{1f469}".repeat(32)))
+            .collect();
+        full.volumes = (0..MAX_VOLUMES).map(|n| (id(n), 0.35)).collect();
+        full.screen_volumes = full.volumes.clone();
+        store.save_prefs(&full).unwrap();
+        assert_eq!(store.prefs(), full);
         // Nothing picked is not every program.
         std::fs::write(dir.join("settings.json"), r#"{"share_programs":[]}"#).unwrap();
         assert_eq!(store.prefs().share_programs, Some(Vec::new()));
