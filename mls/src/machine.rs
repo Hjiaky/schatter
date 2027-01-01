@@ -27,7 +27,7 @@ use crate::group::{Fault, Founding, Made, Member, Outside, Place, Wish};
 use crate::keys::{At, Keyring, Now, edit_key};
 use crate::message::{self, Outer, What};
 use crate::rules::{self, Change, MAX_ADDED, MAX_DEVICES, MAX_PEOPLE, Roster};
-use crate::seal::{NONCE, blank};
+use crate::seal::{NONCE, blank, fits};
 use crate::store::{Provider, Shelf};
 use crate::wire::{Act, Bytes64, Frame, Head, Own, Package, Request, State, hash, unpack};
 use crate::{Error, MAX_COMMIT, MAX_TREE, MAX_WELCOME, Result};
@@ -1868,7 +1868,9 @@ impl Machine {
         if blank(text) || !proto::valid_id(id) {
             return Err(NotSealed::Invalid);
         }
-        let (re, inner) = message::split(meta).ok_or(NotSealed::Invalid)?;
+        let (re, inner) = message::split(meta)
+            .filter(|(_, inner)| fits(inner, text))
+            .ok_or(NotSealed::Invalid)?;
         // Nothing is written for somebody who was taken out, whatever the
         // server says, nor under a key that has served its time.
         let owes = !c.owed.is_empty() || !c.owed_devices.is_empty();

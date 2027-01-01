@@ -5369,6 +5369,10 @@ mod sealed {
         let enc = r#"{"enc":1}"#;
         let (ada, mo) = (&two.ada, &two.mo);
         let hi = |n: usize| seal(Purpose::Message, mo, &id(n), "hi");
+        assert!(
+            talk.seal(Purpose::Message, mo.id(), &id(12), "", "a\0b")
+                .is_err()
+        );
         let outsider = me();
         let mut stolen = two.message(9, mo, &id(9), &hi(9), enc);
         stolen["m"]["author"] = json!(outsider.id());
@@ -5416,7 +5420,10 @@ mod sealed {
                 12,
                 mo,
                 &id(12),
-                &seal(Purpose::Message, mo, &id(12), "a\0b"),
+                // No honest client seals this one.
+                &talk
+                    .seal_with(Purpose::Message, mo.id(), &id(12), "", "a\0b", [7; 24])
+                    .unwrap(),
                 enc,
             ),
             // In a channel, where nobody has a key, and with the name of

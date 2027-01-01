@@ -91,7 +91,7 @@ impl Sealer {
         text: &str,
         nonce: [u8; NONCE],
     ) -> Option<String> {
-        if !fits(meta, text) {
+        if !proto::one_line(meta) || text.chars().count() > MAX_CHARS {
             return None;
         }
         let len = meta.len().checked_add(1)?.checked_add(text.len())?;
@@ -151,9 +151,9 @@ impl Sealer {
     }
 }
 
-/// Whether a text can be sealed, and so be opened: the same for both, or what
-/// went out would open for nobody.
-fn fits(meta: &str, text: &str) -> bool {
+/// Whether a text opens once it is sealed. To be asked before anything goes
+/// out, or it would open for nobody.
+pub fn fits(meta: &str, text: &str) -> bool {
     proto::one_line(meta)
         && meta.len() <= MAX_INNER_META
         && !text.contains('\0')
