@@ -2038,7 +2038,7 @@ It holds the server to what the server holds clients to:
   `State::encrypted` (how a channel stands, who can read it with which devices, the code, who waits),
   `State::lines`, `State::missing` and `State::devices`.
   - **Writing** is `say`, `edit` and `ephemeral` as everywhere. What is written while the channel is not ready
-    waits, 256 at most, and goes out in its order; what the server calls stale is sealed and sent again under
+    waits, 256 at most and for two minutes (`enc_late`), and goes out in its order; what the server calls stale is sealed and sent again under
     the same id at the next epoch. Only an echo with this person's own signature counts as sent. What cannot go
     out is heard as an `error` with its id and a `code` of the session's own (`enc_closed`, `enc_no_key`,
     `enc_invalid`), a press as `acted` or an `error` (`enc_not_now`, `enc_no_device` besides).
