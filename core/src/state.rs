@@ -198,11 +198,20 @@ impl State {
         // The first `ready` of a connection cannot name the encrypted ones
         // yet: they stay until the session says what became of them.
         let encrypted = &self.encrypted;
-        let stay = std::mem::take(&mut self.channels)
+        let before = std::mem::take(&mut self.channels);
+        // Who is called there the server cannot count: a later `ready` of the
+        // same connection leaves that as it was. The first one does not name
+        // them, and after it the session counts anew.
+        let mut listed = ready.channels;
+        for c in listed.iter_mut().filter(|c| is_enc_channel(&c.id)) {
+            let held = before.iter().find(|b| b.id == c.id);
+            c.mentions = held.map_or(0, |held| held.mentions);
+        }
+        let stay = before
             .into_iter()
-            .filter(|c| encrypted.get(&c.id).is_some_and(|e| is_there(&e.is)));
-        self.channels = ready
-            .channels
+            .filter(|c| encrypted.get(&c.id).is_some_and(|e| is_there(&e.is)))
+            .map(|c| Channel { mentions: 0, ..c });
+        self.channels = listed
             .into_iter()
             .chain(stay)
             .filter(|c| c.fits() && seen.insert(c.id.clone()))

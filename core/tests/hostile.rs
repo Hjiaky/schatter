@@ -6310,6 +6310,27 @@ mod channels {
         assert!(matches!(mo.of(&c).access, Access::Closed { why: Some(_) }));
     }
 
+    /// Whoever leaves signs the list without themselves. One the server made
+    /// shorter would take others out in their name.
+    #[tokio::test]
+    async fn a_list_that_lacks_somebody_is_not_signed() {
+        let server = Shared::start().await;
+        let (_olivia, mut mo, c) = two(&server).await;
+        server.lock().hold(&mo.id());
+        let act = mo.session().leave_channel(&c).await.unwrap();
+        while !server.lock().heard.iter().any(|f| f["t"] == "acl_get") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let short = json!({"t": "acl", "channel": c,
+            "lists": {"view": [format!("u:{}", mo.id())]}});
+        server.lock().push(&mo.id(), &short);
+        assert_eq!(mo.refused(&act).await, "enc_not_now");
+        assert!(!server.lock().heard.iter().any(|f| f["id"] == *act));
+        server.lock().release(&mo.id());
+        let act = mo.session().leave_channel(&c).await.unwrap();
+        mo.acted(&act).await;
+    }
+
     /// The action that took somebody out does not do so again once they were
     /// let in anew, however soon that was.
     #[tokio::test]

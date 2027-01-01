@@ -235,7 +235,7 @@ impl Hub {
     }
 
     /// The same again, with the encrypted channels that are to be read.
-    fn ready_again(&mut self, n: usize) {
+    pub fn ready_again(&mut self, n: usize) {
         let user = self.lines[&n].user.clone();
         let mut ready = self.ready(&self.mls.id, &user);
         let rooms = self.mls.rooms.iter();
