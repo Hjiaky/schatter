@@ -128,6 +128,30 @@ const LEVEL_MAX_DB: f32 = 20.0;
 const LEVEL_UP_DB: f32 = 0.06;
 const LEVEL_DOWN_DB: f32 = 0.10;
 const LEVEL_SURE: f32 = 0.7;
+/// How loud the person is, learnt from what opened the gate: what is this
+/// much quieter is somebody further away, or a smacking of lips, and opens
+/// nothing even above the threshold.
+const NEAR_DB: f32 = 16.0;
+/// By how much that may raise the threshold at most, and by how much a
+/// quiet microphone may lower it.
+const RAISED_MOST_DB: f32 = 15.0;
+const LOWERED_MOST_DB: f32 = 15.0;
+/// A voice counts as such a microphone down to this far under the threshold.
+const FAINT_DB: f32 = 10.0;
+/// A voice is heard down to this far under how loud the person is.
+const SOFT_DB: f32 = 10.0;
+/// How fast what is known of their loudness follows, in dB per tick of
+/// voice: up, down, and down for a voice that is kept out only because of
+/// it (they laughed, and now speak again).
+const OWN_UP_DB: f32 = 0.1;
+/// Up, in the first second of it: a word begins softer than it is.
+const OWN_FIRST_DB: f32 = 0.5;
+const OWN_FIRST: u32 = 100;
+const OWN_DOWN_DB: f32 = 0.01;
+const OWN_BACK_DB: f32 = 0.005;
+/// Ticks of voice under the threshold, with none ever above it, after which
+/// it is taken for a person with a quiet microphone: 1.5 s.
+const QUIET_MIC: u32 = 150;
 /// The highest peak let out: -1 dBFS.
 const PEAK: f32 = 0.891;
 
@@ -231,7 +255,6 @@ impl Settings {
         let voice = 0.85 - 0.06 * s;
         let stands = 8.5 - 0.5 * s;
         Thresholds {
-            floor_db: self.floor_db(),
             voice_open: voice,
             voice_keep: voice / 2.0,
             stands_open: stands,
@@ -253,7 +276,6 @@ impl Settings {
 /// through down to about 4 dB under the noise (A-weighted).
 #[derive(Debug, Clone, Copy)]
 struct Thresholds {
-    floor_db: f32,
     voice_open: f32,
     voice_keep: f32,
     stands_open: f32,
@@ -314,6 +336,11 @@ pub struct Gate {
     /// the limiter, as a factor.
     level_db: f32,
     applied: f32,
+    /// How loud the person is, in dBFS, once a voice was heard; ticks of a
+    /// voice that was too quiet until then, and of their voice since.
+    own_db: Option<f32>,
+    faint: u32,
+    heard_for: u32,
     /// The frame that goes out, the gate's gain at each of its samples,
     /// and the detector's verdicts on its two ticks.
     out: [f32; FRAME],
@@ -350,6 +377,9 @@ impl Gate {
             gain: 0.0,
             level_db: 0.0,
             applied: 1.0,
+            own_db: None,
+            faint: 0,
+            heard_for: 0,
             out: [0.0; FRAME],
             sent: false,
             gains: [0.0; FRAME],
@@ -459,9 +489,11 @@ impl Gate {
     /// The gate's state after a tick.
     fn decide(&mut self, tick: &Evidence) {
         let t = self.settings.thresholds();
-        let loud = tick.db >= t.floor_db - if self.open { HYSTERESIS_DB } else { 0.0 };
+        let floor_db = self.floor_db();
+        let loud = tick.db >= floor_db - if self.open { HYSTERESIS_DB } else { 0.0 };
         let kept = tick.kept >= t.kept_db;
-        let sure = loud && kept && tick.voice >= t.voice_open && tick.stands >= t.stands_open;
+        let clear = kept && tick.voice >= t.voice_open && tick.stands >= t.stands_open;
+        let sure = loud && clear;
         let maybe = loud && kept && tick.voice >= t.voice_keep && tick.stands >= t.stands_keep;
 
         // A sound that starts out of quiet and holds its level could be the
@@ -469,7 +501,7 @@ impl Gate {
         // and by the time the vowel convinces it, the hiss has passed the
         // look-ahead. A key click does not hold its level; typing that
         // goes on does not start out of quiet.
-        let standing = tick.db >= t.floor_db && tick.stands >= t.stands_open + TRIAL_STANDS_DB;
+        let standing = tick.db >= floor_db && tick.stands >= t.stands_open + TRIAL_STANDS_DB;
         if standing {
             if self.sounding == 0 {
                 self.steady = self.still >= TRIAL_QUIET;
@@ -480,7 +512,7 @@ impl Gate {
         } else {
             self.sounding = 0;
         }
-        if tick.db < t.floor_db {
+        if tick.db < floor_db {
             self.still = self.still.saturating_add(1);
         } else {
             self.still = 0;
@@ -493,6 +525,9 @@ impl Gate {
             // look like a voice.
             self.warming -= 1;
             return;
+        }
+        if clear {
+            self.learn(tick.db, loud);
         }
         if self.trial > 0 && !sure {
             // On trial: a voice has to follow, or the gate shuts again at
@@ -532,6 +567,44 @@ impl Gate {
                 self.open = true;
                 self.trial = TRIAL_TICKS;
             }
+        }
+    }
+
+    /// The level that opens the gate now, in dBFS: the one that was chosen,
+    /// raised where the person is much louder than that, lowered where they
+    /// are hardly above it.
+    fn floor_db(&self) -> f32 {
+        let chosen = self.settings.floor_db();
+        self.own_db.map_or(chosen, |own| {
+            chosen
+                .min(own - SOFT_DB)
+                .max(own - NEAR_DB)
+                .clamp(chosen - LOWERED_MOST_DB, chosen + RAISED_MOST_DB)
+        })
+    }
+
+    /// A tick at `db` that is a voice, `loud` enough or not.
+    fn learn(&mut self, db: f32, loud: bool) {
+        let chosen = self.settings.floor_db();
+        match &mut self.own_db {
+            None if loud => self.own_db = Some(db),
+            None if db >= chosen - FAINT_DB => {
+                self.faint += 1;
+                if self.faint >= QUIET_MIC {
+                    self.own_db = Some(db);
+                }
+            }
+            Some(own) if loud => {
+                let up = if self.heard_for < OWN_FIRST {
+                    self.heard_for += 1;
+                    OWN_FIRST_DB
+                } else {
+                    OWN_UP_DB
+                };
+                *own += (db - *own).clamp(-OWN_DOWN_DB, up);
+            }
+            Some(own) if db >= chosen => *own -= OWN_BACK_DB,
+            _ => {}
         }
     }
 

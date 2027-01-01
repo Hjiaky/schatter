@@ -42,6 +42,8 @@ export interface SettingsData {
   mode: VoiceMode;
   /** Level in dBFS above which the microphone counts as speech. */
   gateThreshold: number;
+  /** The threshold was chosen for the microphone as it is, not for what the browser had raised it to. */
+  gateRaw: boolean;
   /** Milliseconds the microphone stays open after speech. */
   gateHold: number;
   /** KeyboardEvent.code of the push-to-talk key. */
@@ -131,6 +133,7 @@ const defaults: SettingsData = {
   autoGainControl: true,
   mode: 'vad',
   gateThreshold: -45,
+  gateRaw: true,
   gateHold: 300,
   pttKey: 'Backquote',
   pttElsewhere: false,
@@ -225,6 +228,10 @@ function load(): SettingsData {
   if (stored.screenGameFps === undefined && stored.screenHint === 'motion' && stored.screenFps) {
     data.screenGameFps = stored.screenFps;
   }
+  // The browser used to raise every sound before the gate measured it. A threshold moved up against
+  // that would now keep out the person themselves.
+  if (stored.gateThreshold !== undefined && stored.gateRaw !== true) data.gateThreshold = Math.min(data.gateThreshold, defaults.gateThreshold);
+  data.gateRaw = true;
   // A device id is handed to the browser as it is: anything else is the default.
   if (typeof data.inputDevice !== 'string') data.inputDevice = '';
   if (typeof data.outputDevice !== 'string') data.outputDevice = '';

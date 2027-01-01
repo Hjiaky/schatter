@@ -1321,9 +1321,16 @@ the person has not joined another since.
 Before the microphone is sent it passes a voice gate in the client
 (`client/public/gate-worklet.js`, on the audio thread). In the mode "When I
 speak" the gate passes sound only while it hears a voice louder than the
-threshold the user set. What is a voice is decided by RNNoise, a small neural
+threshold the user set, and not much quieter than the user is: it learns how
+loud they are from what opened it, and somebody 16 dB quieter, in the next
+room, opens nothing even above the threshold (at most 15 dB are added to it).
+Who never gets above it, with a quiet microphone, is found after a second and a half
+of voice and heard from then on. The browser's automatic gain is off: it would
+raise the next room to the level of the user before the gate hears it. The
+worklet raises what passes instead, by up to 20 dB, as the native client does;
+where there is no gate or no voice detector the browser's gain is used. What is a voice is decided by RNNoise, a small neural
 network compiled to WebAssembly and built into the server binary like the rest
-of the client; the sound itself is not altered, only delayed by 30 ms. Where
+of the client; but for its level the sound is not altered, only delayed by 30 ms. Where
 WebAssembly is not to be had the gate goes by loudness alone and delays the
 sound by 10 ms, and where the
 browser has no AudioWorklet the microphone is sent as it is.
@@ -2208,7 +2215,9 @@ draw the pictures out of cases as Chromium does
   it. The gate opens only on a tick that RNNoise takes for a voice, that
   stands out of the noise floor of four speech bands (the lowest each was
   in the last 1.6 s), that RNNoise keeps most of when it takes out noise,
-  and that is louder than the level it is set to (-70 to -10 dB); it stays open
+  and that is louder than the level it is set to (-70 to -10 dB) and not
+  much quieter than the person is, by the rule of the web client's gate
+  ([Voice](#voice)); it stays open
   after the voice for as long as the person chose (100 ms to 1.5 s, 300 ms
   unless they did), and a steady sound starting out of quiet opens it
   on trial for 150 ms (the hiss before a vowel). The sound is delayed 30 ms

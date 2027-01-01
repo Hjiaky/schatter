@@ -5,6 +5,20 @@ the server and gets the same changes as soon as the server is updated.
 
 ## Unreleased
 
+**Voice**
+- "When I speak" no longer lets in people in the next room. Your microphone
+  was turned up before Schatter looked at how loud a sound is, so a voice
+  from the kitchen was as loud as yours, and the slider did next to nothing.
+  Now the sound is judged as it comes in, and turned up only afterwards. In
+  the browser, the app and on Android.
+- It learns how loud you are and leaves out what is much quieter, also
+  smacking and eating, as far as it can be told from speaking. In the
+  browser, the app, the Rust client and on Android.
+- If you had raised "Open the microphone above" in the browser or the app, it
+  is back at -45 dB: the scale is that of your microphone now. With a very
+  quiet microphone the first seconds of a call may be missing; lower the
+  slider then.
+
 **Cameras**
 - You can turn your camera on in a voice channel, also while you share your
   screen. You see the picture first, and nobody else does until you say so.

@@ -1056,6 +1056,7 @@ export class Voice {
       mode: !talking ? 'closed' : s.mode === 'vad' ? 'gate' : 'open',
       threshold: s.gateThreshold,
       hold: s.gateHold / 1000,
+      level: s.autoGainControl,
     });
   }
 
@@ -1475,7 +1476,9 @@ export class Voice {
     const base: MediaTrackConstraints = {
       echoCancellation: s.echoCancellation,
       noiseSuppression: s.noiseSuppression,
-      autoGainControl: s.autoGainControl,
+      // The gate raises the voice itself, after it has judged how loud it is (gate-worklet.js). The
+      // browser would do it before, for voices in the next room as well.
+      autoGainControl: s.autoGainControl && this.noGate,
       channelCount: 1,
     };
     if (s.inputDevice) {
@@ -1998,7 +2001,10 @@ export class Voice {
         .then((r) => (r.ok ? r.arrayBuffer() : null))
         .catch(() => null);
       const rnnoise = await this.detector;
-      if (!rnnoise) this.detector = null;
+      if (!rnnoise) {
+        this.detector = null;
+        this.browserGain(stream);
+      }
       const source = ctx.createMediaStreamSource(stream);
       const node = new AudioWorkletNode(ctx, 'schatter-gate', {
         numberOfInputs: 1,
@@ -2022,8 +2028,16 @@ export class Voice {
       console.warn('[schatter] no voice gate, sending the microphone as it is', err);
       this.gateModule = null;
       this.noGate = true;
+      this.browserGain(stream);
       return plain;
     }
+  }
+
+  /** Nothing of ours raises a quiet voice here: the browser does, where it was asked for. */
+  private browserGain(stream: MediaStream): void {
+    if (!this.settings.data.autoGainControl) return;
+    const { echoCancellation, noiseSuppression } = this.settings.data;
+    void stream.getAudioTracks()[0]?.applyConstraints({ echoCancellation, noiseSuppression, autoGainControl: true }).catch(() => {});
   }
 
   private closeMic(mic: Mic | null): void {

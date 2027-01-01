@@ -226,7 +226,7 @@ for (const [name, said, threshold] of [
 
 // What passes is the microphone's own sound, 30 ms late, not something the detector made of it.
 {
-  const r = run(speech.samples, { voice: true });
+  const r = run(speech.samples, { voice: true, setup: (g) => (g.level = false) });
   assert.equal(r.delay, 0.03 * RATE);
   const at = Math.round((speech.marks[0].at + 0.1) * RATE);
   for (let i = at; i < at + 4800; i++) assert.equal(r.output[i + r.delay], r.input[i]);
@@ -273,6 +273,50 @@ for (const [name, said, threshold] of [
   const faint = sentence(-62).samples;
   assert.ok(!run(faint, { voice: true }).open.includes(true), 'a voice under the threshold opened the gate');
   assert.ok(run(faint, { voice: true, setup: (g) => (g.threshold = -70) }).open.includes(true));
+}
+
+// Somebody three rooms away: above the threshold, but much quieter than the person at the
+// microphone. Heard while nobody spoke yet; once the person has, no more.
+{
+  const near = sentence(-20).samples;
+  const far = sentence(-40, 1.8).samples;
+  assert.ok(through(run(far, { voice: true })) > 0.9, 'this voice is not above the threshold');
+  const r = run([near, silence(1), far, silence(1), near], { voice: true });
+  const at = near.length + RATE;
+  const during = r.open.slice(Math.round(at / BLOCK), Math.round((at + far.length) / BLOCK));
+  const share = during.filter(Boolean).length / during.length;
+  assert.ok(share < 0.03, `a voice 20 dB quieter than one's own held the gate open ${percent(share)} of the time`);
+  const again = r.gain.slice(Math.round((at + far.length + RATE) / BLOCK));
+  const alone = run(near, { voice: true }).gain;
+  const open = (g) => g.filter((x) => x > 0.5).length;
+  assert.ok(open(again) > 0.95 * open(alone), 'the person was not heard as before afterwards');
+  note('a voice 20 dB quieter than one\'s own: gate open', '', percent(share));
+}
+
+// Who was loud for once and then speaks as usual is heard, and so is a quiet microphone.
+{
+  const usual = sentence(-32).samples;
+  const r = run([sentence(-12).samples, usual, usual], { voice: true });
+  const tail = r.gain.slice(-Math.round(usual.length / BLOCK)).filter((g) => g > 0.5).length;
+  const alone = run(usual, { voice: true }).gain.filter((g) => g > 0.5).length;
+  assert.ok(tail > 0.85 * alone, `after a loud sentence ${tail} of ${alone} blocks were sent`);
+  const quiet = sentence(-49).samples;
+  const q = run([quiet, quiet, quiet], { voice: true });
+  assert.ok(through(q) > 0.5, `a quiet microphone: ${percent(through(q))} got through`);
+}
+
+// The level control raises a quiet voice, slowly, never noise, and lets no peak through.
+{
+  const quiet = sentence(-40).samples;
+  const r = run([quiet, quiet, quiet, quiet], { voice: true });
+  assert.ok(r.gate.levelDb > 6 && r.gate.levelDb <= 20, `raised by ${r.gate.levelDb} dB`);
+  const off = run([quiet, quiet], { voice: true, setup: (g) => (g.level = false) });
+  assert.equal(off.gate.applied, 1);
+  assert.equal(run(fan(5, -35), { voice: true }).gate.levelDb, 0);
+  const shout = sentence(-10).samples;
+  const peak = (a) => a.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+  const loud = run([quiet, quiet, quiet, quiet, shout], { voice: true });
+  assert.ok(peak(loud.output) <= Math.max(0.9, peak(shout)), 'a peak was raised over full scale');
 }
 
 // The hold time is counted from the end of the voice.

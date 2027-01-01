@@ -38,7 +38,7 @@ object NativeSound : SoundDoor {
 }
 
 /** What the phone itself does to the microphone (the settings of the same names). */
-data class MicSettings(val echo: Boolean = true, val noise: Boolean = true, val gain: Boolean = true)
+data class MicSettings(val echo: Boolean = true, val noise: Boolean = true)
 
 /** A recorder or a player that is open. */
 internal interface Line {
@@ -240,7 +240,10 @@ internal inline fun whole(size: Int, step: (from: Int, left: Int) -> Int): Boole
 private class Recorder(private val record: AudioRecord, private val wanted: () -> MicSettings) : Line {
     private val echo = effect { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId) else null }
     private val noise = effect { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId) else null }
+    // Off, where the phone would do it by itself: it would raise a voice from the next room to the
+    // level of one's own before the gate hears it. The gate raises what it lets through.
     private val gain = effect { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(record.audioSessionId) else null }
+        .also { it?.turn(false) }
     private var set: MicSettings? = null
 
     /** Null where the phone has none, or says that it has and then does not give it. */
@@ -263,7 +266,6 @@ private class Recorder(private val record: AudioRecord, private val wanted: () -
         if (now != set) {
             echo?.turn(now.echo)
             noise?.turn(now.noise)
-            gain?.turn(now.gain)
             set = now
         }
         return whole(frame.size) { from, left -> record.read(frame, from, left, AudioRecord.READ_BLOCKING) }

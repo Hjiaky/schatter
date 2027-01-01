@@ -325,6 +325,16 @@ Since 2026-11-17 (not deployed) it asks a voice detector (RNNoise) and opens onl
 that is also louder than the threshold. Programs measured that with recordings (see below);
 nobody has heard it yet, so every line here is open again.
 
+- [ ] **The next room.** Built 2027-01-01, not deployed: until then the browser raised every sound
+  before the gate saw it. A talks, then somebody talks in the next room or the kitchen while A is
+  silent: B hears nothing of it, or a word at most. A eats beside the microphone: B hears less of
+  it than before (a smack can still pass for a voice). A speaks again, loudly, softly, laughing: B
+  hears every sentence from its start. The same on Android and in the native client. Measured in
+  Chromium with recordings (MS-SNSD speech, 6 to 8 s each): a voice 25 dB quieter than one's own
+  held the gate open 92 % of the time before and 0 % now, one 22 dB quieter 92 % and 2 %; one's
+  own voice 96 to 97 % and 94 to 95 %.
+- [ ] **A quiet microphone.** Turned down in the system until the bar hardly reaches the slider: A is
+  heard after a few seconds of talking, and B hears them about as loud as others.
 - [ ] **Level meter.** Settings → Voice → "Test microphone", outside a call. The bar moves with the voice
   and changes colour when the gate opens. The line under it says that only a voice keeps the
   microphone open; if it says the browser cannot tell a voice from noise, the detector did not

@@ -411,6 +411,47 @@ fn noise_suppression_and_level() {
     assert!(over < 20, "{over} samples near full scale");
 }
 
+/// How much of the time the gate was open between two times, in seconds.
+fn open_between(r: &Run, from: f64, to: f64) -> f64 {
+    let at = |s: f64| (s * f64::from(RATE)) as usize + DELAY;
+    let part = &r.gains[at(from)..at(to).min(r.gains.len())];
+    part.iter().filter(|g| **g > 0.5).count() as f64 / part.len() as f64
+}
+
+/// Somebody three rooms away, above the threshold and much quieter than the
+/// person at the microphone, is not heard once the person has spoken; the
+/// person is, also after having been loud for once, and with a microphone
+/// that is quiet.
+#[test]
+fn only_the_person_at_the_microphone_is_heard() {
+    let seconds = |x: &[f32]| x.len() as f64 / f64::from(RATE);
+    let far = sentence(-40.0, 1.8, 1.0, 2).samples;
+    let near = sentence(-20.0, 1.0, 1.0, 3).samples;
+    let alone = run(&far, default());
+    assert!(open_between(&alone, 0.5, seconds(&far)) > 0.5);
+    let all = [&near[..], &far[..], &near[..]].concat();
+    let r = run(&all, default());
+    let (a, b) = (seconds(&near), seconds(&near) + seconds(&far));
+    let open = open_between(&r, a + 0.5, b);
+    println!("a voice 20 dB quieter than one's own: gate open {open:.3}");
+    assert!(open < 0.03, "{open}");
+    let own = open_between(&run(&near, default()), 0.0, a);
+    assert!(open_between(&r, b, b + a - 0.1) > 0.9 * own);
+
+    let usual = sentence(-32.0, 1.0, 1.0, 4).samples;
+    let loud = sentence(-12.0, 1.0, 1.0, 5).samples;
+    let all = [&loud[..], &usual[..], &usual[..]].concat();
+    let from = seconds(&loud) + seconds(&usual);
+    let own = open_between(&run(&usual, default()), 0.0, seconds(&usual));
+    let after = open_between(&run(&all, default()), from, from + seconds(&usual) - 0.1);
+    assert!(after > 0.85 * own, "{after} of {own}");
+
+    let quiet = sentence(-49.0, 1.0, 1.0, 6).samples;
+    let all = [&quiet[..], &quiet[..], &quiet[..]].concat();
+    let long = seconds(&quiet);
+    assert!(open_between(&run(&all, default()), 2.0 * long, 3.0 * long - 0.1) > 0.5);
+}
+
 #[test]
 fn settings_do_what_they_say() {
     // Always: typing and a fan are sent, all of them, after the first
