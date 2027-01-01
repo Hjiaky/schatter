@@ -3754,7 +3754,8 @@ What the rules above amount to today:
 - **Encrypted channels** (only under `--trial-encrypted-channels`). Every
   part of a commit is measured before it is decoded, and paid for before
   OpenMLS sees it: 20 commits at once and one every ten seconds, coming in
-  by oneself 5 at once and one every ten minutes, stating a device or a new
+  by oneself 10 at once and one every ten minutes for each channel, and 60
+  at once and one every 30 seconds over all of them, stating a device or a new
   key package and taking a device back 10 a day each, `mls_bad` 5 at once
   and one a minute; what goes out to everyone draws on `relay`, and what is
   asked for on `reads`, one for every 512 kB. Ten devices a person, 200 a
@@ -4964,8 +4965,6 @@ numbers:
       whose key signed the commit.
     - A member who may read can ask for the commits from before they came,
       and so see who was in the channel then. What was written stays closed.
-    - A new device comes into five channels at once and into one more every
-      ten minutes, since the budget is the member's and not the channel's.
     - A list of more than about 55 people makes an `acl_set` longer than the
       4096 bytes `limits.meta` names. The server takes 8192 for these; a
       client has to know that.

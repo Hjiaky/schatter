@@ -1732,7 +1732,7 @@ async fn devices_and_budgets_have_an_end() {
     assert_eq!(code_for(mia, state("AAAA")).await, "rate_limited");
 
     // Every other budget, used up: refused before anything is done.
-    while budgets.mls_joins.take() {}
+    while budgets.mls_joins.take(&channel) {}
     assert_eq!(code_for(mia, frame).await, "rate_limited");
     while budgets.mls_commits.take() {}
     let at = group(&app, &channel).0;
@@ -1994,4 +1994,36 @@ async fn going_by_oneself() {
         .c
         .acted(json!({"k": "channel_delete", "id": channel}))
         .await;
+}
+
+/// A new device of somebody in twenty channels is in all of them soon.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_in_many_channels() {
+    let (server, app, _, mut devs) = room(&[]).await;
+    let mut olivia = devs.pop().unwrap();
+    let mut channels = app.db.mls_channels().unwrap();
+    while channels.len() < 20 {
+        channels.push(make(&mut olivia, "another").await);
+    }
+    // Somebody who did not just make them has all of their budgets left.
+    drop(app);
+    let dir = server.dir.clone();
+    stop(&dir).await;
+    let (second, _app) = watched(Some(copied(&server)), &[TRIAL]).await;
+    let mut new = back(&second, &olivia.c.key, BTreeMap::new()).await;
+    let started = std::time::Instant::now();
+    let open = |dev: &Dev| {
+        let open = |c: &&String| dev.status(c) == Some(Status::Open);
+        channels.iter().filter(open).count()
+    };
+    while open(&new) < channels.len() {
+        new.step().await;
+        let out = new.machine.tick(new.now());
+        new.done(out).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "{}",
+            open(&new)
+        );
+    }
 }

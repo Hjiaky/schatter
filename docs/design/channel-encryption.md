@@ -526,7 +526,7 @@ server's check is a courtesy to honest clients, and a hostile server gets past n
 | commits kept | 500, 90 days, 16 MB a channel | a commit is 9 to 20 kB in a settled group |
 | welcomes waiting | one for each device and channel, 90 days; their trees count towards the 16 MB | past that the oldest go, and that device joins by itself |
 | commits that let in, take out or are due | 20 at once and one every 10 seconds, a member | each costs the server about 10 ms at 200 devices, up to 36 ms right after everyone was added, and everyone else as much |
-| commits for joining by oneself or beginning a call | 5 at once and one every 10 minutes, a member | or one member alone pushes the log past 500 and cuts off who is offline: at this rate that takes three days. If a call's is refused, it goes on with the key there is |
+| commits for joining by oneself or beginning a call | for each channel 10 at once and one every 10 minutes, a member with all devices; over all channels 60 at once and one every 30 seconds | or one member alone pushes the log past 500 and cuts off who is offline: at this rate that takes more than three days. A new device of somebody in 20 channels is in all of them in a minute or two. If a call's is refused, it goes on with the key there is |
 | `mls_device`, `mls_device_del` | 10 at once and 10 a day each, a member, key packages among them | each new device joins groups, each removed one makes others commit |
 | `mls_bad` | 5 at once and one a minute, a member | keepers are told |
 | `mls_group`, `mls_log` | the budget for history, by bytes | a joiner's state is 0.55 MB at 200 |
@@ -712,6 +712,7 @@ server in memory. S is merged before C and W, and both are tested against it onc
 against C's interface and are merged after it. The server lists the feature `mls` only when
 
 - S, C, W, N, A and H are in, so that nobody can make a channel that some of our own clients cannot open;
+- what reads commits, welcomes, group infos and key packages in the server was fuzzed (H);
 - CI has a test that takes a group of the last pinned OpenMLS version, with its stored state, through a
   restart into the next one, and every message opens on both sides of it.
 

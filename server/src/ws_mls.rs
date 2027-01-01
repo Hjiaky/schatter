@@ -427,7 +427,7 @@ impl Conn {
         self.mls_channel(me, channel)?;
         let device = self.mls_here()?;
         // Nothing would come of it.
-        if !self.budgets.mls_joins.has_one() {
+        if !self.budgets.mls_joins.has_one(channel) {
             return Err(Reject::new("rate_limited", "Slow down a little."));
         }
         let size = app.db.mls_group(channel)?.map_or(0, |g| g.tree.len());
@@ -749,7 +749,9 @@ impl Conn {
         }
         self.mls_reason(me, &change, keeper, due, &new)?;
         if change.joined {
-            self.limit(&self.budgets.mls_joins)?;
+            let room = self.budgets.mls_joins.take(channel);
+            room.then_some(())
+                .ok_or_else(|| Reject::new("rate_limited", "Slow down a little."))?;
         }
         let frame = ServerMsg::Mls(Frame::MlsCommit {
             channel: channel.to_owned(),

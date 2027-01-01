@@ -5,6 +5,7 @@
 //! draw on the same ones, and closing a connection and opening another
 //! brings nothing back.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -113,6 +114,48 @@ impl TokenBucket {
     }
 }
 
+/// Coming into the groups of encrypted channels by oneself. Nobody asks for
+/// a reason, so without an end one member could push a channel's log of
+/// commits past what is kept, and cut off who is offline: counted for each
+/// channel, over all devices of the member. And over all channels, which is
+/// room for a new device in every one there can be.
+pub struct Joins {
+    all: TokenBucket,
+    /// Those something is used of.
+    each: Mutex<HashMap<String, TokenBucket>>,
+}
+
+impl Joins {
+    fn new() -> Self {
+        Self {
+            all: TokenBucket::new(60.0, 1.0 / 30.0),
+            each: Mutex::default(),
+        }
+    }
+
+    /// Ten devices at once; at this rate one member alone needs more than
+    /// three days for 500.
+    fn with<T>(&self, channel: &str, of: impl FnOnce(&TokenBucket) -> T) -> T {
+        let mut each = self.each.lock().unwrap_or_else(|e| e.into_inner());
+        each.retain(|_, b| !b.is_full());
+        let new = || TokenBucket::new(10.0, 1.0 / 600.0);
+        of(each.entry(channel.to_owned()).or_insert_with(new))
+    }
+
+    pub fn has_one(&self, channel: &str) -> bool {
+        self.all.has_one() && self.with(channel, TokenBucket::has_one)
+    }
+
+    pub fn take(&self, channel: &str) -> bool {
+        self.has_one(channel) && self.all.take() && self.with(channel, TokenBucket::take)
+    }
+
+    fn is_full(&self) -> bool {
+        let each = self.each.lock().unwrap_or_else(|e| e.into_inner());
+        self.all.is_full() && each.values().all(TokenBucket::is_full)
+    }
+}
+
 /// How often a camera's still may be sent over time, in seconds. Clients
 /// send one every half minute.
 pub const STILL_EVERY_SECS: u32 = 20;
@@ -188,10 +231,7 @@ pub struct Budgets {
     /// while everyone else waits (some 40 ms in the largest), goes to
     /// everyone in the channel, and is work for each of their devices.
     pub mls_commits: TokenBucket,
-    /// Coming into such a group by oneself. Nobody asks for a reason, so
-    /// without an end one member could push the log of commits past what is
-    /// kept, and cut off who is offline.
-    pub mls_joins: TokenBucket,
+    pub mls_joins: Joins,
     /// Stating a device or its new key package, and taking a device back:
     /// each new one joins groups, each removed one has others commit.
     pub mls_devices: TokenBucket,
@@ -269,8 +309,7 @@ impl Budgets {
             joins: TokenBucket::new(3.0, 1.0 / 1200.0),
             // Letting a hundred people in is a handful of commits.
             mls_commits: TokenBucket::new(20.0, 0.1),
-            // At this rate one alone needs three days for 500.
-            mls_joins: TokenBucket::new(5.0, 1.0 / 600.0),
+            mls_joins: Joins::new(),
             mls_devices: TokenBucket::new(10.0, 10.0 / 86_400.0),
             mls_devices_gone: TokenBucket::new(10.0, 10.0 / 86_400.0),
             mls_bad: TokenBucket::new(5.0, 1.0 / 60.0),
@@ -306,13 +345,13 @@ impl Budgets {
             &self.download_bytes,
             &self.joins,
             &self.mls_commits,
-            &self.mls_joins,
             &self.mls_devices,
             &self.mls_devices_gone,
             &self.mls_bad,
         ]
         .iter()
         .all(|b| b.is_full())
+            && self.mls_joins.is_full()
     }
 }
 
@@ -387,6 +426,19 @@ mod tests {
         bucket.acquire_n(f64::NAN).await;
         bucket.acquire_n(1e12).await;
         assert!(started.elapsed() >= Duration::from_millis(140));
+    }
+
+    #[test]
+    fn joins_are_counted_for_each_channel_and_over_all() {
+        let budgets = Budgets::new();
+        let joins = &budgets.mls_joins;
+        assert_eq!((0..20).filter(|_| joins.take("a")).count(), 10);
+        assert!(!budgets.is_full() && !joins.has_one("a"));
+        // Another channel is another count, and many are not more of it.
+        assert!(joins.has_one("b"));
+        let more = (0..100).filter(|n| joins.take(&n.to_string())).count();
+        assert_eq!(more, 50);
+        assert!(!joins.has_one("b"));
     }
 
     #[test]
