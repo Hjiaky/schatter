@@ -2399,7 +2399,10 @@ impl Client {
                 state.clear_log(channel);
             }
         }
-        if !in_log {
+        // Of an encrypted channel that is gone, or not listed yet, nothing is
+        // asked: what is open then says how it stands.
+        let readable = self.server(key).is_some_and(|s| s.readable(channel));
+        if !in_log && readable {
             if let Some(s) = self.server_mut(key) {
                 s.jumping = Some((channel.to_owned(), id.to_owned()));
             }
@@ -2432,6 +2435,9 @@ impl Client {
             && let Some(state) = &mut s.state
         {
             state.clear_log(channel);
+        }
+        if !self.server(key).is_some_and(|s| s.readable(channel)) {
+            return self.select(channel.to_owned(), tx);
         }
         self.send(Cmd::Request {
             server: key.to_owned(),

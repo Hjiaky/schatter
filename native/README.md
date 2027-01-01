@@ -56,6 +56,7 @@ elsewhere):
 | `settings.json` | the settings: theme, accent (`hue` 0 to 360, `chroma` 0 to 0.3), language, sounds, notifications (also for reactions: `notify_reactions`), what makes the window ask to be looked at in the background (`attention`: `join`, `dm`, `poke`, `stream`, `leave`), less motion (`less_motion`), devices, keys, screen sharing, volumes, whether the members list and its guests are open |
 | `read.json` | for servers that keep no read position of their own: how far each channel was read, by the server's key (what the web client keeps in the browser); a server taken off the list takes its marks |
 | `sealed-dms` | whom direct messages go to encrypted from now on, whatever a server says: a line for each server, its key and the first 16 digits of theirs, and one more (`=`) with those of the conversations; written by the core, and kept when a server is taken off the list ([docs/design/dm-encryption.md](../docs/design/dm-encryption.md)) |
+| `channels/` | what this program is in encrypted channels and the keys of what it can read there, a folder for each server and identity (`schatter_core::Devices`), sealed with a key that lies beside them in `channels/identity.json`: nobody's identity, whose secret is that key, so it is sealed with the keyring, and laid open, together with yours. Not for a backup: an older copy is of no use and confuses the channels. Goes with a server that is taken off the list, and with an identity that is forgotten; one that does not read is moved to `channels.unreadable.<ms>` |
 | `voice.json` | the voice gate: when the microphone is sent (`voice`, only while a voice is heard, the default; or `always`), the level that opens the gate (`threshold`, in dB from -70 to -10, default -45, the web client's; what an older version kept as `sensitivity`, a step of 4 dB from -5 to 10, is read as its level), whether noise is taken out (`clean`), whether a quiet voice is raised (`level`), how long it stays open after the voice (`hold`, in ms: 100 to 1500 in steps of 50, default 300) |
 | `sounds.json`, `sounds/` | one's own sounds of the soundboard |
 | `avatar` | one's picture, as it is sent to servers |
@@ -502,7 +503,11 @@ x11-xkb-utils gnome-keyring imagemagick mesa-vulkan-drivers dbus` (xclip puts a 
 clipboard, to be pasted into a message). `keyring` (`tests/keyring.rs`) runs the
 program with GNOME's real keyring on a bus and in a home of its own: open,
 locked (the password is typed into the system's own question), gone and set up
-anew; and beside a desktop app whose key is sealed. Last, `bots` (`tests/bots.rs`): the
+anew; and beside a desktop app whose key is sealed. `encrypted` (`tests/encrypted.rs`) makes an
+encrypted channel in the window with two or three others on a server started with
+`--trial-encrypted-channels` (python3 takes the commits out of its database for one step): letting in, a second
+device, a keeper, being taken out and a channel deleted in the middle of typing, a server set back to a
+backup, a missing channel, repair, strangers, a removed device. Last, `bots` (`tests/bots.rs`): the
 program marks a member as a bot from its menu, presses and types its
 commands, and what arrives is read at the bot.
 

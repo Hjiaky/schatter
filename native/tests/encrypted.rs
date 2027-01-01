@@ -510,6 +510,14 @@ async fn a_channel_is_made_shared_and_taken_away() {
     drop(phone);
     pause(500).await;
     screenshot("6-chat");
+    xdotool(&["mousemove", "260", "227", "click", "3"]);
+    pause(500).await;
+    screenshot("6-menu");
+    click(MENU_SETTINGS);
+    pause(900).await;
+    screenshot("6-settings");
+    key("Escape");
+    pause(400).await;
 
     // ---- a second keeper, who takes the program's person out while they type
     click(SEAL);
@@ -528,7 +536,11 @@ async fn a_channel_is_made_shared_and_taken_away() {
         xdotool(&["type", "--delay", "60", text]);
     });
     pause(900).await;
-    let out = ada.session.take_out(&secret, &[mo.clone()]).await.unwrap();
+    let out = ada
+        .session
+        .take_out(&secret, std::slice::from_ref(&mo))
+        .await
+        .unwrap();
     ada.acted(&out).await;
     app.stands("secret", "closed", 0).await;
     typing.join().unwrap();
@@ -571,7 +583,7 @@ async fn a_channel_is_made_shared_and_taken_away() {
     let (act, plans) = olivia.session.create_encrypted("plans").await.unwrap();
     olivia.acted(&act).await;
     olivia.people(&plans, 1).await;
-    olivia.let_in(&plans, &[mo.clone()]).await;
+    olivia.let_in(&plans, std::slice::from_ref(&mo)).await;
     app.stands("plans", "open", 2).await;
     pause(500).await;
     click(THIRD_CHANNEL);
@@ -768,6 +780,10 @@ async fn devices_and_strangers() {
     let mut bo = Person::new(&harbour, &dir, bo, "bot").await;
     olivia.let_in(&secret, &[bo.id()]).await;
     bo.people(&secret, 3).await;
+    for text in ["Hello, Bo.", "Mo is away."] {
+        olivia.session.say(&secret, text, None).await.unwrap();
+        bo.reads(text).await;
+    }
     harbour
         .stopped(|data| {
             let lose = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); \
@@ -856,6 +872,7 @@ const OFF_FIRST: (u32, u32) = (998, 561);
 const GENERAL: (u32, u32) = (260, 191);
 const SECRET: (u32, u32) = (260, 227);
 const THIRD_CHANNEL: (u32, u32) = (260, 263);
+const MENU_SETTINGS: (u32, u32) = (304, 326);
 const LINE: (u32, u32) = (800, 887);
 const FORGET: (u32, u32) = (221, 235);
 const REPAIR: (u32, u32) = (1166, 862);

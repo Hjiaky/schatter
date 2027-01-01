@@ -493,6 +493,30 @@ mod tests {
         assert!(inbox.entries().is_empty());
     }
 
+    /// Shown while the program runs, and not written down where it would lie
+    /// open.
+    #[test]
+    fn the_words_of_encrypted_channels_are_not_in_the_file() {
+        let secret = "0123456789abcdef0123456789abcdef";
+        let mut inbox = Inbox::new("me");
+        let e = Entry {
+            channel: secret.into(),
+            text: "the plan".into(),
+            ..entry(Kind::Mention, "https://a", "m1")
+        };
+        inbox.add(e, NOW);
+        inbox.note_mine("https://a", "x1", secret, "my plan");
+        assert_eq!(inbox.entries()[0].text, "the plan");
+        let text = inbox.take_write().unwrap();
+        assert!(!text.contains("plan"), "{text}");
+        let back = Inbox::read(&text, "me", NOW);
+        assert_eq!(
+            (back.entries().len(), back.entries()[0].text.as_str()),
+            (1, "")
+        );
+        assert!(back.mine("https://a", "x1").is_some());
+    }
+
     #[test]
     fn the_file_is_read_for_its_identity_and_nothing_more() {
         let mut inbox = Inbox::new("me");

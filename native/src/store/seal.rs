@@ -1063,6 +1063,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The key of what is kept for encrypted channels goes the way of one's
+    /// identities: sealed with them, laid open with them, and the same key
+    /// through all of it, or what could be read there were lost.
+    #[test]
+    fn the_key_of_encrypted_channels_is_sealed_and_never_another() {
+        let (dir, bus) = (scratch("channels"), Bus::start());
+        older(&dir);
+        let store = start(&dir, &bus);
+        assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+        let key = store.channels_key().unwrap();
+        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(readable(&dir, &hex), "the keyring is on trial");
+        assert_eq!(store.channels_key(), Some(key));
+        // It is nobody's: no identity of one's own, and not counted as one.
+        assert!(store.identities().iter().all(|i| i.secret_hex() != hex));
+        settled(&dir, &bus);
+        let store = again(&dir, &bus);
+        assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
+        assert!(!readable(&dir, &hex), "sealed with the others");
+        assert_eq!(store.channels_key(), Some(key));
+        // Where the keyring was not asked, there is no key, and no new one.
+        assert_eq!(start(&dir, &bus).channels_key(), None);
+        // Switched off: it lies there as it is, and is the same.
+        store.seal_off().unwrap();
+        assert!(readable(&dir, &hex));
+        assert_eq!(start(&dir, &bus).channels_key(), Some(key));
+        // One that does not read is put aside with what it was for.
+        std::fs::write(store.channels_file(), "{").unwrap();
+        let new = store.channels_key().unwrap();
+        assert_ne!(new, key);
+        assert_eq!(store.channels_key(), Some(new));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_new_identity_is_sealed_once_the_key_is_known_to_last() {
         let (dir, bus) = (scratch("first"), Bus::start());

@@ -3423,6 +3423,24 @@ It holds to the rules of the core, with these ends of its own:
   128 MB of whole files and 200 messages a server in the window; a file
   that does not fit is said not to have arrived.
 - **Games:** one at a time, at one table on one server at most.
+- **Encrypted channels** (`src/ui/encrypted.rs`; the groups and their keys are the core's, see "The Rust
+  core"). The program has one `Devices` in `channels/`, sealed with a key that is the secret of an identity
+  that is nobody's (`channels/identity.json`, `Store::channels_key`): so it is sealed with the keyring and
+  laid open with one's own, and neither can lose what could be read. The list behind the bell and what is
+  remembered of one's own messages are written down without the words of such a channel.
+  - **Nothing takes the place of an encrypted channel that went.** Whatever a server says, it stays the
+    one that is open (`Server::settle_selected`), says that it is gone (`Server::left`) and has no line to
+    write in, until the person picks another. The keys go nowhere with that line (`Client::line_went`),
+    also where only the connection went: the window would hand them on to what follows it, and the Return
+    of whoever types on would press that, a message's button or another channel's row. They come back with
+    the line, in the same channel. `tests/encrypted.rs` types through a deletion, a removal and a server
+    that is set back.
+  - There is a line only where `Server::standing` says that what is written can go out; `submit` looks once
+    more. History is asked for once the server has listed the channel on this connection.
+  - **Bounds:** 10 devices of one's own to be told of a server and 1000 remembered as told, 32 edits under
+    way, 50 people offered to be let in at once. OpenMLS starts `rayon`'s threads, one for each processor,
+    with the first commit, and a step that changes a group runs on one of tokio's blocking threads; none
+    of it on the window's.
 
 ## The Android app
 
@@ -5031,6 +5049,13 @@ numbers:
       the person was shown.
     - A device that joined a group the server made up stays at its number. Where that is far ahead, it follows
       the real one only after a restart.
+46. Encrypted channels in the native client:
+    - A device that was removed from another one cannot be used again: the core has no call that makes a new
+      one and keeps the keys (the web client's `renew`). That it was removed it hears with its next connection.
+    - The core does not say where a device's reading begins. Older pages that are closed are fetched as they
+      are scrolled to, and after one that is closed from end to end only at a press.
+    - What happened in a channel is kept in memory and gone when the program ends; the web client keeps it.
+    - It has not run with an encrypted channel on Windows.
 
 ## Encryption
 
