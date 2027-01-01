@@ -886,3 +886,128 @@ async fn a_conversation_too_many_is_said() {
     }
     assert_eq!(asked.load(Ordering::SeqCst), 1, "the one there is, alone");
 }
+
+/// A server with encrypted channels that takes what is made there, and then
+/// shows a channel of the same name that is none, calls the real one
+/// deleted without anybody's word, passes on what is in the clear, says
+/// that this phone is no device, and lists devices without end. What is
+/// written into the channel goes nowhere, nothing takes its place, and the
+/// app is told all of it in something it can read.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_encrypted_channel_is_not_talked_out_of_it() {
+    let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let (note, turns) = (heard.clone(), Arc::new(AtomicUsize::new(0)));
+    let turn = turns.clone();
+    let server = trap(move |mut ws| {
+        let (note, turn) = (note.clone(), turn.clone());
+        async move {
+            let user = challenge(&mut ws).await;
+            let mut first = ready(key().id(), &user);
+            first["server"]["features"] = json!(["act", "mls", "read", "eph"]);
+            say(&mut ws, first).await;
+            let mut made = String::new();
+            loop {
+                let next = tokio::time::timeout(Duration::from_millis(50), hear(&mut ws)).await;
+                if let Ok(f) = next {
+                    if f.is_null() {
+                        return;
+                    }
+                    note.lock().unwrap().push(f.to_string());
+                    match f["t"].as_str().unwrap_or("") {
+                        "mls_hello" => {
+                            let devices: Vec<Value> = (0..3000)
+                                .map(|n| {
+                                    json!({"user": user, "key": format!("{n:064x}"), "kind": "web",
+                                           "ts": n, "sig": "", "package": "", "seen": u64::MAX})
+                                })
+                                .collect();
+                            say(&mut ws, json!({"t": "mls_ready", "devices": devices, "channels": []})).await;
+                            say(&mut ws, json!({"t": "mls_ready", "devices": [], "channels": []})).await;
+                        }
+                        "act" if made.is_empty() => {
+                            let act: Value = serde_json::from_str(f["act"].as_str().unwrap()).unwrap();
+                            made = act["id"].as_str().unwrap().to_owned();
+                            let row = json!({"id": made, "name": "harbour", "kind": "text",
+                                             "can": ["view", "send"], "last_seq": 0, "read_seq": 0});
+                            say(&mut ws, json!({"t": "channel", "channel": row})).await;
+                            say(&mut ws, json!({"t": "mls_state", "channel": made, "generation": 1, "epoch": 0})).await;
+                            say(&mut ws, json!({"t": "acted", "id": f["id"]})).await;
+                        }
+                        _ => {}
+                    }
+                }
+                if turn.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    let mut clear = message(&user, 1, "in the clear");
+                    clear["channel"] = json!(made);
+                    say(&mut ws, json!({"t": "message", "m": clear})).await;
+                    say(&mut ws, json!({"t": "error", "code": "enc_closed", "message": "x".repeat(4000), "ref": "no"})).await;
+                    for _ in 0..50 {
+                        for code in ["full", "no_device"] {
+                            say(&mut ws, json!({"t": "error", "code": code, "message": "", "ref": "mls_device"})).await;
+                        }
+                    }
+                    // Nobody signed that.
+                    say(&mut ws, json!({"t": "mls_gone", "channel": made})).await;
+                    say(&mut ws, json!({"t": "channel_deleted", "id": made})).await;
+                    let same = json!({"id": "c2", "name": "harbour", "kind": "text", "last_seq": 0, "read_seq": 0});
+                    say(&mut ws, json!({"t": "channel", "channel": same})).await;
+                }
+            }
+        }
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::with("x", |c| {
+        c.devices = Some(schatter_core::Devices::new(
+            "android",
+            dir.path(),
+            Some([7; 32]),
+        ));
+    });
+    add(&app, &server.url);
+    // Devices nobody vouched for are none.
+    let told = app
+        .wait("this phone", |u| {
+            u["encrypted"]["devices"][0]["here"] == true
+        })
+        .await;
+    assert_eq!(told["encrypted"]["devices"].as_array().unwrap().len(), 1);
+    app.send(
+        json!({"area": "encrypted", "t": "create", "server": server.url,
+                    "id": "m".repeat(20), "name": "harbour"}),
+    );
+    let made = app.wait("which", |u| u["t"] == "made").await;
+    let c = made["channel"].as_str().unwrap().to_owned();
+    let is = |u: &Value, pick: &dyn Fn(&Value) -> bool| {
+        let all = u["encrypted"]["channels"].as_array();
+        all.is_some_and(|all| all.iter().any(|x| x["channel"] == c.as_str() && pick(x)))
+    };
+    app.wait("it open", |u| is(u, &|x| x["access"]["is"] == "open"))
+        .await;
+    app.send(json!({"area": "chat", "t": "open", "server": server.url, "channel": c}));
+    turns.store(1, Ordering::SeqCst);
+    let came = app.wait("the message", |u| u["t"] == "came").await;
+    assert_eq!(
+        (&came["message"]["content"], &came["message"]["shut"]),
+        (&json!(""), &json!("form"))
+    );
+    app.wait("that it is missing", |u| is(u, &|x| x["missing"] == true))
+        .await;
+    // Whoever was writing goes on, to the same channel as before.
+    for (id, t, area) in [("said", "say", "chat"), ("eph", "say", "ephemeral")] {
+        app.send(
+            json!({"area": area, "t": t, "server": server.url, "channel": c,
+                        "id": format!("{id:x<20}"), "content": "a secret", "ttl": 60}),
+        );
+        app.wait("that it did not go", |u| {
+            u["frame"]["message"] == "encrypted.notNow" || u["items"][0]["failed"].is_string()
+        })
+        .await;
+    }
+    // It goes on with the others, and came back to nobody by itself.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.visits(), 1);
+    let heard = heard.lock().unwrap().join("\n");
+    assert!(!heard.contains("secret"), "{heard}");
+    assert!(heard.contains("mls_hello"));
+}

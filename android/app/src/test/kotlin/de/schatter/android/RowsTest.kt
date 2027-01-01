@@ -1,7 +1,9 @@
 package de.schatter.android
 
+import de.schatter.android.core.Line
 import de.schatter.android.core.Log
 import de.schatter.android.core.Message
+import de.schatter.android.core.Shut
 import de.schatter.android.core.Unsent
 import de.schatter.android.ui.chat.Reading
 import de.schatter.android.ui.chat.Row
@@ -153,5 +155,37 @@ class RowsTest {
         val each = measureNanoTime { repeat(50) { once() } } / 50 / 1e6
         println("a change among 2000 messages: %.2f ms".format(each))
         assertTrue("$each ms", each < 16)
+    }
+
+    @Test
+    fun whatHappenedStandsBetweenTheMessages() {
+        fun line(after: Long, what: String = "device") = Line(after = after, what = what)
+        fun at(vararg m: Message, lines: List<Line>, more: Boolean = false, later: Boolean = false, unsent: List<Unsent> = emptyList()) =
+            rowsOf(Log(m.toList(), moreBefore = more, moreAfter = later, loaded = true, lines = lines), unsent, null, "me", ZoneOffset.UTC)
+        val all = listOf(line(0, "let_in"), line(2), line(3, "a"), line(3, "b"))
+        val r = at(message(1), message(2), message(3), lines = all)
+        assertEquals(listOf(listOf("let_in"), emptyList(), listOf("device")), r.reversed().map { it.lines.map(Line::what) })
+        assertEquals(listOf("a", "b"), r.first().after.map(Line::what))
+        assertTrue("who writes after something stands with their name", r.first().first)
+        // What is further up is not in view, nor what came after an older place.
+        assertTrue(at(message(2), message(3), lines = all, more = true).last().lines.isEmpty())
+        assertTrue(at(message(1), lines = all, later = true).first().after.isEmpty())
+        // Before what is still on its way, and once.
+        val waiting = at(message(3), lines = all.takeLast(2), unsent = listOf(Unsent("u", "c", "x", ts = noon)))
+        assertEquals(listOf(0, 0), waiting.map { it.lines.size })
+        assertEquals(2, waiting[1].after.size)
+        assertEquals(2, at(lines = all.takeLast(2), unsent = listOf(Unsent("u", "c", "x", ts = noon))).single().lines.size)
+    }
+
+    @Test
+    fun whatThisPhoneHasNoKeyForIsOneRow() {
+        fun shut(seq: Long, at: Long = noon + seq * 1000) = message(seq, at = at).copy(shut = Shut.NO_KEY)
+        val r = rows(shut(1), shut(2), message(3), shut(4), shut(5, noon + 24 * 3600_000), message(6, at = noon + 24 * 3600_000))
+        assertEquals(listOf("id6", "id5", "id3", "id2"), r.map { it.message.id })
+        assertEquals(listOf(listOf("id4", "id5"), listOf("id1", "id2")), r.filter { it.closed.isNotEmpty() }.map { it.closed })
+        // The row keeps its name while older ones come to it, and a jump finds each in it.
+        assertEquals("m:id2", r.last().key)
+        assertTrue(r.last().holds("id1"))
+        assertEquals(2, r.count { it.day != null })
     }
 }
