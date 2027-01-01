@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{App, server};
+use common::{App, server, server_with};
 use serde_json::{Value, json};
 
 fn text(log: &Value, at: usize) -> &str {
