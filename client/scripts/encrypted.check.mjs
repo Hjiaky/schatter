@@ -198,6 +198,39 @@ await check('an ending signed before this device was there ends nothing', async 
   assert.equal(await desk.ended(v.channel, Date.now()), true);
   assert.equal((await sealed(desk, 'x')).not, 'closed');
 });
+await check('an ending from before somebody was let in again ends nothing', async () => {
+  const store = disk();
+  clock(v.now);
+  const me = person(9).pub;
+  const id = 'ab'.repeat(16);
+  const change = { by: { user: 'x', key: 'k', kind: 'web' }, joined: false, added: [], removed: [], let_in: [me], gone: [], keepers: null };
+  let tell = [];
+  const asked = [];
+  // A module of this script's: it says what it is told to.
+  const module = {
+    ask({ f }) {
+      asked.push(f);
+      if (f === 'open') return { device: { key: 'k'.repeat(64) }, out: { store: [], send: [], tell: [], wake: null } };
+      if (f === 'readers' || f === 'reads_from') return null;
+      return { store: [], send: [], tell: tell.splice(0), wake: null };
+    },
+  };
+  const desk = new Desk(() => module, { server: v.server, user: me, kind: 'web' }, store, () => {});
+  await desk.start();
+  const status = { e: 'status', channel: id, is: 'open', at: at(1, 1) };
+  tell = [status];
+  await desk.ask({ f: 'tick' });
+  await desk.note(id, 'plans');
+  clock(v.now + DAY);
+  const removed = Date.now();
+  assert.equal(await desk.ended(id, removed), true);
+  clock(v.now + 2 * DAY);
+  tell = [{ e: 'change', channel: id, at: at(1, 9), change }, status];
+  await desk.ask({ f: 'tick' });
+  assert.equal(await desk.ended(id, removed), false, 'the same removal, shown again');
+  assert.equal(JSON.parse(new TextDecoder().decode(store.kept.get(`note/${id}`))).name, 'plans');
+  desk.stop();
+});
 await check('devices of my own that are new are said once, and the first look says none', async () => {
   const store = disk();
   clock(v.now);

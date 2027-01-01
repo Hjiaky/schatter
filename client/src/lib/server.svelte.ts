@@ -1773,7 +1773,7 @@ export class ServerConn {
   /** Takes people out: a keeper with the keys, an admin who is not in it by the server's list alone. */
   async takeOut(channel: string, users: string[]): Promise<void> {
     const keeps = this.enc.held[channel]?.readers?.keepers.includes(this.me?.id ?? '') && this.inside(channel).some((u) => users.includes(u));
-    const act = this.listAct(channel, [...(keeps ? this.inside(channel) : []), ...this.listed(channel)].filter((u) => !users.includes(u)));
+    const act = this.listAct(channel, [...this.inside(channel), ...this.listed(channel)].filter((u) => !users.includes(u)));
     if (keeps) return this.press(channel, { f: 'take_out', users, act });
     if (act) this.send({ t: 'act', ...act });
     this.loadAcl(channel);
@@ -1847,8 +1847,7 @@ export class ServerConn {
       this.channels = before.filter((c) => !isEncrypted(c.id) || this.encHere.has(c.id));
       for (const c of before) if (!this.channel(c.id)) this.encGone(c.id, c.name);
       this.stayAway(before);
-    }
-    else if (msg.t === 'mls_device' && mine(msg)) {
+    } else if (msg.t === 'mls_device' && mine(msg)) {
       this.devices = [...this.devices.filter((d) => d.key !== msg.key), ...(msg.gone ? [] : [msg])];
       if (msg.gone && msg.key === this.enc.key) this.deviceOut = 'removed';
       // There is room now: this device says again that it is there.
@@ -1887,12 +1886,13 @@ export class ServerConn {
   /** The server says how a channel ended for us. Where that is signed, its group goes now and its keys later. */
   private onGone(channel: string, act: SignedAct | undefined): void {
     if (!act || !this.endsIt(channel, act)) return;
-    // By our own press nothing of it stays; what others did might be a word too many, and its keys go later.
-    if (act.user === this.me?.id && !('k' in (object(act.act) ?? {}) && object(act.act)?.k === 'channel_delete')) return this.forgetChannel(channel);
+    const left = act.user === this.me?.id && object(act.act)?.k !== 'channel_delete';
     void this.enc.ask<boolean>({ f: 'ended', channel, ts: act.ts }).then((counts) => {
       if (!counts) return;
       this.encOver.add(channel);
       this.enc.found(channel);
+      // By our own press nothing of it stays. What others did might be a word too many: its keys go later.
+      if (left) this.forgetChannel(channel);
     }, () => {});
   }
 
@@ -2348,6 +2348,11 @@ export class ServerConn {
           break;
         }
         if (msg.ref === 'mls_device_del' && this.removing) this.devices = [...this.devices, this.removing];
+        else if (msg.ref?.startsWith('mls_')) {
+          // Asked for by the module and not by the person: it asks again by itself.
+          console.warn('[schatter] refused', msg.ref, msg.code);
+          break;
+        }
         if (msg.ref && isEncrypted(msg.ref)) {
           void this.enc.ask({ f: 'refused', channel: msg.ref }).catch(() => {});
           this.notice = msg.message || msg.code;
@@ -3487,6 +3492,8 @@ export class ServerConn {
       const sig = sign(this.hooks.identity(), messagePayloadV2(this.info.id, channel, id, ts, wire.meta, wire.content));
       Object.assign(m, { wire, sig });
       const gone = this.send({ t: 'send', channel, id, ts, content: wire.content, meta: wire.meta, sig });
+      const before = this.sendTimers.get(id);
+      if (before) clearTimeout(before);
       if (gone) this.sendTimers.set(id, setTimeout(() => (this.sendTimers.delete(id), this.encWaits.get(id)?.done(), this.markFailed(id, t('core.conn.noResponse'))), SEND_TIMEOUT_MS));
       return gone;
     };

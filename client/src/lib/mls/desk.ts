@@ -367,6 +367,12 @@ export class Desk {
       const at = { generation: held?.at?.generation ?? 0, epoch: (held?.at?.epoch ?? -1) + 1 };
       if (e.e === 'change') {
         line(channel, linesOf(e.change, e.at, held?.readers ?? null));
+        if (e.change.let_in.includes(this.#who.user)) {
+          // Let in, perhaps again: what ended it before this is over.
+          const note = { name: this.#notes.get(channel)?.name ?? '', since: Date.now() };
+          this.#notes.set(channel, note);
+          more.push([`note/${channel}`, packed(note)]);
+        }
         if (held) held.readers = after(held.readers, e.change);
       } else if (e.e === 'restarted') line(channel, [{ at: e.at, k: 'restarted', by: e.by }]);
       else if (e.e === 'missed') line(channel, [{ at, k: 'missed' }]);
