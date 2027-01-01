@@ -15,22 +15,22 @@ use crate::testing::Liar;
 use crate::wire::{Restart, State, unpack};
 use crate::{Error, Refused, RustCrypto};
 
-const NOW: i64 = 1_800_000_000_000;
-fn server() -> String {
+pub(crate) const NOW: i64 = 1_800_000_000_000;
+pub(crate) fn server() -> String {
     "5e".repeat(32)
 }
-fn channel() -> String {
+pub(crate) fn channel() -> String {
     "c4".repeat(16)
 }
 
-struct Dev {
-    id: SigningKey,
-    device: Device,
-    shelf: Shelf,
-    package: String,
+pub(crate) struct Dev {
+    pub id: SigningKey,
+    pub device: Device,
+    pub shelf: Shelf,
+    pub package: String,
 }
 
-fn dev(crypto: &Arc<RustCrypto>, person: u8) -> Dev {
+pub(crate) fn dev(crypto: &Arc<RustCrypto>, person: u8) -> Dev {
     let id = SigningKey::from_bytes(&[person; 32]);
     let user = hex::encode(id.verifying_key().to_bytes());
     let device = Device::new(&server(), &user, "native", NOW, &|s| {
@@ -48,15 +48,15 @@ fn dev(crypto: &Arc<RustCrypto>, person: u8) -> Dev {
 }
 
 /// The server's half: the group from outside, the last info, the log.
-struct Srv {
+pub(crate) struct Srv {
     crypto: Arc<RustCrypto>,
-    out: Outside,
-    info: Vec<u8>,
+    pub out: Outside,
+    pub info: Vec<u8>,
     log: Vec<Vec<u8>>,
     sizes: (usize, usize, usize),
 }
 impl Srv {
-    fn new(crypto: &Arc<RustCrypto>, place: Place, state: &State) -> Self {
+    pub fn new(crypto: &Arc<RustCrypto>, place: Place, state: &State) -> Self {
         let out = Outside::new(crypto, place, state).unwrap();
         Self {
             crypto: crypto.clone(),
@@ -66,7 +66,7 @@ impl Srv {
             sizes: (0, 0, 0),
         }
     }
-    fn take(&mut self, m: &Made) -> Result<(), Error> {
+    pub fn take(&mut self, m: &Made) -> Result<(), Error> {
         self.out.take(
             &self.crypto,
             &m.commit,
@@ -83,7 +83,7 @@ impl Srv {
         self.sizes.2 = self.sizes.2.max(m.welcome.as_ref().map_or(0, |w| w.len()));
         Ok(())
     }
-    fn state(&self) -> State {
+    pub fn state(&self) -> State {
         State {
             info: self.info.as_slice().into(),
             tree: self.out.tree().unwrap().as_slice().into(),
@@ -96,7 +96,11 @@ fn text_key(m: &Member) -> [u8; 32] {
 }
 
 /// `n` devices of `n.div_ceil(2)` people, let in 32 at a time.
-fn grown(crypto: &Arc<RustCrypto>, n: usize, generation: u32) -> (Vec<Dev>, Vec<Member>, Srv) {
+pub(crate) fn grown(
+    crypto: &Arc<RustCrypto>,
+    n: usize,
+    generation: u32,
+) -> (Vec<Dev>, Vec<Member>, Srv) {
     let devs: Vec<Dev> = (0..n).map(|i| dev(crypto, 1 + (i / 2) as u8)).collect();
     let place = Place::new(&server(), &channel(), generation).unwrap();
     let (k, state) = Member::create(crypto, &devs[0].device, place.clone(), NOW).unwrap();
@@ -149,7 +153,7 @@ fn let_in(crypto: &Arc<RustCrypto>, devs: &[Dev], members: &mut Vec<Member>, srv
     }
 }
 
-fn one_group(members: &[Member], srv: &Srv) {
+pub(crate) fn one_group(members: &[Member], srv: &Srv) {
     let keys: BTreeSet<_> = members.iter().map(text_key).collect();
     assert_eq!(keys.len(), 1, "everybody has the same key");
     assert!(members.iter().all(|m| m.same(&srv.out)));

@@ -47,6 +47,11 @@ assert.equal(readers.code, v.code);
 assert.equal(readers.devices.length, 3);
 const messages = v.messages.map((m) => ({ channel: v.channel, ...m.message }));
 assert.deepEqual(mls.ask({ f: 'open_messages', messages }), v.messages.map((m) => m.opened));
+// One that is none closes itself and not the others.
+assert.deepEqual(mls.ask({ f: 'open_messages', messages: [{}, null, { ...messages[0], meta: null }, messages[0]] }), [
+  ...Array(3).fill({ is: 'shut', why: 'form' }),
+  v.messages[0].opened,
+]);
 
 // ---- what may leave is the same here
 for (const c of json('exit').frames) assert.equal(mls.ask({ f: 'may_leave', frame: c.frame }), c.leaves, c.why);

@@ -86,10 +86,54 @@ pub(crate) fn read_welcome(bytes: &[u8]) -> Result<Welcome> {
 }
 
 pub(crate) fn read_tree(bytes: &[u8]) -> Result<RatchetTreeIn> {
-    if bytes.len() > MAX_TREE {
+    let fits = bytes.len() <= MAX_TREE && places(bytes).is_some_and(|n| n <= MAX_PLACES);
+    if !fits {
         return Err(Error::Invalid);
     }
     exact(bytes)
+}
+
+/// Nodes in the tree of a group of [`crate::rules::MAX_DEVICES`]: leaves are
+/// taken from the left, and there are always a power of two.
+const MAX_PLACES: usize = 2 * crate::rules::MAX_DEVICES.next_power_of_two() - 1;
+
+/// How many nodes a tree has (RFC 9420, §7.8 and §12.4.3.3), the empty ones
+/// among them. Those are one byte each, and the library hashes them all: of
+/// what [`MAX_TREE`] lets in, that would be most of a second.
+fn places(bytes: &[u8]) -> Option<usize> {
+    /// Past a string behind its length (§2.1.2).
+    fn string(at: &[u8]) -> Option<(&[u8], &[u8])> {
+        let (first, _) = at.split_first()?;
+        let (size, rest) = at.split_at_checked(1 << (first >> 6))?;
+        let more = size.iter().skip(1);
+        let len = more.fold(usize::from(first & 0x3f), |n, b| (n << 8) | usize::from(*b));
+        rest.split_at_checked(len)
+    }
+    let strings = |at, n: usize| (0..n).try_fold(at, |at, _| string(at).map(|(_, rest)| rest));
+    let (mut at, rest) = string(bytes)?;
+    let mut all = 0usize;
+    while let Some((there, next)) = at.split_first() {
+        all = all.checked_add(1).filter(|n| *n <= MAX_PLACES)?;
+        at = match (there, next.split_first()) {
+            (0, _) => next,
+            // A leaf: two keys; a credential; five lists of what it can do;
+            // where it is from; extensions and signature.
+            (1, Some((1, leaf))) => {
+                let (_, credential) = strings(leaf, 2)?.split_at_checked(2)?;
+                let (from, rest) = strings(credential, 6)?.split_first()?;
+                let rest = match from {
+                    1 => rest.get(16..)?,
+                    2 => rest,
+                    3 => strings(rest, 1)?,
+                    _ => return None,
+                };
+                strings(rest, 2)?
+            }
+            (1, Some((2, parent))) => strings(parent, 3)?,
+            _ => return None,
+        };
+    }
+    rest.is_empty().then_some(all)
 }
 
 /// The SHA-256 a commit is named by.

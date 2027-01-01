@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::machine::{Came, Machine, Out, new_channel};
+use crate::machine::{Came, Machine, Opened, Out, Shut, new_channel};
 use crate::message::{What, in_order};
 use crate::wire::{Act, Frame, State};
 use crate::{Error, exit};
@@ -268,11 +268,13 @@ fn answer(ask: Ask<'_>) -> Result<Value, Error> {
             })
         }
         Ask::OpenMessages { messages } => {
-            let opened = messages.into_iter().map(|m| {
-                let came: Mine = serde_json::from_value(m).map_err(|_| Error::Invalid)?;
-                Ok(machine.open_message(came.came()))
-            });
-            value(opened.collect::<Result<Vec<_>, Error>>()?)
+            let opened = messages
+                .into_iter()
+                .map(|m| match serde_json::from_value::<Mine>(m) {
+                    Ok(came) => machine.open_message(came.came()),
+                    Err(_) => Opened::Shut { why: Shut::Form },
+                });
+            value(opened.collect::<Vec<_>>())
         }
         Ask::Readers { channel } => Ok(match machine.readers(channel) {
             None => Value::Null,
