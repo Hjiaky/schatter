@@ -152,6 +152,12 @@ lto = "thin"
 codegen-units = 4
 strip = true
 
+# What is cut off in the middle ends the program by an assertion of debug
+# builds alone (0.5.0, `quic_vec.rs`); in a release it is an error, and so it
+# is to be here (as in the root's Cargo.toml).
+[profile.dev.package.tls_codec]
+debug-assertions = false
+
 # The voice gate runs a neural network on every 10 ms of the microphone.
 # Unoptimised it takes a third of a frame's time, and its tests minutes:
 # it is optimised in debug builds too.

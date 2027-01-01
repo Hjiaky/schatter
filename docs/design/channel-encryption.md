@@ -1,7 +1,10 @@
 # Design: encrypted channels and calls
 
-Status: proposal, 2027-01-01. Nothing of it is built. It waits for the decisions still open in §13; then the
-packages in §12 can start. Roadmap step 4 in [ARCHITECTURE.md](../ARCHITECTURE.md#roadmap).
+Status: decided on 2027-01-01 (§13). Package F of §12 is built, the crate `mls/`; nothing uses it yet and no
+server lists `mls`. Everything is built on the branch `claude/channel-e2ee` until the operator says otherwise.
+The frames as they are: [ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-planned-not-served). Where
+building it showed something to be otherwise than designed, the text here was changed; §10 ("Tried while
+building F") says what. Roadmap step 4 in [ARCHITECTURE.md](../ARCHITECTURE.md#roadmap).
 
 Decided by the operator on 2027-01-01 and taken as given here:
 
@@ -114,7 +117,9 @@ profile is a device; so is the same browser after its storage was cleared.
 - **Enrolling.** A device states itself when it first connects to a server that lists the feature, and
   leaves one *key package*: a public key by which it can be added while it is offline. One each, marked
   as last resort, so there is no stock that someone could use up. It is replaced after it was used and
-  every 30 days; the private half of the last one is kept another 30 days, for a welcome on its way.
+  every 30 days; the private half of the last one is kept another 30 days, for a welcome on its way. The
+  library takes none that is valid for longer than 12 weeks. So whoever was away for longer than that, and is
+  let in meanwhile, is not in with that device; it joins by itself if another of theirs is in.
 - **Every own device is told** of a new one: "A new device uses your identity: Firefox".
 - **Removing** is for a device that is no longer used: the identity signs
   `schatter-device-del-v1\n{server_id}\n{device key}\n{ts}`, the server takes it from its list and asks each
@@ -138,8 +143,8 @@ rule that keeps the server out: adding someone takes a press by a person, on a d
 keys. A server that says "this one may read now" is not believed. Adding a further device of somebody
 who is in already needs no keeper: the identity's signature says whose it is.
 
-The keeper's press is the signed action of today (`channel_acl`, adding or taking out `u:{id}`) and the
-commit, in one request. Somebody whose clients are all too old has no key package and cannot be let in;
+The keeper's press is the signed action of today (`acl_set`, with the whole list of `u:{id}` as it is to be)
+and the commit, in one request. Somebody whose clients are all too old has no key package and cannot be let in;
 the dialog says so.
 
 - **Everyone sees it.** "Olivia let Mo in", "Mo uses a new device (Android)" and "Ada was removed" are
@@ -166,7 +171,8 @@ the dialog says so.
 Two ways, both standard MLS:
 
 - **Added** (Add and Welcome). A keeper lets a person in: all their devices are added at once, by their
-  key packages, and may be offline. They can read from that moment, whenever they come back.
+  key packages, and may be offline. They can read from that moment, whenever they come back. A welcome needs
+  the tree of its own epoch, so the server keeps that with it, once for each commit that adds.
 - **By itself** (external commit). A new device of somebody who is in, or one that lost its state,
   takes the group's public state from the server and joins without waiting for anyone. Other clients
   take it only if the identity is in the group already. If the device key was in before, its old place
@@ -220,12 +226,22 @@ commit says so with `mls_bad`, and the channel names who sent it, since a commit
   each time changes the epoch for the others. So the server lets them in one at a time: it gives the
   group's state to the first in line, and to the next when that one's commit came or after 5 seconds. At
   200 that takes some minutes, and a quarter of an hour at worst.
-- **Nobody can follow: a keeper restarts the group.** The keeper's client makes a new group for the same
-  channel out of its own last good state, not out of the server's list. It leaves out whoever sent the bad
-  commit and whoever it saw removed since, and signs
+- **Nobody can follow.** That mends itself in the same way, one after the other: whoever joins by itself needs
+  the public state alone, and that is sound, or the server had not taken the commit.
+- **The server is behind, or passes on what nobody may do: a keeper restarts the group.** The keeper's client
+  makes a new group for the same channel, with itself alone in it, and signs
   `schatter-group-v1\n{server_id}\n{channel_id}\n{generation}\n{hash of the group's public state}`.
-  Clients take it only from somebody who was a keeper in the last state they hold, and only with a higher
-  generation. Text keys from before stay. Without a keeper there is no restart, only a new channel.
+  Once the server has taken it, the client lets the others in again with ordinary commits, by their key
+  packages: whoever was in its own last good state, not who is on the server's list, and without whoever it
+  saw removed since or the keeper leaves out. Other keepers are named anew. Who is offline finds a welcome.
+  Clients take a restart only from somebody who was a keeper in the last state they hold, and only with a
+  higher generation. It need not be the next one: a server that was set back may be behind by more than one.
+  Then they follow the new group's commits from its beginning, and go in only where those lead. Text keys
+  from before stay. Without a keeper there is no restart, only a new channel.
+
+**Where the server no longer has the commits** since a device's last state, the device cannot follow to what it
+is offered, and a hostile server could say so at any time to show it a group of its own. So the device joins,
+names who is new to it, and writes nothing until its person says that this is right.
 
 **What is lost.** Whoever joins again never gets the text keys of the epochs in between: messages written
 meanwhile stay closed on that device, for good. Later such keys can be handed on (§7).
@@ -267,7 +283,8 @@ A lock at the channel in the list. "Encrypted" in its head, which opens **Who ca
 with their devices, keepers, bots and browsers marked. Who is on it is read from the group. The *names*
 and pictures beside the identities are the server's, as everywhere, so the start of each key stands there
 too; that somebody uses no browser is their own word (4.1). Below it a code of 30 digits
-(from MLS's `epoch_authenticator`): two people who see the same code are in the same group. At the
+(from MLS's `epoch_authenticator`): two people who see the same code are in the same group. It changes with
+every epoch, so the two have to look at the same time, and again after somebody came. At the
 beginning: "You can read from here on." Where nothing can be opened, that is said, and nothing else is
 shown instead.
 
@@ -284,10 +301,11 @@ As for direct messages, with `enc` 2 and the epoch beside it:
   are the same length, inner meta, text and padding to one of the same nine sizes.
 - **An edit** is sealed under a key of its own: HKDF-SHA256 over the text key of the message's epoch and
   that of the current one, one after the other, with the info `schatter-ch-edit-key-v1`, server and channel.
-  `meta` names both (`of` beside `ep`). Someone let in later lacks the first key, someone removed the
-  second. `of` is always the message's own epoch, also at the tenth edit, and a client checks that.
+  `meta` names both (`og` and `oep`, generation and epoch, beside `g` and `ep`: a restart may lie between).
+  Someone let in later lacks the first key, someone removed the second. They are always the message's own,
+  also at the tenth edit.
 - Bound to it: `schatter-ch-msg-v1` (or `-edit-`, `-eph-`, `-still-`), server, channel, generation,
-  epoch, author, message id.
+  epoch, author, message id; in an edit `og` and `oep` as well.
 - The author's **identity** signs what is on the wire, `schatter-msg-v2`, as with every message. One key
   for everybody says nothing about who wrote; the signature does.
 - The text key is `MLS-Exporter("schatter-text-v1", "", 32)`, the live key the same with
@@ -458,7 +476,9 @@ says so. Reading works there.
 
 ## 9. The server's part
 
-New frames, all behind the feature `mls`:
+New frames, all behind the feature `mls`. As they are, with what came while building (`mls_hello`, which says
+which device a connection is, and `mls_packages`), they stand in
+[ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-planned-not-served):
 
 | From a client | What | Checked |
 |---|---|---|
@@ -467,7 +487,7 @@ New frames, all behind the feature `mls`:
 | `mls_group {channel}` | answered with the public state, for joining, one device at a time (§4.5) | may read it |
 | `mls_log {channel, from}` | the commits since an epoch, in pages | may read it |
 | `mls_commit {channel, generation, epoch, commit, info, welcome?, act?}` | the next epoch | below |
-| `mls_restart {channel, generation, info, sig}` | a new group for the channel (§4.5) | by a keeper of the group there is, generation one higher |
+| `mls_restart {channel, generation, state, sig, act?}` | a new group for the channel (§4.5) | by a keeper of the group there is, who is alone in it; generation higher, by 1000 at most |
 | `share_clear {channel, data}` | the sealed statement of a share in the clear (§8), passed on to the call | size, shares a screen there, 5 at once and one every 10 seconds |
 | `mls_bad {channel, generation, epoch, hash}` | "I cannot take this commit" | the hash is of a commit it keeps; once a device and commit; shown to keepers |
 
@@ -503,8 +523,8 @@ server's check is a courtesy to honest clients, and a hostile server gets past n
 | devices added in a commit | 32, without a key change of its own | 88 kB, and a welcome of 40 kB |
 | encrypted channels on a server | 50 | |
 | commits kept | 500, 90 days, 16 MB a channel | a commit is 9 to 20 kB in a settled group |
-| welcomes waiting | one for each device and channel, 90 days | |
-| commits that let in, take out or are due | 20 at once and one every 10 seconds, a member | each costs the server about 10 ms at 200 devices, and everyone else as much |
+| welcomes waiting | one for each device and channel, 90 days; their trees count towards the 16 MB | past that the oldest go, and that device joins by itself |
+| commits that let in, take out or are due | 20 at once and one every 10 seconds, a member | each costs the server about 10 ms at 200 devices, up to 36 ms right after everyone was added, and everyone else as much |
 | commits for joining by oneself or beginning a call | 5 at once and one every 10 minutes, a member | or one member alone pushes the log past 500 and cuts off who is offline: at this rate that takes three days. If a call's is refused, it goes on with the key there is |
 | `mls_device`, `mls_device_del` | 10 at once and 10 a day each, a member, key packages among them | each new device joins groups, each removed one makes others commit |
 | `mls_bad` | 5 at once and one a minute, a member | keepers are told |
@@ -570,8 +590,25 @@ header byte clear: 2 of 139. So both are needed. Not in the first calls (§8).
 
 **E7. The core and the server with H.264 shaped like that**: 22 of 22 pictures, byte for byte.
 
-**Not tried:** Firefox, Safari, a phone, a graphics card's encoder, Windows, a group living for weeks,
-many people committing at once over a bad line, and the restart of a broken group.
+**Not tried:** Firefox, Safari, a phone, a graphics card's encoder, Windows, a group living for weeks, and
+many people committing at once over a bad line.
+
+**Tried while building F**, with the code that stays (`mls/src/proofs.rs`, `mls/tests/channels.rs`):
+
+- **The restart**, after a server was set back to a backup with somebody on it who had been removed: the others
+  are in again and agree, the removed one is not, and cannot come in by itself. Also with a member offline
+  meanwhile, and with the keeper's program ended right after it was sent.
+- **199 devices joining again**, one after the other, in a group of 200: 45 seconds of computing in all, for
+  the server, the joiners and a few who follow. The first commits are the largest, 249 kB, and fit a frame,
+  with little to spare.
+- **A commit good for some and bad for others**, and one that is bad for everybody but its maker. The server
+  takes both. Whoever cannot follow keeps its last state, comes in again, and all have the same key. That
+  works without a restart in both, which §4.5 had not expected.
+- **The library asks for the keepers' extension** to stand in the group's required capabilities, or it lets
+  nobody change it. So that stands in every group, and the rules hold it fixed.
+- **WebAssembly:** 2.0 MB, 672 kB with gzip, more than in E2: it has the whole state machine in it, and keeps
+  its checks for overflow. It is built for WASI and needs no tool and no glue of JavaScript's. Built in
+  another folder with another home it has the same bytes.
 
 ## 11. Libraries
 
@@ -601,13 +638,18 @@ What speaks against it, and has to be planned for:
   0.10.0 has the fix by its changelog. The server has to be fuzzed with this before it is opened (§12, H).
 - **The audit** began before the post-quantum suites we would use were written in their present form. Take
   them as not audited.
-- It needs Rust 1.94; the workspace says 1.89, `native/` and `android/` 1.95. The library and that version
+- **Three things to know.** It reads the system's clock to stamp a state, which nothing here uses. It works on
+  the threads of `rayon`. And a debug build ends the program where a message is cut off (`tls_codec` 0.5.0); a
+  release build does not, and the workspace turns that assertion off.
+- **Its feature for these suites** names an optional storage on SQLite, and with it a second SQLite that Cargo
+  cannot put beside the server's. An empty crate stands in for it (`third_party/openmls_sqlite_storage`).
+- It needs Rust 1.94; the workspace said 1.89, `native/` and `android/` 1.95. The library and that version
   go once, in F, into every lock file that has the core or the server in it: the root's, `native/`,
   `android/rust` and the fuzz and attack crates.
 
 **The post-quantum suite is a draft.** `draft-ietf-mls-pq-ciphersuites` was at revision 07 on 1 November
 2026 and with the responsible area director since the 15th. OpenMLS 0.10.0 uses the numbers of revision
-08. They may change once more. What travels says `enc: 2` and not the suite's number, and a restart (§4.5)
+08, ours being `0x0011`; so its source says, and so does the draft's own repository. They may change once more. What travels says `enc: 2` and not the suite's number, and a restart (§4.5)
 moves a group over.
 
 **SFrame:** the crate `sframe` 2.1.1 (MIT or Apache-2.0, 2026-12-13, has MLS key ids) in the core; in the
@@ -617,10 +659,14 @@ No audit of the crate was found.
 **WASM in the repository.** The games' modules lie there built. For code that holds keys that is not good
 enough: CI has to build it from the source and compare.
 
-Sources that could not be opened from here: the RFCs, the draft and the audit report. What is said of
-them comes from search results, and has to be read in the originals by whoever builds it:
+Read in the original while building F: RFC 9420 (exporter §8.5, epoch authenticators §8.7, external commits
+§12.4.3.2, key packages used again §16.8), from the working group's repository, as was the draft; OpenMLS and
+its crates as published. "Last resort" is no extension of the RFC but of `draft-ietf-mls-extensions`; the
+RFC only allows such use. OpenMLS's page of advisories could not be opened again; its changelog names three
+that 0.10.0 fixes, the nested input among them.
+
+Sources that could not be opened from here, and of which what is said comes from search results:
 [RFC 9605](https://www.rfc-editor.org/info/rfc9605/),
-[the draft](https://datatracker.ietf.org/doc/draft-ietf-mls-pq-ciphersuites/),
 [the audit report](https://blog.openmls.tech/SRL-OpenMLS_security_assurance_assessment.pdf),
 [RFC 6562](https://www.rfc-editor.org/rfc/rfc6562.html),
 [Safari's seven days](https://webkit.org/blog/10218/full-third-party-cookie-blocking-and-more/).
@@ -636,7 +682,8 @@ conversations, which today it has. So this comes last, after history can be hand
 
 ## 12. Packages
 
-**F comes first and alone.** It holds what all others would otherwise argue about or build twice.
+**F comes first and alone.** It holds what all others would otherwise argue about or build twice. **Built.**
+The server in memory is `schatter_mls::testing`, behind the feature `testing`. SFrame was left to V.
 
 | | Package | Holds | Needs |
 |---|---|---|---|
@@ -673,6 +720,10 @@ against C's interface and are merged after it. The server lists the feature `mls
 4. Games, and direct messages with `enc: 2`.
 
 ## 13. Decisions for the operator
+
+**Decided on 2027-01-01, each as recommended:** 1a, 2a (and b in stage 2), 3a, 4a, 5a, 6a, 7a for the later
+calls, 8 as it stands, 9a, 10 (100 people, 200 devices), 11a: shown as "trial" until somebody from outside has
+reviewed it. What the choices were is kept below.
 
 1. **How messages are locked.**
    a) One key for each stretch of time, kept on the devices; messages stay on the server, locked.
@@ -719,8 +770,8 @@ The largest risks, in this order:
 2. **OpenMLS in the server** reads hostile input. A flaw there can end the process for everyone, where
    our own rule says that no input may. Bounds on size before it, fuzzing, and a switch to turn the
    feature off are needed before it is opened.
-3. **One member can stop a group**, or cut some out of a stretch of its history (§4.5). Joining again was
-   tried for one device; many at once, and the restart, were designed, not tried.
+3. **One member can stop a group**, or cut some out of a stretch of its history (§4.5). Joining again and the
+   restart were tried in one process with a server in memory, not over a network with real people.
 4. **The post-quantum suite** is a draft, in code that was not audited as far as we know.
 5. **The browser** stays the weakest place, and looks the same as the others.
 

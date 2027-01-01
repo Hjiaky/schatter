@@ -65,7 +65,9 @@ where it is going. Sections marked **planned** are not implemented.
 Beside them, in Rust: `proto/` (`schatter-proto`) holds what both sides must
 agree on byte for byte, the strings that get signed, and the server takes
 them from there; `core/` (`schatter-core`) is the core of a client that is
-not a browser. See [The Rust core](#the-rust-core).
+not a browser. See [The Rust core](#the-rust-core). `mls/` (`schatter-mls`)
+holds [encrypted channels](#encrypted-channels-planned-not-served) for server
+and clients alike, and the sealing that direct messages use already.
 
 The client holds the user's key, a list of servers, and one connection per
 server. All servers are connected at once; one identity spans them. How it
@@ -445,6 +447,77 @@ It has no forward secrecy: whoever gets one of the two identity keys, at any
 time, can read everything the two wrote that they have a copy of. And who
 writes to whom, when, which of nine sizes, what answers what, reactions and
 how far each has read stay visible to the server.
+
+### Encrypted channels (planned, not served)
+
+**No server lists `mls` yet, and nothing below is answered.** What exists is the crate `mls/`
+(`schatter-mls`): the groups, the rules, what a device does, the sealing, what may leave a client, a
+server in memory for tests, and the same built for the browser. Server and clients are built on it in
+turn. Why it is as it is: [design/channel-encryption.md](design/channel-encryption.md).
+
+An encrypted channel is an MLS group (RFC 9420, suite `0x0011`: X25519 with ML-KEM-768, AES-256-GCM,
+SHA-384, Ed25519) whose members are **devices**. Each epoch of the group gives the key its messages are
+sealed with. Its id has **32** hex digits, chosen by its maker; every other channel and every conversation
+has 24. A client treats such an id as encrypted whatever a server says of it
+(`proto::is_enc_channel`).
+
+All bytes are base64 in its one spelling. *generation* counts the groups a channel has had, from 1;
+*epoch* the commits in one, from 0. Commit, welcome and info are `MLSMessage`s, a tree is a
+`ratchet_tree`, a package a `KeyPackage`.
+
+| From a client | |
+|---|---|
+| `mls_hello {key}` | after `ready`: which of its person's devices this connection is. Answered with `mls_ready`, and the welcomes that wait. Until then the connection is told nothing of encrypted channels |
+| `mls_device {key, kind, ts, sig, package}` | states a device (`schatter-device-v1`), or replaces its key package |
+| `mls_device_del {key, ts, sig}` | takes one of one's own back (`schatter-device-del-v1`); the same statement is not taken again |
+| `mls_packages {channel, users}` | the key packages of people a keeper is about to let in |
+| `mls_group {channel}` | the public state, to join by oneself: one device at a time |
+| `mls_log {channel, generation, epoch}` | the commits from that epoch on, in pages. It also says that a welcome for that epoch or an earlier one has arrived |
+| `mls_commit {channel, generation, epoch, commit, info, welcome?, act?}` | the next epoch, out of `epoch`. `act` is an `act` frame without its `t`, done together with the commit or not at all |
+| `mls_restart {channel, generation, state, sig, act?}` | a new group (`schatter-group-v1`) |
+| `mls_bad {channel, generation, epoch, hash}` | "I cannot take this commit" |
+
+| From the server | |
+|---|---|
+| `mls_ready {devices, channels}` | one's own devices, each with the SHA-256 of the key package the server has; for each encrypted channel one may read `{channel, generation, epoch, welcome?}` |
+| `mls_state {channel, generation, epoch, welcome?}` | the same of a channel that came |
+| `mls_device {user, key, kind, ts, sig, package, gone?}` | to one's other devices |
+| `mls_packages {channel, packages: [{user, package}]}` | |
+| `mls_group {channel, generation, epoch, state: {info, tree}}` | it is this device's turn |
+| `mls_log {channel, generation, epoch, commits, cut?, restart?}` | the first was made out of `epoch`. Empty at the end. `cut`: the commit asked for is no longer there. `restart`, with every answer about a generation that is over: `{user, generation, state, sig}` of the one after it |
+| `mls_commit {channel, generation, epoch, commit}` | to every device in the channel, its maker too: that is how it learns that it was taken |
+| `mls_welcome {channel, generation, epoch, welcome, tree}` | to who was added; `epoch` is the one it begins at |
+| `mls_due {channel, users, devices, act?}` | take these out, with the signed action behind it |
+| `mls_stale {channel, generation, epoch}` | a commit or a message was made under another epoch than this |
+| `mls_restart {channel, user, generation, state, sig}` | a keeper began the group anew |
+| `mls_bad {channel, generation, epoch, hash, user}` | to keepers |
+
+A channel is made by `channel_create` with `"enc":2`, `id` and `state` (the SHA-256 of the group's public
+state, `Founding::hash`) in the signed action, and the state itself beside it in the frame.
+
+**What the server checks** is in the design, §9, by number; 1, 2, 3 (but the list), 4, 6, 7 and 8 are one
+call, `Outside::take`, which changes nothing where it refuses. What is left is the server's own: whether who
+is let in is on the list (3), why somebody is removed (5), and whether a commit that only renews keys is
+due (9). A commit is at most 256 kB, which with its base64 is what one frame holds.
+
+**What is sealed.** `content` is as in a conversation. `meta` is
+`{"enc":2,"g":…,"ep":…,"k":"…"}`: generation, epoch and the name of its key, with `re` where it answers
+something, and in an edit `og` and `oep`, the generation and epoch the message was written at. Nothing else
+may stand there (`message::Outer::read`). What it mentions, and a bot's commands, are inside.
+
+**What may leave a client.** `exit::may_leave` looks at each frame last of all: one that names an
+encrypted channel goes only if its kind is on a list, and with content only sealed. Kinds nobody knew when
+it was written do not go. `mls/tests/vectors/exit.json` holds every client to it.
+
+**Held to the same.** `mls/tests/vectors/rules.json` has commits with whether each is allowed,
+`machine.json` a device that comes back after a while, byte for byte. Both sides of
+`client/src/lib/mls/mls.wasm` are checked with it; CI builds that file from its source and compares
+(`mls/build.sh --check`).
+
+**What the library does by itself.** OpenMLS seals and derives keys for many at once on the threads of
+`rayon`, one for each processor, started with the first commit a program makes or takes and kept. In a
+browser there are none. Once the server and the clients use it, they belong into what each says of its
+threads.
 
 ### Actions
 
@@ -4878,7 +4951,9 @@ Roughly in order. Each step is usable on its own.
    ([Direct messages, encrypted](#direct-messages-encrypted)), with a fixed
    key and so without forward secrecy; they carry the number of their form
    (`enc`), so that they can move to these keys.
-   Proposed design: [design/channel-encryption.md](design/channel-encryption.md).
+   Design: [design/channel-encryption.md](design/channel-encryption.md). Begun:
+   the foundation ([Encrypted channels](#encrypted-channels-planned-not-served)),
+   which nothing uses yet.
 5. **Federation.** Built on the fact that identities and messages are already
    server-independent:
    - cross-server direct messages and friends, addressed by key and delivered

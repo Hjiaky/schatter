@@ -2097,3 +2097,13 @@ pub fn new_channel() -> Result<String> {
     getrandom::fill(&mut id).map_err(|_| Error::Random)?;
     Ok(hex::encode(id))
 }
+
+#[cfg(test)]
+mod tests {
+    /// A session runs on whatever thread there is.
+    #[test]
+    fn it_goes_from_thread_to_thread() {
+        fn sends<T: Send>() {}
+        sends::<super::Machine>();
+    }
+}

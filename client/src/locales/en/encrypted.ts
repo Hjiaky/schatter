@@ -1,0 +1,98 @@
+// Encrypted channels (docs/design/channel-encryption.md).
+export default {
+  // Making one.
+  'encrypted.make': 'Encrypted',
+  'encrypted.makeWhy':
+    'What is written here is sealed on your devices. The person running this server sees the channel’s name and topic, who is in it and who writes when, but not what. This can never be turned off for this channel.',
+  'encrypted.makePrice':
+    'New people see nothing from before they came, the server cannot search here, and if everybody loses their devices, what was written is gone for good.',
+  'encrypted.trial': 'Trial',
+  'encrypted.trialWhy': 'Nobody from outside has looked over this encryption yet. Do not rely on it where a lot depends on it.',
+  'encrypted.lock': 'Encrypted channel',
+
+  // At its beginning, and when it cannot be read.
+  'encrypted.begin': 'You can read from here on.',
+  'encrypted.beginBrowser':
+    'In a browser this page comes from the server, and its storage can be cleared: then you no longer see here what was written before. The apps protect better and keep what you can read.',
+  'encrypted.waiting': 'Catching up with this channel…',
+  'encrypted.waitingKeeper': 'Waiting for a keeper of this channel to let you in again.',
+  'encrypted.closed': 'You are not in this channel.',
+  'encrypted.missed': 'This device could not follow for a while. What was written in between stays closed here.',
+  'encrypted.missing': 'The encrypted channel “{name}” is no longer listed by this server, and nobody is seen to have deleted it.',
+  'encrypted.missingForget': 'Forget it, with what you could read there',
+
+  // A message that does not open.
+  'encrypted.shut.noKey': 'Written while this device was not in the channel.',
+  'encrypted.shut.split': 'Written in another group: this server has split the channel. Compare the code with the others.',
+  'encrypted.shut.author': 'Not shown: whoever it is said to be from was not in the channel then.',
+  'encrypted.shut.old': 'Not shown: it was put here later, under a key that is over.',
+  'encrypted.shut.form': 'Not shown: it was not encrypted.',
+  'encrypted.shut.damaged': 'This message cannot be opened.',
+  'encrypted.sendWait': 'Waiting for the channel’s new key…',
+  'encrypted.noFiles': 'Files cannot be sent in encrypted channels yet.',
+  'encrypted.noGames': 'Games cannot be played in encrypted channels yet.',
+  'encrypted.noEdit': 'This device cannot edit this message: it was written before it was here.',
+
+  // Who can read this.
+  'encrypted.readers': 'Who can read this',
+  'encrypted.readersWhy': 'These devices have the keys. The list comes from the channel itself, the names and pictures from the server.',
+  'encrypted.devices_one': '{count} device',
+  'encrypted.devices_other': '{count} devices',
+  'encrypted.kind.web': 'Browser',
+  'encrypted.kind.desktop': 'Desktop app',
+  'encrypted.kind.native': 'Native app',
+  'encrypted.kind.android': 'Android',
+  'encrypted.kind.bot': 'Bot',
+  'encrypted.browserWhy': 'The server could give a browser a page that passes on what it shows. That a device is no browser is only its own word.',
+  'encrypted.botWhy': 'Whoever runs this bot reads along.',
+  'encrypted.code': 'Code of the channel',
+  'encrypted.codeWhy': 'Whoever sees the same code is in the same channel. Compare it over another way, reading it out on the phone for example, and at the same time: it changes whenever somebody comes or goes.',
+
+  // Keepers.
+  'encrypted.keeper': 'Keeper',
+  'encrypted.keeperWhy': 'Keepers let people in, and only they can repair the channel.',
+  'encrypted.keeperMake': 'Make a keeper',
+  'encrypted.keeperTake': 'No longer a keeper',
+  'encrypted.keeperAlone': 'You are the only keeper. Name a second one: without a keeper nobody can be let in, and a broken channel cannot be repaired.',
+  'encrypted.keeperNone': 'This channel has no keeper any more. Nobody new can be let in.',
+  'encrypted.letIn': 'Let in',
+  'encrypted.letInWhy': '{name} can read from now on, on all their devices.',
+  'encrypted.takeOut': 'Take out',
+  'encrypted.takeOutWhy': '{name} keeps what they could read so far, and gets nothing new.',
+  'encrypted.noDevice': '{name} has no device that can read encrypted channels, and cannot be let in yet.',
+  'encrypted.full': 'An encrypted channel has room for {people} people with {devices} devices.',
+
+  // Lines in the channel.
+  'encrypted.line.letIn': '{name} let {who} in',
+  'encrypted.line.takenOut': '{name} took {who} out',
+  'encrypted.line.device': '{name} uses a new device ({kind})',
+  'encrypted.line.deviceGone': 'A device of {name} was removed ({kind})',
+  'encrypted.line.keeper': '{name} made {who} a keeper',
+  'encrypted.line.keeperGone': '{who} is no longer a keeper',
+  'encrypted.line.restarted': '{name} began this channel’s encryption anew',
+
+  // What went wrong.
+  'encrypted.strangers': 'The server no longer has what happened here while this device was away. New since then: {names}. Look whether that is right before you write.',
+  'encrypted.strangersFine': 'That is right',
+  'encrypted.broken.setBack': 'The server was set back to an earlier state. Nothing can be written here until a keeper repairs the channel.',
+  'encrypted.broken.rules': 'The server passed on a change that nobody may make. Nothing is written here until a keeper repairs the channel.',
+  'encrypted.broken.split': 'What the server shows of this channel does not fit what happened in it. Nothing is written here until a keeper repairs it.',
+  'encrypted.broken.full': 'This channel has changed its keys too often for this device. What you have can still be read; make a new channel.',
+  'encrypted.bad': 'A device of {name} could not take a change that {who} made.',
+  'encrypted.badNobody': 'A device of {name} could not take a change to this channel.',
+  'encrypted.repair': 'Repair this channel',
+  'encrypted.repairWhy':
+    'It gets new keys, and the people below are let in again. Look at who was removed of late: after a backup was put back, the server may have them on its list again. What could be read so far stays readable.',
+  'encrypted.repairWithout': 'Leave {name} out',
+
+  // One's own devices.
+  'encrypted.own': 'Your devices',
+  'encrypted.ownWhy': 'Each app and each browser you use here is a device of its own. At most {count}.',
+  'encrypted.ownThis': 'This device',
+  'encrypted.ownNew': 'A new device uses your identity: {kind}',
+  'encrypted.ownNewWhy': 'If that was not you, somebody has your identity file. Make a new identity, and have a keeper take the old one out.',
+  'encrypted.ownRemove': 'Remove this device',
+  'encrypted.ownRemoveWhy':
+    'For a device you no longer use. It does not help against a thief: every device holds your identity and can come back with it. Then you need a new identity.',
+  'encrypted.ownFull': 'You have {count} devices here, the most there can be. Remove one you no longer use.',
+};

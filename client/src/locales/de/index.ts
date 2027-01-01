@@ -9,5 +9,6 @@ import files from './files';
 import voice from './voice';
 import games from './games';
 import cases from './cases';
+import encrypted from './encrypted';
 
-export default { ...common, ...core, ...chat, ...settings, ...sidebar, ...dialogs, ...people, ...files, ...voice, ...games, ...cases };
+export default { ...common, ...core, ...chat, ...settings, ...sidebar, ...dialogs, ...people, ...files, ...voice, ...games, ...cases, ...encrypted };

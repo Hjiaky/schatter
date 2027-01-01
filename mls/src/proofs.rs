@@ -392,3 +392,99 @@ fn a_keeper_restarts() {
     };
     assert!(Founding::check(&crypto, &server(), &channel(), &forged).is_err());
 }
+
+/// What is sent along with a commit belongs to it, or the server takes
+/// neither (§9, rule 8).
+#[test]
+fn what_comes_with_a_commit_is_its_own() {
+    let crypto = Arc::new(RustCrypto::default());
+    let (devs, mut members, mut srv) = grown(&crypto, 3, 1);
+    let new = dev(&crypto, 50);
+    let (package, _) = check_package(&*crypto, &server(), &new.package, NOW).unwrap();
+    let fresh = members[1].commit(&devs[1].device, Wish::default()).unwrap();
+    let wish = Wish {
+        add: vec![package],
+        ..Wish::default()
+    };
+    let adds = members[0].commit(&devs[0].device, wish).unwrap();
+    let at = srv.out.epoch();
+    let tree = srv.out.tree().unwrap();
+    let wrong = [
+        // The info of another commit, of the epoch before, damaged, none.
+        Made {
+            info: fresh.info.clone(),
+            ..adds.clone()
+        },
+        Made {
+            info: srv.info.clone(),
+            ..adds.clone()
+        },
+        Made {
+            info: vec![],
+            ..adds.clone()
+        },
+        Made {
+            info: [&adds.info[..], &[0]].concat(),
+            ..adds.clone()
+        },
+        // Somebody is added and not welcomed, or welcomed and not added.
+        Made {
+            welcome: None,
+            ..adds.clone()
+        },
+        Made {
+            welcome: adds.welcome.clone(),
+            ..fresh.clone()
+        },
+        Made {
+            welcome: Some(vec![1, 2, 3]),
+            ..adds.clone()
+        },
+    ];
+    for (n, made) in wrong.iter().enumerate() {
+        assert_eq!(srv.take(made), Err(Error::Invalid), "{n}");
+        assert_eq!(
+            (srv.out.epoch(), srv.out.tree().unwrap()),
+            (at, tree.clone())
+        );
+    }
+    for at in 0..adds.info.len() {
+        let mut made = adds.clone();
+        made.info[at] ^= 1;
+        assert!(srv.take(&made).is_err(), "byte {at} of the info");
+    }
+    srv.take(&adds).unwrap();
+    // A key package that has run out is the server's to refuse, and no
+    // matter to who takes the commit a year later.
+    let late = With {
+        info: &adds.info,
+        welcome: adds.welcome.as_deref(),
+        now: NOW + 100 * 24 * 3600 * 1000,
+    };
+    let (_, members, srv) = grown(&crypto, 2, 1);
+    drop(members);
+    let mut out = srv.out;
+    assert!(out.take(&crypto, &adds.commit, Some(late)).is_err());
+    assert!(check_package(&*crypto, &server(), &new.package, late.now).is_err());
+}
+
+#[test]
+fn a_commit_adds_no_more_than_fit() {
+    let crypto = Arc::new(RustCrypto::default());
+    let (devs, mut members, _) = grown(&crypto, 1, 1);
+    let many: Vec<_> = (0..33).map(|n| dev(&crypto, 100 + n)).collect();
+    let add = |n: usize| Wish {
+        add: many[..n]
+            .iter()
+            .map(|d| {
+                check_package(&*crypto, &server(), &d.package, NOW)
+                    .unwrap()
+                    .0
+            })
+            .collect(),
+        ..Wish::default()
+    };
+    let refused = Err(Error::Refused(Refused::Bounds));
+    assert_eq!(members[0].commit(&devs[0].device, add(33)), refused);
+    assert!(members[0].commit(&devs[0].device, add(32)).is_ok());
+}

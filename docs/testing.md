@@ -112,7 +112,10 @@ names the version. They also need the client and the server built (`pnpm --dir c
   fmt --check`, clippy with `-D warnings`, `cargo test --workspace --locked`), `msrv` (`cargo
   check --workspace --all-targets --locked` with the Rust `rust-version` names, 1.94),
   `native-lock` (the same tests with `native/Cargo.lock` put in place of the root lock, and a
-  check that no crate moved from native's version), `client` (`check` and `test`), `e2e`
+  check that no crate moved from native's version), `client` (`check` and `test`), `mls` (the
+  browser's module for encrypted channels built from its source and compared with the committed
+  one, each side taking what the other made, and the tests of `mls/` optimised, with 200 devices
+  where the others have 66), `e2e`
   (`smoke.mjs`, `older.mjs`, `identity.mjs` and `sealed.mjs` only) and `docker` (the image builds, runs as 10001:10001, and
   turns healthy over HTTP and over self-signed HTTPS).
 - `.github/workflows/audit.yml`, every Monday, by hand, and when a lockfile changes: `cargo

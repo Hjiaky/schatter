@@ -101,8 +101,12 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.sha2]
 opt-level = 3
+# What is cut off in the middle ends the program by an assertion of debug
+# builds alone (0.5.0, `quic_vec.rs`); in a release it is an error, and so it
+# is to be here.
 [profile.dev.package.tls_codec]
 opt-level = 3
+debug-assertions = false
 [profile.dev.package.serde_json]
 opt-level = 3
 [profile.dev.package.serde]

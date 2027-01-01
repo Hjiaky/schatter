@@ -757,3 +757,16 @@ pub fn package_of(server: &str, package: &Package, now: i64) -> Result<Statement
         false => Err(Error::Invalid),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What two people read out to each other is the same in every client.
+    #[test]
+    fn the_code() {
+        let all: Vec<u8> = (0..48).collect();
+        assert_eq!(code(&all), "09060 60585 12110 63635 15160 66685");
+        assert_eq!(code(&[0xff; 48]), ["27775"; 6].join(" "));
+    }
+}

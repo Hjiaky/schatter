@@ -307,3 +307,52 @@ fn is_of(leaf: &LeafNode, device: &Statement) -> bool {
 pub(crate) fn is_user(id: &str) -> bool {
     proto::is_hex(id, 64)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roster(devices: impl IntoIterator<Item = usize>) -> Roster {
+        let device = |person: usize, at: usize| Statement {
+            user: format!("{person:064x}"),
+            key: format!("{at:064x}"),
+            kind: "web".into(),
+            ts: 0,
+            sig: String::new(),
+        };
+        let devices = devices.into_iter().enumerate();
+        Roster {
+            devices: devices.map(|(at, p)| (at as u32, device(p, at))).collect(),
+            keepers: [format!("{:064x}", 0)].into(),
+        }
+    }
+
+    #[test]
+    fn a_group_has_an_end() {
+        let bounds = Err(Refused::Bounds);
+        assert_eq!(roster((0..200).map(|n| n / 2)).fits(), Ok(()));
+        assert_eq!(roster((0..201).map(|n| n / 3)).fits(), bounds, "devices");
+        assert_eq!(roster(0..100).fits(), Ok(()));
+        assert_eq!(roster(0..101).fits(), bounds, "people");
+        assert_eq!(roster([0; 10]).fits(), Ok(()));
+        assert_eq!(roster([0; 11]).fits(), bounds, "devices of one");
+        assert_eq!(roster([1]).fits(), Err(Refused::Keepers));
+    }
+
+    #[test]
+    fn a_list_of_keepers_has_one_spelling() {
+        let ids: BTreeSet<String> = (1..4).map(|n| format!("{n:064x}")).collect();
+        let list = keepers_extension(&ids).unwrap();
+        assert_eq!(keepers(&list), Some(ids));
+        let of = |ids: &[u8]| {
+            let bytes = ids.iter().flat_map(|n| [*n; 32]).collect();
+            let list = Extension::Unknown(KEEPERS, UnknownExtension(bytes));
+            keepers(&Extensions::from_vec(vec![required(), list]).unwrap())
+        };
+        assert!(of(&[]).is_some() && of(&[1, 2]).is_some());
+        assert!(of(&[2, 1]).is_none() && of(&[1, 1]).is_none());
+        assert!(of(&(0..=100).collect::<Vec<u8>>()).is_none(), "too many");
+        assert!(keepers(&Extensions::empty()).is_none());
+        assert!(keepers(&Extensions::single(required()).unwrap()).is_none());
+    }
+}

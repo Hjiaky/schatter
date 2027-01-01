@@ -3,7 +3,8 @@
 Self-hosted voice and text chat: a Rust server (`server/`), a Svelte client
 (`client/`) and an Electron shell around it (`desktop/`). `core/` is the
 core of a client in Rust (identity, session, state, voice), `proto/` the
-strings that get signed, which server and core both take from there, and
+strings that get signed, which server and core both take from there, `mls/`
+encrypted channels for both and for the browser (no server serves them yet), and
 `native/` a desktop client on the core (its own workspace: see
 `native/README.md`, and never run `cargo update` there). `android/` is an app
 for Android on the core too (Kotlin, its Rust side `android/rust` a workspace
@@ -87,6 +88,9 @@ node e2e/perf.mjs && node e2e/perf.mjs --desktop   # same needs, and `npm ci` in
 # after a change under server/, core/ or proto/: the fuzz and attack crates, each its own workspace, still build
 (cd fuzz && cargo check --locked --all-targets) && (cd fuzz-core && cargo check --locked --all-targets)
 (cd fuzz-markup/rust && cargo check --locked --all-targets --features fuzz) && (cd attack && cargo check --locked)
+
+# after a change under mls/ or proto/, or to Cargo.lock: the browser's module is the one the source gives
+mls/build.sh && mls/build.sh --check   # needs Rust 1.100.1 with wasm32-wasip1, and `pnpm --dir client install`
 
 # after a change under native/src/film/, native/src/leveldb.rs or native/src/idb.rs: their fuzz crate still builds
 (cd fuzz-native && cargo check --locked --all-targets)

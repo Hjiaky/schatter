@@ -161,3 +161,108 @@ pub fn in_order(history: &[At]) -> Vec<bool> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    fn at(generation: u32, epoch: u64) -> At {
+        At { generation, epoch }
+    }
+
+    #[test]
+    fn what_stands_outside() {
+        let outer = Outer {
+            at: at(1, 17),
+            key: KEY.into(),
+            of: Some(at(1, 3)),
+            re: Some("message0000000000000".into()),
+        };
+        let text = outer.text();
+        assert_eq!(
+            text,
+            format!(
+                r#"{{"enc":2,"ep":17,"g":1,"k":"{KEY}","oep":3,"og":1,"re":"message0000000000000"}}"#
+            )
+        );
+        assert_eq!(Outer::read(&text), Some(outer));
+        let plain = format!(r#"{{"enc":2,"g":1,"ep":17,"k":"{KEY}"}}"#);
+        assert!(Outer::read(&plain).is_some());
+        for (from, to) in [
+            ("2", "1"),
+            (r#""g":1"#, r#""g":4294967296"#),
+            (r#""g":1"#, r#""g":-1"#),
+            (r#""g":1,"#, ""),
+            ("17", "1.5"),
+            ("17", "1e300"),
+            (KEY, "0123"),
+            (KEY, &KEY.to_uppercase()),
+            ("}", r#","at":[]}"#),
+            ("}", r#","re":4}"#),
+            ("}", r#","re":"x"}"#),
+            ("}", r#","og":1}"#),
+            // Written after it was edited.
+            ("}", r#","og":2,"oep":0}"#),
+            ("}", ""),
+        ] {
+            let changed = plain.replacen(from, to, 1);
+            assert_eq!(Outer::read(&changed), None, "{changed}");
+        }
+        // JavaScript does not tell 17.0 from 17.
+        assert_eq!(
+            Outer::read(&plain.replace("17", "17.0")).map(|o| o.at),
+            Some(at(1, 17))
+        );
+    }
+
+    #[test]
+    fn a_meta_in_two() {
+        let meta = r#"{"re":"message0000000000000","at":["x"],"cmds":["/a"]}"#;
+        let (re, inner) = split(Some(meta)).unwrap();
+        assert_eq!(re.as_deref(), Some("message0000000000000"));
+        assert_eq!(inner, r#"{"at":["x"],"cmds":["/a"]}"#);
+        assert_eq!(split(None), Some((None, String::new())));
+        // Not left out without a word.
+        assert_eq!(split(Some(r#"{"files":[]}"#)), None);
+        assert_eq!(split(Some(r#"{"game":{}}"#)), None);
+        assert_eq!(split(Some("x")), None);
+        let outer = format!(r#"{{"enc":2,"g":1,"ep":1,"k":"{KEY}","re":"message0000000000000"}}"#);
+        let joined = join(&outer, r#"{"at":["x"],"files":[],"re":"other"}"#).unwrap();
+        assert_eq!(
+            joined.as_deref(),
+            Some(r#"{"at":["x"],"re":"message0000000000000"}"#)
+        );
+    }
+
+    /// Bound to all that says what it is.
+    #[test]
+    fn what_a_seal_is_bound_to() {
+        let of = |what, at| bound("s", "c", what, at, "a", "i");
+        assert_eq!(
+            of(What::Message, at(1, 2)),
+            "schatter-ch-msg-v1\ns\nc\n1\n2\na\ni"
+        );
+        assert_eq!(
+            of(What::Ephemeral, at(1, 2)),
+            "schatter-ch-eph-v1\ns\nc\n1\n2\na\ni"
+        );
+        let edit = of(What::Edit { of: at(1, 2) }, at(3, 4));
+        assert_eq!(edit, "schatter-ch-edit-v1\ns\nc\n3\n4\na\ni\n1\n2");
+    }
+
+    #[test]
+    fn a_history_rises() {
+        let all = [
+            at(1, 1),
+            at(1, 3),
+            at(1, 2),
+            at(1, 3),
+            at(2, 0),
+            at(1, 9),
+            at(2, 0),
+        ];
+        assert_eq!(in_order(&all), [true, true, false, true, true, false, true]);
+    }
+}
