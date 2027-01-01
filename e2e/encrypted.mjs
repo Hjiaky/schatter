@@ -1,4 +1,4 @@
-// Encrypted channels: a real server and the real client, with three people on five devices.
+// Encrypted channels: a real server and the real client, with four people on six devices.
 //
 // Passes only if nothing of it is there on a server without it; if a channel made encrypted is
 // written in and read by whoever is in it, on each of their devices and in several windows, with
@@ -11,6 +11,7 @@
 //
 // Needs the same as e2e/smoke.mjs. ENCRYPTED_SHOTS=DIR keeps pictures.
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { askForHandle, channelMenu, chromium, enter, messageRow, say, startServer, step, steps, waitFor } from './common.mjs';
@@ -236,7 +237,7 @@ try {
   step('another device of somebody who is in comes in by itself, is told to the others, and reads from then on');
 
   // ---- a second window of Mo's browser is the same device
-  const window2 = await open(moAt);
+  let window2 = await open(moAt);
   await window2.getByTestId('channel-plans').waitFor();
   await openChannel(window2);
   await reads(window2, 'see you twice');
@@ -312,7 +313,9 @@ try {
   await ada.waitForTimeout(300);
   must(!ada.received.slice(mark).some((f) => f.includes(id)), 'who was taken out still gets something of the channel');
   await same(olivia, window2, second);
-  step('who is taken out loses the channel, gets nothing more, and is not told that it is missing');
+  await ada.getByTestId('channel-general').click();
+  must((await ada.getByTestId('composer').inputValue()) === '', 'what was typed there turns up in another channel');
+  step('who is taken out loses the channel, gets nothing more, is not told that it is missing, and types nowhere else');
 
   // ---- a device removed
   await olivia.evaluate(() => (window.__schatter.dialog = { kind: 'settings', tab: 'profile' }));
@@ -368,6 +371,32 @@ try {
   await reads(olivia, 'One device less.');
   await same(olivia, window2);
   step('a server set back to a backup is noticed, nothing is written, and a keeper repairs the channel');
+
+  // ---- what happened meanwhile is lost
+  await window2.close();
+  const benId = await idOf(await enter(await context(), 'Ben', `${base}/`));
+  await olivia.waitForTimeout(500);
+  await letIn(olivia, benId);
+  await write(olivia, 'This is Ben.');
+  await restart(ON, [olivia], () => {
+    const db = new DatabaseSync(join(server.dataDir, 'schatter.db'));
+    db.exec('DELETE FROM mls_log');
+    db.close();
+  });
+  window2 = await open(moAt);
+  await openChannel(window2);
+  const stranger = window2.locator('[data-testid="encrypted-state"][data-is="unproven"]');
+  await stranger.waitFor();
+  const asked = await stranger.textContent();
+  must(asked.includes(`: Ben (${benId.slice(0, 4)}·${benId.slice(4, 8)}).`), `it is not said who is new: ${asked}`);
+  must(!(await window2.getByTestId('composer').isVisible()), 'it can be written in before anyone has looked');
+  await picture(window2, 'strangers');
+  await window2.getByTestId('strangers-fine').click();
+  await openChannel(olivia);
+  await write(window2, 'Welcome, Ben.');
+  await reads(olivia, 'Welcome, Ben.');
+  await reads(window2, 'And on we go.');
+  step('where the server no longer has what happened, who is new is named, and nothing is written before a yes');
 
   // ---- the owner is not in every one
   const nameKeeper = async () => {

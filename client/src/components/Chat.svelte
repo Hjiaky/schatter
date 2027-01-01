@@ -70,7 +70,7 @@
   /** The channel is an encrypted one, by its id and whatever the server says of it; and how it stands. */
   const encrypted = $derived(isEncrypted(channel.id));
   const stands = $derived(encrypted ? standing(conn, channel.id) : null);
-  const happenings = $derived(encrypted ? (conn.enc.lines[channel.id] ?? []) : []);
+  const happenings = $derived(stands && stands.is !== 'closed' ? (conn.enc.lines[channel.id] ?? []) : []);
   const readers = $derived(encrypted ? (conn.enc.held[channel.id]?.readers ?? null) : null);
   const keeper = $derived(!!readers?.keepers.includes(conn.me?.id ?? ''));
   // Ephemeral messages stand among the messages where they came, by the server's clock.
