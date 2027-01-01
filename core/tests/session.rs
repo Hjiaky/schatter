@@ -784,6 +784,67 @@ async fn addresses_nobody_answers_at() {
     assert!(matches!(refused, Err(Error::Network(_))), "{refused:?}");
 }
 
+/// A server no authority vouches for: its key does, once the person has
+/// taken that key, by any name it is reached at, and for what is fetched
+/// beside the session too.
+#[tokio::test]
+async fn a_server_s_own_key_vouches_for_its_certificate() {
+    use schatter_core::http;
+    let server = start_with(&["--open", "--tls-self-signed"]).await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    // No certificate names 127.0.0.2.
+    for host in ["localhost", "127.0.0.1", "127.0.0.2"] {
+        let address = format!("https://{host}:{}", server.addr.port());
+        if host == "127.0.0.2"
+            && tokio::net::TcpStream::connect(server_at(host, &server))
+                .await
+                .is_err()
+        {
+            continue;
+        }
+        let mut options = Options::new(&address);
+        let Err(Error::NewServer { found }) = Session::connect(&olivia, &options).await else {
+            panic!("{host}: let in unasked");
+        };
+        let limits = http::Limits::new(1 << 20, std::time::Duration::from_secs(10));
+        // Nobody took it yet: nothing is fetched from it either.
+        assert!(http::get(&address, "/api/info", &limits).await.is_err());
+
+        options.expect_server = Some(found.clone());
+        let (session, ready) = Session::connect(&olivia, &options).await.unwrap();
+        assert_eq!(ready.server.id, found);
+        assert!(session.by_key());
+        assert!(
+            http::get(&address, "/api/info", &limits)
+                .await
+                .unwrap()
+                .ok()
+        );
+
+        // Kept: the key is asked also where an authority would do.
+        options.by_key = true;
+        let pem = std::fs::read_to_string(server.dir.join("tls/cert.pem")).unwrap();
+        options.extra_roots = vec![pem_to_der(&pem)];
+        let (session, _) = Session::connect(&olivia, &options).await.unwrap();
+        assert!(session.by_key());
+
+        let other = Identity::generate("Other").unwrap().id().to_owned();
+        options.expect_server = Some(other.clone());
+        let refused = Session::connect(&olivia, &options).await;
+        assert_eq!(
+            refused.err(),
+            Some(Error::ServerChanged {
+                expected: other,
+                found
+            })
+        );
+    }
+}
+
+fn server_at(host: &str, server: &common::TestServer) -> String {
+    format!("{host}:{}", server.addr.port())
+}
+
 /// The server's own HTTPS: its certificate is checked, and the login is
 /// signed for the name it was reached by.
 #[tokio::test]
@@ -792,13 +853,6 @@ async fn over_tls() {
     let olivia = Identity::generate("Olivia").unwrap();
     let address = format!("https://localhost:{}", server.addr.port());
 
-    // A certificate nobody vouches for is refused.
-    let refused = Session::connect(&olivia, &Options::new(&address)).await;
-    assert!(
-        matches!(&refused, Err(Error::Network(why)) if why.contains("TLS")),
-        "{refused:?}"
-    );
-
     // Trusted by hand, it is taken, for the name it was made for only.
     let pem = std::fs::read_to_string(server.dir.join("tls/cert.pem")).unwrap();
     let der = pem_to_der(&pem);
@@ -806,6 +860,7 @@ async fn over_tls() {
     options.extra_roots = vec![der.clone()];
     let (session, ready) = Session::connect(&olivia, &options).await.unwrap();
     assert_eq!(ready.me.id, olivia.id());
+    assert!(!session.by_key());
     let general = channel(&ready, ChannelKind::Text);
     let mut client = common::Client::from(session);
     let id = client.say(&general, "over TLS", None).await.unwrap();

@@ -93,6 +93,7 @@ pub async fn get_to(
         max_body: limits.max_body,
         idle: Some(idle),
         failure_body: false,
+        keep: false,
     };
     let head = call(address, "GET", path, None, limits, how, sink).await?;
     Ok(head.status)
@@ -121,6 +122,8 @@ struct How {
     idle: Option<Duration>,
     /// Whether the body of an answer that is not a success is read.
     failure_body: bool,
+    /// Whether the connection is used again after the answer.
+    keep: bool,
 }
 
 /// Whether `path` may be asked for: absolute, printable ASCII, nothing
@@ -144,6 +147,7 @@ async fn request(
         max_body: limits.max_body,
         idle: None,
         failure_body: true,
+        keep: false,
     };
     let mut kept = Vec::new();
     let head = {
@@ -178,15 +182,17 @@ async fn call(
     }
     let go = async {
         let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
-        let tcp = TcpStream::connect((address.host.as_str(), address.port))
+        let mut tcp = TcpStream::connect((address.host.as_str(), address.port))
             .await
             .map_err(net)?;
         let _ = tcp.set_nodelay(true);
         if address.tls {
-            let tls = crate::tls::connect(tcp, &address.host, &limits.extra_roots).await?;
-            exchange(tls, &address, method, path, body, how, sink).await
+            let known = crate::tls::Trust::known(&address);
+            let (mut tls, _) =
+                crate::tls::connect(tcp, &address, &limits.extra_roots, &known).await?;
+            exchange(&mut tls, &address, method, path, body, how, sink).await
         } else {
-            exchange(tcp, &address, method, path, body, how, sink).await
+            exchange(&mut tcp, &address, method, path, body, how, sink).await
         }
     };
     tokio::time::timeout(limits.within, go)
@@ -194,8 +200,35 @@ async fn call(
         .map_err(|_| Error::Timeout("the request"))?
 }
 
+/// `GET` a path over a connection that goes on to be used: the first thing
+/// asked on it. The answer is at most `max_body` long.
+pub(crate) async fn ask<S: AsyncRead + AsyncWrite + Unpin>(
+    io: &mut S,
+    address: &Address,
+    path: &str,
+    max_body: usize,
+) -> Result<Response> {
+    let how = How {
+        max_body,
+        idle: None,
+        failure_body: true,
+        keep: true,
+    };
+    let mut body = Vec::new();
+    let mut sink = |data: &[u8]| {
+        body.extend_from_slice(data);
+        Ok(())
+    };
+    let head = exchange(io, address, "GET", path, None, how, &mut sink).await?;
+    Ok(Response {
+        status: head.status,
+        content_type: head.content_type,
+        body,
+    })
+}
+
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
-    mut io: S,
+    io: &mut S,
     address: &Address,
     method: &str,
     path: &str,
@@ -205,8 +238,9 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<Head> {
     let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
     let mut head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: schatter\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
-        address.host_header()
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: schatter\r\nAccept-Encoding: identity\r\nConnection: {}\r\n",
+        address.host_header(),
+        if how.keep { "keep-alive" } else { "close" }
     );
     if let Some((content_type, data)) = body {
         head.push_str(&format!(
@@ -220,7 +254,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         io.write_all(data).await.map_err(net)?;
     }
     io.flush().await.map_err(net)?;
-    read_answer(&mut io, method == "HEAD", how, sink).await
+    read_answer(io, method == "HEAD", how, sink).await
 }
 
 /// The head of an answer, as far as it matters here.
@@ -258,6 +292,7 @@ async fn read_response<S: AsyncRead + Unpin>(
         max_body,
         idle: None,
         failure_body: true,
+        keep: false,
     };
     let mut kept = Vec::new();
     let head = {

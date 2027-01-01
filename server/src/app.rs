@@ -532,6 +532,8 @@ pub struct App {
     /// Files of ephemeral messages on their way through.
     pub relays: crate::ephemeral::Relays,
     pub key: ServerKey,
+    /// The certificate this server shows, which it vouches for.
+    pub certificate: crate::tls::Shown,
     pub voice: VoiceHandle,
     /// Connections per client address as a trusted proxy reports it.
     pub ws_limits: Option<Arc<Limits>>,
@@ -615,6 +617,7 @@ impl App {
             tickets: crate::files::Tickets::default(),
             relays: crate::ephemeral::Relays::default(),
             key,
+            certificate: crate::tls::Shown::default(),
             voice,
             hub: Mutex::new(Hub {
                 icon,

@@ -46,6 +46,11 @@ pub struct Options {
     /// [`Error::ServerChanged`]. Keep [`Session::server_id`] after the
     /// first visit and pass it here from then on.
     pub expect_server: Option<String>,
+    /// Whether this server was let in on its key's word for its certificate
+    /// before ([`Session::by_key`]), which is then the only one that counts:
+    /// nobody gets in between with a certificate of some authority. Goes
+    /// with [`Options::expect_server`].
+    pub by_key: bool,
     /// Certificates to trust besides the usual authorities (DER), for a
     /// server with a certificate of its own making.
     pub extra_roots: Vec<Vec<u8>>,
@@ -87,6 +92,7 @@ impl Options {
             invite: None,
             claim: None,
             expect_server: None,
+            by_key: false,
             extra_roots: Vec::new(),
             pins: Pins::new(),
             timeouts: Timeouts::default(),
@@ -163,6 +169,7 @@ struct Shared {
 #[derive(Debug)]
 pub struct Session {
     handle: Handle,
+    by_key: bool,
     events: mpsc::Receiver<(Event, usize)>,
     queued: Arc<Queued>,
 }
@@ -191,7 +198,7 @@ impl Session {
         if t.ping.is_zero() {
             return Err(Error::Invalid("a ping period of zero"));
         }
-        let (mut ws, peer) = tokio::time::timeout(t.connect, open(&address, options))
+        let (mut ws, peer, by_key) = tokio::time::timeout(t.connect, open(&address, options))
             .await
             .map_err(|_| Error::Timeout("connecting"))??;
 
@@ -312,11 +319,19 @@ impl Session {
         Ok((
             Session {
                 handle: Handle { shared, requests },
+                by_key,
                 events,
                 queued,
             },
             ready,
         ))
+    }
+
+    /// Whether the server's own key vouched for its certificate. Keep it
+    /// beside the server's id and pass both from then on
+    /// ([`Options::by_key`]).
+    pub fn by_key(&self) -> bool {
+        self.by_key
     }
 
     /// The next event. After [`Event::Closed`], and only then, `None`.
@@ -962,7 +977,7 @@ fn refused(code: String, message: String) -> Error {
 }
 
 /// TCP, then TLS where the address says so, then the WebSocket upgrade.
-async fn open(address: &Address, options: &Options) -> Result<(Ws, SocketAddr)> {
+async fn open(address: &Address, options: &Options) -> Result<(Ws, SocketAddr, bool)> {
     let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
     let tcp = TcpStream::connect((address.host.as_str(), address.port))
         .await
@@ -970,10 +985,12 @@ async fn open(address: &Address, options: &Options) -> Result<(Ws, SocketAddr)> 
     let peer = tcp.peer_addr().map_err(net)?;
     // Small frames should not wait for more to come.
     let _ = tcp.set_nodelay(true);
-    let io: Box<dyn Io> = if address.tls {
-        Box::new(crate::tls::connect(tcp, &address.host, &options.extra_roots).await?)
+    let (io, by_key): (Box<dyn Io>, bool) = if address.tls {
+        let trust = crate::tls::Trust::new(options.expect_server.clone(), options.by_key);
+        let (tls, by_key) = crate::tls::connect(tcp, address, &options.extra_roots, &trust).await?;
+        (Box::new(tls), by_key)
     } else {
-        Box::new(tcp)
+        (Box::new(tcp), false)
     };
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME))
@@ -981,7 +998,7 @@ async fn open(address: &Address, options: &Options) -> Result<(Ws, SocketAddr)> 
     let (ws, _) = tokio_tungstenite::client_async_with_config(address.ws_url(), io, Some(config))
         .await
         .map_err(|e| Error::Network(brief(&e.to_string(), 200)))?;
-    Ok((ws, peer))
+    Ok((ws, peer, by_key))
 }
 
 /// A frame of the handshake: it may not wait longer than an answer may.

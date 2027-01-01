@@ -12615,6 +12615,11 @@ async fn unknown_api_paths_are_not_found_and_pages_carry_a_policy() {
 
 /// One request over TLS to a server whose certificate is `cert`; the head.
 async fn https_head(server: &TestServer, cert: &std::path::Path, path: &str) -> String {
+    let response = https_get(server, cert, path).await.to_lowercase();
+    response.split("\r\n\r\n").next().unwrap().to_owned()
+}
+
+async fn https_get(server: &TestServer, cert: &std::path::Path, path: &str) -> String {
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_rustls::rustls::pki_types::pem::PemObject;
@@ -12639,8 +12644,55 @@ async fn https_head(server: &TestServer, cert: &std::path::Path, path: &str) -> 
     tls.write_all(request.as_bytes()).await.unwrap();
     let mut response = Vec::new();
     tls.read_to_end(&mut response).await.ok();
-    let response = String::from_utf8_lossy(&response).to_lowercase();
-    response.split("\r\n\r\n").next().unwrap().to_owned()
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+/// The server vouches for its own certificate over a number of the asker's:
+/// for nothing that is no such number, and for nothing where it shows none.
+#[tokio::test]
+async fn the_server_vouches_for_the_certificate_it_shows() {
+    use sha2::Digest as _;
+    use tokio_rustls::rustls::pki_types::CertificateDer;
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    let server = start(&["--open", "--tls-self-signed"]).await;
+    let pem = server.dir.join("tls/cert.pem");
+    let shown = CertificateDer::from_pem_file(&pem).unwrap();
+    let hash = hex::encode(sha2::Sha256::digest(&shown));
+
+    let nonce = auth::random_hex::<32>();
+    let answer = https_get(&server, &pem, &format!("/api/tls?nonce={nonce}")).await;
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let said: Value = serde_json::from_str(body).unwrap();
+    let (id, sig) = (
+        said["server"].as_str().unwrap(),
+        said["sig"].as_str().unwrap(),
+    );
+    let info = https_get(&server, &pem, "/api/info").await;
+    assert!(info.contains(&format!("\"id\":\"{id}\"")), "{info}");
+    let holds =
+        |nonce: &str, hash: &str| auth::verify(id, &schatter_proto::tls_payload(nonce, hash), sig);
+    assert!(holds(&nonce, &hash));
+    // For this number and this certificate alone.
+    assert!(!holds(&auth::random_hex::<32>(), &hash));
+    assert!(!holds(&nonce, &"0".repeat(64)));
+
+    for bad in [
+        String::new(),
+        "?nonce=".to_owned(),
+        format!("?nonce={}", &nonce[1..]),
+        format!("?nonce={nonce}0"),
+        format!("?nonce={}", nonce.to_uppercase().replace('0', "A")),
+        format!("?nonce={}%0A", &nonce[1..]),
+        format!("?nonce={nonce}&nonce={nonce}"),
+    ] {
+        let head = https_head(&server, &pem, &format!("/api/tls{bad}")).await;
+        assert!(head.starts_with("http/1.1 400"), "{bad}: {head}");
+    }
+
+    let plain = start(&["--open"]).await;
+    let (head, _) = http_get(&plain, &format!("/api/tls?nonce={nonce}")).await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
 }
 
 /// R06-11: with a certificate of its own the server tells browsers to come

@@ -18,6 +18,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
+mod common;
+
 type Ws = WebSocketStream<TcpStream>;
 
 /// A server that does what `script` says with the first connection.
@@ -6023,4 +6025,289 @@ mod sealed {
             session.request(Request::Active).await.unwrap();
         }
     }
+}
+
+/// A certificate with its key, and its SHA-256: that of a server made for
+/// it, which needs no other way to make one.
+type Cert = (std::sync::Arc<rustls::ServerConfig>, Vec<u8>, String);
+
+async fn certificate() -> Cert {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use sha2::Digest;
+    let made = common::start_with(&["--open", "--tls-self-signed"]).await;
+    let der = CertificateDer::from_pem_file(made.dir.join("tls/cert.pem")).unwrap();
+    let key = PrivateKeyDer::from_pem_file(made.dir.join("tls/key.pem")).unwrap();
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![der.clone()], key)
+        .unwrap();
+    let hash = hex::encode(sha2::Sha256::digest(&der));
+    (std::sync::Arc::new(config), der.to_vec(), hash)
+}
+
+/// What it says to the nonce it is asked with: bytes, as they go out.
+type Answer = Box<dyn Fn(&str) -> Vec<u8> + Send>;
+
+/// Something that ends TLS at an address, shows a certificate and answers
+/// the question for the server's word as it likes; anything else gets a
+/// short 200. Both can be changed while it runs, and it notes each request.
+struct Between {
+    address: String,
+    does: std::sync::Arc<std::sync::Mutex<(Cert, Answer)>>,
+    heard: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Between {
+    async fn new(cert: &Cert, answer: Answer) -> Self {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let this = Self {
+            address: format!("https://{}", listener.local_addr().unwrap()),
+            does: std::sync::Arc::new(std::sync::Mutex::new((cert.clone(), answer))),
+            heard: Default::default(),
+        };
+        let (does, heard) = (this.does.clone(), this.heard.clone());
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let config = does.lock().unwrap().0.0.clone();
+                let (does, heard) = (does.clone(), heard.clone());
+                tokio::spawn(async move {
+                    let acceptor = tokio_rustls::TlsAcceptor::from(config);
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let mut got = Vec::new();
+                    while let Ok(n @ 1..) = tls.read_buf(&mut got).await {
+                        let _ = n;
+                        if !got.ends_with(b"\r\n\r\n") {
+                            continue;
+                        }
+                        let text = String::from_utf8(std::mem::take(&mut got)).unwrap();
+                        let path = text.split(' ').nth(1).unwrap().to_owned();
+                        let out = match path.strip_prefix("/api/tls?nonce=") {
+                            Some(nonce) => does.lock().unwrap().1(nonce),
+                            None => b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".to_vec(),
+                        };
+                        heard.lock().unwrap().push(path);
+                        if out.is_empty() || tls.write_all(&out).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        this
+    }
+
+    fn now(&self, cert: &Cert, answer: Answer) {
+        *self.does.lock().unwrap() = (cert.clone(), answer);
+    }
+
+    /// What was asked besides the question for the server's word.
+    fn told(&self) -> Vec<String> {
+        let heard = std::mem::take(&mut *self.heard.lock().unwrap());
+        heard
+            .into_iter()
+            .filter(|p| !p.starts_with("/api/tls?nonce="))
+            .collect()
+    }
+
+    /// How a visitor fares who knows `server`, whose word alone counts if
+    /// `by_key`, and who has `roots` for authorities.
+    async fn visit(&self, server: Option<&str>, by_key: bool, roots: &[Vec<u8>]) -> Error {
+        let mut options = Options::new(&self.address);
+        options.expect_server = server.map(str::to_owned);
+        options.by_key = by_key;
+        options.extra_roots = roots.to_vec();
+        options.timeouts.connect = Duration::from_secs(2);
+        connect(&options).await.err().unwrap()
+    }
+}
+
+fn word(status: u16, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+/// `key` vouches for a certificate over the nonce it is asked with.
+fn vouching(key: &Identity, hash: &str) -> Answer {
+    let (key, hash) = (key.clone(), hash.to_owned());
+    Box::new(move |nonce| {
+        let sig = key.sign(&schatter_proto::tls_payload(nonce, &hash));
+        word(200, &json!({"server": key.id(), "sig": sig}).to_string())
+    })
+}
+
+fn no_authority(e: &Error) -> bool {
+    matches!(e, Error::Network(why) if why.contains("TLS"))
+}
+
+/// Where no authority vouches for a certificate the server's key has to,
+/// for this certificate and now. Whoever cannot show that is told nothing:
+/// not who asks, not even that it is a WebSocket they want.
+#[tokio::test]
+async fn whoever_is_in_between_cannot_show_the_servers_word() {
+    let (real, other) = (me(), me());
+    let (its, theirs) = (certificate().await, certificate().await);
+    let id = real.id().to_owned();
+
+    // Someone with a certificate of their own, who passes the question on
+    // to the real server: it vouches for its own certificate.
+    let between = Between::new(&theirs, vouching(&real, &its.2)).await;
+    for server in [None, Some(id.as_str())] {
+        let e = between.visit(server, false, &[]).await;
+        assert!(no_authority(&e), "{e:?}");
+        assert_eq!(between.visit(server, true, &[]).await, Error::NotVouched);
+    }
+
+    // An answer kept from another time, for this very certificate.
+    let sig = real.sign(&schatter_proto::tls_payload(&"ab".repeat(32), &theirs.2));
+    let old = json!({"server": id, "sig": sig}).to_string();
+    between.now(&theirs, Box::new(move |_| word(200, &old)));
+    assert!(no_authority(&between.visit(Some(&id), false, &[]).await));
+
+    // Its own key for its own certificate: another server, and said so.
+    between.now(&theirs, vouching(&other, &theirs.2));
+    for by_key in [false, true] {
+        assert_eq!(
+            between.visit(Some(&id), by_key, &[]).await,
+            Error::ServerChanged {
+                expected: id.clone(),
+                found: other.id().to_owned()
+            }
+        );
+    }
+    let found = other.id().to_owned();
+    assert_eq!(
+        between.visit(None, false, &[]).await,
+        Error::NewServer { found }
+    );
+    // The real one's name over another's signature.
+    let (o, named, hash) = (other.clone(), id.clone(), theirs.2.clone());
+    between.now(
+        &theirs,
+        Box::new(move |nonce| {
+            let sig = o.sign(&schatter_proto::tls_payload(nonce, &hash));
+            word(200, &json!({"server": named, "sig": sig}).to_string())
+        }),
+    );
+    assert!(no_authority(&between.visit(Some(&id), false, &[]).await));
+    assert_eq!(between.told(), Vec::<String>::new());
+}
+
+/// No word, or none that can be read: as before there was one.
+#[tokio::test]
+async fn a_missing_word_is_no_word() {
+    let cert = certificate().await;
+    let id = me().id().to_owned();
+    let between = Between::new(&cert, Box::new(|_| word(404, ""))).await;
+    let answers = [
+        word(404, ""),
+        word(400, "{}"),
+        word(200, "<!doctype html>"),
+        word(200, "{}"),
+        word(200, "null"),
+        word(200, &json!({"server": 5, "sig": []}).to_string()),
+        word(200, &json!({"server": "", "sig": ""}).to_string()),
+        word(
+            200,
+            &json!({"server": id, "sig": "0".repeat(128)}).to_string(),
+        ),
+        word(
+            200,
+            &json!({"server": "é".repeat(64), "sig": "é".repeat(64)}).to_string(),
+        ),
+        word(301, ""),
+    ];
+    for answer in answers {
+        let told = String::from_utf8_lossy(&answer).into_owned();
+        between.now(&cert, Box::new(move |_| answer.clone()));
+        let e = between.visit(Some(&id), false, &[]).await;
+        assert!(no_authority(&e), "{told}: {e:?}");
+        let e = between.visit(Some(&id), true, &[]).await;
+        assert_eq!(e, Error::NotVouched, "{told}");
+    }
+    // What is no answer is no "no": it is tried again.
+    let endless = vec![b'x'; 64 * 1024];
+    let long = word(200, &" ".repeat(64 * 1024));
+    for answer in [endless, long, word(429, ""), word(503, ""), Vec::new()] {
+        between.now(&cert, Box::new(move |_| answer.clone()));
+        let e = between.visit(Some(&id), true, &[]).await;
+        assert!(matches!(e, Error::Network(_) | Error::Protocol(_)), "{e:?}");
+    }
+    // Nor is silence, which ends.
+    between.now(&cert, Box::new(|_| b"HTTP/1.1 200 OK\r\n".to_vec()));
+    let e = between.visit(Some(&id), true, &[]).await;
+    assert!(matches!(e, Error::Timeout(_)), "{e:?}");
+    assert_eq!(between.told(), Vec::<String>::new());
+}
+
+/// A server let in on its key's word is not let in on an authority's: who
+/// got a certificate for its name from one is nobody here.
+#[tokio::test]
+async fn an_authority_does_not_stand_in_for_a_key_that_vouched() {
+    let cert = certificate().await;
+    let (key, other) = (me(), me());
+    let roots = [cert.1.clone()];
+    let between = Between::new(&cert, Box::new(|_| word(404, ""))).await;
+    let e = between.visit(Some(key.id()), true, &roots).await;
+    assert_eq!(e, Error::NotVouched);
+    between.now(&cert, vouching(&other, &cert.2));
+    let e = between.visit(Some(key.id()), true, &roots).await;
+    assert!(matches!(e, Error::ServerChanged { .. }), "{e:?}");
+    assert_eq!(between.told(), Vec::<String>::new());
+    // One an authority always vouched for is asked nothing, as ever.
+    let _ = between.visit(Some(key.id()), false, &roots).await;
+    assert_eq!(*between.heard.lock().unwrap(), ["/ws"]);
+}
+
+/// What goes beside a session (pictures, files, uploads, updates) goes to
+/// the server the session found, through a renewal of its certificate, and
+/// to nobody else.
+#[tokio::test]
+async fn what_goes_beside_a_session_goes_to_the_same_server() {
+    use schatter_core::http::{self, Limits};
+    let (key, other) = (me(), me());
+    let (first, second, theirs) = (
+        certificate().await,
+        certificate().await,
+        certificate().await,
+    );
+    let between = Between::new(&first, vouching(&key, &first.2)).await;
+    let limits = Limits::new(100, Duration::from_secs(5));
+    let get = || http::get(&between.address, "/f/x?k=secret", &limits);
+
+    // Before a session took its word: nothing.
+    assert!(get().await.is_err());
+    assert_eq!(between.told(), Vec::<String>::new());
+    // (What is there speaks no WebSocket; its word is taken before that.)
+    between.visit(Some(key.id()), false, &[]).await;
+    between.told();
+    assert!(get().await.unwrap().ok());
+    assert!(!between.heard.lock().unwrap()[0].starts_with("/api/tls"));
+
+    between.now(&second, vouching(&key, &second.2));
+    assert!(get().await.unwrap().ok());
+    between.told();
+
+    // Others, with an authority or without.
+    let mut trusting = limits.clone();
+    trusting.extra_roots = vec![theirs.1.clone()];
+    for answer in [vouching(&other, &theirs.2), vouching(&key, &second.2)] {
+        between.now(&theirs, answer);
+        for limits in [&limits, &trusting] {
+            let path = "/api/upload/ticket";
+            let put = http::put(&between.address, path, "a/b", b"secret", limits).await;
+            assert!(put.is_err(), "{put:?}");
+            assert!(get().await.is_err());
+        }
+    }
+    assert_eq!(between.told(), Vec::<String>::new());
 }

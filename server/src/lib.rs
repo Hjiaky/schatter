@@ -265,7 +265,8 @@ impl Server {
             .await
             .with_context(|| format!("binding {listen}"))?;
         let addr = listener.local_addr()?;
-        let tls = tls::setup(&cfg)?;
+        let certificate = tls::Shown::default();
+        let tls = tls::setup(&cfg, &certificate)?;
         // With a domain we know our public address, which also binds logins
         // to it.
         if cfg.public_url.is_none() && !cfg.domain.is_empty() {
@@ -284,16 +285,9 @@ impl Server {
         )
         .await?;
 
-        let app = Arc::new(App::new(
-            cfg,
-            db,
-            files,
-            key,
-            name,
-            member_invites,
-            guests_on,
-            voice,
-        ));
+        let mut app = App::new(cfg, db, files, key, name, member_invites, guests_on, voice);
+        app.certificate = certificate;
+        let app = Arc::new(app);
 
         let relay = app.clone();
         tokio::spawn(async move {
