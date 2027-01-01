@@ -663,6 +663,12 @@ struct Known {
     keys: HashMap<String, Option<Arc<Conversation>>>,
 }
 
+/// Whether a frame may leave, as far as encrypted channels go (§4.6 of their
+/// design). Of everything that does, whoever made it.
+pub(crate) fn leaves(frame: &impl Serialize) -> bool {
+    serde_json::to_value(frame).is_ok_and(|frame| schatter_mls::exit::may_leave(&frame))
+}
+
 /// What one session knows of its conversations, and what seals and opens
 /// them.
 pub(crate) struct Vault {
@@ -860,7 +866,13 @@ impl Vault {
     /// Whoever asks for a conversation knows whose it is from then on, and
     /// need not wait for the server to say so: what is written meanwhile
     /// would go out as into a channel.
+    ///
+    /// And nothing leaves that would name an encrypted channel, but what may
+    /// (`schatter_mls::exit`).
     pub fn guard(&self, request: &Request) -> Result<()> {
+        if !leaves(request) {
+            return Err(Error::Unsealed);
+        }
         if let Request::DmOpen { user } = request {
             // Oneself and what is no id are the server's to refuse.
             let someone = proto::is_hex(user, 64) && user != self.me.id();
@@ -929,6 +941,9 @@ impl Vault {
         files: &[File],
         data: Vec<Arc<Vec<u8>>>,
     ) -> Result<Packed> {
+        if proto::is_enc_channel(channel) && !files.is_empty() {
+            return Err(Error::Unsealed);
+        }
         let listed = files.to_vec();
         if files.len() != data.len()
             || files
@@ -1041,7 +1056,8 @@ impl Vault {
     /// Opens a message that came sealed. Its signature has been looked at:
     /// what is signed is what came.
     pub fn open_message(&self, m: &mut Message) {
-        if !is_sealed(m.meta.as_deref()) {
+        // Of an encrypted channel: `enc.rs` does.
+        if proto::is_enc_channel(&m.channel) || !is_sealed(m.meta.as_deref()) {
             return;
         }
         let what = match m.edit {
@@ -1070,7 +1086,7 @@ impl Vault {
         meta: Option<&str>,
         edit: &Edit,
     ) -> Option<Opened> {
-        if !is_sealed(meta) {
+        if proto::is_enc_channel(channel) || !is_sealed(meta) {
             return None;
         }
         let peer = self.peer_of(channel).ok()??;
@@ -1088,7 +1104,7 @@ impl Vault {
 
     /// Opens an ephemeral message that came sealed, and has been checked.
     pub fn open_ephemeral(&self, e: &mut Ephemeral) {
-        if !is_sealed(e.meta.as_deref()) {
+        if proto::is_enc_channel(&e.channel) || !is_sealed(e.meta.as_deref()) {
             return;
         }
         let opened = (|| {

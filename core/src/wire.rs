@@ -1135,6 +1135,14 @@ pub struct Message {
     /// `meta` are what was inside where it was opened. Filled in here.
     #[serde(skip_deserializing, skip_serializing_if = "Seal::is_plain")]
     pub seal: Seal,
+    /// Of one in an encrypted channel that is [`Seal::Shut`]: why. Filled in
+    /// here.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub shut: Option<Shut>,
+    /// Of one that was opened there: the stretch of the channel's life it was
+    /// written in, which rises with the order of the messages.
+    #[serde(skip)]
+    pub epoch: Option<schatter_mls::At>,
 }
 
 /// The `meta` of a message that offers `commands` as buttons, for a bot to
@@ -1474,6 +1482,226 @@ impl Ready {
     }
 }
 
+// ---------------------------------------------------- encrypted channels
+//
+// What a session says of them ([`crate::enc`]), and all a program needs to
+// show them. A program in another language gets the same as JSON.
+
+/// Why a message in an encrypted channel does not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shut {
+    /// Its key is on the way: it comes again once that is here
+    /// ([`News::Opened`]).
+    Wait,
+    /// Written while this device was not in the channel.
+    NoKey,
+    /// Written in another group: the server has split the channel.
+    Split,
+    /// Whoever it is said to be from was not in the channel then.
+    Author,
+    /// It was put there later, under a key that is over.
+    Old,
+    /// It was not encrypted.
+    Form,
+    Damaged,
+}
+
+/// How an encrypted channel stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum Access {
+    Open,
+    /// It is being caught up with; or, with `keeper`, it waits for a keeper
+    /// to let this person in again. What is written is kept and goes out
+    /// once it is open.
+    Waiting {
+        keeper: bool,
+    },
+    /// The server no longer has what happened while this device was away, and
+    /// these people are new since. It can be read; nothing is written until
+    /// the person says that this is right ([`crate::Handle::accept`]).
+    Unproven {
+        strangers: Vec<String>,
+    },
+    /// This person is not in it, or not any more.
+    Closed,
+    /// Nothing is written until a keeper repairs it
+    /// ([`crate::Handle::restart`]).
+    Broken {
+        why: Broken,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Broken {
+    /// The server was set back to an earlier state.
+    SetBack,
+    /// The server passed on a change that nobody may make.
+    Rules,
+    /// What the server shows does not fit what happened.
+    Split,
+    /// Too many keys for this device. No repair helps, only a new channel.
+    Full,
+    /// This device cannot write down its keys: see [`News::Trouble`].
+    Storage,
+}
+
+/// An encrypted channel as it is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Encrypted {
+    pub channel: String,
+    /// What it was called last, for one the server no longer lists.
+    pub name: String,
+    pub access: Access,
+    /// The server no longer lists it, and nobody is seen to have deleted it
+    /// or taken this person out. To be said at the top of the list until the
+    /// person lets go of it ([`crate::Handle::forget_channel`]).
+    pub missing: bool,
+    /// Who can read it: out of the channel itself, not the server's word.
+    /// Empty where this device is not in.
+    pub readers: Vec<Reader>,
+    /// 30 digits in six groups. Two who see the same at the same time are in the same
+    /// channel.
+    pub code: String,
+    /// Whether this person is a keeper: lets in, takes out, names keepers
+    /// and repairs.
+    pub keeper: bool,
+    /// On the server's list and not in the channel: to be let in again. Known
+    /// once the list was asked for ([`Request::AclGet`]).
+    pub waiting: Vec<String>,
+    /// For a keeper: whom a repair lets in again, oneself included.
+    pub repair: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reader {
+    pub user: String,
+    pub keeper: bool,
+    pub devices: Vec<Gadget>,
+}
+
+/// A device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Gadget {
+    /// What it is known by.
+    pub key: String,
+    /// One of [`schatter_proto::DEVICE_KINDS`]: its own word, no more.
+    pub kind: String,
+    /// When it was made, by its own clock.
+    pub ts: i64,
+    /// It is this one.
+    pub here: bool,
+}
+
+/// A line in the channel between the messages, made by this device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Line {
+    /// When this device learned of it (unix ms).
+    pub at: i64,
+    /// It comes after the message with this `seq`, the newest known then.
+    /// Filled in by [`crate::State`].
+    pub after: i64,
+    #[serde(flatten)]
+    pub what: What,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum What {
+    LetIn {
+        by: String,
+        who: Vec<String>,
+    },
+    /// `by` is a keeper whose device did it, which may have been asked to by
+    /// the server, after a kick for one. `None`: somebody else's was asked.
+    TakenOut {
+        by: Option<String>,
+        who: Vec<String>,
+    },
+    Device {
+        user: String,
+        kind: String,
+    },
+    DeviceGone {
+        user: String,
+        kind: String,
+    },
+    Keeper {
+        by: String,
+        who: String,
+    },
+    KeeperGone {
+        who: String,
+    },
+    Restarted {
+        by: String,
+    },
+    /// This device could not follow for a while: what was written meanwhile
+    /// stays closed here.
+    Missed,
+    /// To keepers: a device of `user` could not take a change, by whom if
+    /// that is known.
+    Bad {
+        user: String,
+        by: Option<String>,
+    },
+}
+
+/// Why there are no encrypted channels here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trouble {
+    /// What is kept is sealed with a key that was not given.
+    Locked,
+    /// Another program uses the same folder.
+    InUse,
+    /// The disk is full, or does not let itself be written.
+    Storage,
+}
+
+/// What a session has to say of encrypted channels. [`crate::State`] takes in
+/// all but the last two kinds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "e", rename_all = "snake_case")]
+pub enum News {
+    /// Whenever anything of it changed.
+    Channel(Encrypted),
+    Line {
+        channel: String,
+        line: Line,
+    },
+    /// Messages that were [`Shut::Wait`], as they are now: in place of those
+    /// that were passed on.
+    Opened {
+        channel: String,
+        messages: Vec<Message>,
+    },
+    /// So many unread messages from before this connection call this person;
+    /// `more`: at least, for there are more than were looked at. What comes
+    /// from here on says so itself ([`Message::ping`]).
+    Unread {
+        channel: String,
+        mentions: u32,
+        more: bool,
+    },
+    /// One's own devices on this server. `new`: those the person is to be
+    /// told of.
+    Devices {
+        devices: Vec<Gadget>,
+        new: Vec<String>,
+    },
+    /// These people have no device that can be let in.
+    NoDevice {
+        channel: String,
+        users: Vec<String>,
+    },
+    Trouble {
+        why: Trouble,
+    },
+}
+
 /// A frame from the server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -1633,8 +1861,12 @@ pub enum Frame {
     Channel {
         channel: Channel,
     },
+    /// `act`: of an encrypted channel, the signed action behind it: that it
+    /// was deleted, or this person taken out.
     ChannelDeleted {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        act: Option<schatter_mls::wire::Act>,
     },
     Server {
         server: ServerInfo,
@@ -1799,10 +2031,57 @@ pub enum Frame {
     CaseCrafted {
         item: Item,
     },
+    /// Of encrypted channels. Not from the server, though it stands among
+    /// its frames: a session makes it ([`crate::enc`]).
+    #[serde(skip_deserializing)]
+    Encrypted(Box<News>),
+    /// A frame that keeps the groups of encrypted channels going. A session
+    /// takes it and never passes it on.
+    #[serde(skip)]
+    Mls(Box<schatter_mls::wire::Frame>),
     /// A frame of a type this version does not know. Skipped, not an
     /// error: the protocol grows.
     #[serde(other)]
     Unknown,
+}
+
+/// What a server's `mls_…` frames may hold, where the machine that takes them
+/// does not say so itself.
+const MAX_GROUP_ACT: usize = 64 * 1024;
+/// Commits taken out of one page of a log: the rest is asked for again.
+const MAX_COMMITS: usize = 64;
+
+fn mls_fits(frame: &schatter_mls::wire::Frame) -> bool {
+    use schatter_mls::rules::{MAX_DEVICES, MAX_PEOPLE};
+    use schatter_mls::wire::Frame as Mls;
+    match frame {
+        // Ten of a person, and a few that a later server might allow.
+        Mls::MlsReady { devices, channels } => {
+            devices.len() <= 64
+                && channels.len() <= MAX_LISTING
+                && channels.iter().all(|c| id_fits(&c.channel))
+        }
+        Mls::MlsDue {
+            users,
+            devices,
+            act,
+            ..
+        } => {
+            list_fits(users, MAX_PEOPLE, MAX_ID)
+                && list_fits(devices, MAX_DEVICES, MAX_ID)
+                && act.as_ref().is_none_or(act_fits)
+        }
+        Mls::MlsPackages { packages, .. } => packages.len() <= MAX_DEVICES,
+        Mls::MlsBad { hash, user, .. } => id_fits(hash) && id_fits(user),
+        _ => true,
+    }
+}
+
+fn act_fits(act: &schatter_mls::wire::Act) -> bool {
+    id_fits(&act.id)
+        && id_fits(&act.sig)
+        && act.user.as_deref().is_none_or(id_fits)
+        && act.act.len() <= MAX_GROUP_ACT
 }
 
 impl Frame {
@@ -1826,6 +2105,14 @@ impl Frame {
             return Err("larger than any server sends".into());
         }
         match &mut frame {
+            Frame::Unknown => {
+                if let Ok(mut mls) = serde_json::from_str(text) {
+                    if let schatter_mls::wire::Frame::MlsLog { commits, .. } = &mut mls {
+                        commits.truncate(MAX_COMMITS);
+                    }
+                    frame = Frame::Mls(Box::new(mls));
+                }
+            }
             Frame::Message { m } => m.mend(),
             Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
                 messages.iter_mut().for_each(Message::mend)
@@ -1878,7 +2165,9 @@ impl Frame {
                         .iter()
                         .all(|(k, v)| id_fits(k) && list_fits(v, MAX_LISTING, MAX_ID))
             }
-            Frame::Read { channel, .. } | Frame::ChannelDeleted { id: channel } => id_fits(channel),
+            Frame::Read { channel, .. } => id_fits(channel),
+            Frame::ChannelDeleted { id, act } => id_fits(id) && act.as_ref().is_none_or(act_fits),
+            Frame::Mls(frame) => mls_fits(frame),
             Frame::Notify { scope, level } => {
                 id_fits(scope) && level.as_deref().is_none_or(id_fits)
             }
