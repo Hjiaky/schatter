@@ -1,9 +1,8 @@
 # Design: encrypted channels and calls
 
-Status: decided on 2027-01-01 (§13). Packages F (the crate `mls/`) and S (the server) of §12 are built; a
-server lists `mls` only when it is started with `--trial-encrypted-channels`. Everything is built on the branch
-`claude/channel-e2ee` until the operator says otherwise.
-The frames as they are: [ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-a-trial). Where
+Status: decided on 2027-01-01 (§13). Packages F and C of §12 are built, the crate `mls/` and the core's part
+([ARCHITECTURE.md](../ARCHITECTURE.md#the-rust-core)); no client shows it yet and no server lists `mls`. Everything is built on the branch `claude/channel-e2ee` until the operator says otherwise.
+The frames as they are: [ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-planned-not-served). Where
 building it showed something to be otherwise than designed, the text here was changed; §10 ("Tried while
 building F") says what. Roadmap step 4 in [ARCHITECTURE.md](../ARCHITECTURE.md#roadmap).
 
