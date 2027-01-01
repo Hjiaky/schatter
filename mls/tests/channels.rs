@@ -322,6 +322,17 @@ fn a_restart_reaches_who_was_away() {
             .iter()
             .any(|e| matches!(e, Event::Restarted { by, .. } if *by == user(1)))
     );
+    // Each line says which epoch it led to, in order, and the last is now.
+    let lines: Vec<_> = w.devs[2]
+        .told
+        .iter()
+        .filter_map(|e| match e {
+            Event::Change { at, .. } | Event::Restarted { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect();
+    assert!(lines.is_sorted(), "{lines:?}");
+    assert_eq!(lines.last(), Some(&w.server.rooms[&c].at()));
 }
 
 /// Run by its own [`schatter_mls::Out::wake`], with a server that says
@@ -374,7 +385,7 @@ fn waiting_closes_nothing() {
     w.done(0, out);
     w.settle();
     w.rest();
-    assert_eq!(w.status(1), Some(Status::Waiting));
+    assert_eq!(w.status(1), Some(Status::Waiting { keeper: true }));
     let opened = w.open_as(1, 0, id, &before, Kind::Message, false);
     assert!(matches!(opened, Opened::Open { .. }), "{opened:?}");
     let after = "after000000000000000";
