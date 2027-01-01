@@ -36,7 +36,10 @@ pub enum Error {
     /// program is started again.
     ManyTalks,
     /// It would name an encrypted channel, and say there what no server is to
-    /// read, or something encrypted channels do not have yet.
+    /// read, or something encrypted channels do not have yet: a file, a game, a
+    /// call. **It was not sent and never will be, and the connection is well**:
+    /// only [`Error::Closed`] says that one is gone. Whoever waits for an
+    /// answer, or for the next connection to try again, would wait for ever.
     Unsealed,
     /// This program keeps no keys of encrypted channels on this server
     /// ([`crate::Options::devices`]), so nothing can be written there.
