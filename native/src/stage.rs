@@ -76,6 +76,9 @@ struct Inner {
     /// By user: the screens in windows of their own.
     apart: Mutex<HashMap<String, Apart>>,
     counts: Counts,
+    /// How the pictures ran, sent and watched: here because whoever makes
+    /// or shows one has the stage.
+    log: crate::streamlog::StreamLog,
 }
 
 /// The window a screen has to itself: the frames it drew, and whether the
@@ -148,6 +151,10 @@ impl Stage {
         if let Some(wake) = &*self.0.wake.lock().unwrap_or_else(|e| e.into_inner()) {
             wake();
         }
+    }
+
+    pub fn log(&self) -> &crate::streamlog::StreamLog {
+        &self.0.log
     }
 
     pub fn counts(&self) -> &Counts {

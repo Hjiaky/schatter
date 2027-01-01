@@ -1530,6 +1530,38 @@ it works through the one UDP port that is already open. The price is server
 bandwidth and that the server could see the stream until end-to-end
 encryption exists. A direct mode for small audiences is **planned**.
 
+### When a stream runs badly
+
+Three places say where it goes wrong. None of them adds a frame to the
+protocol, and no client tells a server or anyone else what it measured.
+
+- **The stream log of a client** (`client/src/lib/streamlog.ts`,
+  `native/src/streamlog.rs`): while a picture is sent or watched, lines of
+  text in memory, every five seconds in the web client (on the timer a call
+  has anyway) and every second in the native one. Settings → About saves
+  them to a file; the program forgets them when it ends. People are named
+  by the first 8 digits of their id, and no title, channel or address is in
+  it. The web client has 2000 lines at most, the native one 10,000. The
+  Android app keeps none.
+- **The server's log, one line for a connection that ends** and had pictures
+  on it for ten seconds or more: for how long, how many of those seconds
+  lost packets on the way up and down, what went over
+  `--screen-max-mbit` / `--camera-max-mbit` and was not passed on, whole
+  pictures asked for, the longest way there and back, and what the system
+  did not take for sending. And once a minute at most a warning where
+  the server itself falls behind: datagrams the system dropped before they
+  were read (Linux), or a turn of the voice engine over 50 ms.
+- **Every second of every picture** in the server's log, with
+  `RUST_LOG=info,streams=debug`. The counters there run from the start.
+
+How to read it: `source_fps` (web) below what was asked: the capture or the
+game is short. `held_by=cpu`, a high `encode_ms`, `processor_short=true`
+(native): the sharer's machine. `held_by=bandwidth`, a low `may_send` or
+`estimate`, loss on the way up: the sharer's line. Loss on the way down at
+one viewer: that viewer's line; at all of them at once: the server's. Much
+`over the limit`: the server's limit is too low for the share. `dropped`, a
+high `decode_ms`, `decoder_late`: the viewer's machine.
+
 ### Cameras
 
 A camera (feature `camera`) is a second video track of the same kind, which

@@ -285,6 +285,11 @@ export default {
   'settings.about.version': 'Schatter <mono>{version}</mono>, build <mono>{build}</mono>',
   'settings.about.versionDesktop': 'Schatter <mono>{version}</mono>, build <mono>{build}</mono>, desktop app <mono>{desktop}</mono>',
   'settings.about.source': 'Schatter is free software under the AGPL, version 3 or later: <source>its source</source> is yours to read, change and pass on.',
+  'settings.about.log': 'Stream log',
+  'settings.about.logSave': 'Save stream log',
+  'settings.about.logHint':
+    'A file that says how the screens and cameras you sent and watched ran since the app was opened: pictures per second, losses, delays. It is made only here and sent to nobody. If a stream ran badly, save it and give it to whoever runs the server.',
+  'settings.about.logNone': 'Nothing to save yet: no screen or camera was sent or watched since the app was opened.',
   'settings.about.changes': 'What changed',
   'settings.about.changesHint': 'Each version of the desktop app, newest first. The web client gets the same changes when its server is updated.',
   'settings.about.unreleased': 'Not released yet',

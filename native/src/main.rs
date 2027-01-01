@@ -41,6 +41,7 @@ mod sounds;
 mod stage;
 mod still;
 mod store;
+mod streamlog;
 mod toast;
 mod ui;
 mod unbox;

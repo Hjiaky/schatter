@@ -530,16 +530,20 @@ impl Worker {
                     lens.snapped = Some(Instant::now());
                     lens.snap.store(true, Ordering::Relaxed);
                 }
+                let line = format!(
+                    "camera {}x{} pictures={} skipped={} kbit={} codec={:?}",
+                    sent.width,
+                    sent.height,
+                    sent.pictures,
+                    sent.skipped,
+                    sent.bytes * 8 / 1000,
+                    sent.codec,
+                );
+                if lens.on_air {
+                    self.stage.log().note(&line);
+                }
                 if self.trace {
-                    println!(
-                        "TRACE camera {}x{} pictures={} skipped={} kbit={} codec={:?}",
-                        sent.width,
-                        sent.height,
-                        sent.pictures,
-                        sent.skipped,
-                        sent.bytes * 8 / 1000,
-                        sent.codec,
-                    );
+                    println!("TRACE {line}");
                 }
             }
             _ => {}
@@ -611,6 +615,14 @@ impl Worker {
 /// What someone's camera is known by on the stage, beside their screen.
 pub fn camera_key(user: &str) -> String {
     format!("camera:{user}")
+}
+
+/// Whose picture it is that the stage knows by `key`, as the log says it.
+pub(super) fn who(key: &str) -> String {
+    match key.strip_prefix("camera:") {
+        Some(user) => format!("camera {}", crate::ui::cut_id(user)),
+        None => format!("screen {}", crate::ui::cut_id(key)),
+    }
 }
 
 /// What the picture of a source is known by on the stage; none for a voice.
@@ -744,6 +756,8 @@ mod tests {
                 connected: true,
                 connected_at: Some(Instant::now()),
                 tracks: HashMap::new(),
+                broken: 0,
+                late: 0,
                 share: None,
                 camera: false,
                 camera_accepts: Codecs::ALL,

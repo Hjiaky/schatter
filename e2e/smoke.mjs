@@ -2164,6 +2164,24 @@ try {
   if (meiGetsVideo !== 0) throw new Error('someone who did not ask received the screen');
   step(`a shared screen plays for the person who clicked watch (${size}), and only for them`);
 
+  // How it runs is kept at both ends, and saved from the settings.
+  const logged = (page) =>
+    page.evaluate(async () => {
+      const { voice } = window.__schatter;
+      await voice.logStreams();
+      return voice.streamLog.text('');
+    });
+  const [sends, watches] = [await logged(olivia), await logged(gus)];
+  if (!/Z send screen .*encoded=\d/.test(sends)) throw new Error(`the sharer's log: ${sends}`);
+  if (!watches.includes(`Z watch screen ${oliviaId.slice(0, 8)} `)) throw new Error(`the viewer's log: ${watches}`);
+  await gus.getByTestId('open-settings').click();
+  await gus.getByTestId('settings-tab-about').click();
+  const saving = gus.waitForEvent('download');
+  await gus.getByTestId('stream-log').click();
+  if ((await saving).suggestedFilename() !== 'schatter-streams.txt') throw new Error('the log of the streams is not saved');
+  await gus.keyboard.press('Escape');
+  step('how the share runs is written down at both ends, and saved from the settings');
+
   const game = await sending(olivia);
   if (game.hint !== 'motion' || game.fps !== 60 || game.mbit !== 12 || game.voice !== 32000)
     throw new Error(`a game is not sent as one: ${JSON.stringify(game)}`);

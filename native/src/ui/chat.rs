@@ -3912,8 +3912,8 @@ impl Client {
         self.rebuild();
     }
 
-    /// Asks where to keep a file of an ephemeral message, and writes it
-    /// there: the only way any of it reaches the disk.
+    /// Asks where to keep a file of an ephemeral message (or the log of the
+    /// streams), and writes it there: the only way any of it reaches the disk.
     pub(super) fn save_eph(&mut self, name: String, data: std::sync::Arc<Vec<u8>>, tx: &mut Tx) {
         let dir = crate::fetch::downloads();
         let suggested = crate::fetch::safe_name(&name);

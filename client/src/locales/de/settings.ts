@@ -292,6 +292,11 @@ const de: Record<keyof typeof en, string> = {
   'settings.about.versionDesktop':
     'Schatter <mono>{version}</mono>, Build <mono>{build}</mono>, Desktop-App <mono>{desktop}</mono>',
   'settings.about.source': 'Schatter ist freie Software unter der AGPL, Version 3 oder später: <source>Der Quelltext</source> steht dir offen, zum Lesen, Ändern und Weitergeben.',
+  'settings.about.log': 'Übertragungsprotokoll',
+  'settings.about.logSave': 'Protokoll speichern',
+  'settings.about.logHint':
+    'Eine Datei darüber, wie die Bildschirme und Kameras liefen, die du seit dem Öffnen der App gesendet und angesehen hast: Bilder pro Sekunde, Verluste, Verzögerungen. Sie entsteht nur hier und wird an niemanden gesendet. Lief eine Übertragung schlecht, speichere sie und gib sie dem Betreiber des Servers.',
+  'settings.about.logNone': 'Noch nichts zu speichern: Seit dem Öffnen der App wurde kein Bildschirm und keine Kamera gesendet oder angesehen.',
   'settings.about.changes': 'Was sich geändert hat',
   'settings.about.changesHint': 'Jede Version der Desktop-App, die neueste zuerst. Der Web-Client bekommt dieselben Änderungen, sobald sein Server aktualisiert wird.',
   'settings.about.unreleased': 'Noch nicht veröffentlicht',

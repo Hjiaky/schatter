@@ -63,6 +63,12 @@ the server and gets the same changes as soon as the server is updated.
 - In the Rust client the small picture of your own screen no longer sometimes
   stays in the voice panel after you stopped sharing.
 
+**When a stream runs badly**
+- Settings → About has a stream log: it saves a file that says how the
+  screens and cameras you sent and watched ran, with pictures per second,
+  losses and delays. It is made on your device only and sent to nobody. In
+  the browser, the app and the Rust client.
+
 **Files**
 - Files can be sent for a time only: an hour, a day or a week, chosen above
   the message box once a file is attached. After that the server deletes

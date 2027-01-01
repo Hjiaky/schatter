@@ -1335,6 +1335,11 @@ struct InCall {
     connected_at: Option<Instant>,
     tracks: HashMap<TrackId, Track>,
     share: Option<Share>,
+    /// Since the line was last measured: pictures that came with a part
+    /// missing before them, and those whose decoder was not done with the
+    /// ones before.
+    broken: u32,
+    late: u32,
     /// There is a slot for this person's camera, what everyone who watches
     /// it can show, and what the offer listed first: as for the screen.
     camera: bool,
@@ -4758,6 +4763,8 @@ impl Worker {
             connected: false,
             connected_at: None,
             tracks: HashMap::new(),
+            broken: 0,
+            late: 0,
             share: None,
             camera: false,
             camera_accepts: Codecs::ALL,
@@ -5420,6 +5427,8 @@ impl Worker {
                     }) => {
                         let after_gap = *gap || !contiguous;
                         *gap = decoder.try_send((codec, data, after_gap)).is_err();
+                        call.broken = call.broken.saturating_add(u32::from(!contiguous));
+                        call.late = call.late.saturating_add(u32::from(*gap));
                         *gap || !contiguous
                     }
                     // A screen that found no thread free when it came: the
@@ -5508,14 +5517,28 @@ impl Worker {
                 self.estimated(bits);
             }
             Some(VoiceEvent::Link(link)) => {
+                let line = format!(
+                    "link estimate={} rtt={} lost_out={} lost_in={}",
+                    link.estimate.unwrap_or(0),
+                    link.rtt_ms.unwrap_or(0),
+                    link.lost_out.unwrap_or(0),
+                    link.lost_in.unwrap_or(0),
+                );
+                let (broken, late) = (
+                    std::mem::take(&mut call.broken),
+                    std::mem::take(&mut call.late),
+                );
+                if call.share.is_some()
+                    || call.camera
+                    || call.tracks.values().any(|t| t.decoder.is_some())
+                {
+                    self.stage.log().note(&format!(
+                        "{line} sent={} received={} broken_pictures={broken} decoder_late={late}",
+                        link.sent, link.received,
+                    ));
+                }
                 if self.trace {
-                    println!(
-                        "TRACE link estimate={} rtt={} lost_out={} lost_in={}",
-                        link.estimate.unwrap_or(0),
-                        link.rtt_ms.unwrap_or(0),
-                        link.lost_out.unwrap_or(0),
-                        link.lost_in.unwrap_or(0),
-                    );
+                    println!("TRACE {line}");
                 }
                 self.line_measured(&link);
             }
@@ -5761,29 +5784,34 @@ impl Worker {
                 let short = u64::from(plan.bitrate) * 10 < u64::from(share.ceiling) * 9;
                 let mut stats = share_stats(&sent, share.fps, plan, short);
                 stats.small = !share.how.large;
+                let worked = u64::from(sent.pictures + sent.skipped).max(1);
+                let line = format!(
+                    "share {}x{} pictures={} skipped={} still={} kbit={} plan_kbit={} plan_fps={} held={} grab_us={} fit_us={} encode_us={} processor_short={} codec={}",
+                    sent.width,
+                    sent.height,
+                    sent.pictures,
+                    sent.skipped,
+                    sent.still,
+                    sent.bytes * 8 / 1000,
+                    plan.bitrate / 1000,
+                    plan.fps,
+                    plan.held,
+                    sent.grab_us / worked,
+                    sent.fit_us / worked,
+                    sent.encode_us / worked,
+                    share.rate.processor_short(),
+                    if sent.codec == Codec::Vp8 {
+                        "VP8"
+                    } else {
+                        "H264"
+                    },
+                );
+                self.stage.log().note(&format!(
+                    "{line} small={} card={} asked_fps={}",
+                    sent.small, sent.hardware, share.fps
+                ));
                 if self.trace {
-                    let worked = u64::from(sent.pictures + sent.skipped).max(1);
-                    println!(
-                        "TRACE share {}x{} pictures={} skipped={} still={} kbit={} plan_kbit={} plan_fps={} held={} grab_us={} fit_us={} encode_us={} processor_short={} codec={}",
-                        sent.width,
-                        sent.height,
-                        sent.pictures,
-                        sent.skipped,
-                        sent.still,
-                        sent.bytes * 8 / 1000,
-                        plan.bitrate / 1000,
-                        plan.fps,
-                        plan.held,
-                        sent.grab_us / worked,
-                        sent.fit_us / worked,
-                        sent.encode_us / worked,
-                        share.rate.processor_short(),
-                        if sent.codec == Codec::Vp8 {
-                            "VP8"
-                        } else {
-                            "H264"
-                        },
-                    );
+                    println!("TRACE {line}");
                 }
                 // Nothing is lost by it, so it is said once, and not each
                 // time the share is changed.
@@ -6177,6 +6205,9 @@ fn decode_on_a_thread(
             // For the trace: pictures decoded, and the time decoding and
             // making them took (made_us is within decode_us).
             let (mut decoded_count, mut made_us, mut decode_us) = (0u64, 0u64, 0u64);
+            // For the log: the same, when it was last written.
+            let mut noted = (0u64, 0u64, 0u64);
+            let who = camera::who(&user);
             // Ends when the track does: its sender is dropped, and what
             // was still on its way is not decoded.
             while let Ok((codec, frame, after_gap)) = rx.recv() {
@@ -6235,8 +6266,21 @@ fn decode_on_a_thread(
                         if put {
                             shown += 1;
                         }
-                        if trace && traced.elapsed() >= Duration::from_secs(1) {
+                        if traced.elapsed() >= Duration::from_secs(1) {
+                            let secs = traced.elapsed().as_secs_f64();
                             traced = Instant::now();
+                            let n = decoded_count - noted.0;
+                            stage.log().note(&format!(
+                                "watch {} {w}x{h} codec={codec:?} decoded_fps={:.1} shown_fps={:.1} decode_us={}",
+                                who,
+                                n as f64 / secs,
+                                (shown - noted.1) as f64 / secs,
+                                (decode_us - noted.2) / n.max(1),
+                            ));
+                            noted = (decoded_count, shown, decode_us);
+                            if !trace {
+                                continue;
+                            }
                             let (r, g, b) = stage.centre(&user).unwrap_or_default();
                             let (mw, mh) = stage.made(&user).unwrap_or_default();
                             let counts = stage.counts();
@@ -6995,6 +7039,41 @@ mod tests {
         assert!(want && !stopping);
         // The next end is the server's own.
         assert!(taken_away(&mut want, &mut stopping));
+    }
+
+    #[test]
+    fn how_a_watched_picture_runs_is_written_down() {
+        use schatter_video::Encode as _;
+        let stage = Stage::default();
+        let decoder = decode_on_a_thread(
+            camera::camera_key("0123456789abcdef"),
+            stage.clone(),
+            || {},
+            Arc::new(AtomicBool::new(true)),
+            false,
+            &Arc::default(),
+        )
+        .unwrap();
+        let mut encoder = schatter_video::Vp8Encoder::new(64, 48, 30.0, 400_000).unwrap();
+        let picture = schatter_video::I420 {
+            width: 64,
+            height: 48,
+            data: schatter_video::bgra_to_i420(&[90; 64 * 48 * 4], 64, 48).unwrap(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let log = loop {
+            assert!(Instant::now() < deadline, "nothing was written down");
+            let frame = encoder.encode_i420(&picture, true).unwrap();
+            let _ = decoder.try_send((VideoCodec::Vp8, frame.into(), false));
+            std::thread::sleep(Duration::from_millis(50));
+            if let Some(log) = stage.log().text("") {
+                break log;
+            }
+        };
+        assert!(
+            log.contains("Z watch camera 01234567 64x48 codec=Vp8 decoded_fps="),
+            "{log}"
+        );
     }
 
     #[test]

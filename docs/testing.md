@@ -26,7 +26,7 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   it reaches without HTTPS), `gate` (the voice gate with made-up sound), `game` (the game host:
   the modules the client ships, run in Node; import costs, memory and invitations), `changelog`
   (the patch notes), `retry` (trying a server again), `floor` (how small a share for games may
-  get), `attention` (what makes the tab and the taskbar blink), `copy` (what copying a message
+  get), `streamlog` (what is kept of how streams ran), `attention` (what makes the tab and the taskbar blink), `copy` (what copying a message
   gives), `zoom` (enlarging a picture), `inbox` (the bell's list), `cases` and `look` (what a
   server says of cards, cases and items, read as from a server that lies), `hostile` (the
   connection against a server that hands on what people signed in another shape or another

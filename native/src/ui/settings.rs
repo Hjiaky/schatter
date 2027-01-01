@@ -2690,10 +2690,44 @@ impl Client {
             .child(folder)
             .child(
                 section()
+                    .child(parts::heading(t("settings.about.log"), th))
+                    .child(parts::hint(t("settings.about.logHint"), th))
+                    .child(
+                        row().child(
+                            parts::btn(
+                                "set-stream-log",
+                                t("settings.about.logSave"),
+                                Kind::Plain,
+                                th,
+                            )
+                            .on_press_tx(|this: &mut Client, tx| this.save_stream_log(tx)),
+                        ),
+                    ),
+            )
+            .child(
+                section()
                     .child(parts::heading(t("settings.about.changes"), th))
                     .child(parts::hint(t("settings.about.changesHint"), th))
                     .child(self.notes_view()),
             )
+    }
+
+    /// Asks where to keep what was measured of the pictures sent and
+    /// watched (`streamlog.rs`), and writes it there.
+    fn save_stream_log(&mut self, tx: &mut Tx) {
+        let threads = std::thread::available_parallelism().map_or(0, |n| n.get());
+        let head = format!(
+            "Schatter native {}, {}, {threads} threads",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+        );
+        match self.stage.log().text(&head) {
+            Some(text) => {
+                let data = std::sync::Arc::new(text.into_bytes());
+                self.save_eph("schatter-streams.txt".into(), data, tx);
+            }
+            None => self.say_notice(t("settings.about.logNone")),
+        }
     }
 
     /// The update of this program, as Settings → About has it on the web:

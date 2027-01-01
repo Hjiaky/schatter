@@ -633,3 +633,49 @@ fn all_one_may_have_fits_into_a_connection() {
     let least = (0..1000).map(|s| MAX_LINES - stagger(s)).min().unwrap();
     assert!(most <= least, "{most} of {least}");
 }
+
+/// What is counted of a share for the log: seconds at both ends, and what
+/// went past the limit.
+#[tokio::test]
+async fn how_a_share_fared_is_counted_at_both_ends() {
+    let mut b = Bench::new(2).await;
+    b.engine.handle_cmd(Cmd::VideoStart {
+        session: 1,
+        video: Video::Screen,
+        audio: false,
+        layers: None,
+    });
+    b.run(100).await;
+    b.engine.handle_cmd(Cmd::Watch {
+        session: 2,
+        origin: 1,
+        video: Video::Screen,
+        watch: true,
+        layer: Layer::High,
+    });
+    b.run(100).await;
+    let mid = b.slot(1, Video::Screen);
+    let until = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < until {
+        b.send(0, mid);
+        b.run(20).await;
+    }
+    let sender = &b.peer(1).fared;
+    assert!(sender.up >= 2 && sender.down == 0, "{}", sender.up);
+    assert_eq!((sender.over, sender.bad_up), (0, 0));
+    let viewer = &b.peer(2).fared;
+    assert!(viewer.down >= 2 && viewer.up == 0, "{}", viewer.down);
+    assert_eq!(viewer.bad_down, 0);
+
+    let peer = b.peer(1);
+    peer.budgets[Kind::ScreenVideo.index()] = Budget::new(0.0, Instant::now());
+    b.send(0, mid);
+    b.run(50).await;
+    assert!(b.peer(1).fared.over > 0);
+}
+
+#[test]
+fn the_log_names_people_by_the_start_of_their_id() {
+    assert_eq!(short("0123456789abcdef"), "01234567");
+    assert_eq!(short("u1"), "u1");
+}

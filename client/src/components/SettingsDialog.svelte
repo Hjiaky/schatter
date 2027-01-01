@@ -106,6 +106,19 @@
     ((e.currentTarget as HTMLElement).children[to] as HTMLElement).focus();
   }
 
+  let noStreamLog = $state(false);
+  function saveStreamLog() {
+    noStreamLog = voice.streamLog.empty;
+    if (noStreamLog) return;
+    const head = `Schatter ${desktop ? `desktop ${desktop.version}` : 'web'}, ${navigator.userAgent}, ${navigator.hardwareConcurrency} threads`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([voice.streamLog.text(head)], { type: 'text/plain' }));
+    a.download = 'schatter-streams.txt';
+    a.click();
+    // Let go of once the browser has had time to start saving it.
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+  }
+
   let name = $state(app.identity.name);
   let copied = $state(false);
   let importError = $state<string | null>(null);
@@ -1180,6 +1193,12 @@
             {/each}
           </section>
         {/if}
+        <section>
+          <h3>{t('settings.about.log')}</h3>
+          <p class="hint">{t('settings.about.logHint')}</p>
+          <div class="row"><button class="btn" data-testid="stream-log" onclick={saveStreamLog}>{t('settings.about.logSave')}</button></div>
+          {#if noStreamLog}<p class="hint" role="status">{t('settings.about.logNone')}</p>{/if}
+        </section>
         <section>
           <h3>{t('settings.about.changes')}</h3>
           <p class="hint">{t('settings.about.changesHint')}</p>

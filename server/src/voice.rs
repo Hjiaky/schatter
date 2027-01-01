@@ -437,6 +437,83 @@ struct Peer {
     /// Upstream budgets, indexed by [`Kind`]. Whatever a participant sends
     /// is multiplied by the number of listeners, so it is capped here.
     budgets: [Budget; 4],
+    /// How its pictures fared, for the log.
+    fared: Fared,
+}
+
+/// How often the log is told, at most, that this machine falls behind.
+const COMPLAIN_EVERY: Duration = Duration::from_secs(60);
+/// Seconds with pictures before a connection is worth a line in the log:
+/// so nobody fills it by joining and leaving.
+const WORTH_A_LINE: u32 = 10;
+/// From what part lost a second counts as a bad one.
+const BAD_LOSS: f32 = 0.02;
+/// A turn of the engine that takes longer is heard and seen.
+const SLOW_TURN: Duration = Duration::from_millis(50);
+
+/// How the pictures of one connection fared, over all of it. Written to the
+/// log when it ends ([`Peer::sum_up`]); every second of it is there with
+/// `RUST_LOG=info,streams=debug`.
+#[derive(Default)]
+struct Fared {
+    /// Packets of pictures in this second: from this peer, and to it.
+    came: u32,
+    went: u32,
+    /// Seconds in which any came and went, and those that lost packets.
+    up: u32,
+    down: u32,
+    bad_up: u32,
+    bad_down: u32,
+    worst_rtt: Duration,
+    /// Packets of pictures over what may be passed on of them.
+    over: u64,
+    /// Datagrams the system did not take for sending.
+    unsent: u64,
+    /// Whole pictures this viewer asked for.
+    asked: u32,
+}
+
+impl Fared {
+    /// A second has passed, with this measured.
+    fn second(&mut self, link: &Link) {
+        let bad = |loss: Option<f32>| u32::from(loss.is_some_and(|l| l >= BAD_LOSS));
+        if std::mem::take(&mut self.came) > 0 {
+            self.up = self.up.saturating_add(1);
+            self.bad_up = self.bad_up.saturating_add(bad(link.loss_up));
+        }
+        if std::mem::take(&mut self.went) > 0 {
+            self.down = self.down.saturating_add(1);
+            self.bad_down = self.bad_down.saturating_add(bad(link.loss_down));
+        }
+        self.worst_rtt = self.worst_rtt.max(link.rtt.unwrap_or_default());
+    }
+}
+
+/// How many datagrams the system threw away because the engine had not read
+/// those before them yet, since the socket was made.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn overrun(socket: &UdpSocket) -> u32 {
+    use std::os::fd::AsRawFd;
+    // `SK_MEMINFO_DROPS` is the last of the nine numbers the kernel gives.
+    let mut info = [0u32; 9];
+    let mut len = std::mem::size_of_val(&info) as libc::socklen_t;
+    // SAFETY: the kernel writes at most `len` bytes, the size of `info`.
+    let done = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_MEMINFO,
+            info.as_mut_ptr().cast(),
+            &raw mut len,
+        )
+    };
+    if done == 0 { info[8] } else { 0 }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn overrun(_: &UdpSocket) -> u32 {
+    0
 }
 
 /// Byte budget for one upstream track (a token bucket).
@@ -463,6 +540,11 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(15);
 /// A connection that carries nothing this long after joining never will.
 /// Until it does, nothing is sent to it, and so nothing is kept for it.
 const CONNECT_WITHIN: Duration = Duration::from_secs(20);
+
+/// The start of an id, as the log names people.
+fn short(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
 
 /// M-lines the server adds to one connection before it asks the client to
 /// start over, counted by weight: an audio line is 1, a video line 4, which
@@ -809,6 +891,8 @@ impl VideoIn {
 /// A downstream track: media of `origin` forwarded to the owning peer.
 struct TrackOut {
     origin: SessionId,
+    /// Whose it is, for the log.
+    user: String,
     /// The connection of `origin` this track was made for.
     epoch: u64,
     kind: Kind,
@@ -1077,20 +1161,39 @@ impl Engine {
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>, queued: Arc<AtomicUsize>) {
         let socket = self.socket.clone();
         let mut buf = vec![0u8; 2000];
+        let (mut complained, mut overran, mut slowest) = (Instant::now(), 0, Duration::ZERO);
+        let mut woke = Instant::now();
         loop {
             let deadline = self
                 .guarded(|engine| engine.settle())
                 .unwrap_or_else(Instant::now);
+            slowest = slowest.max(woke.elapsed());
+            if complained.elapsed() >= COMPLAIN_EVERY {
+                let now = overrun(&socket);
+                let lost = now.wrapping_sub(std::mem::replace(&mut overran, now));
+                let slow = std::mem::take(&mut slowest);
+                if lost > 0 || slow >= SLOW_TURN {
+                    tracing::warn!(
+                        target: "streams",
+                        "voice falls behind: in the last minute the system dropped {lost} \
+                         datagrams that waited to be read, and the longest turn took {} ms",
+                        slow.as_millis(),
+                    );
+                }
+                complained = Instant::now();
+            }
             let sleep = tokio::time::sleep_until(deadline.into());
             tokio::select! {
                 cmd = rx.recv() => match cmd {
                     Some(cmd) => {
+                        woke = Instant::now();
                         queued.fetch_sub(sdp_bytes(&cmd), Ordering::Relaxed);
                         self.guarded(|engine| engine.handle_cmd(cmd));
                     }
                     None => break,
                 },
                 res = socket.recv_from(&mut buf) => {
+                    woke = Instant::now();
                     self.guarded(|engine| {
                         match res {
                             Ok((n, source)) => engine.handle_datagram(source, &buf[..n]),
@@ -1105,7 +1208,7 @@ impl Engine {
                         }
                     });
                 }
-                _ = sleep => {}
+                _ = sleep => woke = Instant::now(),
             }
             // ponytail: every connection is told the time after every
             // wake-up, so after each batch of datagrams too, whether or
@@ -1550,6 +1653,7 @@ impl Engine {
                 Budget::new(AUDIO_RATE, now),
                 Budget::new(self.rates.camera, now),
             ],
+            fared: Fared::default(),
         });
         self.dirty = true;
         Ok(answer.to_sdp_string())
@@ -1558,6 +1662,7 @@ impl Engine {
     fn remove(&mut self, session: SessionId) {
         if let Some(idx) = self.peers.iter().position(|p| p.session == session) {
             let mut peer = self.peers.swap_remove(idx);
+            peer.sum_up();
             contain(&mut peer, |peer| peer.rtc.disconnect());
             self.forget(session);
         }
@@ -1867,6 +1972,7 @@ impl Engine {
             }
             let peer = self.peers.swap_remove(i);
             debug!("voice session {} closed", peer.session);
+            peer.sum_up();
             self.forget(peer.session);
             let reason = match peer.close_reason.clone() {
                 // The client joins again; whatever broke its connection is
@@ -1892,6 +1998,7 @@ impl TrackOut {
     fn new(origin: &Published, kind: Kind) -> Self {
         Self {
             origin: origin.session,
+            user: origin.user.clone(),
             epoch: origin.epoch,
             kind,
             stream_id: match kind {
@@ -2120,7 +2227,9 @@ impl Peer {
             match self.rtc.poll_output() {
                 Ok(Output::Transmit(t)) => {
                     // Real-time media: if the socket is full, drop.
-                    let _ = socket.try_send_to(&t.contents, t.destination);
+                    if socket.try_send_to(&t.contents, t.destination).is_err() {
+                        self.fared.unsent = self.fared.unsent.saturating_add(1);
+                    }
                 }
                 Ok(Output::Timeout(t)) => return (t, changed),
                 Ok(Output::Event(event)) => match event {
@@ -2177,6 +2286,34 @@ impl Peer {
                             if secs.is_none_or(|secs| secs >= RATES_OVER.as_secs_f64()) {
                                 all.insert(self.session, link);
                             }
+                            self.fared.second(&link);
+                        }
+                    }
+                    RtcEvent::MediaEgressStats(s) => {
+                        if let Some(out) = self
+                            .outs
+                            .iter()
+                            .find(|o| o.kind.is_picture() && o.mid() == Some(s.mid))
+                        {
+                            debug!(
+                                target: "streams",
+                                "{} is sent {:?} of {} size={:?} bytes={} packets={} nacks={} plis={} loss={:?} rtt={:?}",
+                                short(&self.user), out.kind, short(&out.user), out.layer,
+                                s.bytes, s.packets, s.nacks, s.plis, s.loss, s.rtt,
+                            );
+                        }
+                    }
+                    RtcEvent::MediaIngressStats(s) => {
+                        let shown = [&self.screen, &self.camera]
+                            .into_iter()
+                            .find(|v| matches!(v.state, InState::Open(mid, _) if mid == s.mid));
+                        if let Some(shown) = shown {
+                            debug!(
+                                target: "streams",
+                                "{} sends {:?} size={:?} bytes={} packets={} nacks={} plis={} loss={:?} jitter={} over={}",
+                                short(&self.user), shown.video, s.rid,
+                                s.bytes, s.packets, s.nacks, s.plis, s.loss, s.jitter, self.fared.over,
+                            );
                         }
                     }
                     RtcEvent::RtpPacket(packet) => {
@@ -2184,13 +2321,20 @@ impl Peer {
                         self.heard = true;
                         if packet.payload.len() <= MAX_RTP_PAYLOAD
                             && let Some((kind, layer, params)) = self.classify(&packet)
-                            && self.affords(
+                        {
+                            let fits = self.affords(
                                 kind,
                                 layer,
                                 packet.payload.len().saturating_add(PACKET_OVERHEAD),
                                 packet.timestamp,
-                            )
-                        {
+                            );
+                            if kind.is_picture() {
+                                self.fared.came = self.fared.came.saturating_add(1);
+                                self.fared.over = self.fared.over.saturating_add(u64::from(!fits));
+                            }
+                            if !fits {
+                                continue;
+                            }
                             queue.push(Propagated::Rtp {
                                 session: self.session,
                                 kind,
@@ -2215,6 +2359,7 @@ impl Peer {
                             && let Some(video) = out.kind.of()
                             && let Some(want) = self.watching.get(&(out.origin, video))
                         {
+                            self.fared.asked = self.fared.asked.saturating_add(1);
                             queue.push(Propagated::Keyframe {
                                 origin: out.origin,
                                 video,
@@ -2698,7 +2843,27 @@ impl Peer {
                 .ext_vals(ext),
         );
         self.passed_on = self.passed_on.saturating_add(1);
+        if kind.is_picture() {
+            self.fared.went = self.fared.went.saturating_add(1);
+        }
         done
+    }
+
+    /// The line in the log for a connection that carried pictures: how they
+    /// fared, and on whose side it went wrong. No names and no titles.
+    fn sum_up(&self) {
+        let f = &self.fared;
+        if f.up.max(f.down) < WORTH_A_LINE {
+            return;
+        }
+        info!(
+            target: "streams",
+            "{} leaves voice after {} s: sent pictures for {} s ({} with loss, {} packets over the limit), \
+             was sent some for {} s ({} with loss, {} whole pictures asked for), \
+             longest way there and back {} ms, {} datagrams not taken by the system",
+            short(&self.user), self.joined.elapsed().as_secs(), f.up, f.bad_up, f.over,
+            f.down, f.bad_down, f.asked, f.worst_rtt.as_millis(), f.unsent,
+        );
     }
 
     /// Which of `codecs` (video codecs of a sharer's connection) this

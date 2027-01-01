@@ -8,6 +8,7 @@ import { LIFE_EVERY_MS, Lifeline, OwnCalls } from './lifeline';
 import { Sizes } from './sizes.svelte';
 import { Camera } from './camera.svelte';
 import { Uplink } from './uplink';
+import { StreamLog } from './streamlog';
 import { accepted, h264Rank, narrowed, pickCodec, preferCodec, preferPayloads, setEncodings, sizesOf, type VideoName, videoOrder } from './codecs';
 import { cameBack, playOn, type Device } from './devices';
 import { RATE, TONE_PEAK, toneSamples, type ToneKind } from './tones';
@@ -333,6 +334,8 @@ export class Voice {
   private floor = noFloor();
   /** Whether our line carries the small size of a share beside the large one. */
   private uplink = new Uplink('screen', () => ((this.settling = null), void this.applyScreenEncoding()));
+  /** How the pictures of the calls since the page was opened ran; nothing where there were none. */
+  readonly streamLog = new StreamLog();
   private encodingQueue: Promise<void> = Promise.resolve();
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private statsBefore: { bytes: number; at: number } | null = null;
@@ -1380,7 +1383,29 @@ export class Voice {
       return;
     }
     this.life.tick(Date.now(), this.connected && !!this.conn?.connected);
+    void this.logStreams();
     if (this.status === 'reconnecting' && !this.pc && this.life.gone(Date.now())) this.stayOut('voice.closed.away');
+  }
+
+  /** Writes down how the pictures run that we send and watch; asks the browser nothing where there are none. */
+  private async logStreams(): Promise<void> {
+    const names = new Map<string, string>();
+    const own = (kind: Picture, stream: MediaStream | null) => stream?.getVideoTracks().forEach((track) => names.set(track.id, kind));
+    own('screen', this.capture);
+    own('camera', this.camera.capture);
+    let sizes = '';
+    for (const { kind, user } of this.watched) {
+      const who = `${kind} ${user.slice(0, 8)}`;
+      const stream = kind === 'screen' ? this.knownScreens.get(user) : this.camera.streams[user];
+      stream?.getVideoTracks().forEach((track) => names.set(track.id, who));
+      const key = `${kind}:${user}`;
+      const shown = this.sizes.shown[key];
+      if (shown) sizes += ` [${who} size=${shown.layer}${this.sizes.why[key] ? ` why=${this.sizes.why[key]}` : ''}]`;
+    }
+    if (!names.size) return;
+    const line = `status=${this.status}${sizes}`;
+    const report = await this.stats().catch(() => null);
+    if (report) this.streamLog.look(report.values(), names, line);
   }
 
   /** The active server was removed from the list. */

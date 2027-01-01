@@ -211,6 +211,14 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 The limits among these are set where the server is started and nowhere
 else: nothing in the app shows or changes them, and no role can.
 
+### When streams run badly
+
+Ask whoever shared and whoever watched for their stream log (Settings →
+About → Save stream log). The server's log has a line for each connection
+that carried pictures, and with `RUST_LOG=info,streams=debug` every second
+of them. How to read them is in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#when-a-stream-runs-badly).
+
 ### Guest mode
 
 Everyone who joins is a guest until a moderator makes them a member. With
