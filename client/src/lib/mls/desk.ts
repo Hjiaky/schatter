@@ -261,6 +261,15 @@ export class Desk {
     });
   }
 
+  /** Lets go of the device, which its person removed: the next one that starts here is a new one. What can be read stays. */
+  renew(): Promise<void> {
+    return this.#after(async () => {
+      const kept = (await this.#shelf.read()).map(([key]) => key);
+      await this.#store(kept.filter((key) => key === 'device' || key === 'own' || key.startsWith('group/')).map((key) => [key, null]));
+      this.stop();
+    });
+  }
+
   stop(): void {
     if (this.#wake) clearTimeout(this.#wake);
     this.#wake = null;

@@ -1,5 +1,6 @@
 <script lang="ts">
   // One's own devices on one server with encrypted channels: each app and each browser is one.
+  import { autofocus } from '../lib/actions';
   import { t } from '../lib/i18n.svelte';
   import { MAX_OWN, kindName } from '../lib/mls/words';
   import type { ServerConn } from '../lib/server.svelte';
@@ -17,7 +18,11 @@
   {#if conn.enc.trouble}
     <p class="error-text" role="alert" data-testid="own-trouble">{t(conn.enc.trouble === 'lacks' ? 'encrypted.cannot' : conn.enc.trouble === 'storage' ? 'encrypted.cannotStore' : 'encrypted.cannotEnded')}</p>
   {/if}
-  {#if conn.devicesFull}<p class="error-text" role="alert" data-testid="own-full">{t('encrypted.ownFull', { count: MAX_OWN })}</p>{/if}
+  {#if conn.deviceOut === 'full'}<p class="error-text" role="alert" data-testid="own-full">{t('encrypted.ownFull', { count: MAX_OWN })}</p>{/if}
+  {#if conn.deviceOut === 'removed'}
+    <p class="error-text" role="alert" data-testid="own-gone">{t('encrypted.ownGone')}</p>
+    <div><button class="btn" data-testid="own-again" onclick={() => void conn.addDevice()}>{t('encrypted.ownAgain')}</button></div>
+  {/if}
   <ul>
     {#each mine as d (d.key)}
       {@const here = d.key === conn.enc.key}
@@ -38,6 +43,7 @@
               <button class="btn quiet" onclick={() => (asked = null)}>{t('common.cancel')}</button>
               <button
                 class="btn danger"
+                use:autofocus
                 data-testid="device-remove-go"
                 onclick={() => {
                   conn.removeDevice(d.key);

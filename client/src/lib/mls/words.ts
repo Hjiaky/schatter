@@ -68,7 +68,8 @@ export function standing(conn: ServerConn, channel: string): Standing {
   if (trouble) return say('off', t(trouble === 'lacks' ? 'encrypted.cannot' : trouble === 'storage' ? 'encrypted.cannotStore' : 'encrypted.cannotEnded'));
   if (!conn.has('mls')) return say('off', t('encrypted.off'));
   const status = conn.enc.status(channel);
-  if (conn.devicesFull && status?.is !== 'open') return say('off', t('encrypted.ownFull', { count: MAX_OWN }));
+  if (conn.deviceOut === 'removed') return say('off', t('encrypted.ownGone'));
+  if (conn.deviceOut === 'full' && status?.is !== 'open') return say('off', t('encrypted.ownFull', { count: MAX_OWN }));
   switch (status?.is) {
     case 'open':
       return say('open', null, true);

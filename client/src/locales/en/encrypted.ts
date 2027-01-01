@@ -33,6 +33,7 @@ export default {
     'You are not in this channel and cannot read it. You can see its name and who is on its list, take people out and delete it. Only one of its keepers can let you in.',
   'encrypted.missed': 'This device could not follow for a while. What was written in between stays closed here.',
   'encrypted.missing': 'The encrypted channel “{name}” is no longer listed by this server, and nobody is seen to have deleted it.',
+  'encrypted.left': 'The encrypted channel “{name}” is no longer open to you.',
   'encrypted.missingForget': 'Forget it',
   'encrypted.missingForgetWhy': 'What you could read in “{name}” is gone from this device then, for good, also if the server lists it again.',
 
@@ -123,5 +124,7 @@ export default {
   'encrypted.ownRemove': 'Remove device',
   'encrypted.ownRemoveWhy':
     'For a device you no longer use. It does not help against a thief: every device holds your identity and can come back with it. Then you need a new identity.',
+  'encrypted.ownGone': 'You removed this device from another one of yours. What it could read stays, and it gets nothing new.',
+  'encrypted.ownAgain': 'Use this device again',
   'encrypted.ownFull': 'You have {count} devices here, the most there can be. Remove one you no longer use.',
 };

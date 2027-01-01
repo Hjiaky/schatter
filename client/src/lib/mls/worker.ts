@@ -46,6 +46,7 @@ function over(e: unknown): void {
 
 /** What the desk can be asked beside what the module answers. */
 function done(on: Desk, ask: Ask): Promise<unknown> {
+  if (ask.f === 'renew') return on.renew();
   if (ask.f === 'note') return on.note(ask.channel as string, ask.name as string);
   if (ask.f === 'ended') return on.ended(ask.channel as string, ask.ts as number);
   return on.ask(ask);
@@ -60,7 +61,7 @@ async function answer(on: Desk, n: number, ask: Ask, to?: string): Promise<void>
   }
   if (to) pass({ k: 'answer', to, n, ...said });
   else if (waiting.delete(n)) say({ t: 'answer', n, ...said });
-  if (on.over) over(on.over);
+  if (on.over && ask.f !== 'renew') over(on.over);
 }
 
 async function lead(o: Extract<ToWorker, { t: 'open' }>): Promise<void> {

@@ -1316,7 +1316,7 @@
         <button class="btn primary" data-testid="strangers-fine" onclick={() => conn.acceptStrangers(channel.id)}>{t('encrypted.strangersFine')}</button>
       {:else if stands.is === 'broken' && keeper && conn.enc.status(channel.id)?.is === 'broken'}
         <button class="btn" data-testid="repair-open" onclick={() => (app.dialog = { kind: 'readers', conn, channel: channel.id })}>{t('encrypted.repair')}</button>
-      {:else if stands.is === 'off' && conn.devicesFull}
+      {:else if stands.is === 'off' && conn.deviceOut}
         <button class="btn" onclick={() => (app.dialog = { kind: 'settings', tab: 'profile' })}>{t('encrypted.own')}</button>
       {/if}
     </div>

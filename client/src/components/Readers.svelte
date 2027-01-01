@@ -2,6 +2,7 @@
   // Who can read an encrypted channel: its people with their devices, as the channel itself has
   // them, and not as the server says. Keepers let people in and take them out here, name other
   // keepers, and begin a broken channel anew. docs/design/channel-encryption.md, sections 4.2, 4.5, 4.7.
+  import { autofocus } from '../lib/actions';
   import { t, tn } from '../lib/i18n.svelte';
   import type { Device } from '../lib/mls/desk';
   import { kindName } from '../lib/mls/words';
@@ -34,7 +35,11 @@
   const repairs = $derived(keeper && ((broken !== null && broken !== 'full') || (conn.enc.lines[channel] ?? []).some((l) => l.k === 'bad')));
   const has = (kind: string) => !!readers?.devices.some((d) => d.kind === kind);
 
-  $effect(() => conn.loadAcl(channel));
+  // The server's list is for those who keep the channel, and for admins.
+  const asks = $derived(keeper || conn.canManage);
+  $effect(() => {
+    if (asks) conn.loadAcl(channel);
+  });
 
   let query = $state('');
   const others = $derived.by(() => {
@@ -91,12 +96,11 @@
       <p id="ask-{id}">{t(ASK[what].why, { name: conn.memberName(id) })}</p>
       <div class="line">
         <button class="btn quiet" onclick={() => (asked = null)}>{t('common.cancel')}</button>
-        <!-- svelte-ignore a11y_autofocus (the question was opened by a press, and this is its answer) -->
         <button
           class="btn"
           class:primary={what === 'in'}
           class:danger={what !== 'in'}
-          autofocus
+          use:autofocus
           disabled={working}
           data-testid="readers-{what}-go"
           onclick={() => go(what, id)}
@@ -160,7 +164,7 @@
     <section aria-labelledby="readers-code">
       <h3 id="readers-code">{t('encrypted.code')}</h3>
       <div class="line">
-        <span class="mono selectable" data-testid="readers-code">{(readers.code.match(/.{1,5}/g) ?? []).join(' ')}</span>
+        <span class="mono selectable" data-testid="readers-code">{readers.code}</span>
         <button class="btn quiet" onclick={async () => (copied = await copyText(readers!.code))}>{t(copied ? 'common.copied' : 'common.copy')}</button>
       </div>
       <p class="hint">{t('encrypted.codeWhy')}</p>
@@ -250,6 +254,8 @@
   }
 
   .others {
+    /* Room for the ring around what has the focus. */
+    padding: var(--s1);
     max-height: 264px;
   }
 

@@ -594,8 +594,8 @@ export class ServerConn {
   readonly enc = new Encrypted();
   /** One's own devices, as the server lists them. */
   devices = $state.raw<OwnDevice[]>([]);
-  /** The server has no room for this device: one has as many as there can be. */
-  devicesFull = $state(false);
+  /** The server does not take this device: one has as many as there can be, or removed it from another one. */
+  deviceOut = $state<'full' | 'removed' | null>(null);
   /** Encrypted channels in which more is unread than was looked through for mentions. */
   mentionsMore = $state<Record<string, true>>({});
 
@@ -727,7 +727,13 @@ export class ServerConn {
     this.hooks = hooks;
     this.cachedName = cachedName;
     globalThis.addEventListener?.('storage', this.onStorage);
-    this.enc.onSend = (frame) => void this.send(frame as ClientMsg);
+    this.enc.onSend = (frame) => {
+      // The server tells our other devices of this one, and not this one.
+      if (frame.t === 'mls_hello') this.greeted += 1;
+      if (this.send(frame as ClientMsg) && frame.t === 'mls_device' && this.me && !this.devices.some((d) => d.key === frame.key)) {
+        this.devices = [...this.devices, { user: this.me.id, key: String(frame.key), kind: String(frame.kind), ts: Number(frame.ts), sig: String(frame.sig) }];
+      }
+    };
     this.enc.onHeld = (channel, held, before) => this.onHeld(channel, held, before);
     this.enc.onNoDevice = (_channel, users) => (this.notice = users.map((u) => t('encrypted.noDevice', { name: this.memberName(u) })).join(' '));
   }
@@ -1453,7 +1459,8 @@ export class ServerConn {
     if (!this.has('mls') || !this.info || !this.me || this.enc.on) return;
     const { secret, pub } = this.hooks.identity();
     if (pub !== this.me.id) return;
-    this.devicesFull = false;
+    this.deviceOut = null;
+    this.greeted = 0;
     this.enc.start({ server: this.info.id, user: pub, secret, kind: typeof window !== 'undefined' && window.schatterDesktop ? 'desktop' : 'web' });
   }
 
@@ -1553,6 +1560,17 @@ export class ServerConn {
     if (held.at && (!before?.at || compareAt(held.at, before.at) !== 0)) void this.openLate(channel);
     if (ch) void this.countUnread(channel);
     if (this.activeChannel === channel) this.ensureHistory(channel);
+  }
+
+  /** The server lists an encrypted channel. One that was just made here is shown. */
+  private encThere(channel: string): void {
+    this.encHere.add(channel);
+    // It was open when it went, and is back.
+    if (this.encLeft?.id === channel) this.select(channel);
+    this.enc.found(channel);
+    const held = this.enc.held[channel];
+    if (held) this.onHeld(channel, held, held);
+    if (this.encShow.delete(channel)) this.select(channel);
   }
 
   /** What could not be opened yet, now that there is another key. */
@@ -1716,6 +1734,8 @@ export class ServerConn {
     void navigator.storage?.persist?.();
     return channel;
   }
+  /** How often this connection said which device it is: again, where this window took over from another (mls/worker.ts). */
+  private greeted = 0;
   /** Channels asked for, by the action that makes them. */
   private encMade = new Map<string, string>();
   /** One we made: shown once it is there. */
@@ -1742,7 +1762,7 @@ export class ServerConn {
       console.warn('[schatter] not now', e.message);
       throw new Error(t('encrypted.busy'));
     });
-    setTimeout(() => this.loadAcl(channel), 1000);
+    setTimeout(() => this.enc.held[channel]?.readers?.keepers.includes(this.me?.id ?? '') && this.loadAcl(channel), 1000);
   }
 
   /** A keeper lets people in, with all their devices. Whoever is on the list and waits stays on it. */
@@ -1796,31 +1816,71 @@ export class ServerConn {
   removeDevice(key: string): void {
     if (!this.info) return;
     const ts = Date.now();
-    this.send({ t: 'mls_device_del', key, ts, sig: sign(this.hooks.identity(), deviceDelPayload(this.info.id, key, ts)) });
+    if (!this.send({ t: 'mls_device_del', key, ts, sig: sign(this.hooks.identity(), deviceDelPayload(this.info.id, key, ts)) })) return;
+    // Answered only where it is refused: then it comes back.
+    this.removing = this.devices.find((d) => d.key === key) ?? null;
+    this.devices = this.devices.filter((d) => d.key !== key);
+    if (this.deviceOut === 'full') setTimeout(() => this.deviceOut === 'full' && this.anew(), 500);
+  }
+  private removing: OwnDevice | null = null;
+
+  /** This device was removed by another one: it becomes a new one, and keeps what it can read. */
+  async addDevice(): Promise<void> {
+    await this.enc.ask({ f: 'renew' });
+    this.anew();
+  }
+
+  /** Begins the connection again: what a server says once a connection is said again. */
+  private anew(): void {
+    this.closeSocket();
+    this.onClosed();
   }
 
   /** A frame about encrypted channels: what the page needs of it, and the rest is the module's. */
   private onMls(msg: Extract<ServerMsg, { t: `mls_${string}` }>): void {
     const mine = (d: OwnDevice) => d.user === this.me?.id && verify(d.user, devicePayload(this.info?.id ?? '', d.key, d.kind, d.ts), d.sig);
-    if (msg.t === 'mls_ready') this.devices = msg.devices.filter(mine);
+    if (msg.t === 'mls_ready') {
+      this.devices = msg.devices.filter(mine);
+      this.encSaid = true;
+      // What is not listed by now is not there. Whether it was ended or is missing the module knows.
+      const before = this.channels;
+      this.channels = before.filter((c) => !isEncrypted(c.id) || this.encHere.has(c.id));
+      for (const c of before) if (!this.channel(c.id)) this.encGone(c.id, c.name);
+      this.stayAway(before);
+    }
     else if (msg.t === 'mls_device' && mine(msg)) {
       this.devices = [...this.devices.filter((d) => d.key !== msg.key), ...(msg.gone ? [] : [msg])];
-      if (msg.gone && this.devicesFull) {
-        // There is room now: this device says again that it is there.
-        this.enc.stop();
-        this.startEnc();
-        return;
-      }
+      if (msg.gone && msg.key === this.enc.key) this.deviceOut = 'removed';
+      // There is room now: this device says again that it is there.
+      else if (msg.gone && this.deviceOut === 'full') return this.anew();
     } else if (msg.t === 'mls_stale') this.onStale(msg.channel);
     else if (msg.t === 'mls_state') this.encOver.delete(msg.channel);
     else if (msg.t === 'mls_gone') return this.onGone(msg.channel, msg.act);
     this.enc.frame(msg);
   }
 
+  /**
+   * The encrypted channel that was open when it went, and what it was called. Nothing takes its
+   * place by itself: whoever was writing in it would go on in a channel that is not encrypted, and
+   * a server could choose the moment.
+   */
+  encLeft = $state<{ id: string; name: string } | null>(null);
+
+  /** The open channel was among `before` and is there no more: where it was encrypted, no other is opened. */
+  private stayAway(before: Channel[]): void {
+    const was = before.find((c) => c.id === this.activeChannel);
+    if (!was || !isEncrypted(was.id) || this.channel(was.id)) return;
+    this.activeChannel = null;
+    this.encLeft = { id: was.id, name: was.name };
+  }
+
   /** An encrypted channel is gone from what the server lists. Unless somebody signed that it is over for us (`onGone`), it is missing. */
   private encGone(channel: string, name: string): void {
     if (this.enc.reads(channel) && !this.encOver.has(channel)) this.enc.lost(channel, name);
   }
+  /** The server has answered on this connection which encrypted channels there are, and those it listed. */
+  private encSaid = false;
+  private encHere = new Set<string>();
   /** Encrypted channels that ended for us by a signed action, on this connection. */
   private encOver = new Set<string>();
 
@@ -2186,17 +2246,15 @@ export class ServerConn {
           }
         }
         this.channels = sortChannels(this.channels);
-        if (isEncrypted(msg.channel.id)) {
-          this.enc.found(msg.channel.id);
-          if (this.enc.held[msg.channel.id]) this.onHeld(msg.channel.id, this.enc.held[msg.channel.id], this.enc.held[msg.channel.id]);
-          if (this.encShow.delete(msg.channel.id)) this.select(msg.channel.id);
-        }
-        if (!this.activeChannel && msg.channel.kind === 'text') this.select(msg.channel.id);
+        if (isEncrypted(msg.channel.id)) this.encThere(msg.channel.id);
+        if (!this.activeChannel && !this.encLeft && msg.channel.kind === 'text') this.select(msg.channel.id);
         break;
       }
       case 'channel_deleted': {
         if (isEncrypted(msg.id)) this.encGone(msg.id, this.channel(msg.id)?.name ?? '');
-        this.channels = this.channels.filter((c) => c.id !== msg.id);
+        const before = this.channels;
+        this.channels = before.filter((c) => c.id !== msg.id);
+        this.stayAway(before);
         delete this.logs[msg.id];
         if (msg.id in this.fileEntries) {
           const { [msg.id]: _, ...rest } = this.fileEntries;
@@ -2279,11 +2337,17 @@ export class ServerConn {
           this.ephWaits.get(msg.ref)?.fail(new Error(STALE));
           break;
         }
-        if (msg.ref === 'mls_device') {
-          // This device is not stated: most likely there are as many as there can be.
-          this.devicesFull = true;
+        if (msg.ref === 'mls_hello') {
+          // A server that hears that once: where the groups stand now it says to a new connection.
+          if (this.greeted > 1) this.anew();
           break;
         }
+        if (msg.ref === 'mls_device' && (msg.code === 'full' || msg.code === 'no_device')) {
+          this.deviceOut = msg.code === 'full' ? 'full' : 'removed';
+          this.devices = this.devices.filter((d) => d.key !== this.enc.key);
+          break;
+        }
+        if (msg.ref === 'mls_device_del' && this.removing) this.devices = [...this.devices, this.removing];
         if (msg.ref && isEncrypted(msg.ref)) {
           void this.enc.ask({ f: 'refused', channel: msg.ref }).catch(() => {});
           this.notice = msg.message || msg.code;
@@ -2721,6 +2785,11 @@ export class ServerConn {
     // Whoever is remembered without their conversation, as an older version kept them, is so with it
     // from here on, before anything is taken for a channel.
     this.pins.look();
+    if (!resync) {
+      this.encSaid = false;
+      this.encHere.clear();
+      this.encOver.clear();
+    }
     const people = new Set([...msg.members.map((m) => m?.id), ...dms.map((d) => d.peer)]);
     this.pins.add([...people].filter((id): id is string => typeof id === 'string' && this.pins.names(id)).map((id) => [id, dmChannelId(proven, msg.me.id, id)]));
     // A conversation just opened has no messages yet and is not listed by
@@ -2732,10 +2801,13 @@ export class ServerConn {
       .map((c) => (resync ? c : { ...c, read_seq: this.lastRead[c.id] ?? c.read_seq }));
     const rooms = msg.channels.filter((c) => c.kind !== 'dm' && this.isRoom(c.id)).slice(0, MAX_CHANNELS);
     const before = this.channels;
-    this.channels = sortChannels([...rooms, ...dms, ...fresh]);
-    for (const c of this.channels) this.enc.found(c.id);
-    // Seen a moment ago on the same connection: whoever took it away would have been named.
-    if (resync) for (const c of before) if (isEncrypted(c.id) && !this.channel(c.id)) this.encGone(c.id, c.name);
+    for (const c of rooms) if (isEncrypted(c.id)) this.encHere.add(c.id);
+    // The encrypted ones are listed once this device has said which one it is (`onMls`). Until then
+    // those there were stay, or whoever reads in one would be somewhere else with every connection.
+    const kept = this.encSaid || !this.has('mls') ? [] : before.filter((c) => this.enc.held[c.id] && !rooms.some((x) => x.id === c.id));
+    this.channels = sortChannels([...rooms, ...dms, ...fresh, ...kept]);
+    for (const c of before) if (isEncrypted(c.id) && !this.channel(c.id)) this.encGone(c.id, c.name);
+    this.stayAway(before);
     this.blocked = msg.blocked ?? [];
     this.dmOpen = msg.dm_open ?? true;
     // The lists of a `ready` are as long as its frame lets them be, and no longer than they may
@@ -2786,7 +2858,6 @@ export class ServerConn {
       this.countedAll = 0;
       this.mentionsMore = {};
       this.encMade.clear();
-      this.encOver.clear();
     }
 
     // The browser may be open: what it holds could be stale after the gap.
@@ -2826,6 +2897,8 @@ export class ServerConn {
       }
       // First time we see this channel: do not flag its whole past as unread.
       read[c.id] = local[c.id] ?? c.last_seq;
+      // One that is not ours to read has nothing to be read.
+      if (isEncrypted(c.id) && !this.can(c.id, 'view')) continue;
       if (this.has('read')) {
         if (this.hasChat(c)) this.send({ t: 'read', channel: c.id, seq: read[c.id] });
       } else if (local[c.id] === undefined) {
@@ -2842,7 +2915,7 @@ export class ServerConn {
     if (!resync) this.stateSeal();
     this.startEnc();
 
-    if (!this.hasChat(this.channel(this.activeChannel))) {
+    if (!this.encLeft && !this.hasChat(this.channel(this.activeChannel))) {
       // Without a text channel, as for a guest who sees the lobby alone: what is written in a voice channel.
       this.activeChannel = (this.textChannels[0] ?? this.voiceChannels.find((c) => this.hasChat(c)))?.id ?? null;
     }
@@ -2852,6 +2925,7 @@ export class ServerConn {
       this.ensureHistory(this.activeChannel);
       if (this.hooks.isViewing(this, this.activeChannel)) this.markRead(this.activeChannel);
     }
+    for (const c of [...this.channels]) if (this.encHere.has(c.id)) this.encThere(c.id);
     this.hooks.onInfo(this);
     const admitted = this.listedAsGuest && !this.isGuest;
     this.listedAsGuest = this.isGuest;
@@ -3270,7 +3344,7 @@ export class ServerConn {
     if (existing && (existing.loaded || existing.loading)) return;
     if (!this.connected) return;
     // Not in it: the server would only refuse. Asked for once we are (`onHeld`).
-    if (isEncrypted(channelId) && !this.enc.reads(channelId)) return;
+    if (isEncrypted(channelId) && !(this.encHere.has(channelId) && this.enc.reads(channelId))) return;
     this.useLog(channelId);
     this.logs[channelId] = {
       items: existing?.items ?? [],
@@ -4393,6 +4467,7 @@ export class ServerConn {
     const ch = this.channel(channelId);
     if (!this.hasChat(ch)) return;
     this.activeChannel = channelId;
+    this.encLeft = null;
     if (ch?.kind !== 'dm') this.lastText = channelId;
     // Asked for on a press: some browsers put the question to the person.
     if (this.enc.reads(channelId)) void navigator.storage?.persist?.();

@@ -34,6 +34,7 @@ const de: Record<keyof typeof en, string> = {
     'Du bist nicht in diesem Kanal und kannst ihn nicht lesen. Du siehst seinen Namen und wer auf seiner Liste steht, kannst Leute herausnehmen und ihn löschen. Einlassen kann dich nur, wer ihn hütet.',
   'encrypted.missed': 'Dieses Gerät konnte eine Zeit lang nicht folgen. Was dazwischen geschrieben wurde, bleibt hier verschlossen.',
   'encrypted.missing': 'Dieser Server führt den verschlüsselten Kanal „{name}“ nicht mehr auf, und es ist nicht zu sehen, dass ihn jemand gelöscht hat.',
+  'encrypted.left': 'Der verschlüsselte Kanal „{name}“ steht dir nicht mehr offen.',
   'encrypted.missingForget': 'Vergessen',
   'encrypted.missingForgetWhy': 'Was du in „{name}“ lesen konntest, ist dann auf diesem Gerät endgültig weg, auch wenn der Server ihn wieder aufführt.',
 
@@ -124,6 +125,8 @@ const de: Record<keyof typeof en, string> = {
   'encrypted.ownRemove': 'Gerät entfernen',
   'encrypted.ownRemoveWhy':
     'Für ein Gerät, das du nicht mehr benutzt. Gegen Diebstahl hilft es nicht: Jedes Gerät trägt deine Identität und kann damit wiederkommen. Dann brauchst du eine neue Identität.',
+  'encrypted.ownGone': 'Du hast dieses Gerät von einem anderen aus entfernt. Was es lesen konnte, bleibt, und Neues bekommt es nicht.',
+  'encrypted.ownAgain': 'Dieses Gerät wieder benutzen',
   'encrypted.ownFull': 'Du hast hier {count} Geräte, mehr gehen nicht. Entferne eins, das du nicht mehr benutzt.',
 };
 

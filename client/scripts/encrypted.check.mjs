@@ -341,10 +341,11 @@ try {
       }
     };
     ws.deliver({ t: 'challenge', v: 1, server: info(features), nonce, sig: SERVER.sign(P.serverProofPayload(hello.nonce, nonce)) });
-    ws.deliver({
+    ws.ready = {
       t: 'ready', me: member(ME, 'Bob', 'owner'), server: info(features), voice: [], dms: [], blocked: [], dm_open: true,
       channels: [row(GENERAL, 'general')], members: [member(ME, 'Bob', 'owner'), member(MALLORY, 'Mallory', 'member')], ...ready,
-    });
+    };
+    ws.deliver(ws.ready);
     await settle(20);
     return ws;
   }
@@ -526,7 +527,7 @@ try {
       assert.equal(log(c, c.id).length, 1);
       c.ws.empty = false;
       c.conn.present(c.id);
-      c.ws.deliver({ t: 'history', channel: c.id, messages: [back(again, 1).m, { ...old, id: first.id.replace(/.$/, 'X') }], more: false });
+      c.ws.deliver({ t: 'history', channel: c.id, messages: [back(again, 1).m, { ...old, id: newId() }], more: false });
       await until('history', () => log(c, c.id).length === 2);
       assert.equal(log(c, c.id)[1].seal, 'shut');
       clean(c.ws);
@@ -647,6 +648,47 @@ try {
     const { c } = hidden;
     c.ws.deliver({ t: 'channel', channel: row(c.id, 'plans') });
     assert.equal(c.conn.enc.missing[c.id], undefined);
+  });
+  await check('nobody who writes in it finds themselves in a channel that is not encrypted', async () => {
+    const ways = {
+      deleted: (c) => c.ws.deliver({ t: 'channel_deleted', id: c.id }),
+      'left out of a list': (c) => c.ws.deliver(c.ws.ready),
+      'left out after a lost connection': async (c) => {
+        c.ws.drop();
+        c.ws = await letIn(c.conn, { heads: [] });
+      },
+      'gone with the feature': async (c) => {
+        c.ws.drop();
+        c.ws = await letIn(c.conn, { features: FEATURES.filter((f) => f !== 'mls') });
+      },
+    };
+    for (const [what, way] of Object.entries(ways)) {
+      const c = await made();
+      assert.equal(c.conn.activeChannel, c.id);
+      await way(c);
+      await settle(60);
+      assert.equal(c.conn.activeChannel, null, what);
+      assert.equal(c.conn.encLeft.name, 'plans', what);
+      c.ws.deliver({ t: 'channel', channel: row('bb'.repeat(12), 'plans') });
+      assert.equal(c.conn.activeChannel, null, `${what}, and another one offered in its place`);
+      // By a press of theirs, they go where they want; and it opens again where it comes back.
+      c.conn.select(GENERAL);
+      assert.equal(c.conn.activeChannel, GENERAL);
+    }
+  });
+  await check('a lost connection moves nobody out of a channel, and one that is gone after it is missing', async () => {
+    const c = await made();
+    c.ws.drop();
+    c.ws = await letIn(c.conn, { heads: [[c.id, 0]] });
+    assert.equal(c.conn.activeChannel, null);
+    await until('missing', () => c.conn.enc.missing[c.id] === 'plans');
+    const d = await made();
+    d.ws.drop();
+    d.conn.connect();
+    await settle(5);
+    assert.equal(d.conn.activeChannel, d.id);
+    assert.ok(d.conn.channel(d.id));
+    assert.ok(!sends(sockets.at(-1), 'history').length, 'nothing is asked for before it is listed');
   });
   await check('forgotten is forgotten, on the disk too', async () => {
     const c = await made();
