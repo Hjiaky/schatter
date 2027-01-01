@@ -407,6 +407,38 @@ async fn whoever_is_new_after_commits_were_lost_is_named() {
     mo.again(&server, true).await;
     let strangers = vec![ada.id()];
     mo.access(&c, Access::Unproven { strangers }).await;
+    // And as a new device, whose keys know her by now: that is no yes.
+    for closed in [false, true] {
+        mo.until("his device", |p| !p.state.devices.is_empty())
+            .await;
+        if closed {
+            drop(mo.session.take());
+            mo.devices = Devices::new("native", "", None);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            mo.devices = Devices::new("native", &mo.dir, Some([7; 32]));
+        }
+        let before = mo
+            .state
+            .devices
+            .iter()
+            .find(|d| d.here)
+            .unwrap()
+            .key
+            .clone();
+        mo.devices.renew(server.key.id(), mo.me.id()).await.unwrap();
+        mo.again(&server, true).await;
+        let strangers = vec![ada.id()];
+        mo.access(&c, Access::Unproven { strangers }).await;
+        mo.until("his device", |p| !p.state.devices.is_empty())
+            .await;
+        let here = mo.state.devices.iter().find(|d| d.here).unwrap();
+        assert_ne!(here.key, before);
+        mo.page(&c).await;
+        mo.reads(&c, &id, "before").await;
+        let said = mo.session().say(&c, "a secret", None).await.unwrap();
+        assert_eq!(mo.refused(&said).await, "enc_closed");
+    }
+    assert!(!format!("{:?}", server.lock().messages).contains("a secret"));
     mo.session().accept(&c).await.unwrap();
     mo.open(&c).await;
     let said = mo.session().say(&c, "fine", None).await.unwrap();
@@ -514,7 +546,6 @@ async fn who_goes_and_how() {
     assert_eq!(keys(&ada), 1);
     mo.people(&c, 2).await;
     let taken_out = What::TakenOut {
-        by: Some(olivia.id()),
         who: vec![ada.id()],
     };
     assert!(mo.lines(&c).contains(&taken_out), "{:?}", mo.lines(&c));
@@ -529,11 +560,8 @@ async fn who_goes_and_how() {
     };
     mo.access(&c, left.clone()).await;
     assert_eq!((keys(&mo), mo.state.missing().count()), (0, 0));
-    // Somebody was asked to take him out, and did: nobody here pressed.
-    let taken_out = What::TakenOut {
-        by: None,
-        who: vec![mo.id()],
-    };
+    // Somebody was asked to take him out, and did.
+    let taken_out = What::TakenOut { who: vec![mo.id()] };
     olivia
         .until("him gone", |p| p.lines(&c).contains(&taken_out))
         .await;
@@ -619,7 +647,7 @@ async fn who_has_no_device_cannot_be_let_in() {
         olivia.acted(act).await;
     }
     olivia.people(&c, 2).await;
-    let went = |w: &What| matches!(w, What::TakenOut { by: Some(_), .. });
+    let went = |w: &What| matches!(w, What::TakenOut { .. });
     assert_eq!(olivia.lines(&c).iter().filter(|w| went(w)).count(), 2);
     mo.people(&c, 2).await;
     // Another keeper can, and the first one is one still.

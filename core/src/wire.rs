@@ -1646,12 +1646,9 @@ pub enum What {
         by: String,
         who: Vec<String>,
     },
-    /// `by`: the keeper whose device did it. `None` where the server had asked
-    /// for it, after a kick for one: "was taken out" and no more. Whether it
-    /// asked only the device that did it knows: others read a keeper's name
-    /// then as well.
+    /// "is no longer in this channel", and by whom is not said: the device that
+    /// did it may have been asked to by the server, and nobody can tell.
     TakenOut {
-        by: Option<String>,
         who: Vec<String>,
     },
     Device {

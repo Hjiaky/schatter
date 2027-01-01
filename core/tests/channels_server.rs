@@ -370,3 +370,52 @@ async fn a_backup_that_was_put_back() {
     mo.reads(&c, &id, "before").await;
     assert!(mo.message(&c, &after).unwrap().shut != Some(Shut::Old));
 }
+
+/// Each goes by their own press, but for the last one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn by_ones_own_press() {
+    let (_real, mut olivia, mut mo, c) = two().await;
+    let act = olivia.session().leave_channel(&c).await.unwrap();
+    olivia.acted(&act).await;
+    let why = Some(Ended::Left);
+    olivia.access(&c, Access::Closed { why }).await;
+    mo.people(&c, 1).await;
+    let act = mo.session().leave_channel(&c).await.unwrap();
+    mo.refused(&act).await;
+    let id = mo.session().say(&c, "alone", None).await.unwrap();
+    mo.reads(&c, &id, "alone").await;
+}
+
+/// A device that was taken back from another one hears so at once and writes
+/// nothing more, until it is used again: as a new one that reads what it could.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_that_was_taken_back_is_used_again() {
+    let (real, mut olivia, mut mo, c) = two().await;
+    let old = olivia.session().say(&c, "old", None).await.unwrap();
+    mo.reads(&c, &old, "old").await;
+    let mut phone = Person::with(&real.way, mo.me.clone(), "android").await;
+    phone.people(&c, 3).await;
+    let key = mo.state.devices.iter().find(|d| d.here).unwrap();
+    let key = key.key.clone();
+    phone.session().remove_device(&key).await.unwrap();
+    for start in [false, true] {
+        if start {
+            mo.frames.clear();
+            mo.again(&real.way, false).await;
+        }
+        assert_eq!(mo.refused("mls_device").await, "no_device");
+        let said = mo.session().say(&c, "a secret", None).await.unwrap();
+        assert_eq!(mo.refused(&said).await, "no_device");
+    }
+    olivia.people(&c, 2).await;
+    let server = mo.session().server_id().to_owned();
+    mo.devices.renew(&server, mo.me.id()).await.unwrap();
+    mo.again(&real.way, true).await;
+    mo.people(&c, 3).await;
+    let here = mo.state.devices.iter().find(|d| d.here).unwrap();
+    assert_ne!(here.key, key);
+    mo.page(&c).await;
+    mo.reads(&c, &old, "old").await;
+    let id = mo.session().say(&c, "again", None).await.unwrap();
+    olivia.reads(&c, &id, "again").await;
+}

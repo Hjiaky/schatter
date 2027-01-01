@@ -2061,7 +2061,7 @@ It holds the server to what the server holds clients to:
     keys go after 30 days, if the program connects to that server by then. One's own leaving or deleting
     removes all of it once the server has confirmed. Anything else that makes it go (a `ready` without it, a
     `channel_deleted`, the feature no longer listed, no answer to `mls_hello` in 30 seconds) is *missing*, and
-    the keys stay. For a server that is taken off the list a program calls `Devices::forget`.
+    the keys stay. A server that is only taken off the list keeps its keys; `Devices::forget` is for an explicit wish.
   - **Work and threads.** A step that changes a group runs on tokio's blocking threads, one at a time for each
     session, and no frame is read meanwhile; 64 commits are taken from one answer, and the rest is asked for
     again. Besides, there are the threads of `rayon` (see "What the library does by itself").
@@ -2073,8 +2073,12 @@ It holds the server to what the server holds clients to:
     seconds went by), and afterwards `State::encrypted` still has it, as there, missing, or closed with how and
     by whom. Only one the person was never in is not there at all.
   - **Lines** ("Olivia let Mo in") are kept in the same folder, the newest 200 of a channel, and go with its keys.
-    Who was taken out after the server had asked for it is named without who did it, by the device that did;
-    the others cannot tell, and name the keeper whose device it was.
+    That somebody was taken out names nobody: the device that did it may have been asked to by the server.
+  - **A device that was taken back** from another one says so at once (`no_device`, `ref` `mls_device`, as at each
+    connection after it) and writes nothing more. `Devices::renew` makes a new device of it that keeps the text
+    keys, the lines and what lies beside them. Its keys know everybody in them, so whoever the person had not said
+    yes to is kept apart (`held` in `more`), and the channel stays `Unproven` until they do. The same holds
+    where the device's own file was damaged.
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
   log of at most 2000 messages per channel, of at most 24 channels as the
@@ -5019,8 +5023,6 @@ numbers:
     - A keeper who lets somebody in, or takes somebody out, signs the server's list as they last heard it, with
       that change. A server can have a name signed onto it that way. Who is on the list gets sealed bytes and
       no key: that takes the keeper's own commit, which names whom they pressed for.
-    - Who reads that a keeper took somebody out cannot tell whether that person pressed or the server had asked
-      their device. Only that device knows.
     - The keys of a channel that ended go after 30 days only if the program connects to that server by then.
 45. Encrypted channels (see
     [Encrypted channels](#encrypted-channels-a-trial)), as somebody who did not write them

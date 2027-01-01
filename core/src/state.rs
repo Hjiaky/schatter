@@ -350,6 +350,13 @@ impl State {
         self.encrypted.get(channel).map(|e| &e.is)
     }
 
+    /// Whether asking for older messages of an encrypted channel can still
+    /// bring one that this device can read.
+    // shortcut: says yes always, until `Machine::reads_from` is there.
+    pub fn older(&self, _channel: &str) -> bool {
+        true
+    }
+
     /// The encrypted channels that are missing ([`Encrypted::missing`]). They
     /// are not among [`State::channels`].
     pub fn missing(&self) -> impl Iterator<Item = &Encrypted> {
