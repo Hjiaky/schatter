@@ -80,6 +80,8 @@ pub(crate) enum Fault {
     Refused(Refused),
     /// It does not open here, or is none.
     Bad,
+    /// It takes this device out, and its person has another one in.
+    Out,
 }
 
 impl From<Error> for Fault {
@@ -88,7 +90,7 @@ impl From<Error> for Fault {
     }
 }
 
-fn join_config() -> MlsGroupJoinConfig {
+pub(crate) fn join_config() -> MlsGroupJoinConfig {
     MlsGroupJoinConfig::builder()
         .wire_format_policy(PURE_PLAINTEXT_WIRE_FORMAT_POLICY)
         .max_past_epochs(0)
@@ -104,6 +106,10 @@ fn inspect(
     message: ProcessedMessage,
 ) -> std::result::Result<(Change, Sender, StagedCommit), Fault> {
     let sender = message.sender().clone();
+    // Bytes that mean nothing, which everybody would have to keep.
+    if !message.aad().is_empty() {
+        return Err(Fault::Refused(Refused::Content));
+    }
     let ProcessedMessageContent::StagedCommitMessage(staged) = message.into_content() else {
         return Err(Fault::Bad);
     };
@@ -310,6 +316,11 @@ impl Member {
             .map_err(|_| Fault::Bad)?;
         let (change, _, staged) = inspect(&self.place, self.group.public_group(), processed)?;
         let out = staged.self_removed();
+        // With what it was in, it can still follow and come in again.
+        let me = self.group.own_leaf_node().and_then(Statement::of_leaf);
+        if out && me.is_some_and(|me| !change.gone.contains(&me.user)) {
+            return Err(Fault::Out);
+        }
         self.group
             .merge_staged_commit(&self.provider, staged)
             .map_err(|_| Fault::Bad)?;
@@ -572,6 +583,12 @@ impl Outside {
         Roster::of(&self.group)
     }
 
+    /// The library's own, for a test that signs by hand.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn context(&self) -> Result<Vec<u8>> {
+        pack(self.group.group_context())
+    }
+
     pub fn tree(&self) -> Result<Vec<u8>> {
         pack(&self.group.export_ratchet_tree())
     }
@@ -611,7 +628,7 @@ impl Outside {
         let (change, sender, staged) =
             inspect(&self.place, &self.group, processed).map_err(|fault| match fault {
                 Fault::Refused(why) => Error::Refused(why),
-                Fault::Bad => Error::Invalid,
+                Fault::Bad | Fault::Out => Error::Invalid,
             })?;
         if let Some(with) = with {
             self.belongs(crypto, commit, &with, &change, &sender, &staged)?;

@@ -658,6 +658,70 @@ impl Server {
     }
 }
 
+/// A string as MLS writes it, behind its length (RFC 9420, §2.1.2).
+pub fn behind(bytes: &[u8]) -> Vec<u8> {
+    let len = match bytes.len() {
+        n @ 0..64 => vec![n as u8],
+        n @ 64..16384 => ((n as u16) | 0x4000).to_be_bytes().to_vec(),
+        n => ((n as u32) | 0x8000_0000).to_be_bytes().to_vec(),
+    };
+    [&len, bytes].concat()
+}
+
+/// Where the string whose length stands at `at` begins and ends.
+pub(crate) fn string(bytes: &[u8], at: usize) -> (usize, usize) {
+    let size = 1usize << (bytes[at] >> 6);
+    let first = usize::from(bytes[at] & 0x3f);
+    let more = bytes[at + 1..at + size].iter();
+    let n = more.fold(first, |n, b| (n << 8) | usize::from(*b));
+    (at + size, at + size + n)
+}
+
+/// The state of a group that was just begun, with its one device at the far
+/// end of a tree of 2 to the power of `height` places and nothing in the
+/// others. `signs` is the signature of that device's key.
+pub fn empty_places(state: &State, height: u32, signs: &dyn Fn(&[u8]) -> Vec<u8>) -> State {
+    let info = unpack(&state.info, MAX_INFO).unwrap();
+    let tree = unpack(&state.tree, MAX_TREE).unwrap();
+    let (from, to) = string(&tree, 0);
+    // Behind "there is one" and "it is a leaf".
+    let leaf = &tree[from + 2..to];
+    let last = (1u32 << height) - 1;
+    let nodes = [&vec![0; 2 * last as usize], &tree[from..to]].concat();
+    // The group's id, its epoch, and the hash of the tree.
+    let (_, id) = string(&info, 8);
+    let (at, end) = string(&info, id + 8);
+    assert_eq!(info[at..end], tree_hash(0, 0, 0, leaf));
+    let mut info = info[..info.len() - 66].to_vec();
+    info[at..end].copy_from_slice(&tree_hash(0, height, last, leaf));
+    // Who signs is the last of what is signed.
+    let signer = info.len() - 4;
+    info[signer..].copy_from_slice(&last.to_be_bytes());
+    let said = [&behind(b"MLS 1.0 GroupInfoTBS")[..], &behind(&info[4..])].concat();
+    info.extend(behind(&signs(&said)));
+    State {
+        info: info.as_slice().into(),
+        tree: behind(&nodes).as_slice().into(),
+    }
+}
+
+/// The hash of a tree of `height` with nothing in it but `leaf` at `last`
+/// (RFC 9420, §7.8).
+fn tree_hash(first: u32, height: u32, last: u32, leaf: &[u8]) -> Vec<u8> {
+    use sha2::Digest as _;
+    let all = if height == 0 {
+        let there: &[u8] = if first == last { leaf } else { &[] };
+        let is = u8::from(first == last);
+        [&[1][..], &first.to_be_bytes(), &[is], there].concat()
+    } else {
+        let half = 1 << (height - 1);
+        let left = tree_hash(first, height - 1, last, leaf);
+        let right = tree_hash(first + half, height - 1, last, leaf);
+        [vec![2, 0], behind(&left), behind(&right)].concat()
+    };
+    sha2::Sha384::digest(&all).to_vec()
+}
+
 /// A liar: what it seals to whoever `victim` picks does not open.
 pub(crate) struct Liar<'a, F: Fn(&[u8]) -> bool + Send + Sync>(pub &'a RustCrypto, pub F);
 impl<F: Fn(&[u8]) -> bool + Send + Sync> OpenMlsCrypto for Liar<'_, F> {

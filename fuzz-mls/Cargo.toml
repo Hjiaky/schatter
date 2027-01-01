@@ -1,0 +1,82 @@
+[package]
+name = "schatter-fuzz-mls"
+version = "0.0.0"
+publish = false
+edition = "2024"
+description = "Fuzz targets for encrypted channels: what a server, a member and a disk hand to schatter-mls"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a member of the repository's workspace: it needs a nightly compiler
+# and libFuzzer, which the checks in CLAUDE.md do not.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+schatter-mls = { path = "../mls", features = ["testing"] }
+schatter-proto = { path = "../proto" }
+base64 = "0.22"
+ed25519-dalek = "3"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1"
+
+[patch.crates-io]
+# Never compiled: it keeps a second SQLite out of the lock file
+# (third_party/openmls_sqlite_storage/SCHATTER.md).
+openmls_sqlite_storage = { path = "../third_party/openmls_sqlite_storage" }
+
+[profile.release]
+debug = 1
+overflow-checks = true
+
+[[bin]]
+name = "commit"
+path = "fuzz_targets/commit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "state"
+path = "fuzz_targets/state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "package"
+path = "fuzz_targets/package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "welcome"
+path = "fuzz_targets/welcome.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stored"
+path = "fuzz_targets/stored.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "message"
+path = "fuzz_targets/message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false

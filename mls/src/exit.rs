@@ -13,24 +13,46 @@ use serde_json::{Map, Value};
 use crate::message::Outer;
 use crate::seal::whole;
 
-/// What may name an encrypted channel and carries nothing that was written.
-/// That a name, a topic, a reaction's emoji and who is on the list are in
-/// the clear is decided (§6).
-const BARE: [&str; 13] = [
-    "acl_get",
-    "delete",
-    "history",
-    "messages_get",
-    "mls_bad",
-    "mls_commit",
-    "mls_group",
-    "mls_log",
-    "mls_packages",
-    "mls_restart",
-    "notify_set",
-    "react",
-    "read",
+/// What may name an encrypted channel, each with all the fields it has, and
+/// carries nothing that was written. That a name, a topic, a reaction's emoji
+/// and who is on the list are in the clear is decided (§6).
+const BARE: [(&str, &[&str]); 13] = [
+    ("acl_get", &["channel"]),
+    ("delete", &["channel", "id", "ts", "sig"]),
+    (
+        "history",
+        &["channel", "before", "after", "around", "limit"],
+    ),
+    ("messages_get", &["channel", "ids"]),
+    ("mls_bad", &["channel", "generation", "epoch", "hash"]),
+    (
+        "mls_commit",
+        &[
+            "channel",
+            "generation",
+            "epoch",
+            "commit",
+            "info",
+            "welcome",
+            "act",
+        ],
+    ),
+    ("mls_group", &["channel"]),
+    ("mls_log", &["channel", "generation", "epoch"]),
+    ("mls_packages", &["channel", "users"]),
+    (
+        "mls_restart",
+        &["channel", "generation", "state", "sig", "act"],
+    ),
+    ("notify_set", &["scope", "level"]),
+    ("react", &["channel", "id", "emoji", "on", "ts", "sig"]),
+    ("read", &["channel", "seq"]),
 ];
+
+/// The fields of what goes only sealed, and of an action: one that makes a
+/// channel has the state of its group beside it.
+const SEALED: [&str; 7] = ["channel", "id", "ts", "ttl", "content", "meta", "sig"];
+const ACT: [&str; 6] = ["user", "id", "ts", "act", "sig", "state"];
 
 /// Actions that may.
 const ACTS: [&str; 4] = [
@@ -80,17 +102,25 @@ fn names(kind: &str, map: &Map<String, Value>) -> bool {
             "id" => OWN_ID.contains(&kind),
             key => OTHER.contains(&key),
         };
-        !other && is_named(value)
+        proto::is_enc_channel(key) || is_named(value, other)
     })
 }
 
-fn is_named(value: &Value) -> bool {
+/// As [`names`], in a field that holds something `other`: that goes for a text
+/// and a list of them, not for what has fields of its own.
+fn is_named(value: &Value, other: bool) -> bool {
     match value {
-        Value::String(text) => proto::is_enc_channel(text),
-        Value::Array(list) => list.iter().any(is_named),
+        Value::String(text) => !other && proto::is_enc_channel(text),
+        Value::Array(list) => list.iter().any(|v| is_named(v, other)),
         Value::Object(map) => names("", map),
         _ => false,
     }
+}
+
+/// Whether `map` has no field but these and its kind: another would carry
+/// out what nobody looked at.
+fn only(map: &Map<String, Value>, fields: &[&str]) -> bool {
+    map.keys().all(|k| k == "t" || fields.contains(&k.as_str()))
 }
 
 fn text<'a>(map: &'a Map<String, Value>, key: &str) -> &'a str {
@@ -100,37 +130,37 @@ fn text<'a>(map: &'a Map<String, Value>, key: &str) -> &'a str {
 /// Whether `frame`, as it would be sent, may go.
 pub fn may_leave(frame: &Value) -> bool {
     let Value::Object(map) = frame else {
-        return true;
+        return !is_named(frame, false);
     };
     let kind = text(map, "t");
+    let named = names(kind, map);
     if kind == "act" || map.contains_key("act") {
         // Signed as text: read as what it says.
-        let act = match map.get("act") {
-            Some(Value::String(act)) => serde_json::from_str(act).ok(),
-            Some(act) => act
-                .get("act")
-                .and_then(Value::as_str)
-                .and_then(|a| serde_json::from_str(a).ok()),
-            None => None,
+        let (said, fields) = match map.get("act") {
+            Some(Value::Object(act)) => (act.get("act").and_then(Value::as_str), Some(act)),
+            Some(act) => (act.as_str(), (kind == "act").then_some(map)),
+            None => (None, None),
         };
-        match act {
-            Some(Value::Object(act)) if names(text(&act, "k"), &act) => {
-                if !act_may(&act) {
-                    return false;
-                }
-            }
-            Some(_) => {}
-            // Nobody takes it, and nobody can say what is in it.
-            None => return false,
+        // Nobody takes what does not read, and nobody can say what is in it.
+        let Some(act) = said.and_then(|a| serde_json::from_str::<Value>(a).ok()) else {
+            return false;
+        };
+        let named = match &act {
+            Value::Object(act) => names(text(act, "k"), act),
+            act => is_named(act, false),
+        } || named;
+        if named && !(act.as_object().is_some_and(act_may) && fields.is_some_and(|f| only(f, &ACT)))
+        {
+            return false;
         }
     }
-    if kind == "act" || !names(kind, map) {
+    if kind == "act" || !named {
         return true;
     }
     match kind {
-        "send" | "eph" => is_sealed(map, false),
-        "edit" => is_sealed(map, true),
-        _ => BARE.contains(&kind),
+        "send" | "eph" => only(map, &SEALED) && is_sealed(map, false),
+        "edit" => only(map, &SEALED) && is_sealed(map, true),
+        _ => BARE.iter().any(|(k, f)| *k == kind && only(map, f)),
     }
 }
 

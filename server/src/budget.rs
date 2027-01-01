@@ -134,7 +134,7 @@ impl Joins {
     }
 
     /// Ten devices at once; at this rate one member alone needs more than
-    /// three days for 500.
+    /// three days for 500, and nine hours for 16 MB (Known gaps 45).
     fn with<T>(&self, channel: &str, of: impl FnOnce(&TokenBucket) -> T) -> T {
         let mut each = self.each.lock().unwrap_or_else(|e| e.into_inner());
         each.retain(|_, b| !b.is_full());

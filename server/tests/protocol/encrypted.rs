@@ -14,6 +14,10 @@ use zeroize::Zeroizing;
 
 use super::*;
 
+/// By somebody who did not write the server.
+#[path = "encrypted_hostile.rs"]
+mod hostile;
+
 const TRIAL: &str = "--trial-encrypted-channels";
 
 fn now() -> i64 {

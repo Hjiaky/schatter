@@ -574,6 +574,186 @@
     "id": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
     "channel": "abababababababababababab"
    }
+  },
+  {
+   "why": "a sealed message with its text beside it",
+   "leaves": false,
+   "frame": {
+    "t": "send",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "meta": "{\"enc\":2,\"ep\":1,\"g\":1,\"k\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\"}",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "text": "hello"
+   }
+  },
+  {
+   "why": "a sealed message with a field nobody knows",
+   "leaves": false,
+   "frame": {
+    "t": "send",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "content": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "meta": "{\"enc\":2,\"ep\":1,\"g\":1,\"k\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\"}",
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "quote": {
+     "text": "hello"
+    }
+   }
+  },
+  {
+   "why": "a reaction that says more",
+   "leaves": false,
+   "frame": {
+    "t": "react",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "emoji": "x",
+    "on": true,
+    "id": "message0000000000000",
+    "ts": 1,
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "text": "hello"
+   }
+  },
+  {
+   "why": "history, with what is searched for",
+   "leaves": false,
+   "frame": {
+    "t": "history",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "q": "hello"
+   }
+  },
+  {
+   "why": "an action with a text beside it",
+   "leaves": false,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "{\"k\":\"channel_update\",\"id\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"name\":\"plans\"}",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "text": "hello"
+   }
+  },
+  {
+   "why": "the action behind a commit, with a text beside it",
+   "leaves": false,
+   "frame": {
+    "t": "mls_commit",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "generation": 1,
+    "epoch": 1,
+    "commit": "AAAA",
+    "info": "AAAA",
+    "act": {
+     "id": "act00000000000000000",
+     "ts": 1,
+     "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+     "act": "{\"k\": \"acl_set\", \"channel\": \"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\", \"perm\": \"view\", \"subjects\": []}",
+     "text": "hello"
+    }
+   }
+  },
+  {
+   "why": "a commit with a text beside it",
+   "leaves": false,
+   "frame": {
+    "t": "mls_commit",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+    "generation": 1,
+    "epoch": 1,
+    "commit": "AAAA",
+    "info": "AAAA",
+    "act": {
+     "id": "act00000000000000000",
+     "ts": 1,
+     "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+     "act": "{\"k\": \"acl_set\", \"channel\": \"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\", \"perm\": \"view\", \"subjects\": []}"
+    },
+    "text": "hello"
+   }
+  },
+  {
+   "why": "the id as the name of a field",
+   "leaves": false,
+   "frame": {
+    "t": "whiteboard",
+    "of": {
+     "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4": "hello"
+    }
+   }
+  },
+  {
+   "why": "inside a field that holds something else",
+   "leaves": false,
+   "frame": {
+    "t": "whiteboard",
+    "data": {
+     "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+     "text": "hello"
+    }
+   }
+  },
+  {
+   "why": "an action that is a list",
+   "leaves": false,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "[{\"channel\": \"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\", \"text\": \"hello\"}]",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "an action of no encrypted channel, in a frame that names one",
+   "leaves": false,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "{\"k\":\"pin\",\"channel\":\"abababababababababababab\"}",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+   }
+  },
+  {
+   "why": "a list and not a frame",
+   "leaves": false,
+   "frame": [
+    {
+     "t": "send",
+     "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+     "content": "hello"
+    }
+   ]
+  },
+  {
+   "why": "a field twice in an action: the last counts",
+   "leaves": false,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "{\"k\":\"channel_update\",\"k\":\"pin\",\"id\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"}",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "why": "an id in escapes, in an action",
+   "leaves": false,
+   "frame": {
+    "t": "act",
+    "id": "act00000000000000000",
+    "ts": 1,
+    "act": "{\"k\":\"pin\",\"channel\":\"\\u00634c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"}",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
   }
  ],
  "media": [
