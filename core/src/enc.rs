@@ -718,6 +718,7 @@ impl Enc {
                         more.names.remove(&id);
                         more.since.remove(&id);
                         more.making.remove(&id);
+                        more.ended.remove(&id);
                     }
                 })?;
                 let name = room.more.names.get(&id).cloned();
@@ -1147,9 +1148,15 @@ impl Enc {
                 // One that ended already is not missing.
                 let status = room.machine.status(&channel);
                 let there = status.is_some_and(|s| s != Status::Closed);
-                let holds =
-                    act.is_some_and(|a| a.ts >= since && ended_by(&server, &me, &channel, &a));
-                Ok(there.then_some(holds))
+                let last = room.more.ended.get(&channel).copied();
+                let act = act.filter(|a| there && a.ts >= since && Some(a.ts) > last);
+                let act = act.filter(|a| ended_by(&server, &me, &channel, a));
+                if let Some(act) = &act {
+                    room.note(|more| {
+                        more.ended.insert(channel.clone(), act.ts);
+                    })?;
+                }
+                Ok(there.then_some(act.is_some()))
             })
             .await
             .flatten();

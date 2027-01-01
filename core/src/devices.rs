@@ -151,6 +151,9 @@ pub(crate) struct More {
     pub names: BTreeMap<String, String>,
     /// Since when this person is in each, by this clock.
     pub since: BTreeMap<String, i64>,
+    /// The time of the signed action that last ended each: it, or one before
+    /// it, does not end the channel again.
+    pub ended: BTreeMap<String, i64>,
     /// Channels that were to be made, until the server is seen to have them.
     pub making: BTreeSet<String>,
     /// One's own devices that the person was told of.

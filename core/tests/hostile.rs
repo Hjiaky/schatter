@@ -6252,6 +6252,33 @@ mod channels {
         assert!(mo.state.encrypted(&c).is_none());
     }
 
+    /// The action that took somebody out does not do so again once they were
+    /// let in anew, however soon that was.
+    #[tokio::test]
+    async fn a_removal_counts_once() {
+        let server = Shared::start().await;
+        let (mut olivia, mut mo, c) = two(&server).await;
+        let him = [mo.id()];
+        let act = olivia.session().take_out(&c, &him).await.unwrap();
+        olivia.acted(&act).await;
+        mo.until("closed", |p| p.state.channel(&c).is_none()).await;
+        assert_eq!(mo.state.missing().count(), 0);
+        let signed = server.lock().heard.iter().find_map(|f| {
+            let of = f["act"]["id"] == *act;
+            of.then(|| f["act"].clone())
+        });
+        let mut signed = signed.unwrap();
+        signed["user"] = json!(olivia.id());
+        olivia.let_in(&c, &him).await;
+        mo.people(&c, 2).await;
+        let again = json!({"t": "mls_gone", "channel": c, "act": signed});
+        lied(&server, &mut mo, &[again]).await;
+        assert_eq!(mo.state.missing().count(), 1);
+        // His place in the group was not given up for it.
+        mo.again(&server, false).await;
+        mo.people(&c, 2).await;
+    }
+
     /// A server that answers everything written with "too late", names epochs
     /// that never come and gives the same page for ever is asked so often and
     /// no more.
