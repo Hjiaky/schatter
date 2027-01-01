@@ -37,6 +37,10 @@ fn frames() -> Vec<String> {
     let sig = "cd".repeat(64);
     // As long as the shortest sealed text, and sealed for nobody here.
     let sealed = "HyAh".repeat(56);
+    let enc = "c4".repeat(16);
+    let act = format!(
+        r##"{{"user":"{user}","id":"act0000000000000001","ts":5,"act":"{{\"k\":\"channel_delete\",\"id\":\"{enc}\"}}","sig":"{sig}"}}"##
+    );
     let server = format!(
         r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2","guests"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"server_name":48,"reason":200,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8,"card":262144,"card_width":1536,"card_height":512,"cases":200,"items":640,"case_minutes":30,"cases_daily":4,"case_gift":10,"case_craft":10,"commands":8,"command":48}},"member_invites":false,"guests":true,"icon":"aa","desktop":{{"version":"1.0.0"}},"native":{{"version":"0.2.0","linux":{{"url":"/desktop/schatter-native-0.2.0-x86_64.AppImage","sha256":"ab","size":3}}}}}}"##
     );
@@ -175,6 +179,50 @@ fn frames() -> Vec<String> {
         // A conversation that is called a channel, and a statement refused.
         r##"{"t":"channel","channel":{"id":"d","name":"general","kind":"text","position":1,"last_seq":4}}"##.into(),
         r##"{"t":"error","code":"bad_request","message":"Your clock is too far ahead.","ref":"dm_key"}"##.into(),
+        // Encrypted channels: what keeps their groups going.
+        format!(
+            r##"{{"t":"mls_ready","devices":[{{"user":"{user}","key":"{user}","kind":"web","ts":5,"sig":"{sig}","package":"{user}"}}],"channels":[{{"channel":"{enc}","generation":1,"epoch":3,"welcome":true}}]}}"##
+        ),
+        format!(r##"{{"t":"mls_state","channel":"{enc}","generation":1,"epoch":3}}"##),
+        format!(
+            r##"{{"t":"mls_device","user":"{user}","key":"{user}","kind":"web","ts":5,"sig":"{sig}","package":"{user}","gone":true}}"##
+        ),
+        format!(
+            r##"{{"t":"mls_packages","channel":"{enc}","packages":[{{"user":"{user}","package":"AAEC"}}]}}"##
+        ),
+        format!(
+            r##"{{"t":"mls_group","channel":"{enc}","generation":1,"epoch":3,"state":{{"info":"AAEC","tree":"AAEC"}}}}"##
+        ),
+        format!(
+            r##"{{"t":"mls_log","channel":"{enc}","generation":1,"epoch":3,"commits":["AAEC"],"cut":true,"restart":{{"user":"{user}","generation":2,"state":{{"info":"AAEC","tree":"AAEC"}},"sig":"{sig}"}}}}"##
+        ),
+        format!(
+            r##"{{"t":"mls_commit","channel":"{enc}","generation":1,"epoch":3,"commit":"AAEC"}}"##
+        ),
+        format!(
+            r##"{{"t":"mls_welcome","channel":"{enc}","generation":1,"epoch":3,"welcome":"AAEC","tree":"AAEC"}}"##
+        ),
+        format!(
+            r##"{{"t":"mls_due","channel":"{enc}","users":["{user}"],"devices":["{user}"],"act":{act}}}"##
+        ),
+        format!(r##"{{"t":"mls_stale","channel":"{enc}","generation":1,"epoch":3}}"##),
+        format!(
+            r##"{{"t":"mls_restart","channel":"{enc}","user":"{user}","generation":2,"state":{{"info":"AAEC","tree":"AAEC"}},"sig":"{sig}"}}"##
+        ),
+        format!(
+            r##"{{"t":"mls_bad","channel":"{enc}","generation":1,"epoch":3,"hash":"{user}","user":"{user}"}}"##
+        ),
+        format!(r##"{{"t":"mls_gone","channel":"{enc}","act":{act}}}"##),
+        // One of them in the clear, and one sealed.
+        format!(
+            r##"{{"t":"channel","channel":{{"id":"{enc}","name":"plans","kind":"text","last_seq":4}}}}"##
+        ),
+        format!(
+            r##"{{"t":"message","m":{{"seq":5,"id":"msg0000000000000005","channel":"{enc}","author":"{user}","content":"clear","ts":5,"at":6,"sig":"{sig}"}}}}"##
+        ),
+        format!(
+            r##"{{"t":"message","m":{{"seq":6,"id":"msg0000000000000006","channel":"{enc}","author":"{user}","content":"{sealed}","meta":"{{\"enc\":2,\"ep\":3,\"g\":1,\"k\":\"0123456789abcdef0123456789abcdef\"}}","ts":5,"at":6,"sig":"{sig}"}}}}"##
+        ),
         // fix-06: what is signed, with fields that would end a line or are
         // not there.
         format!(
@@ -281,6 +329,25 @@ fn too_large() -> Vec<String> {
             r##"{{"t":"screen_codecs","accepts":[{}]}}"##,
             vec!["\"VP8\""; 5000].join(",")
         ),
+        format!(r##"{{"t":"mls_bad","channel":"c","generation":1,"epoch":1,"hash":"x","user":"{big}"}}"##),
+        format!(
+            r##"{{"t":"mls_due","channel":"c","users":[{}],"devices":[]}}"##,
+            vec!["\"u\""; 500].join(",")
+        ),
+        format!(
+            r##"{{"t":"mls_due","channel":"c","users":[],"devices":[],"act":{{"id":"a","ts":1,"act":"{big}","sig":""}}}}"##
+        ),
+        format!(
+            r##"{{"t":"mls_gone","channel":"c","act":{{"id":"a","ts":1,"act":"{big}","sig":""}}}}"##
+        ),
+        format!(
+            r##"{{"t":"mls_packages","channel":"c","packages":[{}]}}"##,
+            vec![r##"{"user":"u","package":""}"##; 500].join(",")
+        ),
+        format!(
+            r##"{{"t":"mls_ready","devices":[],"channels":[{}]}}"##,
+            vec![r##"{"channel":"c","generation":1,"epoch":1}"##; 5000].join(",")
+        ),
         format!(r##"{{"t":"invite","code":"{big}"}}"##),
         format!(r##"{{"t":"acted","id":"{big}"}}"##),
         format!(
@@ -320,6 +387,9 @@ fn within_bounds(state: &State) {
         total += bytes;
         for m in &log.messages {
             assert!(m.fits(), "a message out of bounds kept");
+            if schatter_proto::is_enc_channel(&m.channel) {
+                assert!(m.content.is_empty(), "shown though nothing opened it");
+            }
             assert!(m.reactions.len() <= state::MAX_REACTIONS);
             for (i, r) in m.reactions.iter().enumerate() {
                 assert!(!r.e.is_empty() && r.e.len() <= state::MAX_EMOJI && r.n > 0);
@@ -486,8 +556,28 @@ fn every_kind_of_frame_is_read() {
         "layers_wanted",
         "layer_shown",
         "line",
+        "mls_ready",
+        "mls_state",
+        "mls_device",
+        "mls_packages",
+        "mls_group",
+        "mls_log",
+        "mls_commit",
+        "mls_welcome",
+        "mls_due",
+        "mls_stale",
+        "mls_restart",
+        "mls_bad",
+        "mls_gone",
     ] {
         assert!(kinds.iter().any(|k| k == kind), "no line for {kind}");
+    }
+    // What the session alone says is not taken from a server.
+    for lie in [
+        r#"{"t":"encrypted","e":"trouble","why":"locked"}"#,
+        r#"{"t":"mls","e":1}"#,
+    ] {
+        assert_eq!(Frame::parse(lie), Ok(Frame::Unknown));
     }
     // What a later version adds is skipped, not refused.
     assert_eq!(

@@ -43,6 +43,8 @@ fuzz_target!(|i: Input| {
         files: vec![],
         verified: false,
         seal: Default::default(),
+        shut: None,
+        epoch: None,
     };
     if let Some(n) = i.signer {
         let p = person(n);

@@ -23,7 +23,9 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::address::Address;
+use crate::devices::Devices;
 use crate::dm::{Packed, Pins, Purpose, Seals, Vault};
+use crate::enc::{Enc, Unsent, Wish, Written};
 use crate::error::{Error, Result, brief};
 use crate::identity::{Identity, random_hex};
 use crate::verify;
@@ -52,6 +54,10 @@ pub struct Options {
     /// Whom nothing is written to in the clear any more: one for the whole
     /// program, kept between its runs. See [`Pins`].
     pub pins: Pins,
+    /// Where the keys of encrypted channels are kept: one for the whole
+    /// program. Without it the server tells of no such channel, and nothing
+    /// goes into one.
+    pub devices: Option<Devices>,
     pub timeouts: Timeouts,
 }
 
@@ -89,6 +95,7 @@ impl Options {
             expect_server: None,
             extra_roots: Vec::new(),
             pins: Pins::new(),
+            devices: None,
             timeouts: Timeouts::default(),
         }
     }
@@ -139,7 +146,7 @@ const MAX_QUEUED: usize = MAX_FRAME;
 /// holds at most 100; what a frame lists beyond this is not checked, and so
 /// passed on as nobody's word but the server's, so that one frame cannot
 /// ask for a hundred thousand checks.
-const MAX_CHECKED: usize = 1000;
+pub(crate) const MAX_CHECKED: usize = 1000;
 /// Messages whose channel is remembered, so that the list of who reacted
 /// to one can be checked.
 const MAX_CHANNELS_SEEN: usize = 4096;
@@ -156,6 +163,8 @@ struct Shared {
     peer: SocketAddr,
     /// What seals and opens its conversations.
     vault: Arc<Vault>,
+    /// Whether the program keeps keys of encrypted channels.
+    device: bool,
 }
 
 /// A connected, logged-in session. Dropping it (and every [`Handle`] made
@@ -180,6 +189,8 @@ struct Queued {
 pub struct Handle {
     shared: Arc<Shared>,
     requests: mpsc::Sender<Request>,
+    /// What is asked of encrypted channels.
+    wishes: mpsc::Sender<Wish>,
 }
 
 impl Session {
@@ -280,8 +291,11 @@ impl Session {
             server_id: info.id,
             peer,
             vault,
+            device: options.devices.is_some(),
         });
         let (requests, request_rx) = mpsc::channel(QUEUE);
+        let (wishes, wish_rx) = mpsc::channel(QUEUE);
+        let enc = Enc::new(identity, &shared.server_id, options.devices.clone(), &ready);
         // The others learn that this identity can open what is sealed. Said
         // once: the server keeps it, and a session that has it already
         // says nothing.
@@ -297,11 +311,11 @@ impl Session {
         let task = tokio::spawn(run(
             ws,
             shared.clone(),
-            request_rx,
+            (request_rx, wish_rx),
             event_tx,
             queued.clone(),
             t,
-            (shelf, seen),
+            (shelf, seen, enc),
         ));
         tokio::spawn(async move {
             if task.await.is_err_and(|e| e.is_panic()) {
@@ -311,7 +325,11 @@ impl Session {
         });
         Ok((
             Session {
-                handle: Handle { shared, requests },
+                handle: Handle {
+                    shared,
+                    requests,
+                    wishes,
+                },
                 events,
                 queued,
             },
@@ -387,6 +405,10 @@ impl Handle {
     /// Into a conversation it goes sealed as soon as the other person is
     /// known to be able to open it, and from then on always
     /// ([`crate::dm`]). So do an edit and an ephemeral message.
+    ///
+    /// Into an encrypted channel it always goes sealed, and waits for that
+    /// where the channel is not ready ([`crate::enc`]): whether it went out is
+    /// heard as of every message. So do the other two.
     pub async fn say(&self, channel: &str, content: &str, meta: Option<&str>) -> Result<String> {
         let id = new_id()?;
         self.say_as(&id, channel, content, meta).await?;
@@ -408,6 +430,11 @@ impl Handle {
         check_line(channel)?;
         if let Some(meta) = meta {
             check_line(meta)?;
+        }
+        if proto::is_enc_channel(channel) {
+            return self
+                .seal(Written::Message, channel, &id, content, meta)
+                .await;
         }
         let sealed = self
             .shared
@@ -445,6 +472,10 @@ impl Handle {
         check_line(id)?;
         if let Some(meta) = meta {
             check_line(meta)?;
+        }
+        if proto::is_enc_channel(channel) {
+            check_id(id)?;
+            return self.seal(Written::Edit, channel, id, content, meta).await;
         }
         let ts = now_ms();
         let sealed = self
@@ -579,6 +610,13 @@ impl Handle {
         if !(eph::MIN_TTL..=eph::MAX_TTL).contains(&ttl) {
             return Err(Error::Invalid("how long it is shown"));
         }
+        if proto::is_enc_channel(channel) {
+            if !files.is_empty() {
+                return Err(Error::Unsealed);
+            }
+            let what = Written::Ephemeral(ttl);
+            return self.seal(what, channel, id, content, None).await;
+        }
         let (content, meta) = self
             .shared
             .vault
@@ -704,6 +742,167 @@ impl Handle {
         };
         self.request(request).await
     }
+}
+
+/// Encrypted channels ([`crate::enc`]). Each of these only says what is
+/// wanted. Those that give an id back are answered like an action, with
+/// `acted` or with an `error` that refers to it, whose `code` is one of
+/// `enc_not_now`, `enc_no_device` and `enc_closed` where it came to nothing
+/// here, or the server's own.
+impl Handle {
+    async fn wish(&self, wish: Wish) -> Result<()> {
+        if !self.shared.device {
+            return Err(Error::NoDevice);
+        }
+        self.wishes.send(wish).await.map_err(|_| Error::Closed)
+    }
+
+    /// Something written, for an encrypted channel. What cannot go there is
+    /// refused at once, as far as that can be seen from here.
+    async fn seal(
+        &self,
+        what: Written,
+        channel: &str,
+        id: &str,
+        text: &str,
+        meta: Option<&str>,
+    ) -> Result<()> {
+        if text.chars().count() > crate::dm::MAX_CHARS {
+            return Err(Error::Invalid("more than a message holds"));
+        }
+        let map = meta.map(|m| schatter_mls::seal::object(m).unwrap_or_default());
+        if map.is_some_and(|m| m.contains_key("files") || m.contains_key("game")) {
+            return Err(Error::Unsealed);
+        }
+        self.wish(Wish::Say(Unsent {
+            id: id.to_owned(),
+            channel: channel.to_owned(),
+            meta: meta.map(str::to_owned),
+            text: text.to_owned(),
+            what,
+            sent: None,
+        }))
+        .await
+    }
+
+    async fn press(&self, channel: &str, wish: impl FnOnce(String) -> Wish) -> Result<String> {
+        if !proto::is_enc_channel(channel) {
+            return Err(Error::Invalid("not an encrypted channel"));
+        }
+        let act = new_id()?;
+        self.wish(wish(act.clone())).await?;
+        Ok(act)
+    }
+
+    /// Makes an encrypted text channel with this person alone in it, its
+    /// keeper. Gives the action's id and the channel's.
+    pub async fn create_encrypted(&self, name: &str) -> Result<(String, String)> {
+        check_line(name)?;
+        let channel = schatter_mls::machine::new_channel().map_err(|_| Error::Random)?;
+        let (id, name) = (channel.clone(), name.to_owned());
+        let act = self
+            .press(&channel, |act| Wish::Create {
+                act,
+                channel: id,
+                name,
+            })
+            .await?;
+        Ok((act, channel))
+    }
+
+    /// A keeper lets people in, with all their devices.
+    pub async fn let_in(&self, channel: &str, users: &[String]) -> Result<String> {
+        let users = people(users)?;
+        let id = channel.to_owned();
+        self.press(channel, |act| Wish::LetIn {
+            act,
+            channel: id,
+            users,
+        })
+        .await
+    }
+
+    /// A keeper takes people out. Not themselves: see [`Handle::leave_channel`].
+    pub async fn take_out(&self, channel: &str, users: &[String]) -> Result<String> {
+        let users = people(users)?;
+        let id = channel.to_owned();
+        self.press(channel, |act| Wish::TakeOut {
+            act,
+            channel: id,
+            users,
+        })
+        .await
+    }
+
+    /// A keeper says who the keepers are from now on, all of them.
+    pub async fn name_keepers(&self, channel: &str, keepers: &[String]) -> Result<String> {
+        let keepers = people(keepers)?;
+        let id = channel.to_owned();
+        self.press(channel, |act| Wish::Keepers {
+            act,
+            channel: id,
+            keepers,
+        })
+        .await
+    }
+
+    /// A keeper repairs a broken channel: it begins anew with those of
+    /// [`crate::wire::Encrypted::repair`] but for `without`.
+    pub async fn restart(&self, channel: &str, without: &[String]) -> Result<String> {
+        let without = without.to_vec();
+        let id = channel.to_owned();
+        self.press(channel, |act| Wish::Restart {
+            act,
+            channel: id,
+            without,
+        })
+        .await
+    }
+
+    /// Leaves a channel. Once the server has taken it, all that this device
+    /// could read there is gone.
+    pub async fn leave_channel(&self, channel: &str) -> Result<String> {
+        let id = channel.to_owned();
+        self.press(channel, |act| Wish::Leave { act, channel: id })
+            .await
+    }
+
+    /// The person has looked at who is new
+    /// ([`crate::wire::Access::Unproven`]) and says that it is right.
+    pub async fn accept(&self, channel: &str) -> Result<()> {
+        let id = channel.to_owned();
+        self.press(channel, |_| Wish::Accept { channel: id })
+            .await
+            .map(drop)
+    }
+
+    /// Lets go of a channel that is missing or closed, with all that could be
+    /// read there.
+    pub async fn forget_channel(&self, channel: &str) -> Result<()> {
+        let id = channel.to_owned();
+        self.press(channel, |_| Wish::Forget { channel: id })
+            .await
+            .map(drop)
+    }
+
+    /// Takes one of one's own devices back, by [`crate::wire::Gadget::key`].
+    pub async fn remove_device(&self, key: &str) -> Result<()> {
+        if !proto::is_hex(key, 64) {
+            return Err(Error::Invalid("not a device"));
+        }
+        self.wish(Wish::RemoveDevice {
+            key: key.to_owned(),
+        })
+        .await
+    }
+}
+
+fn people(users: &[String]) -> Result<Vec<String>> {
+    let fits = (1..=schatter_mls::rules::MAX_PEOPLE).contains(&users.len());
+    if !fits || !users.iter().all(|u| proto::is_hex(u, 64)) {
+        return Err(Error::Invalid("the people"));
+    }
+    Ok(users.to_vec())
 }
 
 impl Handle {
@@ -924,7 +1123,7 @@ fn check_id(id: &str) -> Result<()> {
 }
 
 /// The clock, held to what a server takes.
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -1020,12 +1219,13 @@ async fn next_frame(ws: &mut Ws, within: Duration) -> Result<Frame> {
 async fn run(
     mut ws: Ws,
     shared: Arc<Shared>,
-    mut requests: mpsc::Receiver<Request>,
+    (mut requests, mut wishes): (mpsc::Receiver<Request>, mpsc::Receiver<Wish>),
     events: mpsc::Sender<(Event, usize)>,
     queued: Arc<Queued>,
     t: Timeouts,
-    (mut shelf, mut seen): (Shelf, Seen),
+    (mut shelf, mut seen, mut enc): (Shelf, Seen, Enc),
 ) {
+    enc.start().await;
     let mut ping = tokio::time::interval(t.ping);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut unreadable = 0u32;
@@ -1034,17 +1234,38 @@ async fn run(
     // When the server was last heard from: anything counts, a pong too.
     let mut heard = tokio::time::Instant::now();
     let mut paused = false;
-    let closed = loop {
+    let closed = 'session: loop {
+        // What encrypted channels have to send and to tell, in that order:
+        // it is written down by now.
+        while let Some(frame) = enc.send.pop_front() {
+            if !crate::dm::leaves(&frame) {
+                continue;
+            }
+            let text = WsMessage::Text(frame.to_string().into());
+            if let Err(closed) = write(&mut ws, text, t.idle).await {
+                break 'session closed;
+            }
+        }
+        while !enc.tell.is_empty()
+            && let Ok(room) = events.try_reserve()
+        {
+            if let Some(frame) = enc.tell.pop_front() {
+                room.send((Event::Frame(frame), 0));
+            }
+        }
         // While what was read is not taken, nothing more is: the queue is
         // bounded in bytes, not only in frames. What the server says
         // meanwhile waits on the network, so its silence is not counted.
-        let reading = queued.bytes.load(Ordering::Relaxed) < MAX_QUEUED && events.capacity() > 0;
+        let reading = queued.bytes.load(Ordering::Relaxed) < MAX_QUEUED
+            && events.capacity() > 0
+            && enc.tell.is_empty();
         if !reading {
             paused = true;
         } else if paused {
             paused = false;
             heard = tokio::time::Instant::now();
         }
+        let rest = enc.rest();
         tokio::select! {
             _ = tokio::time::sleep_until(heard + t.idle), if reading => break Closed::Silent,
             _ = queued.taken.notified(), if !reading => continue,
@@ -1095,7 +1316,13 @@ async fn run(
                         // A server that names another id than the one it
                         // proved is no longer the one that was let in.
                         ends = matches!(event, Event::Forged { what: "server", .. });
-                        event
+                        match event {
+                            Event::Frame(frame) => match enc.heard(frame).await {
+                                Some(frame) => Event::Frame(frame),
+                                None => continue,
+                            },
+                            event => event,
+                        }
                     }
                     Err(why) => {
                         unreadable += 1;
@@ -1128,10 +1355,17 @@ async fn run(
                 // Every handle is gone: nobody is left to speak or listen.
                 let Some(request) = request else { break Closed::Local };
                 tables.asked(&request);
+                let Some(request) = enc.leaving(request) else { continue };
+                // Not all that is sent comes by way of `Handle::request`.
+                if !crate::dm::leaves(&request) { continue }
                 let Ok(text) = serde_json::to_string(&request) else { continue };
                 if let Err(closed) = write(&mut ws, WsMessage::Text(text.into()), t.idle).await {
                     break closed;
                 }
+            }
+            Some(wish) = wishes.recv() => enc.wish(wish).await,
+            _ = tokio::time::sleep(rest.unwrap_or_default()), if rest.is_some() => {
+                enc.tick().await;
             }
             _ = ping.tick() => {
                 if let Err(closed) = write(&mut ws, WsMessage::Ping(Default::default()), t.idle).await {

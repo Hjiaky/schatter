@@ -747,9 +747,8 @@ impl Conn {
         if !change.let_in.is_empty() || keepers.is_some() {
             active(me)?;
         }
-        self.mls_reason(me, &change, keeper, due, &new)?;
-        if change.joined {
-            let room = self.budgets.mls_joins.take(channel);
+        if self.mls_reason(me, &change, keeper, due, &new)? {
+            let room = self.budgets.mls_joins.take(channel, commit.len());
             room.then_some(())
                 .ok_or_else(|| Reject::new("rate_limited", "Slow down a little."))?;
         }
@@ -811,7 +810,8 @@ impl Conn {
 
     /// Whether what a commit did has a reason (§9, 3, 5 and 9). That a
     /// keeper alone lets people in and names keepers, and that whoever came
-    /// by themselves was in already, is looked at with the commit.
+    /// by themselves was in already, is looked at with the commit. Returns
+    /// whether it is one that nobody asked for and no keeper made.
     fn mls_reason(
         &self,
         me: &Member,
@@ -819,7 +819,7 @@ impl Conn {
         keeper: bool,
         due: bool,
         list: &BTreeSet<String>,
-    ) -> Reply {
+    ) -> Reply<bool> {
         let app = &self.app;
         for device in &change.added {
             let known = app.db.mls_device(&device.key)?;
@@ -832,19 +832,18 @@ impl Conn {
         for user in &change.let_in {
             self.mls_no_guest(user)?;
         }
+        let mut unasked = change.joined || (!keeper && !change.added.is_empty());
         for device in &change.removed {
-            let may = keeper
-                || device.user == me.id
-                || !list.contains(&device.user)
-                || app.db.mls_device(&device.key)?.is_none();
-            if !may {
+            let gone = !list.contains(&device.user) || app.db.mls_device(&device.key)?.is_none();
+            if !(keeper || gone || device.user == me.id) {
                 return Err(Reject::bad("There is no reason to take that device out."));
             }
+            unasked |= !keeper && !gone;
         }
         if change.is_empty() && !due {
             return Err(Reject::bad("There is no reason for that yet."));
         }
-        Ok(())
+        Ok(unasked)
     }
 
     /// Pays for what goes out to everyone in the channel.

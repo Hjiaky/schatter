@@ -1,6 +1,6 @@
 # Design: encrypted channels and calls
 
-Status: decided on 2027-01-01 (§13). Packages F (the crate `mls/`) and S (the server) of §12 are built; a
+Status: decided on 2027-01-01 (§13). Packages F (the crate `mls/`), S (the server) and C (the core) of §12 are built; a
 server lists `mls` only when it is started with `--trial-encrypted-channels`. Everything is built on the branch
 `claude/channel-e2ee` until the operator says otherwise.
 The frames as they are: [ARCHITECTURE.md](../ARCHITECTURE.md#encrypted-channels-a-trial). Where
@@ -527,7 +527,7 @@ server's check is a courtesy to honest clients, and a hostile server gets past n
 | commits kept | 500, 90 days, 16 MB a channel | a commit is 9 to 20 kB in a settled group |
 | welcomes waiting | one for each device and channel, 90 days; their trees count towards the 16 MB | past that the oldest go, and that device joins by itself |
 | commits that let in, take out or are due | 20 at once and one every 10 seconds, a member | each costs the server about 10 ms at 200 devices, up to 36 ms right after everyone was added, and everyone else as much |
-| commits for joining by oneself or beginning a call | for each channel 10 at once and one every 10 minutes, a member with all devices; over all channels 60 at once and one every 30 seconds | or one member alone pushes the log past 500 and cuts off who is offline: at this rate that takes more than three days, and nine hours with commits of 256 kB, 64 of which are the 16 MB. A new device of somebody in 20 channels is in all of them in a minute or two. If a call's is refused, it goes on with the key there is |
+| commits for joining by oneself or beginning a call | 5 at once and one every 10 minutes, a member | or one member alone pushes the log past 500 and cuts off who is offline: at this rate that takes three days, and ten hours with commits of 256 kB, 64 of which are the 16 MB. If a call's is refused, it goes on with the key there is |
 | `mls_device`, `mls_device_del` | 10 at once and 10 a day each, a member, key packages among them | each new device joins groups, each removed one makes others commit |
 | `mls_bad` | 5 at once and one a minute, a member | keepers are told |
 | `mls_group`, `mls_log` | the budget for history, by bytes | a joiner's state is 0.55 MB at 200 |
@@ -697,7 +697,7 @@ The server in memory is `schatter_mls::testing`, behind the feature `testing`. S
 | **F** | Foundation | the crate `mls/`, with no network, files or clock of its own: device credentials; the rules of §9; **the state machine** (keep, follow, commit, join again, restart), which takes frames and time and gives back frames, keys and what to store; the keys and their names, the edit's key; sealing (moved out of `core/src/dm.rs`, used by both); the exit's list of frames (§4.6); the restart's format; the interface to a store; the WASM build. Also the strings in `proto/`, the frames of §9 in ARCHITECTURE.md, the words in `client/src/locales`, the lock files, CI for the WASM. **Published vectors** for bytes and for the rules: commits with whether each is allowed. A small server in memory, which its own tests need | decisions |
 | **S** | Server. **Built**, for text | devices, groups, log, welcomes, `mls_due`, the line for joining again, budgets, "see" and "read", `enc: 2` in messages, a schema version | F |
 | **C** | Core | the state machine in a session; the exit in `Vault::guard`; `Handle::say` and history as with conversations; a store on disk | F; merged after S |
-| **W** | Web and desktop (built) | the same machine from WASM, in a worker; the exit in `send`; IndexedDB; the interface | F; merged after S |
+| **W** | Web and desktop | the same machine from WASM, in a worker; the exit in `send`; IndexedDB; the interface | F; merged after S |
 | **N** | Native | interface, sealing the store | C |
 | **A** | Android | interface, Keystore, its door to the core | C |
 | **H** | Hostile tests, fuzzing | `protocol.rs`, `hostile.rs`, `damaged.rs`, `e2e/hostile.mjs`, the exit in both clients; fuzz targets for commits, welcomes, group infos and sealed messages; a server that forks, holds back, swaps, replays and is set back | F; grows with S, C, W |
@@ -713,7 +713,6 @@ server in memory. S is merged before C and W, and both are tested against it onc
 against C's interface and are merged after it. The server lists the feature `mls` only when
 
 - S, C, W, N, A and H are in, so that nobody can make a channel that some of our own clients cannot open;
-- what reads commits, welcomes, group infos and key packages in the server was fuzzed (H);
 - CI has a test that takes a group of the last pinned OpenMLS version, with its stored state, through a
   restart into the next one, and every message opens on both sides of it.
 

@@ -32,6 +32,20 @@ fn strangers_stay_strangers() {
         strangers: vec![user(4)],
     };
     assert_eq!(w.status(2), Some(unproven.clone()));
+    // A yes while something else is on the screen is none to them.
+    w.server.lie(
+        2,
+        Frame::MlsState(Head {
+            channel: c.clone(),
+            generation: 1,
+            epoch: 0,
+            welcome: false,
+        }),
+    );
+    let frame = w.server.next(2).unwrap();
+    let _ = w.devs[2].machine.take(frame, w.now);
+    assert!(matches!(w.status(2), Some(Status::Broken { .. })));
+    let _ = w.devs[2].machine.accept(&c, w.now);
     // Once more, and nobody has looked at the list yet.
     w.offline(2);
     let out = w.devs[0]
@@ -635,4 +649,16 @@ fn a_puppet_is_named_after_a_reload() {
             strangers: vec![user(9)]
         })
     );
+}
+
+/// What is sealed opens, or is not sealed: a text nobody could open is not
+/// sent. (Found by `fuzz-mls`, `message`.)
+#[test]
+fn what_is_sealed_opens() {
+    let mut w = World::with(&[1]);
+    let long = format!(r#"{{"at":["{}"]}}"#, "x".repeat(4090));
+    for (meta, text) in [(None, "a\0b"), (Some(long.as_str()), "x")] {
+        let sealed = w.seal(0, What::Message, ID, meta, text);
+        assert_eq!(sealed, Err(NotSealed::Invalid));
+    }
 }

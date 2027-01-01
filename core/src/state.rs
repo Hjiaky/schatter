@@ -11,11 +11,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use schatter_proto::is_enc_channel;
+
 use crate::dm::Seal;
 use crate::verify;
 use crate::wire::{
-    Channel, ChannelKind, Dm, FileRef, Frame, Group, MAX_GROUPS, Member, Message, ReactionCount,
-    Ready, ServerInfo, VoiceState,
+    Access, Broken, Channel, ChannelKind, Dm, Encrypted, FileRef, Frame, Gadget, Group, Line,
+    MAX_GROUPS, Member, Message, News, ReactionCount, Ready, ServerInfo, Shut, VoiceState,
 };
 pub use crate::wire::{MAX_EMOJI, MAX_REACTIONS};
 
@@ -51,6 +53,8 @@ pub const MAX_MEMBERS_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_VOICE_BYTES: usize = 64 * 1024 * 1024;
 /// Removals a log remembers ([`Log::removed`]).
 pub const MAX_REMOVED: usize = 64;
+/// Lines kept of an encrypted channel, the last ones ([`State::lines`]).
+pub const MAX_LINES: usize = 100;
 
 /// What a frame changed, so that only that is drawn again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -105,6 +109,15 @@ pub struct Removed {
     pub signed: bool,
 }
 
+/// What is known of an encrypted channel beside what every channel has.
+#[derive(Debug, Clone, PartialEq)]
+struct Kept {
+    is: Encrypted,
+    lines: Vec<Line>,
+    /// More unread messages than were looked at for who they call.
+    more: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
     pub me: Member,
@@ -120,6 +133,11 @@ pub struct State {
     pub file_key: String,
     /// Which conversations are sealed ([`State::seals`]).
     seals: Option<crate::dm::Seals>,
+    /// The encrypted channels this device has to do with, as the session
+    /// says: no more than it keeps.
+    encrypted: BTreeMap<String, Kept>,
+    /// This person's own devices on this server, this one among them.
+    pub devices: Vec<Gadget>,
     logs: HashMap<String, Log>,
     /// The channels whose logs were opened ([`State::use_log`]) or paged,
     /// the longest ago first; only channels that have a log.
@@ -146,6 +164,8 @@ impl State {
             voice: BTreeMap::new(),
             file_key: String::new(),
             seals: None,
+            encrypted: BTreeMap::new(),
+            devices: Vec::new(),
             logs: HashMap::new(),
             log_use: Vec::new(),
             former: HashMap::new(),
@@ -175,9 +195,16 @@ impl State {
         self.me.dm_key = None;
         self.server = ready.server;
         let mut seen = HashSet::new();
+        // The first `ready` of a connection cannot name the encrypted ones
+        // yet: they stay until the session says what became of them.
+        let encrypted = &self.encrypted;
+        let stay = std::mem::take(&mut self.channels)
+            .into_iter()
+            .filter(|c| encrypted.get(&c.id).is_some_and(|e| is_there(&e.is)));
         self.channels = ready
             .channels
             .into_iter()
+            .chain(stay)
             .filter(|c| c.fits() && seen.insert(c.id.clone()))
             .take(MAX_CHANNELS)
             .collect();
@@ -310,6 +337,145 @@ impl State {
         self.dms.iter().find(|d| d.channel == channel)?;
         let of = |seals: &crate::dm::Seals| seals.of(channel);
         Some(self.seals.as_ref().and_then(of).unwrap_or(false))
+    }
+
+    /// How an encrypted channel stands, also one that is gone, with the reason
+    /// ([`Access::Closed`], [`Encrypted::missing`]), and over a lost
+    /// connection: it stays until the server has said which there are. `None`
+    /// for one this person was never in, for every other channel, and where
+    /// this program keeps no keys ([`schatter_proto::is_enc_channel`] tells
+    /// one from the other). What a program does when the open one goes: see
+    /// [`Encrypted`].
+    pub fn encrypted(&self, channel: &str) -> Option<&Encrypted> {
+        self.encrypted.get(channel).map(|e| &e.is)
+    }
+
+    /// The encrypted channels that are missing ([`Encrypted::missing`]). They
+    /// are not among [`State::channels`].
+    pub fn missing(&self) -> impl Iterator<Item = &Encrypted> {
+        self.encrypted.values().map(|e| &e.is).filter(|e| e.missing)
+    }
+
+    /// The lines between the messages of an encrypted channel, oldest first:
+    /// who came, went, or uses a new device, since the program was started.
+    /// One that belongs before what is known of the log is left out until
+    /// that is read.
+    pub fn lines(&self, channel: &str) -> Vec<Line> {
+        let Some(kept) = self.encrypted.get(channel) else {
+            return Vec::new();
+        };
+        let log = self.logs.get(channel);
+        let more = log.is_some_and(|l| l.more_before);
+        let all = kept.lines.iter().cloned().map(|mut line| {
+            if let (Some(epoch), Some(log)) = (line.epoch, log) {
+                let before = log.messages.iter().filter(|m| m.epoch < Some(epoch));
+                let before = before.filter(|m| m.epoch.is_some() && m.verified);
+                line.after = before.map(|m| m.seq).max().unwrap_or(0);
+            }
+            line
+        });
+        all.filter(|l| l.after > 0 || !more).collect()
+    }
+
+    /// Whether there may be more mentions in an encrypted channel than its
+    /// [`Channel::mentions`] says: to be shown as "200+".
+    pub fn more_mentions(&self, channel: &str) -> bool {
+        self.encrypted.get(channel).is_some_and(|e| e.more)
+    }
+
+    /// What a session says of encrypted channels.
+    fn news(&mut self, news: &News) -> Changed {
+        let mut changed = Changed::default();
+        match news {
+            News::Channel(is) => {
+                let id = is.channel.clone();
+                if !is_there(is) {
+                    // Its row went with the server's word that it is gone, or
+                    // goes now.
+                    if is.missing {
+                        self.channels.retain(|c| c.id != id);
+                        self.logs.remove(&id);
+                    } else if is.access == (Access::Closed { why: None })
+                        && !self.channels.iter().any(|c| c.id == id)
+                    {
+                        self.encrypted.remove(&id);
+                        changed.channels = true;
+                        return changed;
+                    }
+                }
+                let room = self.encrypted.len() < MAX_CHANNELS;
+                match self.encrypted.get_mut(&id) {
+                    Some(kept) => kept.is = is.clone(),
+                    None if room => {
+                        let kept = Kept {
+                            is: is.clone(),
+                            lines: Vec::new(),
+                            more: false,
+                        };
+                        self.encrypted.insert(id, kept);
+                    }
+                    None => {}
+                }
+                changed.channels = true;
+            }
+            News::Line { channel, line } => {
+                let after = self.channel(channel).map_or(0, |c| c.last_seq);
+                if let Some(kept) = self.encrypted.get_mut(channel) {
+                    if kept.lines.len() >= MAX_LINES {
+                        kept.lines.remove(0);
+                    }
+                    kept.lines.push(Line {
+                        after,
+                        ..line.clone()
+                    });
+                    changed.messages = true;
+                }
+            }
+            News::Opened { channel, messages } => {
+                if let Some(log) = self.logs.get_mut(channel) {
+                    for m in messages {
+                        let held = log.messages.iter_mut().find(|held| held.id == m.id);
+                        // Not one that was edited since it was asked for.
+                        if let Some(held) = held.filter(|h| h.sig == m.sig && h.edit == m.edit) {
+                            let reactions = std::mem::take(&mut held.reactions);
+                            *held = m.clone();
+                            held.reactions = reactions;
+                            changed.messages = true;
+                        }
+                    }
+                    self.settle(channel);
+                }
+            }
+            News::Unread {
+                channel,
+                mentions,
+                more,
+            } => {
+                if let Some(c) = self.channels.iter_mut().find(|c| c.id == *channel) {
+                    c.mentions = c.mentions.saturating_add(*mentions);
+                    changed.channels = true;
+                }
+                if let Some(kept) = self.encrypted.get_mut(channel) {
+                    kept.more = *more;
+                }
+            }
+            News::Devices { devices, .. } => {
+                self.devices.clone_from(devices);
+                changed.server = true;
+            }
+            // Nothing can be read or written there until a connection that
+            // finds its keys.
+            News::Trouble { .. } => {
+                for kept in self.encrypted.values_mut() {
+                    kept.is.access = Access::Broken {
+                        why: Broken::Storage,
+                    };
+                    changed.channels = true;
+                }
+            }
+            News::NoDevice { .. } => {}
+        }
+        changed
     }
 
     /// The messages known of a channel.
@@ -473,6 +639,7 @@ impl State {
                     .sort_by(|a, b| (a.position, &a.id).cmp(&(b.position, &b.id)));
                 changed.channels = true;
             }
+            Frame::Encrypted(news) => return self.news(news),
             Frame::ChannelDeleted { id } => {
                 // One nobody here has changes nothing, and says so.
                 let known = self.channels.len();
@@ -512,6 +679,9 @@ impl State {
                 changed.voice = true;
             }
             Frame::Read { channel, seq } => {
+                if let Some(kept) = self.encrypted.get_mut(channel) {
+                    kept.more = false;
+                }
                 if let Some(c) = self.channels.iter_mut().find(|c| c.id == *channel) {
                     c.read_seq = Some(*seq);
                     c.mentions = 0;
@@ -641,12 +811,18 @@ impl State {
                     // What was signed is what came. What is read is what
                     // was inside, if it is this author's.
                     m.seal = Seal::Plain;
-                    if crate::dm::is_sealed(meta.as_deref()) {
+                    let encrypted = is_enc_channel(channel);
+                    if encrypted || crate::dm::is_sealed(meta.as_deref()) {
                         match opened.as_ref().filter(|o| o.author == m.author) {
                             Some(opened) => {
                                 m.content = opened.content.clone();
                                 m.meta = opened.meta.clone();
                                 m.seal = Seal::Open;
+                                m.shut = None;
+                            }
+                            None if encrypted => {
+                                let why = m.shut.unwrap_or(Shut::Damaged);
+                                crate::enc::close(m, why);
                             }
                             None => crate::dm::shut(m),
                         }
@@ -761,6 +937,9 @@ impl State {
         let Some(log) = self.logs.get_mut(channel) else {
             return;
         };
+        if is_enc_channel(channel) {
+            in_order(log);
+        }
         log.bytes = log.messages.iter().map(weigh).sum();
         if log.bytes > MAX_LOG_BYTES {
             let went_back = back.unwrap_or(log.more_after);
@@ -814,14 +993,40 @@ impl State {
     }
 }
 
+/// Whether an encrypted channel has its place in the list: one that is closed
+/// or missing has not.
+fn is_there(is: &Encrypted) -> bool {
+    !is.missing && !matches!(is.access, Access::Closed { .. })
+}
+
+/// Closes what stands in an encrypted channel where it cannot: a message
+/// written in an earlier stretch of its life than one before it was put there
+/// later, by somebody who had an old key (§4.4 of the design). Looked at
+/// anew whenever the log changes, since the older page may come last.
+fn in_order(log: &mut Log) {
+    let sound = |m: &&mut Message| m.verified && m.epoch.is_some();
+    let mut highest = None;
+    for m in log.messages.iter_mut().filter(sound) {
+        if m.epoch < highest {
+            crate::enc::close(m, Shut::Old);
+        } else {
+            highest = m.epoch;
+        }
+    }
+}
+
 /// Puts a message where its `seq` says; one that is there already (by id)
 /// is replaced, so a message heard live and again in a page is one.
 fn insert(log: &mut Log, mut m: Message) {
     m.mend();
     // A session opened it or said that it does not open. Whoever hands this
     // frames may not be one: what is sealed is not kept as a text.
-    if m.seal == Seal::Plain && crate::dm::is_sealed(m.meta.as_deref()) {
-        crate::dm::shut(&mut m);
+    if m.seal == Seal::Plain {
+        if is_enc_channel(&m.channel) {
+            crate::enc::close(&mut m, Shut::Form);
+        } else if crate::dm::is_sealed(m.meta.as_deref()) {
+            crate::dm::shut(&mut m);
+        }
     }
     if let Some(at) = log.messages.iter().position(|known| known.id == m.id) {
         log.messages.remove(at);
@@ -1035,6 +1240,8 @@ mod tests {
             files: vec![],
             verified: false,
             seal: Seal::Plain,
+            shut: None,
+            epoch: None,
         };
         m.verified = verify::message(SERVER, &m);
         m
@@ -1172,6 +1379,91 @@ mod tests {
         assert_eq!(listed(&state), ["one", "two"]);
         state.apply(&Frame::Ready(Box::new(next)));
         assert!(state.dms.is_empty());
+    }
+
+    /// A line stands before the messages of the stretch it began, wherever
+    /// the log is read, and there are only so many.
+    #[test]
+    fn a_line_stands_between_the_messages_it_belongs_to() {
+        use crate::wire::{Line, What};
+        let me = Identity::generate("Olivia").unwrap();
+        let c = "ab".repeat(16);
+        let mut first = ready(&me);
+        first.channels = vec![channel(&c, ChannelKind::Text, 1)];
+        let mut state = State::new(first.clone());
+        let is = Encrypted {
+            channel: c.clone(),
+            name: "plans".into(),
+            access: Access::Open,
+            missing: false,
+            readers: Vec::new(),
+            code: String::new(),
+            keeper: false,
+            waiting: Vec::new(),
+            repair: Vec::new(),
+        };
+        let news = |news| Frame::Encrypted(Box::new(news));
+        state.apply(&news(News::Channel(is.clone())));
+        let at = |epoch| {
+            Some(schatter_mls::At {
+                generation: 1,
+                epoch,
+            })
+        };
+        let line = |epoch| {
+            news(News::Line {
+                channel: c.clone(),
+                line: Line {
+                    at: 1,
+                    after: 0,
+                    epoch: at(epoch),
+                    what: What::Missed,
+                },
+            })
+        };
+        let page = |from: i64, more| {
+            let messages = (from..from + 3).map(|seq| {
+                let mut m = message(&me, &c, seq, "x");
+                // Three of each stretch.
+                (m.seal, m.epoch) = (Seal::Open, at(seq.cast_unsigned() / 3));
+                m
+            });
+            Frame::History {
+                channel: c.clone(),
+                messages: messages.collect(),
+                more,
+                more_after: false,
+            }
+        };
+        state.apply(&page(6, true));
+        for epoch in [1, 2, 3] {
+            state.apply(&line(epoch));
+        }
+        let after = |state: &State| state.lines(&c).iter().map(|l| l.after).collect::<Vec<_>>();
+        assert_eq!(after(&state), [8], "the others stand before what is read");
+        state.apply(&page(3, false));
+        assert_eq!(after(&state), [0, 5, 8]);
+        for _ in 0..MAX_LINES + 10 {
+            state.apply(&line(3));
+        }
+        assert_eq!(state.lines(&c).len(), MAX_LINES);
+
+        // The `ready` at the next login cannot name it, and it stays; not one
+        // that is closed.
+        first.channels.clear();
+        state.apply(&Frame::Ready(Box::new(first.clone())));
+        assert!(state.channel(&c).is_some() && state.log(&c).is_some());
+        let trouble = News::Trouble {
+            why: crate::wire::Trouble::Storage,
+        };
+        state.apply(&news(trouble));
+        let why = Broken::Storage;
+        assert_eq!(state.encrypted(&c).unwrap().access, Access::Broken { why });
+        let why = Some(crate::wire::Ended::Left);
+        let access = Access::Closed { why };
+        state.apply(&news(News::Channel(Encrypted { access, ..is })));
+        state.apply(&Frame::Ready(Box::new(first)));
+        assert!(state.channel(&c).is_none() && state.encrypted(&c).is_some());
     }
 
     #[test]

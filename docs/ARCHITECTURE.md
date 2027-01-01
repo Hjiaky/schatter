@@ -2004,6 +2004,8 @@ It holds the server to what the server holds clients to:
    and 1500 damaged session descriptions, all from a fixed seed
    (`core/tests/damaged.rs`), and against the real server for every request
    and every answer there is (`core/tests/session.rs`, `voice.rs`).
+   Encrypted channels are tested with the real server (`core/tests/channels_server.rs`) and, where one has to
+   be held back or cut off, with one in memory (`core/tests/channels.rs`).
 
 - **Sealed conversations** (`dm`). A session does all of it, so that a
   program sees texts: what is written into a conversation goes out sealed
@@ -2029,6 +2031,48 @@ It holds the server to what the server holds clients to:
   whatever was made past `say`. A conversation beyond the 10 000 a client
   keeps is not passed on, since what was written into it would go out as into
   a channel.
+- **Encrypted channels** (`enc`, `devices`). A program hands its sessions one `Devices`: what it calls
+  itself, a folder of its own and, where the system keeps one for it, a key of 32 bytes. Without one the
+  session says nothing of a device, and nothing goes into such a channel (`Error::NoDevice`). The session runs
+  the machine of `mls/` and tells of it without MLS: `Frame::Encrypted`, which no server can send, and out of it
+  `State::encrypted` (how a channel stands, who can read it with which devices, the code, who waits),
+  `State::lines`, `State::missing` and `State::devices`.
+  - **Writing** is `say`, `edit` and `ephemeral` as everywhere. What is written while the channel is not ready
+    waits, 256 at most, and goes out in its order; what the server calls stale is sealed and sent again under
+    the same id at the next epoch. Only an echo with this person's own signature counts as sent. What cannot go
+    out is heard as an `error` with its id and a `code` of the session's own (`enc_closed`, `enc_no_key`,
+    `enc_invalid`), a press as `acted` or an `error` (`enc_not_now`, `enc_no_device` besides).
+  - **Reading.** `Message::seal` is never `Plain` there: what came unsealed is `Shut`, and `Message::shut`
+    says why. A message whose key is still to come is held back for up to 30 seconds and then shown as waiting
+    (500 are kept). `State` closes one that stands after a message of a later epoch, whichever page came first.
+  - **Who is called** is set in `Message::ping` after opening, and `@all` from somebody who is neither keeper nor
+    moderator is taken out. For what is unread the session asks for pages by itself after connecting, one at a
+    time, the newest 200 messages of a channel and 2000 in all. These answers are not passed on, and a page the
+    program asks for in that channel meanwhile waits for them, ten seconds at most.
+  - **The exit.** `Handle::request` refuses what may not leave (`Error::Unsealed`), and the task that writes to
+    the connection looks at every frame once more, however it was made.
+  - **The disk.** Each thing is a file, written beside the old one, synced and renamed over it, and only then is
+    anything sent. If that fails nothing is sent, and the channels are `Broken` until the next connection begins
+    again from the disk. Files are sealed with the program's key if it gave one, and those that were not are
+    sealed when they are next opened. One sealed with another key than it gave is left alone
+    (`Trouble::Locked`), one that does not read is put aside as `.bad`, and a device that does not read begins
+    anew with the keys it had. The folder has a lock: a second program gets `Trouble::InUse`.
+  - **What ends a channel.** A signed `mls_gone` that is not from before this person came in closes it; its text
+    keys go after 30 days, if the program connects to that server by then. One's own leaving or deleting
+    removes all of it once the server has confirmed. Anything else that makes it go (a `ready` without it, a
+    `channel_deleted`, the feature no longer listed, no answer to `mls_hello` in 30 seconds) is *missing*, and
+    the keys stay. For a server that is taken off the list a program calls `Devices::forget`.
+  - **Work and threads.** A step that changes a group runs on tokio's blocking threads, one at a time for each
+    session, and no frame is read meanwhile; 64 commits are taken from one answer, and the rest is asked for
+    again. Besides, there are the threads of `rayon` (see "What the library does by itself").
+  - **Nothing takes the place of a vanished encrypted channel by itself.** Where the open one goes away (deleted,
+    taken out, left out of a `ready`, or only the connection is lost), a client shows that and why, and has no
+    message field until the person picks a channel. Otherwise a server could choose the moment in which the next
+    line goes into another channel in the clear, and the exit would not stop it: the frame is an honest one.
+    So `State` keeps the channel over a lost connection and every `ready` until `mls_ready` has answered (or 30
+    seconds went by), and afterwards `State::encrypted` still has it, as there, missing, or closed with how and
+    by whom. Only one the person was never in is not there at all.
+  - Lines are kept in memory, 100 a channel, and are gone when the program ends.
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
   log of at most 2000 messages per channel, of at most 24 channels as the
@@ -3601,6 +3645,13 @@ The web client holds a server to what the Rust core does (see
     the last look at each frame (`sendRaw`) has to hold where no such
     channels are listed too. The same rule as `mls/src/exit.rs`, by the same
     vectors, and by 6000 damaged frames in `encrypted.check.mjs`.
+  - A device that begins anew (renewed, damaged or gone) keeps of a channel
+    its keys and whom its person has not said yes to. Where a channel's entry
+    does not read and its keys do, everybody in it is asked about
+    (`Machine::open`), since who was left to look at is not known any more.
+  - Letting in, taking out and leaving sign a list made from the server's
+    newest one, asked for at that moment. Nothing is signed if that one leaves
+    out somebody who is in the group and is not the one to go.
   - State and keys lie in IndexedDB, one database for each server and
     identity, each value sealed with a key that follows from the identity's
     secret (`shelf.ts`): in the desktop app it is closed where the identity
@@ -3789,8 +3840,9 @@ What the rules above amount to today:
 - **Encrypted channels** (only under `--trial-encrypted-channels`). Every
   part of a commit is measured before it is decoded, and paid for before
   OpenMLS sees it: 20 commits at once and one every ten seconds, coming in
-  by oneself 10 at once and one every ten minutes for each channel, and 60
-  at once and one every 30 seconds over all of them, stating a device or a new
+  by oneself, and whatever else nobody asked for and no keeper made, 10 at
+  once and one every ten minutes for each channel, of 2.5 MB at once and 50
+  bytes a second, and 60 at once and one every 30 seconds over all of them, stating a device or a new
   key package and taking a device back 10 a day each, `mls_bad` 5 at once
   and one a minute; what goes out to everyone draws on `relay`, and what is
   asked for on `reads`, one for every 512 kB. Ten devices a person, 200 a
@@ -5015,9 +5067,10 @@ numbers:
       is kept for 30 days after it was used. Who takes the device in that time, and has what the server
       passed on, opens the welcome again, and with it the ephemeral messages since
       (`what_passed_by_is_gone`).
-    - **One member can empty the log in ten hours, and not in three days.** A joining may have 256 kB, and
-      the server cannot see that it says nothing (`a_joining_of_256_kb`): 64 of them are the 16 MB kept of a
-      channel. Whoever is offline misses what was written meanwhile. The budget would have to count bytes.
+    - **A keeper can empty the log in minutes.** What a keeper commits is held to the budget for commits
+      alone: letting people in and out is theirs. Whoever is offline then misses what was written
+      meanwhile. Anybody else needs days for it, by number and by bytes, also with
+      the ten devices a day they may take back, which others then have a reason to take out.
     - **A key to join with that is none.** A member can sign one, and nobody outside can tell. The next
       device that joins is out of step with everybody, and is the one that is named for it
       (`a_key_to_join_with_that_is_none`). It mends itself as any other bad commit does.

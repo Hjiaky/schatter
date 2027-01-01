@@ -114,16 +114,24 @@ impl TokenBucket {
     }
 }
 
-/// Coming into the groups of encrypted channels by oneself. Nobody asks for
-/// a reason, so without an end one member could push a channel's log of
-/// commits past what is kept, and cut off who is offline: counted for each
-/// channel, over all devices of the member. And over all channels, which is
-/// room for a new device in every one there can be.
+/// Commits in encrypted channels that nobody asked for and no keeper made:
+/// coming in by oneself above all, and one's own devices taken out or put
+/// in. Without an end one member could push a channel's log past what is
+/// kept, and cut off who is offline: counted for each channel, over all
+/// devices of the member, by number and by bytes. And over all channels,
+/// which is room for a new device in every one there can be.
 pub struct Joins {
     all: TokenBucket,
-    /// Those something is used of.
-    each: Mutex<HashMap<String, TokenBucket>>,
+    /// Number and bytes, where something is used of them.
+    each: Mutex<HashMap<String, (TokenBucket, TokenBucket)>>,
 }
+
+/// Ten devices at once, and at the largest a commit can be. After that one
+/// every ten minutes of 30 kB, where a settled group of 200 has 20.
+const JOINS: f64 = 10.0;
+const JOINS_BYTES: f64 = JOINS * schatter_mls::MAX_COMMIT as f64;
+const JOIN_RATE: f64 = 1.0 / 600.0;
+const JOIN_BYTE_RATE: f64 = 50.0;
 
 impl Joins {
     fn new() -> Self {
@@ -133,26 +141,36 @@ impl Joins {
         }
     }
 
-    /// Ten devices at once; at this rate one member alone needs more than
-    /// three days for 500, and nine hours for 16 MB (Known gaps 45).
-    fn with<T>(&self, channel: &str, of: impl FnOnce(&TokenBucket) -> T) -> T {
+    fn with<T>(&self, channel: &str, of: impl FnOnce(&TokenBucket, &TokenBucket) -> T) -> T {
         let mut each = self.each.lock().unwrap_or_else(|e| e.into_inner());
-        each.retain(|_, b| !b.is_full());
-        let new = || TokenBucket::new(10.0, 1.0 / 600.0);
-        of(each.entry(channel.to_owned()).or_insert_with(new))
+        each.retain(|_, (number, bytes)| !number.is_full() || !bytes.is_full());
+        let (number, bytes) = each.entry(channel.to_owned()).or_insert_with(|| {
+            (
+                TokenBucket::new(JOINS, JOIN_RATE),
+                TokenBucket::new(JOINS_BYTES, JOIN_BYTE_RATE),
+            )
+        });
+        of(number, bytes)
     }
 
     pub fn has_one(&self, channel: &str) -> bool {
-        self.all.has_one() && self.with(channel, TokenBucket::has_one)
+        self.all.has_one() && self.with(channel, |number, _| number.has_one())
     }
 
-    pub fn take(&self, channel: &str) -> bool {
-        self.has_one(channel) && self.all.take() && self.with(channel, TokenBucket::take)
+    /// One commit of `size` bytes, or nothing is taken.
+    pub fn take(&self, channel: &str, size: usize) -> bool {
+        self.has_one(channel)
+            && self.with(channel, |number, bytes| {
+                bytes.take_n(size as f64) && number.take()
+            })
+            && self.all.take()
     }
 
     fn is_full(&self) -> bool {
         let each = self.each.lock().unwrap_or_else(|e| e.into_inner());
-        self.all.is_full() && each.values().all(TokenBucket::is_full)
+        let full =
+            |(number, bytes): &(TokenBucket, TokenBucket)| number.is_full() && bytes.is_full();
+        self.all.is_full() && each.values().all(full)
     }
 }
 
@@ -432,13 +450,31 @@ mod tests {
     fn joins_are_counted_for_each_channel_and_over_all() {
         let budgets = Budgets::new();
         let joins = &budgets.mls_joins;
-        assert_eq!((0..20).filter(|_| joins.take("a")).count(), 10);
+        assert_eq!((0..20).filter(|_| joins.take("a", 0)).count(), 10);
         assert!(!budgets.is_full() && !joins.has_one("a"));
         // Another channel is another count, and many are not more of it.
         assert!(joins.has_one("b"));
-        let more = (0..100).filter(|n| joins.take(&n.to_string())).count();
+        let more = (0..100).filter(|n| joins.take(&n.to_string(), 0)).count();
         assert_eq!(more, 50);
         assert!(!joins.has_one("b"));
+    }
+
+    /// The log of a channel is 500 commits and 16 MB. One member alone needs
+    /// days for either; ten devices of theirs come in at once.
+    #[test]
+    fn one_member_does_not_empty_a_log() {
+        let budgets = Budgets::new();
+        let joins = &budgets.mls_joins;
+        let size = schatter_mls::MAX_COMMIT;
+        assert_eq!((0..20).filter(|_| joins.take("a", size)).count(), 10);
+        // What is too large is not taken, and takes nothing of the number.
+        assert!(!joins.take("b", 11 * size));
+        assert_eq!((0..20).filter(|_| joins.take("b", 20_000)).count(), 10);
+        let days = |most: f64, at_once: f64, rate: f64| (most - at_once) / rate / 86_400.0;
+        assert!(days(16.0 * 1024.0 * 1024.0, JOINS_BYTES, JOIN_BYTE_RATE) > 3.0);
+        assert!(days(500.0, JOINS, JOIN_RATE) > 3.0);
+        // The bytes do not hold back a settled group of 200.
+        const { assert!(JOIN_BYTE_RATE / JOIN_RATE > 20_000.0) };
     }
 
     #[test]

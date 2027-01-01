@@ -4246,6 +4246,8 @@ fn pending_message(p: &Pending, channel: &str, me: &str, sealed: bool) -> Messag
         files: Vec::new(),
         verified: true,
         seal: if sealed { Seal::Open } else { Seal::Plain },
+        shut: None,
+        epoch: None,
     }
 }
 

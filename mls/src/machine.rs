@@ -27,7 +27,7 @@ use crate::group::{Fault, Founding, Made, Member, Outside, Place, Wish};
 use crate::keys::{At, Keyring, Now, edit_key};
 use crate::message::{self, Outer, What};
 use crate::rules::{self, Change, MAX_ADDED, MAX_DEVICES, MAX_PEOPLE, Roster};
-use crate::seal::{NONCE, blank};
+use crate::seal::{NONCE, blank, fits};
 use crate::store::{Provider, Shelf};
 use crate::wire::{Act, Bytes64, Frame, Head, Own, Package, Request, State, hash, unpack};
 use crate::{Error, MAX_COMMIT, MAX_TREE, MAX_WELCOME, Result};
@@ -667,9 +667,25 @@ impl Machine {
             }
         }
         for (id, value) in keys {
-            if let Some(keys) = Keyring::read(&value) {
+            let Some(keys) = Keyring::read(&value) else {
+                continue;
+            };
+            // One epoch alone without the rest is a start that was cut short:
+            // nobody was to be looked at yet.
+            if channels.contains_key(&id) || keys.first() == keys.last() {
                 channels.entry(id).or_default().keys = keys;
+                continue;
             }
+            // What was beside the keys is gone, and with it who was still to
+            // be looked at: then it is everybody.
+            let all = keys.last_people().into_iter().filter(|p| *p != user);
+            let strangers = all.map(str::to_owned).collect();
+            let left = Channel {
+                strangers,
+                keys,
+                ..Channel::default()
+            };
+            channels.insert(id, left.inherited());
         }
         let fresh = mine.is_none();
         if fresh {
@@ -1789,9 +1805,12 @@ impl Machine {
         Ok(self.finish(now, out))
     }
 
-    /// The person has looked at who is new ([`Status::Unproven`]).
+    /// The person has looked at who is new ([`Status::Unproven`]). Says
+    /// nothing while the channel stands otherwise: nobody was shown to them.
     pub fn accept(&mut self, id: &str, now: i64) -> Out {
-        if let Some(c) = self.channels.get_mut(id) {
+        if let Some(c) = self.channels.get_mut(id)
+            && matches!(c.status(), Status::Unproven { .. })
+        {
             c.strangers.clear();
             c.dirty = true;
         }
@@ -1887,7 +1906,9 @@ impl Machine {
         if blank(text) || !proto::valid_id(id) {
             return Err(NotSealed::Invalid);
         }
-        let (re, inner) = message::split(meta).ok_or(NotSealed::Invalid)?;
+        let (re, inner) = message::split(meta)
+            .filter(|(_, inner)| fits(inner, text))
+            .ok_or(NotSealed::Invalid)?;
         // Nothing is written for somebody who was taken out, whatever the
         // server says, nor under a key that has served its time.
         let owes = !c.owed.is_empty() || !c.owed_devices.is_empty();

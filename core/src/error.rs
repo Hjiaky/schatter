@@ -35,6 +35,12 @@ pub enum Error {
     /// Another conversation, where as many are known as can be: until the
     /// program is started again.
     ManyTalks,
+    /// It would name an encrypted channel, and say there what no server is to
+    /// read, or something encrypted channels do not have yet.
+    Unsealed,
+    /// This program keeps no keys of encrypted channels on this server
+    /// ([`crate::Options::devices`]), so nothing can be written there.
+    NoDevice,
     /// The voice engine.
     Voice(String),
     /// The operating system has no random numbers.
@@ -63,6 +69,8 @@ impl fmt::Display for Error {
                 "not sent: this conversation is encrypted, and the server does not say who it is with"
             ),
             Error::ManyTalks => write!(f, "more conversations than can be known at once"),
+            Error::Unsealed => write!(f, "not sent: this cannot go into an encrypted channel"),
+            Error::NoDevice => write!(f, "this program cannot write in encrypted channels here"),
             Error::Voice(why) => write!(f, "voice: {why}"),
             Error::Random => write!(f, "the operating system has no random numbers"),
         }
