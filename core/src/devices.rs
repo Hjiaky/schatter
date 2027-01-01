@@ -428,8 +428,15 @@ impl Folder {
 
     /// All there is. What lies there unsealed though there is a key now is
     /// sealed.
+    ///
+    /// Nothing is touched before it is known that the key is the right one,
+    /// and that is known from a sealed file that opens with it. Where none
+    /// does, the keyring may have answered late or with another key, and what
+    /// does not open is whole ([`Trouble::Locked`]).
     fn read(&self) -> Result<BTreeMap<String, Zeroizing<Vec<u8>>>, Trouble> {
         let mut all = BTreeMap::new();
+        let (mut plain, mut shut, mut damaged) = (Vec::new(), Vec::new(), Vec::new());
+        let mut right = false;
         for entry in fs::read_dir(&self.dir).map_err(trouble)? {
             let entry = entry.map_err(trouble)?;
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -445,20 +452,26 @@ impl Folder {
                 .map_err(trouble)?;
             match self.unpack(&key, &bytes) {
                 Some((value, sealed)) => {
-                    if !sealed && self.key.is_some() {
-                        self.put(&key, Some(&value))?;
+                    right |= sealed;
+                    if !sealed {
+                        plain.push(key.clone());
                     }
                     all.insert(key, value);
                 }
-                // Sealed with another key than the one there is, or none:
-                // nothing new is begun in its place.
-                None if key == DEVICE && bytes.first() == Some(&1) => {
-                    return Err(Trouble::Locked);
-                }
-                // Damaged. Put aside and not written over.
-                None => {
-                    let _ = fs::rename(entry.path(), entry.path().with_extension("bad"));
-                }
+                None if bytes.first() == Some(&1) => shut.push(entry.path()),
+                None => damaged.push(entry.path()),
+            }
+        }
+        if !shut.is_empty() && !right {
+            return Err(Trouble::Locked);
+        }
+        // Put aside and not written over.
+        for path in shut.into_iter().chain(damaged) {
+            let _ = fs::rename(&path, path.with_extension("bad"));
+        }
+        if self.key.is_some() {
+            for key in plain {
+                self.put(&key, all.get(&key).map(|v| v.as_slice()))?;
             }
         }
         Ok(all)
@@ -601,6 +614,50 @@ mod tests {
             assert_eq!(folder.read().err(), Some(Trouble::Locked));
             assert!(dir.join(DEVICE).exists());
         }
+        // Whatever lies beside what cannot be opened, whichever comes first,
+        // and where the device itself is gone or lies open.
+        let id = "ab".repeat(16);
+        let names = [
+            DEVICE,
+            MORE,
+            &keys,
+            &format!("group/{id}"),
+            &format!("lines/{id}"),
+        ];
+        let whole = open(&dir, Some([1; 32])).unwrap();
+        for name in names {
+            whole.put(name, Some(b"secret")).unwrap();
+        }
+        drop(whole);
+        for state in 0..3 {
+            let first = fs::read(dir.join(DEVICE)).unwrap();
+            match state {
+                1 => fs::write(dir.join(DEVICE), b"\0secret").unwrap(),
+                2 => fs::remove_file(dir.join(DEVICE)).unwrap(),
+                _ => {}
+            }
+            let there = || {
+                let all = fs::read_dir(&dir).unwrap();
+                let all = all.map(|e| e.unwrap().path());
+                all.map(|p| (fs::read(&p).unwrap(), p))
+                    .collect::<BTreeSet<_>>()
+            };
+            let before = there();
+            for key in [None, Some([2; 32])] {
+                let folder = open(&dir, key).unwrap();
+                assert_eq!(folder.read().err(), Some(Trouble::Locked), "{state}");
+                assert!(there() == before, "{state}: something was touched");
+            }
+            fs::write(dir.join(DEVICE), first).unwrap();
+        }
+        let folder = open(&dir, Some([1; 32])).unwrap();
+        assert_eq!(folder.read().unwrap().len(), names.len());
+        for name in &names[1..] {
+            if *name != keys {
+                folder.put(name, None).unwrap();
+            }
+        }
+        drop(folder);
         // One damaged, or put in another's place, is put aside.
         let folder = open(&dir, Some([1; 32])).unwrap();
         fs::copy(dir.join(DEVICE), folder.path(&keys)).unwrap();

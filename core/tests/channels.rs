@@ -499,6 +499,20 @@ async fn unread_messages_that_call_somebody_are_counted() {
     mo.until("the count", |p| p.state.channel(&c).unwrap().mentions == 2)
         .await;
     assert!(!mo.state.more_mentions(&c));
+    // Another `ready` of the same connection reads nothing for him.
+    let n = mo.frames.len();
+    let lines = server.lock().lines_of(&mo.id());
+    for line in lines {
+        server.lock().ready_again(line);
+    }
+    mo.until("a ready", |p| {
+        p.frames
+            .iter()
+            .skip(n)
+            .any(|f| matches!(f, Frame::Ready(_)))
+    })
+    .await;
+    assert_eq!(mo.state.channel(&c).unwrap().mentions, 2);
     let pages = mo.frames.iter();
     let pages = pages.filter(|f| matches!(f, Frame::History { .. })).count();
     assert_eq!(pages, 1, "those that were asked for to count are not his");
