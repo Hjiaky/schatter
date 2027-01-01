@@ -2075,10 +2075,11 @@ It holds the server to what the server holds clients to:
   - **Lines** ("Olivia let Mo in") are kept in the same folder, the newest 200 of a channel, and go with its keys.
     That somebody was taken out names nobody: the device that did it may have been asked to by the server.
   - **A device that was taken back** from another one says so at once (`no_device`, `ref` `mls_device`, as at each
-    connection after it) and writes nothing more. `Devices::renew` makes a new device of it that keeps the text
-    keys, the lines and what lies beside them. Its keys know everybody in them, so whoever the person had not said
-    yes to is kept apart (`held` in `more`), and the channel stays `Unproven` until they do. The same holds
-    where the device's own file was damaged.
+    connection after it) and writes nothing more. `Devices::renew` lets go of the device's own file alone: the next
+    session is a new device with the text keys, the lines and the rest. Whoever the person had not said yes to
+    stays `Unproven` (`Machine::open`). The same holds where that file was damaged.
+  - **A list is signed** (letting in, taking out, leaving) as the server gives it at the press (`acl_get`), but
+    for what the press is about, and not at all where it lacks somebody who is in the group.
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
   log of at most 2000 messages per channel, of at most 24 channels as the
