@@ -32,6 +32,20 @@ fn strangers_stay_strangers() {
         strangers: vec![user(4)],
     };
     assert_eq!(w.status(2), Some(unproven.clone()));
+    // A yes while something else is on the screen is none to them.
+    w.server.lie(
+        2,
+        Frame::MlsState(Head {
+            channel: c.clone(),
+            generation: 1,
+            epoch: 0,
+            welcome: false,
+        }),
+    );
+    let frame = w.server.next(2).unwrap();
+    let _ = w.devs[2].machine.take(frame, w.now);
+    assert!(matches!(w.status(2), Some(Status::Broken { .. })));
+    let _ = w.devs[2].machine.accept(&c, w.now);
     // Once more, and nobody has looked at the list yet.
     w.offline(2);
     let out = w.devs[0]

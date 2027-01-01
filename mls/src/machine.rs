@@ -1767,9 +1767,12 @@ impl Machine {
         Ok(self.finish(now, out))
     }
 
-    /// The person has looked at who is new ([`Status::Unproven`]).
+    /// The person has looked at who is new ([`Status::Unproven`]). Says
+    /// nothing while the channel stands otherwise: nobody was shown to them.
     pub fn accept(&mut self, id: &str, now: i64) -> Out {
-        if let Some(c) = self.channels.get_mut(id) {
+        if let Some(c) = self.channels.get_mut(id)
+            && matches!(c.status(), Status::Unproven { .. })
+        {
             c.strangers.clear();
             c.dirty = true;
         }
