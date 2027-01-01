@@ -2066,7 +2066,9 @@ It holds the server to what the server holds clients to:
     So `State` keeps the channel over a lost connection and every `ready` until `mls_ready` has answered (or 30
     seconds went by), and afterwards `State::encrypted` still has it, as there, missing, or closed with how and
     by whom. Only one the person was never in is not there at all.
-  - Lines are kept in memory, 100 a channel, and are gone when the program ends.
+  - **Lines** ("Olivia let Mo in") are kept in the same folder, the newest 200 of a channel, and go with its keys.
+    Who was taken out after the server had asked for it is named without who did it, by the device that did;
+    the others cannot tell, and name the keeper whose device it was.
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
   log of at most 2000 messages per channel, of at most 24 channels as the
@@ -5007,6 +5009,13 @@ numbers:
       4096 bytes `limits.meta` names. The server takes 8192 for these; a
       client has to know that.
 
+    And on the side of the core:
+    - A keeper who lets somebody in, or takes somebody out, signs the server's list as they last heard it, with
+      that change. A server can have a name signed onto it that way. Who is on the list gets sealed bytes and
+      no key: that takes the keeper's own commit, which names whom they pressed for.
+    - Who reads that a keeper took somebody out cannot tell whether that person pressed or the server had asked
+      their device. Only that device knows.
+    - The keys of a channel that ended go after 30 days only if the program connects to that server by then.
 45. Encrypted channels (see
     [Encrypted channels](#encrypted-channels-a-trial)), as somebody who did not write them
     left them. The tests named here are in `mls/tests/hostile.rs` and `mls/src/crafted.rs`; those of what

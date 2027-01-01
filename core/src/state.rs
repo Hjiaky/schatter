@@ -54,7 +54,7 @@ pub const MAX_VOICE_BYTES: usize = 64 * 1024 * 1024;
 /// Removals a log remembers ([`Log::removed`]).
 pub const MAX_REMOVED: usize = 64;
 /// Lines kept of an encrypted channel, the last ones ([`State::lines`]).
-pub const MAX_LINES: usize = 100;
+pub const MAX_LINES: usize = 200;
 
 /// What a frame changed, so that only that is drawn again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -357,7 +357,8 @@ impl State {
     }
 
     /// The lines between the messages of an encrypted channel, oldest first:
-    /// who came, went, or uses a new device, since the program was started.
+    /// who came, went, or uses a new device. The newest [`MAX_LINES`], which
+    /// the device keeps with its keys.
     /// One that belongs before what is known of the log is left out until
     /// that is read.
     pub fn lines(&self, channel: &str) -> Vec<Line> {
@@ -367,11 +368,13 @@ impl State {
         let log = self.logs.get(channel);
         let more = log.is_some_and(|l| l.more_before);
         let all = kept.lines.iter().cloned().map(|mut line| {
-            if let (Some(epoch), Some(log)) = (line.epoch, log) {
-                let before = log.messages.iter().filter(|m| m.epoch < Some(epoch));
-                let before = before.filter(|m| m.epoch.is_some() && m.verified);
-                line.after = before.map(|m| m.seq).max().unwrap_or(0);
-            }
+            let known = log.map_or(&[][..], |log| &log.messages).iter();
+            // One that began nothing stands where its time does.
+            let before = known.filter(|m| match line.epoch {
+                Some(epoch) => m.verified && m.epoch.is_some_and(|e| e < epoch),
+                None => m.at <= line.at,
+            });
+            line.after = before.map(|m| m.seq).max().unwrap_or(0);
             line
         });
         all.filter(|l| l.after > 0 || !more).collect()
@@ -419,15 +422,13 @@ impl State {
                 changed.channels = true;
             }
             News::Line { channel, line } => {
-                let after = self.channel(channel).map_or(0, |c| c.last_seq);
-                if let Some(kept) = self.encrypted.get_mut(channel) {
+                if let Some(kept) = self.encrypted.get_mut(channel)
+                    && !kept.lines.contains(line)
+                {
                     if kept.lines.len() >= MAX_LINES {
                         kept.lines.remove(0);
                     }
-                    kept.lines.push(Line {
-                        after,
-                        ..line.clone()
-                    });
+                    kept.lines.push(line.clone());
                     changed.messages = true;
                 }
             }
@@ -1421,6 +1422,16 @@ mod tests {
                 },
             })
         };
+        let at_time = |at| {
+            let line = Line {
+                at,
+                after: 0,
+                epoch: None,
+                what: What::Missed,
+            };
+            let channel = c.clone();
+            news(News::Line { channel, line })
+        };
         let page = |from: i64, more| {
             let messages = (from..from + 3).map(|seq| {
                 let mut m = message(&me, &c, seq, "x");
@@ -1443,8 +1454,13 @@ mod tests {
         assert_eq!(after(&state), [8], "the others stand before what is read");
         state.apply(&page(3, false));
         assert_eq!(after(&state), [0, 5, 8]);
-        for _ in 0..MAX_LINES + 10 {
-            state.apply(&line(3));
+        // Told once more it is there once; one that began nothing goes by
+        // its time.
+        state.apply(&line(3));
+        state.apply(&at_time(4));
+        assert_eq!(after(&state), [0, 5, 8, 4]);
+        for at in 0..MAX_LINES as i64 + 10 {
+            state.apply(&at_time(at));
         }
         assert_eq!(state.lines(&c).len(), MAX_LINES);
 

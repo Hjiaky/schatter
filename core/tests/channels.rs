@@ -233,6 +233,18 @@ async fn a_second_device_comes_by_itself_and_goes() {
         .unwrap();
     mo.reads(&c, &id, "from the phone").await;
 
+    // Who let whom in is still to be read after a start, and once.
+    let before = olivia.lines(&c);
+    olivia.again(&server, true).await;
+    olivia.people(&c, 3).await;
+    olivia
+        .until("the lines", |p| p.lines(&c).len() >= before.len())
+        .await;
+    assert_eq!(olivia.lines(&c), before);
+    olivia.again(&server, false).await;
+    olivia.people(&c, 3).await;
+    assert_eq!(olivia.lines(&c), before);
+
     // It was not there when this one was last, and its person is told.
     mo.again(&server, true).await;
     let key = phone
@@ -478,11 +490,17 @@ async fn who_goes_and_how() {
     let keys = |p: &Person| {
         let of = p.dir.join(server.key.id()).join(p.me.id());
         let all = std::fs::read_dir(of).unwrap();
-        all.filter(|e| {
-            let name = e.as_ref().unwrap().file_name();
-            name.to_string_lossy().starts_with("keys-")
-        })
-        .count()
+        let name = |e: std::io::Result<std::fs::DirEntry>| e.unwrap().file_name();
+        let all: Vec<String> = all
+            .map(|e| name(e).to_string_lossy().into_owned())
+            .collect();
+        let of = |kind: &str| {
+            let names = all.iter().filter(|n| n.starts_with(kind));
+            names.count()
+        };
+        // The lines go and stay with the keys.
+        assert_eq!(of("keys-"), of("lines-"), "{all:?}");
+        of("keys-")
     };
     mo.people(&c, 3).await;
     let act = olivia.session().take_out(&c, &[ada.id()]).await.unwrap();
@@ -511,8 +529,14 @@ async fn who_goes_and_how() {
     };
     mo.access(&c, left.clone()).await;
     assert_eq!((keys(&mo), mo.state.missing().count()), (0, 0));
-    // Somebody was asked to take him out, and did.
-    olivia.people(&c, 2).await;
+    // Somebody was asked to take him out, and did: nobody here pressed.
+    let taken_out = What::TakenOut {
+        by: None,
+        who: vec![mo.id()],
+    };
+    olivia
+        .until("him gone", |p| p.lines(&c).contains(&taken_out))
+        .await;
     ada.people(&c, 2).await;
 
     // Deleted by who made it.
@@ -581,6 +605,23 @@ async fn who_has_no_device_cannot_be_let_in() {
     // Who is no keeper cannot.
     let act = mo.session().let_in(&c, &[nobody]).await.unwrap();
     assert_eq!(mo.refused(&act).await, "enc_not_now");
+    // One press right after another waits for it, in order.
+    let mut ada = Person::new(&server, "Ada").await;
+    ada.until("her device", |p| !p.state.devices.is_empty())
+        .await;
+    let her = [ada.id()];
+    let mut acts = Vec::new();
+    for _ in 0..2 {
+        acts.push(olivia.session().let_in(&c, &her).await.unwrap());
+        acts.push(olivia.session().take_out(&c, &her).await.unwrap());
+    }
+    for act in &acts {
+        olivia.acted(act).await;
+    }
+    olivia.people(&c, 2).await;
+    let went = |w: &What| matches!(w, What::TakenOut { by: Some(_), .. });
+    assert_eq!(olivia.lines(&c).iter().filter(|w| went(w)).count(), 2);
+    mo.people(&c, 2).await;
     // Another keeper can, and the first one is one still.
     let both = [olivia.id(), mo.id()];
     let act = olivia.session().name_keepers(&c, &both).await.unwrap();
@@ -638,11 +679,13 @@ async fn nothing_goes_out_that_is_not_on_the_disk() {
     server.lock().heard.clear();
     let both = [olivia.id(), mo.id()];
     let act = olivia.session().name_keepers(&c, &both).await.unwrap();
-    assert_eq!(olivia.refused(&act).await, "enc_not_now");
+    assert_eq!(olivia.refused(&act).await, "enc_closed");
     let why = Broken::Storage;
     assert_eq!(olivia.of(&c).access, Access::Broken { why });
     let said = olivia.session().say(&c, "a secret", None).await.unwrap();
     assert_eq!(olivia.refused(&said).await, "enc_closed");
+    let of = |f: &&Frame| matches!(f, Frame::Error { reference, .. } if reference.as_deref() == Some(&act));
+    assert_eq!(olivia.frames.iter().filter(of).count(), 1);
     let sent = |f: &serde_json::Value| f["t"] == "mls_commit" || f["t"] == "send";
     assert!(!server.lock().heard.iter().any(sent));
     // The others go on.

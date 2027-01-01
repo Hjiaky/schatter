@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::identity::{Identity, random_bytes};
-use crate::wire::{Ended, Trouble};
+use crate::wire::{Ended, Line, Trouble, What};
 
 /// One program's devices: one for each of its identities on each server.
 /// One of these for the whole program, handed to every session
@@ -116,6 +116,16 @@ impl Devices {
             .remove(MORE)
             .and_then(|text| serde_json::from_slice(&text).ok())
             .unwrap_or_default();
+        let mut lines = BTreeMap::new();
+        stored.retain(|key, text| {
+            let of = key.strip_prefix("lines/");
+            if let Some(channel) = of
+                && let Ok(all) = serde_json::from_slice::<Vec<KeptLine>>(text)
+            {
+                lines.insert(channel.to_owned(), all);
+            }
+            of.is_none()
+        });
         let machine = |stored: &BTreeMap<String, Zeroizing<Vec<u8>>>| {
             let signer = me.clone();
             let stored = stored.iter().map(|(k, v)| (k.clone(), v.clone()));
@@ -137,6 +147,7 @@ impl Devices {
             folder,
             more,
             written: Written::default(),
+            lines,
         };
         room.write(&out.store)?;
         Ok(room)
@@ -160,15 +171,59 @@ pub(crate) struct More {
     pub devices: BTreeSet<String>,
 }
 
+/// A line of a channel, as it is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct KeptLine {
+    at: i64,
+    epoch: Option<At>,
+    what: What,
+}
+
 /// A device on one server: the machine, and its disk.
 pub(crate) struct Room {
     pub machine: Machine,
     folder: Folder,
     pub more: More,
     pub written: Written,
+    /// The last lines of each channel. They go with its keys.
+    lines: BTreeMap<String, Vec<KeptLine>>,
 }
 
 impl Room {
+    /// Adds lines to those of a channel, and writes them down.
+    pub fn add_lines(&mut self, channel: &str, new: &[Line]) -> Result<(), Trouble> {
+        // Of one that was let go of in the same step nothing is kept.
+        if !self.machine.channels().any(|c| c == channel) {
+            return Ok(());
+        }
+        let lines = self.lines.entry(channel.to_owned()).or_default();
+        lines.extend(new.iter().map(|line| KeptLine {
+            at: line.at,
+            epoch: line.epoch,
+            what: line.what.clone(),
+        }));
+        let over = lines.len().saturating_sub(crate::state::MAX_LINES);
+        lines.drain(..over);
+        let text = serde_json::to_vec(lines).map_err(|_| Trouble::Storage)?;
+        self.folder.put(&format!("lines/{channel}"), Some(&text))
+    }
+
+    pub fn lines(&self) -> Vec<(String, Line)> {
+        let all = self.lines.iter();
+        all.flat_map(|(channel, lines)| {
+            lines.iter().map(|line| {
+                let line = Line {
+                    at: line.at,
+                    after: 0,
+                    epoch: line.epoch,
+                    what: line.what.clone(),
+                };
+                (channel.clone(), line)
+            })
+        })
+        .collect()
+    }
+
     /// Does something with the machine and writes down what it says, all of
     /// it, before anybody hears of the rest.
     pub fn step<T>(
@@ -184,6 +239,10 @@ impl Room {
         for put in all {
             self.folder
                 .put(&put.key, put.value.as_ref().map(|v| v.as_slice()))?;
+            if let (Some(channel), None) = (put.key.strip_prefix("keys/"), &put.value) {
+                self.lines.remove(channel);
+                self.folder.put(&format!("lines/{channel}"), None)?;
+            }
         }
         Ok(())
     }
@@ -252,7 +311,7 @@ fn trouble(_: io::Error) -> Trouble {
 fn known(name: &str) -> Option<String> {
     match name.split_once('-') {
         None => (name == DEVICE || name == MORE).then(|| name.to_owned()),
-        Some((kind @ ("group" | "keys"), id)) if proto::is_enc_channel(id) => {
+        Some((kind @ ("group" | "keys" | "lines"), id)) if proto::is_enc_channel(id) => {
             Some(format!("{kind}/{id}"))
         }
         Some(_) => None,

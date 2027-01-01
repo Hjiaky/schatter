@@ -1639,15 +1639,17 @@ pub struct Line {
     pub what: What,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum What {
     LetIn {
         by: String,
         who: Vec<String>,
     },
-    /// `by` is a keeper whose device did it, which may have been asked to by
-    /// the server, after a kick for one. `None`: somebody else's was asked.
+    /// `by`: the keeper whose device did it. `None` where the server had asked
+    /// for it, after a kick for one: "was taken out" and no more. Whether it
+    /// asked only the device that did it knows: others read a keeper's name
+    /// then as well.
     TakenOut {
         by: Option<String>,
         who: Vec<String>,
@@ -1700,6 +1702,8 @@ pub enum Trouble {
 pub enum News {
     /// Whenever anything of it changed.
     Channel(Encrypted),
+    /// Each as it happens, and those that are kept once more with every
+    /// connection: [`crate::State`] has each once.
     Line {
         channel: String,
         line: Line,
