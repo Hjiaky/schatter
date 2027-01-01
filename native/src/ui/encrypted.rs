@@ -72,6 +72,8 @@ pub struct Enc {
     /// What was typed as an edit, by its message: it waits in the core, and
     /// may come back.
     edits: HashMap<String, (String, String)>,
+    /// Channels that are broken: read again once they are not.
+    broken: HashSet<String>,
     /// Channels read since more was unread there than was looked through.
     read: HashSet<String>,
     /// A device that is being taken off the list: back, if that is refused.
@@ -258,6 +260,20 @@ impl Server {
     /// keepers, and by moderators and above.
     pub fn calls_all(&self, channel: &str) -> bool {
         self.role() >= Role::Mod || self.encrypted(channel).is_some_and(|e| e.keeper)
+    }
+
+    /// Lets go of the log of a channel that is repaired: a server that was set
+    /// back gives the numbers of messages it lost to new ones, and the lost
+    /// ones, still in the log, would be called put there later.
+    fn repaired(&mut self, e: &Encrypted) {
+        if matches!(e.access, Access::Broken { .. }) {
+            self.enc.broken.insert(e.channel.clone());
+        } else if e.access == Access::Open && self.enc.broken.remove(&e.channel) {
+            self.paging = None;
+            if let Some(state) = &mut self.state {
+                state.clear_log(&e.channel);
+            }
+        }
     }
 
     fn encrypted(&self, channel: &str) -> Option<&Encrypted> {
@@ -466,6 +482,9 @@ impl Client {
                         e.code
                     )
                 });
+                if let Some(s) = self.server_mut(key) {
+                    s.repaired(e);
+                }
                 self.enc_looked_at(key, &e.channel, tx);
             }
             News::Line { channel, line } => {
@@ -1899,6 +1918,33 @@ mod tests {
         let channel = C.to_owned();
         tell(&mut s, News::Line { channel, line });
         assert!(needs(&s));
+    }
+
+    #[test]
+    fn what_a_server_lost_is_not_called_a_forgery_after_a_repair() {
+        let mut s = server("member", Some(ALL));
+        let tell_of = |s: &mut Server, access| {
+            let e = held(access);
+            tell(s, News::Channel(e.clone()));
+            s.repaired(&e);
+        };
+        let logged = |s: &Server| {
+            let log = s.state.as_ref().unwrap().log(C);
+            log.is_some_and(|l| !l.messages.is_empty())
+        };
+        tell_of(&mut s, Access::Open);
+        let m = json!({"seq": 7, "id": "a", "channel": C, "author": user(1),
+            "content": "lost", "ts": 1, "at": 1, "sig": ""});
+        let m = serde_json::from_value(m).unwrap();
+        s.state.as_mut().unwrap().use_log(C);
+        s.state.as_mut().unwrap().apply(&Frame::Message { m });
+        let why = Broken::SetBack;
+        tell_of(&mut s, Access::Broken { why });
+        assert!(logged(&s), "until then it can still be read");
+        tell_of(&mut s, Access::Waiting { keeper: false });
+        assert!(logged(&s));
+        tell_of(&mut s, Access::Open);
+        assert!(!logged(&s));
     }
 
     /// A count that may be too low says so until the channel was read.
