@@ -6181,6 +6181,57 @@ mod channels {
         }
     }
 
+    /// Whoever a server smuggles in while this device is away is named as
+    /// often as it says that commits were lost, and over an end of the
+    /// program between the joining and its answer. Nothing is written until
+    /// a yes.
+    #[tokio::test]
+    async fn a_stranger_stays_one() {
+        let server = Shared::start().await;
+        let (mut olivia, mut mo, c) = two(&server).await;
+        mo.open(&c).await;
+        drop(mo.session.take());
+        let mut eve = Person::new(&server, "Eve").await;
+        eve.until("her device", |p| !p.state.devices.is_empty())
+            .await;
+        olivia.let_in(&c, &[eve.id()]).await;
+        let named = || Access::Unproven {
+            strangers: vec![eve.id()],
+        };
+        for round in 0..3 {
+            server.lock().mls.forget_log(&c);
+            // The program ends before he is told that his joining counts.
+            server.lock().unsaid = Some("mls_commit");
+            let epoch = server.lock().mls.rooms[&c].at().epoch;
+            mo.again(&server, true).await;
+            let until = tokio::time::Instant::now() + Duration::from_secs(5);
+            while server.lock().mls.rooms[&c].at().epoch == epoch {
+                assert!(tokio::time::Instant::now() < until, "he never joins");
+                let _ = tokio::time::timeout(Duration::from_millis(20), mo.next()).await;
+            }
+            drop(mo.session.take());
+            server.lock().unsaid = None;
+            mo.again(&server, true).await;
+            mo.access(&c, named()).await;
+            let said = mo.session().say(&c, "a secret", None).await.unwrap();
+            assert_eq!(mo.refused(&said).await, "enc_closed", "{round}");
+            // The group goes on without him.
+            drop(mo.session.take());
+            let keepers = match round % 2 {
+                0 => vec![olivia.id(), eve.id()],
+                _ => vec![olivia.id()],
+            };
+            let act = olivia.session().name_keepers(&c, &keepers).await.unwrap();
+            olivia.acted(&act).await;
+        }
+        mo.again(&server, false).await;
+        mo.access(&c, named()).await;
+        mo.session().accept(&c, &[eve.id()]).await.unwrap();
+        mo.open(&c).await;
+        let said = mo.session().say(&c, "fine", None).await.unwrap();
+        eve.reads(&c, &said, "fine").await;
+    }
+
     /// A channel that is gone without a signed word of who ended it is
     /// missing, and its keys stay; an older word of somebody's is none.
     #[tokio::test]

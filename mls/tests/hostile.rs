@@ -662,3 +662,86 @@ fn what_is_sealed_opens() {
         assert_eq!(sealed, Err(NotSealed::Invalid));
     }
 }
+
+/// Between its own group and the next lie the server shows the real one:
+/// the puppet was seen before, and nobody said yes to it then. (Found by
+/// `fuzz-mls`, `frames`.)
+#[test]
+fn a_puppet_seen_before_is_no_acquaintance() {
+    let mut w = World::with(&[1, 2, 3]);
+    let c = w.channel.clone();
+    let mut other = World::with(&[9, 1, 2, 3]);
+    let on = |o: &mut World, steps: usize| {
+        for _ in 0..steps {
+            o.pass(8 * DAY);
+            let _ = o.seal(0, What::Message, ID, None, "x");
+            o.settle();
+        }
+        o.server.forget_log(&c);
+    };
+    for at in 1..4 {
+        other.offline(at);
+    }
+    w.offline(2);
+    // His own group is ahead of the real one, each time.
+    on(&mut other, 6);
+    on(&mut w, 2);
+    let look = |w: &mut World, other: &mut World| {
+        for at in 0..2 {
+            w.offline(at);
+        }
+        other.offline(0);
+        std::mem::swap(&mut w.server, &mut other.server);
+        w.online(2);
+        w.settle();
+        w.rest();
+        let status = w.status(2);
+        w.offline(2);
+        std::mem::swap(&mut w.server, &mut other.server);
+        other.now = w.now;
+        other.online(0);
+        other.settle();
+        for at in 0..2 {
+            w.online(at);
+        }
+        w.settle();
+        status
+    };
+    let named = Some(Status::Unproven {
+        strangers: vec![user(9)],
+    });
+    assert_eq!(look(&mut w, &mut other), named);
+    // The real one, behind that by its number: the server says that it is
+    // ahead and that commits were lost, and then hands over its state.
+    w.server.connect(2, &user(3));
+    w.devs[2].online = true;
+    let out = w.devs[2].machine.connected(w.now);
+    w.done(2, out);
+    let Some(Frame::MlsReady { mut channels, .. }) = w.server.next(2) else {
+        panic!("a list")
+    };
+    channels[0].epoch = 99;
+    let ready = Frame::MlsReady {
+        devices: vec![],
+        channels,
+    };
+    let _ = w.devs[2].machine.take(ready, w.now);
+    let lost = Frame::MlsLog {
+        channel: c.clone(),
+        generation: 1,
+        epoch: 7,
+        commits: vec![],
+        cut: true,
+        restart: None,
+    };
+    let out = w.devs[2].machine.take(lost, w.now);
+    w.done(2, out);
+    w.settle();
+    w.rest();
+    // Nobody there is new to him.
+    assert_eq!(w.status(2), Some(Status::Open));
+    w.agree(&[0, 1]);
+    w.offline(2);
+    on(&mut other, 2);
+    assert_eq!(look(&mut w, &mut other), named);
+}
