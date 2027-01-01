@@ -6108,6 +6108,29 @@ mod channels {
         assert!(!format!("{:?}", server.lock().heard).contains("a secret"));
     }
 
+    /// A message that waits to be sent again does not go under because the
+    /// server makes believe that it has it.
+    #[tokio::test]
+    async fn what_was_written_is_not_taken_for_sent_without_ones_own_signature() {
+        let server = Shared::start().await;
+        let (mut olivia, mut mo, c) = two(&server).await;
+        server.lock().hold(&mo.id());
+        let both = [olivia.id(), mo.id()];
+        let act = olivia.session().name_keepers(&c, &both).await.unwrap();
+        olivia.acted(&act).await;
+        let id = mo.session().say(&c, "late", None).await.unwrap();
+        while !server.lock().heard.iter().any(|f| f["id"] == *id) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let m = json!({"t": "message", "m": {"seq": 90, "id": id, "channel": c,
+            "author": mo.id(), "content": "", "ts": 1, "at": 1, "sig": ""}});
+        server.lock().push(&mo.id(), &m);
+        mo.until("the lie", |p| p.message(&c, &id).is_some()).await;
+        assert!(!mo.message(&c, &id).unwrap().verified);
+        server.lock().release(&mo.id());
+        olivia.reads(&c, &id, "late").await;
+    }
+
     /// Words put between others later, under a key that was over: closed
     /// where a message before them is of a later stretch, whichever page came
     /// first. And a new one under an old key is not new.

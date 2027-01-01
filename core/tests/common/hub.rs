@@ -251,6 +251,13 @@ impl Hub {
         }
     }
 
+    /// Something for `user` ahead of all that is held back.
+    pub fn push(&mut self, user: &str, frame: &Value) {
+        for n in self.lines_of(user) {
+            let _ = self.lines[&n].out.send(Some(frame.clone()));
+        }
+    }
+
     pub fn release(&mut self, user: &str) {
         for n in self.lines_of(user) {
             let held = self.lines.get_mut(&n).unwrap().held.take();

@@ -16,8 +16,8 @@ use schatter_proto::is_enc_channel;
 use crate::dm::Seal;
 use crate::verify;
 use crate::wire::{
-    Access, Channel, ChannelKind, Dm, Encrypted, FileRef, Frame, Gadget, Group, Line, MAX_GROUPS,
-    Member, Message, News, ReactionCount, Ready, ServerInfo, Shut, VoiceState,
+    Access, Broken, Channel, ChannelKind, Dm, Encrypted, FileRef, Frame, Gadget, Group, Line,
+    MAX_GROUPS, Member, Message, News, ReactionCount, Ready, ServerInfo, Shut, VoiceState,
 };
 pub use crate::wire::{MAX_EMOJI, MAX_REACTIONS};
 
@@ -460,7 +460,17 @@ impl State {
                 self.devices.clone_from(devices);
                 changed.server = true;
             }
-            News::NoDevice { .. } | News::Trouble { .. } => {}
+            // Nothing can be read or written there until a connection that
+            // finds its keys.
+            News::Trouble { .. } => {
+                for kept in self.encrypted.values_mut() {
+                    kept.is.access = Access::Broken {
+                        why: Broken::Storage,
+                    };
+                    changed.channels = true;
+                }
+            }
+            News::NoDevice { .. } => {}
         }
         changed
     }
@@ -810,7 +820,10 @@ impl State {
                                 m.seal = Seal::Open;
                                 m.shut = None;
                             }
-                            None if encrypted => crate::enc::close(m, Shut::Damaged),
+                            None if encrypted => {
+                                let why = m.shut.unwrap_or(Shut::Damaged);
+                                crate::enc::close(m, why);
+                            }
                             None => crate::dm::shut(m),
                         }
                     }
@@ -1366,6 +1379,90 @@ mod tests {
         assert_eq!(listed(&state), ["one", "two"]);
         state.apply(&Frame::Ready(Box::new(next)));
         assert!(state.dms.is_empty());
+    }
+
+    /// A line stands before the messages of the stretch it began, wherever
+    /// the log is read, and there are only so many.
+    #[test]
+    fn a_line_stands_between_the_messages_it_belongs_to() {
+        use crate::wire::{Line, What};
+        let me = Identity::generate("Olivia").unwrap();
+        let c = "ab".repeat(16);
+        let mut first = ready(&me);
+        first.channels = vec![channel(&c, ChannelKind::Text, 1)];
+        let mut state = State::new(first.clone());
+        let is = Encrypted {
+            channel: c.clone(),
+            name: "plans".into(),
+            access: Access::Open,
+            missing: false,
+            readers: Vec::new(),
+            code: String::new(),
+            keeper: false,
+            waiting: Vec::new(),
+            repair: Vec::new(),
+        };
+        let news = |news| Frame::Encrypted(Box::new(news));
+        state.apply(&news(News::Channel(is.clone())));
+        let at = |epoch| {
+            Some(schatter_mls::At {
+                generation: 1,
+                epoch,
+            })
+        };
+        let line = |epoch| {
+            news(News::Line {
+                channel: c.clone(),
+                line: Line {
+                    at: 1,
+                    after: 0,
+                    epoch: at(epoch),
+                    what: What::Missed,
+                },
+            })
+        };
+        let page = |from: i64, more| {
+            let messages = (from..from + 3).map(|seq| {
+                let mut m = message(&me, &c, seq, "x");
+                // Three of each stretch.
+                (m.seal, m.epoch) = (Seal::Open, at(seq.cast_unsigned() / 3));
+                m
+            });
+            Frame::History {
+                channel: c.clone(),
+                messages: messages.collect(),
+                more,
+                more_after: false,
+            }
+        };
+        state.apply(&page(6, true));
+        for epoch in [1, 2, 3] {
+            state.apply(&line(epoch));
+        }
+        let after = |state: &State| state.lines(&c).iter().map(|l| l.after).collect::<Vec<_>>();
+        assert_eq!(after(&state), [8], "the others stand before what is read");
+        state.apply(&page(3, false));
+        assert_eq!(after(&state), [0, 5, 8]);
+        for _ in 0..MAX_LINES + 10 {
+            state.apply(&line(3));
+        }
+        assert_eq!(state.lines(&c).len(), MAX_LINES);
+
+        // The `ready` at the next login cannot name it, and it stays; not one
+        // that is closed.
+        first.channels.clear();
+        state.apply(&Frame::Ready(Box::new(first.clone())));
+        assert!(state.channel(&c).is_some() && state.log(&c).is_some());
+        let trouble = News::Trouble {
+            why: crate::wire::Trouble::Storage,
+        };
+        state.apply(&news(trouble));
+        let why = Broken::Storage;
+        assert_eq!(state.encrypted(&c).unwrap().access, Access::Broken { why });
+        let access = Access::Closed;
+        state.apply(&news(News::Channel(Encrypted { access, ..is })));
+        state.apply(&Frame::Ready(Box::new(first)));
+        assert!(state.channel(&c).is_none() && state.encrypted(&c).is_none());
     }
 
     #[test]

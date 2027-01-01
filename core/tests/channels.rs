@@ -28,7 +28,7 @@ async fn people_write_edit_react_and_delete() {
         by: olivia.id(),
         who: vec![mo.id()],
     };
-    assert_eq!(olivia.lines(&c), [let_in.clone()]);
+    assert_eq!(olivia.lines(&c), std::slice::from_ref(&let_in));
     assert_eq!(mo.lines(&c), [let_in]);
 
     let first = olivia.session().say(&c, "a secret", None).await.unwrap();
@@ -581,4 +581,26 @@ async fn a_folder_has_one_program() {
             .exists()
     );
     assert!(now() > 0 && !c.is_empty());
+}
+
+/// What cannot be written down is not sent: after a crash nobody would know
+/// of it.
+#[tokio::test]
+async fn nothing_goes_out_that_is_not_on_the_disk() {
+    let server = Shared::start().await;
+    let (mut olivia, mut mo, c) = two(&server).await;
+    std::fs::remove_dir_all(&olivia.dir).unwrap();
+    server.lock().heard.clear();
+    let both = [olivia.id(), mo.id()];
+    let act = olivia.session().name_keepers(&c, &both).await.unwrap();
+    assert_eq!(olivia.refused(&act).await, "enc_not_now");
+    let why = Broken::Storage;
+    assert_eq!(olivia.of(&c).access, Access::Broken { why });
+    let said = olivia.session().say(&c, "a secret", None).await.unwrap();
+    assert_eq!(olivia.refused(&said).await, "enc_closed");
+    let sent = |f: &serde_json::Value| f["t"] == "mls_commit" || f["t"] == "send";
+    assert!(!server.lock().heard.iter().any(sent));
+    // The others go on.
+    let said = mo.session().say(&c, "still here", None).await.unwrap();
+    mo.reads(&c, &said, "still here").await;
 }

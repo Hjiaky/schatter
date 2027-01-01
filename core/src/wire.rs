@@ -2579,4 +2579,55 @@ mod passed_on {
         };
         assert!(!verified);
     }
+
+    /// What a program in another language gets of encrypted channels.
+    #[test]
+    fn news_of_encrypted_channels_as_json() {
+        let json = |news| serde_json::to_value(Frame::Encrypted(Box::new(news))).unwrap();
+        let (channel, user) = ("ab".repeat(16), "cd".repeat(32));
+        let now = json(News::Channel(Encrypted {
+            channel: channel.clone(),
+            name: "plans".into(),
+            access: Access::Broken {
+                why: Broken::SetBack,
+            },
+            missing: false,
+            readers: vec![Reader {
+                user: user.clone(),
+                keeper: true,
+                devices: vec![Gadget {
+                    key: "k".into(),
+                    kind: "web".into(),
+                    ts: 1,
+                    here: true,
+                    seen: None,
+                }],
+            }],
+            code: "1".into(),
+            keeper: true,
+            waiting: Vec::new(),
+            repair: vec![user.clone()],
+        }));
+        let expected = serde_json::json!({"t": "encrypted", "e": "channel", "channel": channel,
+            "name": "plans", "access": {"is": "broken", "why": "set_back"}, "missing": false,
+            "readers": [{"user": user, "keeper": true,
+                "devices": [{"key": "k", "kind": "web", "ts": 1, "here": true}]}],
+            "code": "1", "keeper": true, "waiting": [], "repair": [user]});
+        assert_eq!(now, expected);
+        let line = json(News::Line {
+            channel: channel.clone(),
+            line: Line {
+                at: 5,
+                after: 7,
+                epoch: None,
+                what: What::LetIn {
+                    by: user.clone(),
+                    who: vec!["x".into()],
+                },
+            },
+        });
+        let expected = serde_json::json!({"t": "encrypted", "e": "line", "channel": channel,
+            "line": {"at": 5, "after": 7, "is": "let_in", "by": user, "who": ["x"]}});
+        assert_eq!(line, expected);
+    }
 }

@@ -454,16 +454,6 @@ impl Enc {
     fn trouble(&mut self, why: Trouble) {
         self.slot = None;
         self.news(News::Trouble { why });
-        // What was told of them stays true but for this: nothing can be
-        // written.
-        let mut told: Vec<Encrypted> = self.told.values().cloned().collect();
-        for channel in &mut told {
-            channel.access = Access::Broken {
-                why: Broken::Storage,
-            };
-            self.told.insert(channel.channel.clone(), channel.clone());
-            self.news(News::Channel(channel.clone()));
-        }
         for unsent in std::mem::take(&mut self.unsent) {
             self.refuse(
                 &unsent.id,
@@ -915,7 +905,9 @@ impl Enc {
                 }
             }
             Frame::Message { m } if proto::is_enc_channel(&m.channel) => {
-                if m.author == self.me.id() {
+                // By its own signature: the server cannot make believe that it
+                // has what is still to be sent.
+                if m.verified && m.author == self.me.id() {
                     let id = &m.id;
                     self.unsent
                         .retain(|u| u.what != Written::Message || u.id != *id);
@@ -2133,5 +2125,103 @@ impl Enc {
             self.step(|machine, now| ((), machine.tick(now))).await;
         }
         self.settle(None).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(channel: &str, seq: i64) -> Message {
+        let m = json!({"seq": seq, "id": format!("msg{seq:017}"), "channel": channel,
+            "author": "ab".repeat(32), "content": "", "ts": 1, "at": 1, "sig": ""});
+        serde_json::from_value(m).unwrap()
+    }
+
+    /// What is waited for has an end: a server that lists the feature and
+    /// says nothing of the channels hides them, a message whose key does not
+    /// come is shown closed, and of those that wait only so many are kept.
+    #[tokio::test]
+    async fn waiting_has_an_end() {
+        let me = Identity::generate("x").unwrap();
+        let dir = std::env::temp_dir().join(format!("schatter-enc-{}", crate::new_id().unwrap()));
+        let devices = Devices::new("native", &dir, None);
+        let server = "5e".repeat(32);
+        let ready = json!({"me": {"id": me.id(), "name": "x", "role": "member"},
+            "server": {"id": server, "name": "S", "features": [FEATURE]}});
+        let ready: Ready = serde_json::from_value(ready).unwrap();
+        let c = "ab".repeat(16);
+        let mut enc = Enc::new(&me, &server, Some(devices.clone()), &ready);
+        enc.start().await;
+        assert_eq!(enc.send.len(), 1, "it says which device it is");
+        let id = c.clone();
+        enc.step(move |machine, now| {
+            let (_, out) = machine.create(&id, now).unwrap();
+            ((), out)
+        })
+        .await;
+        enc.tell.clear();
+        assert!(enc.rest().unwrap() > Duration::from_secs(20));
+        let old = now_ms() - PATIENCE;
+        enc.hello = Some(old);
+        enc.unsent.push_back(Unsent {
+            id: "msg00000000000000001".into(),
+            channel: c.clone(),
+            meta: None,
+            text: "x".into(),
+            what: Written::Message,
+            sent: None,
+        });
+        assert_eq!(enc.rest(), Some(Duration::ZERO));
+        enc.tick().await;
+        assert!(enc.told[&c].missing);
+        let refused = |f: &Frame| matches!(f, Frame::Error { code, .. } if code == "enc_closed");
+        assert!(enc.tell.iter().any(refused) && enc.unsent.is_empty());
+
+        enc.tell.clear();
+        for seq in 0..MAX_LATER as i64 + 3 {
+            enc.keep(
+                Frame::Message {
+                    m: message(&c, seq),
+                },
+                true,
+            );
+        }
+        assert_eq!((enc.later.len(), enc.tell.len()), (MAX_LATER, 3));
+        enc.tell.clear();
+        enc.later.truncate(1);
+        enc.later[0].since = old;
+        enc.show_late(now_ms());
+        let Some(Frame::Message { m }) = enc.tell.pop_front() else {
+            panic!("not shown")
+        };
+        assert_eq!((m.seal, m.shut), (Seal::Shut, Some(Shut::Wait)));
+        // Once, and its key may still come.
+        enc.show_late(now_ms());
+        assert!(enc.tell.is_empty() && enc.later.len() == 1);
+
+        // Nor is a press waited for without end, or a page.
+        enc.presses.insert(
+            c.clone(),
+            Press {
+                act: "act".into(),
+                what: Pressed::LetIn,
+                users: Vec::new(),
+                since: now_ms() - PRESS_PATIENCE,
+            },
+        );
+        enc.ask_page(Page {
+            channel: c,
+            asked: 0,
+            before: None,
+            looked: 0,
+            found: Vec::new(),
+        });
+        enc.page.as_mut().unwrap().asked = now_ms() - COUNT_PATIENCE;
+        enc.tick().await;
+        assert!(enc.presses.is_empty() && enc.page.is_none());
+        drop(enc);
+        devices.forget(&server, me.id()).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
