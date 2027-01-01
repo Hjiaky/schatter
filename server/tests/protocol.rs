@@ -15997,7 +15997,7 @@ async fn who_joined_before_there_was_guest_mode_sees_from_the_day_they_came() {
     owner.recv_t("message").await;
     stop(&dir).await;
     let db = database(&server);
-    // As version 16 left it: without what 17 to 20 brought.
+    // As version 16 left it: without what 17 to 21 brought.
     db.execute_batch(
         "ALTER TABLE users DROP COLUMN join_seq;
          ALTER TABLE users DROP COLUMN bot;
@@ -16006,6 +16006,7 @@ async fn who_joined_before_there_was_guest_mode_sees_from_the_day_they_came() {
          ALTER TABLE users DROP COLUMN dm_enc;
          ALTER TABLE users DROP COLUMN dm_ts;
          ALTER TABLE users DROP COLUMN dm_sig;
+         DROP TABLE push_subs;
          DELETE FROM meta WHERE key = 'guests';
          PRAGMA user_version = 16;",
     )
@@ -17186,24 +17187,24 @@ async fn a_push_follows_the_rules_of_a_notification() {
         .send_meta(&dm, "rulesrulesrule04", "hi", &json!({}))
         .await;
     assert_eq!(house.wanted(&general, &plain), none);
-    assert_eq!(house.wanted(&general, &named), [mia_id.clone()]);
+    assert_eq!(house.wanted(&general, &named), [mia_id.as_str()]);
     assert_eq!(house.wanted(&general, &all), both);
-    assert_eq!(house.wanted(&dm, &direct), [mia_id.clone()]);
+    assert_eq!(house.wanted(&dm, &direct), [mia_id.as_str()]);
 
     // The level of the channel before that of the server; a conversation
     // has only its own.
     let db = &house.app.db;
     db.set_notify_pref(&mia_id, "server", Some("none")).unwrap();
     db.set_notify_pref(&ben_id, "server", Some("all")).unwrap();
-    assert_eq!(house.wanted(&general, &plain), [ben_id.clone()]);
-    assert_eq!(house.wanted(&general, &named), [ben_id.clone()]);
-    assert_eq!(house.wanted(&dm, &direct), [mia_id.clone()]);
+    assert_eq!(house.wanted(&general, &plain), [ben_id.as_str()]);
+    assert_eq!(house.wanted(&general, &named), [ben_id.as_str()]);
+    assert_eq!(house.wanted(&dm, &direct), [mia_id.as_str()]);
     db.set_notify_pref(&mia_id, &general, Some("mentions"))
         .unwrap();
     db.set_notify_pref(&ben_id, &general, Some("none")).unwrap();
-    assert_eq!(house.wanted(&general, &all), [mia_id.clone()]);
+    assert_eq!(house.wanted(&general, &all), [mia_id.as_str()]);
     db.set_notify_pref(&mia_id, &dm, Some("mentions")).unwrap();
-    assert_eq!(house.wanted(&dm, &direct), [mia_id.clone()]);
+    assert_eq!(house.wanted(&dm, &direct), [mia_id.as_str()]);
     db.set_notify_pref(&mia_id, &dm, Some("none")).unwrap();
     assert_eq!(house.wanted(&dm, &direct), none);
     for (who, scope) in [(&mia_id, "server"), (&mia_id, &dm), (&ben_id, "server")] {
@@ -17213,10 +17214,10 @@ async fn a_push_follows_the_rules_of_a_notification() {
 
     // Who blocked the author, and who has read it on another device.
     db.set_block(&ben_id, &owner_id, true).unwrap();
-    assert_eq!(house.wanted(&general, &all), [mia_id.clone()]);
+    assert_eq!(house.wanted(&general, &all), [mia_id.as_str()]);
     db.set_block(&ben_id, &owner_id, false).unwrap();
     db.set_read(&ben_id, &general, i64::MAX).unwrap();
-    assert_eq!(house.wanted(&general, &all), [mia_id.clone()]);
+    assert_eq!(house.wanted(&general, &all), [mia_id.as_str()]);
 
     // A message taken back, and a channel they may no longer see.
     house.owner.delete(&general, "rulesrulesrule02").await;
@@ -17225,7 +17226,7 @@ async fn a_push_follows_the_rules_of_a_notification() {
     house.owner.acted(view(&general, json!(["r:mod"]))).await;
     assert_eq!(house.wanted(&general, &all), none);
     house.owner.acted(view(&general, Value::Null)).await;
-    assert_eq!(house.wanted(&general, &all), [mia_id.clone()]);
+    assert_eq!(house.wanted(&general, &all), [mia_id.as_str()]);
 
     // Who is removed, or leaves, has no browser here any more.
     house.owner.acted(json!({"k": "ban", "user": mia_id})).await;
