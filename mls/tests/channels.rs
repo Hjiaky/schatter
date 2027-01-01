@@ -10,6 +10,7 @@ use schatter_mls::message::What;
 use schatter_mls::testing::Refusal;
 use schatter_mls::wire::{Frame, Request};
 use schatter_mls::{Event, Status};
+use std::collections::BTreeSet;
 
 #[test]
 fn people_come_write_and_go() {
@@ -300,6 +301,84 @@ fn where_the_log_is_gone() {
     let out = w.devs[2].machine.accept(&c, w.now);
     w.done(2, out);
     w.agree(&[0, 1, 2, 3]);
+}
+
+/// A device that its person removed, or that does not read any more, begins as
+/// a new one: whom nobody said yes to is asked about there as before, though
+/// the keys it kept are from a time when they were in already.
+#[test]
+fn to_begin_anew_is_no_yes() {
+    let mut w = World::with(&[1, 2, 3]);
+    w.offline(2);
+    w.device(4);
+    w.settle();
+    w.let_in(0, &[4], &[1, 2, 3, 4]);
+    let c = w.channel.clone();
+    w.server.forget_log(&c);
+    w.online(2);
+    w.settle();
+    w.rest();
+    let asked = Some(Status::Unproven {
+        strangers: vec![user(4)],
+    });
+    assert_eq!(w.status(2), asked);
+    let (keys, old) = (
+        w.devs[2].machine.reads_from(&c),
+        w.devs[2].machine.device().key.clone(),
+    );
+    // Twice: it is no way around it either time.
+    for _ in 0..2 {
+        w.devs[2].store.remove("device");
+        w.crash(2);
+        w.online(2);
+        w.settle();
+        w.rest();
+        assert_eq!(w.status(2), asked);
+        assert_eq!(
+            w.seal(2, What::Message, "x0000000000000000000", None, "x"),
+            Err(NotSealed::Closed)
+        );
+    }
+    assert_ne!(w.devs[2].machine.device().key, old);
+    assert_eq!(w.devs[2].machine.reads_from(&c), keys);
+    let out = w.devs[2].machine.accept(&c, w.now);
+    w.done(2, out);
+    w.agree(&[0, 1, 2, 3]);
+}
+
+/// The entry of a channel is gone or does not read, and its keys are there:
+/// who was still to be looked at is not known any more, so everybody is.
+#[test]
+fn keys_alone_know_nobody() {
+    for damaged in [false, true] {
+        let mut w = World::with(&[1, 2, 3]);
+        let c = w.channel.clone();
+        // A second epoch: before it nobody can have been new.
+        w.device(4);
+        w.settle();
+        w.let_in(0, &[4], &[1, 2, 3, 4]);
+        let keys = w.devs[2].machine.reads_from(&c);
+        let entry = format!("group/{c}");
+        match damaged {
+            true => drop(w.devs[2].store.insert(entry, vec![1, 2, 3].into())),
+            false => drop(w.devs[2].store.remove(&entry)),
+        }
+        w.crash(2);
+        w.online(2);
+        w.settle();
+        w.rest();
+        let Some(Status::Unproven { strangers }) = w.status(2) else {
+            panic!("{:?}", w.status(2));
+        };
+        assert_eq!(
+            strangers.into_iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from([user(1), user(2), user(4)])
+        );
+        assert_eq!(w.devs[2].machine.reads_from(&c), keys);
+        let out = w.devs[2].machine.accept(&c, w.now);
+        w.done(2, out);
+        w.agree(&[0, 1, 2, 3]);
+    }
 }
 
 /// A backup of the server is put back: who was removed is on its list again.

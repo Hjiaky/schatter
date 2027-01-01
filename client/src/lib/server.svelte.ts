@@ -1765,25 +1765,39 @@ export class ServerConn {
     setTimeout(() => this.enc.held[channel]?.readers?.keepers.includes(this.me?.id ?? '') && this.loadAcl(channel), 1000);
   }
 
+  /**
+   * The server's list as it is now, for one to sign another from: with an older one we would sign
+   * back in whoever was just taken off it. One that leaves out somebody who is still in, but for
+   * `going`, is not signed from: it would take them out under our name.
+   */
+  private async listNow(channel: string, going: string[] = []): Promise<string[]> {
+    const before = this.acl[channel];
+    this.loadAcl(channel);
+    for (let i = 0; i < 50 && this.acl[channel] === before; i++) await new Promise((r) => setTimeout(r, 100));
+    const listed = this.listed(channel);
+    if (this.acl[channel] === before || !this.inside(channel).every((u) => listed.includes(u) || going.includes(u))) throw new Error(t('encrypted.busy'));
+    return listed;
+  }
+
   /** A keeper lets people in, with all their devices. Whoever is on the list and waits stays on it. */
   async letIn(channel: string, users: string[]): Promise<void> {
-    await this.press(channel, { f: 'let_in', users, act: this.listAct(channel, [...this.inside(channel), ...this.listed(channel), ...users]) });
+    const listed = await this.listNow(channel);
+    await this.press(channel, { f: 'let_in', users, act: this.listAct(channel, [...listed, ...users]) });
   }
 
   /** Takes people out: a keeper with the keys, an admin who is not in it by the server's list alone. */
   async takeOut(channel: string, users: string[]): Promise<void> {
     const keeps = this.enc.held[channel]?.readers?.keepers.includes(this.me?.id ?? '') && this.inside(channel).some((u) => users.includes(u));
-    const act = this.listAct(channel, [...this.inside(channel), ...this.listed(channel)].filter((u) => !users.includes(u)));
+    const act = this.listAct(channel, (await this.listNow(channel, users)).filter((u) => !users.includes(u)));
     if (keeps) return this.press(channel, { f: 'take_out', users, act });
     if (act) this.send({ t: 'act', ...act });
     this.loadAcl(channel);
   }
 
   /** Leaves an encrypted channel: our name goes from its list, and one of the others takes our devices out. */
-  leaveChannel(channel: string): void {
-    const me = this.me?.id ?? '';
-    const act = this.listAct(channel, [...this.inside(channel), ...this.listed(channel)].filter((u) => u !== me));
-    if (act) this.send({ t: 'act', ...act });
+  async leaveChannel(channel: string): Promise<void> {
+    const act = this.listAct(channel, (await this.listNow(channel)).filter((u) => u !== this.me?.id));
+    if (!act || !this.send({ t: 'act', ...act })) throw new Error(t('encrypted.busy'));
   }
 
   async nameKeepers(channel: string, keepers: string[]): Promise<void> {
