@@ -3,9 +3,14 @@
 </p>
 
 Schatter is voice and text chat for communities: self-hosted, free software,
-no third party involved anywhere. One binary holds the server, the voice
-engine and the web client, and there are no accounts: your identity is a key
-made on your own device.
+and nothing phones home. No cloud, no telemetry, no push service. One binary
+holds the server, the voice engine and the web client, and there are no
+accounts: your identity is a key made on your own device.
+
+The one third party it can involve is a certificate authority, because
+browsers insist on one. With `--domain` the server gets its HTTPS certificate
+from Let's Encrypt, which learns your domain and never sees what is said. You
+can [bring a certificate of your own](#https) instead.
 
 It takes the good parts of TeamSpeak (your own server, an identity you own,
 voice rooms that are simply there and fast) and of Discord (text channels

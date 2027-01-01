@@ -3,8 +3,9 @@
 Schatter aims to combine what makes TeamSpeak good (own your server, own your
 identity, voice that is simply there and fast) with what makes Discord good
 (text, history, many communities in one client, joining by link) — as free
-software, with no third party anywhere, and a path towards working even when
-the network is hostile.
+software, where nothing phones home and the one third party is a certificate
+authority, if the operator wants one ([Encryption](#encryption)), and a path
+towards working even when the network is hostile.
 
 This document describes what exists today, why it is shaped the way it is, and
 where it is going. Sections marked **planned** are not implemented.
