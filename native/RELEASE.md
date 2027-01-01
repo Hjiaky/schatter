@@ -1,3 +1,16 @@
+# 0.1.1
+
+Everything the server of 2026-12-28 brought, which the patch notes
+([CHANGELOG.md](../CHANGELOG.md), "Unreleased") tell of where they name the
+Rust client: cameras, encrypted direct messages, screens in more than one
+size, a sealed identity, bots, fusing, files for a time only. And a share
+for games that the processor fell short of once gets its size back.
+
+From this version on the program updates itself, to packages the release
+key signed.
+
+What follows was written for 0.1.0.
+
 # 0.1.0
 
 The first release of the native client: Schatter as a program of its own,
@@ -175,7 +188,7 @@ that leaves open; [TRY.md](TRY.md) is the order in which to look at it.
 - **Voice.** Joining and leaving, mute, deafen, who is in which channel
   and who speaks. A voice channel is written in too, where the server has
   it (`voice_text`): a click on its row opens its messages (a double click
-  joins), a button beside it says what is unread there, and above its
+  joins), its row says what is unread there, and above its
   messages who is in it sits around a fire, and in front of the screens
   they watch, as on the web. A volume per person. The microphone and speakers of
   one's choice, also changed in a call that runs: the call goes on. A

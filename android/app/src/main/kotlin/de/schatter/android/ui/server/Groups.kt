@@ -200,7 +200,7 @@ private fun OneGroup(server: Server, group: Group, onBack: () -> Unit) {
             Column(Modifier.fillMaxWidth().padding(top = S5), Arrangement.spacedBy(S2)) {
                 Refused(deleting)
                 Button(
-                    t("sidebar.channel.delete", "name" to group.name),
+                    t("android.delete", "name" to group.name),
                     {
                         app.nav.up(Place.Confirm(t("sidebar.confirm.deleteTitle", "name" to group.name), t("android.groups.deleteBody"), t("common.delete")) {
                             deleting.run { core.act(server.address, "group_delete") { put("id", group.id) } }

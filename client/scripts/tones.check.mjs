@@ -5,8 +5,8 @@ import { RATE, TONES, toneSamples } from '../src/lib/tones.ts';
 
 // Samples, loudness (RMS) and sample 4000: `native/crates/audio/src/tones.rs` has the same numbers.
 const MADE = {
-  join: [19680, 0.11415, -0.05506],
-  leave: [24480, 0.18846, -0.16833],
+  join: [7680, 0.17929, 0.01933],
+  leave: [7680, 0.17797, 0.00099],
   stream: [40320, 0.15432, -0.03025],
   poke: [27841, 0.1498, -0.14844],
   mute: [7440, 0.15775, -0.31212],
@@ -29,6 +29,9 @@ for (const [kind, [count, rms, at4000]] of Object.entries(MADE)) {
 // How alike two tones are, 0 to 1: how strong each third of an octave is in each fiftieth of a
 // second, as one long vector, and the cosine between two of those. The tones until December 2026
 // were all one gliding sine and came to 0.92 (mute and unmute) and 0.88 (left and shares a screen).
+// Two of them are back because they are liked: who comes and who goes, the same short glide up and
+// down, which may be as alike as they are (0.67), and no more.
+const LIKED = 0.7;
 const BANDS = Array.from({ length: 19 }, (_, i) => 125 * 2 ** (i / 3));
 const [HOP, LONG] = [960, 1920];
 function picture(samples) {
@@ -51,7 +54,8 @@ const pictures = TONES.map((kind) => picture(toneSamples(kind)));
 for (let a = 0; a < TONES.length; a++) {
   for (let b = 0; b < a; b++) {
     const alike = dot(pictures[a], pictures[b]) / Math.sqrt(dot(pictures[a], pictures[a]) * dot(pictures[b], pictures[b]));
-    assert.ok(alike < 0.5, `${TONES[a]} and ${TONES[b]} sound alike: ${alike.toFixed(2)}`);
+    const most = [TONES[a], TONES[b]].toSorted().join() === 'join,leave' ? LIKED : 0.5;
+    assert.ok(alike < most, `${TONES[a]} and ${TONES[b]} sound alike: ${alike.toFixed(2)}`);
   }
 }
 

@@ -1358,14 +1358,19 @@ the channel's own lists (`send`, `react`, `attach`, `mention_everyone`,
 `manage_messages`) next to `speak` and `share`; being in the call is not
 asked, so someone can read along and answer without joining. Only a voice
 channel can be joined (`voice_join` names no text channel), and deleting
-one takes its messages and files along. The web client keeps the row of a
-voice channel for joining and puts a button beside it that opens what is
-written there and says what is unread; it shows neither on a server that
-does not list the feature, and sends nothing about a voice channel's text
-there. The native client does the same: a click of the mouse on the row
-opens what is written there and the second of a double click joins, and
-on a server without the feature a voice channel's messages are neither
-counted nor notified.
+one takes its messages and files along. In both clients a click of the
+mouse on the row of a voice channel opens what is written there and the
+second of a double click joins; a key, a finger or a pen joins at once.
+The row says what is unread, as a text channel's does. On a server that
+does not list the feature neither client offers or counts a voice
+channel's messages, and the web client sends nothing about them.
+
+The row of a channel, text or voice, has no buttons, so that its name has
+the whole width. What is done with a channel is in its menu (right click,
+the Menu key or Shift+F10, a finger held on the row): what is written in a
+voice channel, mark as read, copy the name, files, settings, delete. The
+web client times a held finger itself (`held` in `lib/actions.ts`) where
+the browser makes no `contextmenu` of it, as Safari on an iPhone.
 
 Two things silence someone in a channel, and `voice_state` says which:
 `listen_only`, when the channel does not let them speak, and `gagged`, when a
@@ -4403,8 +4408,10 @@ numbers:
     for what shows trays; whether a window hidden under Wayland comes
     back as it went was not.
     The encoder on the graphics card (VA-API, `native/crates/video/src/vaapi.rs`)
-    was never run on a graphics card by its author: the machine it was
-    written on has none. It is written from libva's headers and from how
+    was written on a machine that has no graphics card, and has since run
+    on one alone: a Radeon RX 9070 (Mesa 26.3), which holds the contract of
+    `tests/encoders.rs` and encodes no picture 80 wide or narrower (the
+    processor does those). Intel's was never tried. It is written from libva's headers and from how
     FFmpeg and libva-utils call it, and is tried against a stand-in for
     libva (`tests/libva_stand_in.c`) that holds every call against those
     headers and answers with a stream a decoder takes. That says that

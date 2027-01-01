@@ -82,6 +82,22 @@
   let frozen = $state.raw<CaseItem[] | null>(null);
   const items = $derived(frozen ?? (before ? conn.cases.items.filter((i) => before!.has(i.id)) : conn.cases.items));
 
+  /** The 760 px below, where the two columns are one. */
+  const oneColumn = () => matchMedia('(max-width: 760px)').matches;
+  /** How high the right-hand column can be: what the dialog shows at once, without the space round it. */
+  let sideHeight = $state(0);
+  $effect(() => {
+    const around = side?.closest('.collection')?.closest('.scroll');
+    if (!around) return;
+    const measure = () => {
+      const { paddingTop, paddingBottom } = getComputedStyle(around);
+      sideHeight = around.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom);
+    };
+    const watch = new ResizeObserver(measure);
+    watch.observe(around);
+    return () => watch.disconnect();
+  });
+
   /** An item as it is shown and spoken of. */
   function shelved(item: CaseItem): Shelved {
     // An item is what `cases.ts` let through; were it not, it is shown as the commonest.
@@ -115,12 +131,16 @@
     discarding = false;
   });
   // On a narrow window the item picked stands above the shelf: picking one brings it into view.
+  // Beside the shelf it stands at the top of a column that scrolls by itself, so that the shelf
+  // stays where it is under the pointer.
   let pickedBox = $state<HTMLElement>();
+  let side = $state<HTMLElement>();
   /** The choice was made here, not by a press: nothing scrolls for it. */
   let quiet = false;
   $effect(() => {
     if (!chosen || !pickedBox) return;
-    if (!quiet) pickedBox.scrollIntoView({ block: 'nearest' });
+    if (!quiet && oneColumn()) pickedBox.scrollIntoView({ block: 'nearest' });
+    else if (!oneColumn()) side?.scrollTo({ top: 0 });
     quiet = false;
   });
   // A filter for a tier of which nothing is left shows everything again.
@@ -483,7 +503,7 @@
 
 <svelte:window bind:innerHeight={windowHeight} />
 
-<Modal title={t('cases.title')} {onclose} onaway={away} huge>
+<Modal title={t('cases.title')} {onclose} onaway={away} vast>
   <div class="collection" class:fusing class:picking style:--stuck="{picking && !low ? stageHeight : 0}px" data-testid="collection">
     <div class="main">
       {#if fusing}
@@ -585,7 +605,7 @@
       </section>
     </div>
 
-    <div class="side">
+    <div class="side scroll" bind:this={side} style:--view="{sideHeight}px" data-testid="collection-side">
       {#if beside}
         {@const picked = beside}
         <section class="picked" bind:this={pickedBox} data-testid="item-picked" data-item={picked.id} aria-label={t('cases.picked.label')}>
@@ -796,9 +816,14 @@
     min-width: 0;
   }
 
+  /* It stays while the shelf goes by, and what of it finds no room scrolls in it. The space round
+     it is for what lies over its edge: a ring, a shadow. */
   .side {
     position: sticky;
     top: 0;
+    max-height: calc(var(--view) + 2 * var(--s1));
+    margin: calc(-1 * var(--s1));
+    padding: var(--s1);
   }
 
   section {

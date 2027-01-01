@@ -52,7 +52,7 @@ for itself have an Alt+Shift stand-in or none), the choice of speakers
 and the chosen microphone coming back, files attached waiting in their
 channel, menus on a right click (messages, channels, a server in the
 rail), the emoji picker beside its button, a reply starting a group, the
-reply quote's " · ", the key in sixteen signs and whole on the card, the
+reply quote's " · ", the key in sixteen signs on the card, the
 soundboard's question before Delete, its "Plays to everyone in…" and its
 dark writing on pale pads, identity files held back and asked about, and
 the card picture's stand-in said. Left with the native client: several
@@ -645,7 +645,7 @@ Not in the Svelte slice at all (so no rows): typing indicators, an unread divide
 | Games menu button (not in voice channels) | Chat.svelte:717 | chat.rs:1383, 1445 | present | (other slice) | - |
 | A guest is not offered games, attaching, sharing, inviting or new conversations; the lobby's chat opens by itself, its voice does not | Chat.svelte:479, 811; Sidebar.svelte:199, 591; GameMenu.svelte:136 | chat.rs (`may_attach`, `chat`), game.rs, sidebar.rs (`voice_panel`), members.rs (`shared`: `may_reach`), inbox.rs; ui.rs (`after_ready`, `can_invite`) | present | tried in `tests/look.rs` | - |
 | Members toggle (`chat.members.toggle`, tooltip `chat.members`), hidden in DMs | Chat.svelte:718-728 | native/src/ui/chat.rs:2365-2386 (only where `dm_peer` is none; narrow window opens a panel) | present | - | - |
-| "Encrypted" / "Not encrypted" in the head of a conversation, with the reason as tooltip; a press opens the other one's card with the whole key | Chat.svelte (`dm-seal`) | native/src/ui/chat.rs (`chat-dm-seal`) | present | - | - |
+| "Encrypted" / "Not encrypted" in the head of a conversation, with the reason as tooltip; a press opens the other one's card, which has the key | Chat.svelte (`dm-seal`) | native/src/ui/chat.rs (`chat-dm-seal`) | present | - | - |
 | Whom nothing is written to in the clear any more (`schatter.sealed.<server id>`, and the conversations: `schatter.sealed-talks.<server id>`) | dm.ts (`Pins`); server.svelte.ts | native/src/store.rs (`pins`, `sealed-dms`); core/src/dm.rs (`Pins`) | present | One file for all servers | - |
 | Watched screens and a game panel above the messages | Chat.svelte:732-738 | chat.rs:1481-1482, 1500-1501 | present | (other slices) | - |
 
@@ -892,7 +892,7 @@ Electron = Svelte client (`client/src/...`), Native = `native/src/...` (and `cor
 Status: **present**, **partial**, **absent**, **differs** (otherwise on purpose; the line says why), **in work** (another session builds it; current state described), **n/a** (only makes sense in a browser).
 Size: S (< ~50 lines, certain), M, L. Paths are relative to the repository's root.
 
-Things the task asked about that do **not exist in the Electron client either** (grep `ondrag|ondrop|draggable|contextmenu|PictureInPicture|window.open` over `client/src`): drag and drop of channels, of servers, of people between voice channels (no `voice_move` action in `client/src/lib/protocol.ts:256-257`, only `voice_mute`/`voice_kick`); a context menu on a channel or on a server icon; pop-out and picture-in-picture of a screen; soundboard search and favourites; collapsing the Text/Voice sections (only the DM lists and the banner fold); a noise-suppression toggle in the sidebar (it is in the settings). The only drop target is files onto the chat (`Chat.svelte:1018`), the only context menu is the person menu (`lib/people.svelte.ts:168-179`). Native adds a channel's menu as an extra: a right click, the Menu key or Shift+F10 on a channel's row offers Mark as read (where it is unread), Copy name, and Files, Settings and Delete where its row's buttons are (`sidebar::channel_menu`; `e2e.rs` copies a name with it).
+Things the task asked about that do **not exist in the Electron client either** (grep `ondrag|ondrop|draggable|contextmenu|PictureInPicture|window.open` over `client/src`): drag and drop of channels, of servers, of people between voice channels (no `voice_move` action in `client/src/lib/protocol.ts:256-257`, only `voice_mute`/`voice_kick`); a context menu on a server icon; pop-out and picture-in-picture of a screen; soundboard search and favourites; collapsing the Text/Voice sections (only the DM lists and the banner fold); a noise-suppression toggle in the sidebar (it is in the settings). The only drop target is files onto the chat (`Chat.svelte:1018`), the only context menu is the person menu (`lib/people.svelte.ts:168-179`). A channel's menu is in both: a right click, the Menu key, Shift+F10 or a finger held on a channel's row offers a voice channel's messages, Mark as read (where it is unread), Copy name, and Files, Settings and Delete where one may; the row itself has no buttons (`sidebar::channel_menu`; `e2e.rs` copies a name with it).
 
 ### Sidebar.svelte: header and server menu
 
@@ -933,9 +933,9 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Section head "Text" + plus (admin) | Sidebar.svelte:351-363 | ui/sidebar.rs:237-251, 1175-1182 | present |  |  |
 | Row: `#` or lock (restricted), name, opens channel | Sidebar.svelte:365-373 | ui/sidebar.rs:252-262, 446-464 | present |  |  |
 | Mention count badge, else unread dot | Sidebar.svelte:374-378 | ui/sidebar.rs:295-299 | present |  |  |
-| Files button on hover (`manage_messages`) | Sidebar.svelte:380-389 | ui/sidebar.rs:265-277 | present |  |  |
-| Channel settings button on hover (admin + `acl`) | Sidebar.svelte:390-399 | ui/sidebar.rs:278-290 | present |  |  |
-| Delete button on hover (admin) with confirm | Sidebar.svelte:81-97, 400-404 | ui/sidebar.rs:291-293, 466-502 | present |  |  |
+| Files in the channel's menu (`manage_messages`) | Sidebar.svelte (`channel-menu`) | ui/sidebar.rs (`channel_menu`) | present | the row has no buttons, so that the name has its width |  |
+| Settings in the channel's menu (admin + `acl`) | Sidebar.svelte (`channel-menu`) | ui/sidebar.rs (`channel_menu`) | present |  |  |
+| Delete in the channel's menu (admin) with confirm | Sidebar.svelte (`channel-menu`) | ui/sidebar.rs (`channel_menu`) | present |  |  |
 
 ### Sidebar.svelte: voice channels and who is in them
 
@@ -943,10 +943,10 @@ Things the task asked about that do **not exist in the Electron client either** 
 |---|---|---|---|---|---|
 | Section head "Voice" + plus (admin) | Sidebar.svelte:409-421 | ui/sidebar.rs:303-318 | present |  |  |
 | Join: double click with a mouse, single tap/pen/key; single click opens the channel's text | Sidebar.svelte:71-74, 425-437 | ui/sidebar.rs:319-371 | present | a click on the channel one is in does nothing, as on the web (hang-up leaves); `sidebar.channel.joinHint` is the tooltip |  |
-| Row lit while in that call (`aria-pressed`) | Sidebar.svelte:423-428 | ui/sidebar.rs:320-340 | present |  |  |
-| Button to the voice channel's text, with mention count / unread dot | Sidebar.svelte:438-459 | ui/sidebar.rs:372-409 | present | button, mention count and unread dot (ui/sidebar.rs), on the read marks of voice chats; native: the dot is not shown while that chat is open (as a text row); the button stands after the settings and delete buttons that show on hover, so it keeps its place whatever one may do there (the web's stands before them) |  |
-| Channel settings button on a voice channel (admin + `acl`) | Sidebar.svelte:460-469 | ui/sidebar.rs:424-436 | present |  |  |
-| Delete voice channel with confirm | Sidebar.svelte:470-474, 88-92 | ui/sidebar.rs:437-438, 466-502 | present |  |  |
+| Row lit while in that call (`aria-pressed`) or while its text is open (`aria-current`) | Sidebar.svelte:423-428 | ui/sidebar.rs:320-340 | present |  |  |
+| A voice channel's text: mention count / unread dot on its row, "Messages of …" in its menu | Sidebar.svelte (`channel-menu`) | ui/sidebar.rs (`channel_menu`) | present | on the read marks of voice chats; native: the dot is not shown while that chat is open (as a text row) |  |
+| Settings in a voice channel's menu (admin + `acl`) | Sidebar.svelte (`channel-menu`) | ui/sidebar.rs (`channel_menu`) | present |  |  |
+| Delete in a voice channel's menu with confirm | Sidebar.svelte (`channel-menu`) | ui/sidebar.rs (`channel_menu`) | present |  |  |
 | Channels open to guests are marked for members while guest mode is on (text and voice) | Sidebar.svelte:186-190, 293, 358 | ui/sidebar.rs (`guests_mark`); ui.rs (`marks_guests`) | present | native: the word, the web a sign |  |
 | Occupants listed by name under the channel | Sidebar.svelte:476-477; server.svelte.ts:778 | ui/sidebar.rs:520-523 | present |  |  |
 | Avatar with speaking ring (only in the call one is in) | Sidebar.svelte:485-495 | ui/sidebar.rs:526-548 | present |  |  |
@@ -1265,7 +1265,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Avatar 64 px in the card, speaking ring, dimmed when away | UC:65-67 | native/src/ui/members.rs:485-510 | present | - | - |
 | Name; "(you)" suffix on one's own card | PC:378 (`people.nameYou`); UC:69 | native/src/ui/members.rs:460-468 | present | - | - |
 | Name is selectable text | UC:69 (`selectable`) | native/src/ui/members.rs:537 (`selectable(true)`) | present | - | - |
-| Short key `abcd·efgh` in mono | PC:379; UC:71; util.ts:130 | native/src/ui/members.rs:382-386, 475-481 | present | On purpose other than the web: sixteen hex signs in four groups (`parts::fingerprint`), since eight can be ground out; the whole key also stands at the card's foot as text to select (`card-key-full`) | - |
+| Short key `abcd·efgh` in mono | PC:379; UC:71; util.ts:130 | native/src/ui/members.rs:382-386, 475-481 | present | On purpose other than the web: sixteen hex signs in four groups (`parts::fingerprint`), since eight can be ground out; a button beside it copies the whole key and says so (`card-key-copy`), in both clients, and the whole key is its tooltip | - |
 | Full key as tooltip on the short key | UC:71 `title={fullKey}` | native/src/ui/members.rs:480 (`.help(m.id)`) | present | - | - |
 | Role word in the card (moderator/admin/owner) or "timed out" | PC:386; UC:72 | native/src/ui/members.rs:430-436, 482 | present | - | - |
 | Group swatches in the card, tooltip = group name | PC:387; UC:73-75 | native/src/ui/members.rs:437-445, 483 | present | - | - |
@@ -1413,7 +1413,7 @@ Things the brief asked about that the Svelte client itself does **not** have (so
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
 | Entry: server menu "Files" (when any channel is managed) | Sidebar.svelte:234 | native/src/ui/sidebar.rs:1029 | present | - | - |
-| Entry: per-channel files button on hover (opens at that channel) | Sidebar.svelte:385 | native/src/ui/sidebar.rs:268-280 | present | - | - |
+| Entry: Files in a channel's menu (opens at that channel) | Sidebar.svelte (`channel-menu`) | ui/sidebar.rs (`channel_menu`) | present | - | - |
 | Title "Files" / "Files, {used} of {quota}" (GB with one decimal above 1e9) | FB:208-213 | native/src/ui/dialogs.rs:3124-3133; native/src/ui/chat.rs:3819 (`size_gb`) | present | - | - |
 | Channel tree: every non-DM channel with chat where I hold `manage_messages` (text and voice-with-chat), icon hash/lock/speaker | FB:15, 255-259; srv:683-686 | native/src/ui/dialogs.rs:3135-3141, 3185-3195 (`has_chat`, speaker/lock/hash) | present | - | - |
 | Opens at the channel asked for, else the channel in view, else the first managed | FB:17-20 | native/src/ui/dialogs.rs:1026-1051 (`open_files`) | present | - | - |
@@ -1523,7 +1523,7 @@ Native has all of it: the UI in `native/src/ui/cases.rs` (dialog, scene, gift, n
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
-| Collection dialog (from own card, from the case news) | Collection.svelte:213; PC:399; Pk:36-39 | native/src/ui/cases.rs:698-706, 1255-1560; native/src/ui/members.rs:526-542 | present | on purpose: as tall as it may be whatever it shows, so its buttons stay under the pointer; its content scrolls inside, the edge faded where more is below | - |
+| Collection dialog (from own card, from the case news) | Collection.svelte:213; PC:399; Pk:36-39 | native/src/ui/cases.rs:698-706, 1255-1560; native/src/ui/members.rs:526-542 | present | on purpose: as tall as it may be whatever it shows, so its buttons stay under the pointer; the items and what stands beside them scroll each by themselves, as in the web client, the edge faded where more is below | - |
 | Open a case (button; "Open another"; asking state; 1 request `case_open`; gives up after a wait) | Collection.svelte:143-164, 233-235 | native/src/ui/cases.rs:724-762, 1328-1332, 622-640 | present | - | - |
 | Opening scene: latch, strip, reveal; sound by tier; calm under less-motion | CaseOpening.svelte:48-90, 181-195; unbox.ts | native/src/ui/cases.rs:189-250, 359-400, 490, 1579-1765; native/src/unbox.rs | present | - | - |
 | The crate squashes unevenly; the strip's mark jumps at each tile; each tile of the strip its own picture | CaseOpening.svelte:92-104, 118-121, 155-160 | native/src/ui/cases.rs (`squash`, `mark_jump`, `strip_asks`, `scene_view`); native/src/unbox.rs (`throw`: the strip thrown when a case is asked for) | present | the crate is made lower by its scale and wider by the room between its letters; the mark's jump is not clipped at the strip's edge, where the web's is; tiles flying past are drawn from a picture a quarter of their size | - |

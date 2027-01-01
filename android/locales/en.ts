@@ -142,6 +142,7 @@ export default {
   'android.share': 'Share',
   'android.groups.lead': 'A group is a named set of members. It gives nobody any power; it exists to be put on the access list of a channel.',
   'android.groups.hex': 'Or any colour as #rrggbb',
+  'android.delete': 'Delete {name}',
   'android.groups.deleteBody': 'Its members stay on the server; only the group is gone.',
   'android.fewer': 'Fewer: {name}',
   'android.more': 'More: {name}',

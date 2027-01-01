@@ -414,7 +414,8 @@ const at = {
   newText: [160, 254],
   serverSettings: [160, 326],
   channel: [140, 114],
-  channelSettings: [258, 114],
+  // In the menu of the channel, below its name to copy and its files.
+  channelSettings: [196, 212],
   add: [32, 133],
   server: [32, 85],
   term: [560, 470],
@@ -564,11 +565,11 @@ const scenes = [
   }),
   ['channel-settings', async () => {
     await escape();
-    await gus.getByTestId('channel-general').hover();
-    await gus.getByTestId('channel-settings-general').click();
+    await gus.getByTestId('channel-general').click({ button: 'right' });
+    await gus.getByTestId('cm-settings').click();
   }, async () => {
     await escape();
-    await nmove(...at.channel);
+    await nclick(...at.channel, 3);
     await nclick(...at.channelSettings);
   }, 'dialog channel-settings'],
   ['add-server', async () => {

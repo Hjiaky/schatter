@@ -141,6 +141,7 @@ const de: Record<keyof typeof en, string> = {
   'android.share': 'Teilen',
   'android.groups.lead': 'Eine Gruppe ist eine benannte Menge von Mitgliedern. Sie gibt niemandem Rechte; sie dient dazu, auf die Zugriffsliste eines Kanals gesetzt zu werden.',
   'android.groups.hex': 'Oder eine beliebige Farbe als #rrggbb',
+  'android.delete': '{name} löschen',
   'android.groups.deleteBody': 'Ihre Mitglieder bleiben auf dem Server; nur die Gruppe ist weg.',
   'android.fewer': 'Weniger: {name}',
   'android.more': 'Mehr: {name}',

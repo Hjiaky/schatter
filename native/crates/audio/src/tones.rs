@@ -139,8 +139,8 @@ mod tests {
     /// volume, before `PEAK`) and its sample 4000. `client/scripts/
     /// tones.check.mjs` has the same numbers for the web client.
     const ALL: [(Tone, usize, f64, f64); 8] = [
-        (Tone::Join, 19680, 0.11415, -0.05506),
-        (Tone::Leave, 24480, 0.18846, -0.16833),
+        (Tone::Join, 7680, 0.17929, 0.01933),
+        (Tone::Leave, 7680, 0.17797, 0.00099),
         (Tone::Stream, 40320, 0.15432, -0.03025),
         (Tone::Poke, 27841, 0.14980, -0.14844),
         (Tone::Mute, 7440, 0.15775, -0.31212),

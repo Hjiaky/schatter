@@ -128,7 +128,8 @@ purpose, and what still differs.
   picture; someone away is at 45 %.
 - **Icon buttons** are quiet (`--text-3`) and brighten when pointed at.
 - **Dialogs**: 14 px corners, the close button 16 px from the edge, the web's
-  widths (416, 520, 720, 920) and at most 720 px tall.
+  widths (416, 520, 720, 920) and at most 720 px tall; the collection up to
+  1240 wide and 960 tall.
 - **Settings**: the pages on one segmented ground, 168 px wide, the open page
   on the surface, the dialog as tall as the web's (it no longer runs out of
   it). Profile: the name's Save only once it changed, the picture beside its

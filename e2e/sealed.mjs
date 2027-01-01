@@ -199,7 +199,12 @@ try {
   await verified(olivia, 'by the door');
   must((await olivia.getByTestId('sealed-shut').count()) === 0, 'something in the history does not open');
   await olivia.getByTestId('dm-seal').click();
-  must((await olivia.getByTestId('card-key-full').textContent()) === gusId, 'the card does not show the key of the other one');
+  const short = olivia.getByTestId('card-key');
+  must((await short.textContent()) === gusId.slice(0, 16).match(/.{4}/g).join(' ') && (await short.getAttribute('title')) === gusId, 'the card does not show the key of the other one');
+  await olivia.evaluate(() => (navigator.clipboard.writeText = async (text) => void (window.__copied = text)));
+  await olivia.getByTestId('card-key-copy').click();
+  await olivia.locator('[data-testid="card-key-copy"].copied').waitFor();
+  must((await olivia.evaluate(() => window.__copied)) === gusId, 'the button beside the key copies something else');
   await picture(olivia, 'card-en-dark');
   await olivia.keyboard.press('Escape');
   step('the history opens after a reload, and the head of the conversation leads to the key to compare');

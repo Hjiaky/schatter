@@ -823,23 +823,36 @@ fn no_picture_is_made_that_would_have_to_wait() {
         pictures: picture_tx,
         seconds: second_tx,
     };
+    // Reading the windows' messages meanwhile, as `next` does: on Windows
+    // a window whose thread only waits is not painted.
+    let next = |within: Duration| {
+        let until = Instant::now() + within;
+        loop {
+            match pictures.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) if Instant::now() < until => {
+                    desk.settle(5);
+                }
+                got => return got,
+            }
+        }
+    };
     let share = Share::start(options(), how(), taker, |_| {}).unwrap();
-    assert_eq!(pictures.recv_timeout(Duration::from_secs(10)), Ok(true));
+    assert_eq!(next(Duration::from_secs(10)), Ok(true));
     room.store(false, Ordering::Relaxed);
     // The one that was being made meanwhile.
-    std::thread::sleep(Duration::from_millis(300));
+    desk.settle(300);
     while pictures.try_recv().is_ok() {}
     while seconds.try_recv().is_ok() {}
     share.whole_picture();
     for n in 0..25 {
         desk.blink(n % 2 == 0);
-        std::thread::sleep(Duration::from_millis(100));
+        desk.settle(100);
     }
     assert_eq!(pictures.try_iter().count(), 0, "made with no room for it");
     assert!(seconds.try_iter().sum::<u32>() > 0, "not said");
     room.store(true, Ordering::Relaxed);
     assert_eq!(
-        pictures.recv_timeout(Duration::from_secs(5)),
+        next(Duration::from_secs(5)),
         Ok(true),
         "the whole one that was asked for"
     );

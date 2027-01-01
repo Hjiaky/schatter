@@ -172,7 +172,7 @@ private fun Delete(server: Server, channel: Channel) {
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(S2)) {
         Refused(asking)
         Button(
-            t("sidebar.channel.delete", "name" to channel.name),
+            t("android.delete", "name" to channel.name),
             {
                 app.nav.up(Place.Confirm(t("sidebar.confirm.deleteTitle", "name" to channel.name), body, t("common.delete")) {
                     // The page closes when the channel is gone from the list.

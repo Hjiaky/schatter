@@ -39,6 +39,55 @@ export function dismissable(node: HTMLElement, how: Dismissable) {
   };
 }
 
+/** How long a finger rests before it counts as held: later than the browsers that make a `contextmenu` of it. */
+const HOLD_MS = 600;
+/** How far it may move meanwhile, in pixels: past it, the list is being scrolled. */
+const HOLD_SLOP = 10;
+
+/**
+ * Calls `run` when a finger or a pen is held on `node`, for the browsers that make no `contextmenu`
+ * of that. Where one comes first, it stands and nothing is called. The click that follows when the
+ * finger is lifted is swallowed, so that what was held is not pressed as well.
+ */
+export function held(node: HTMLElement, run: (node: HTMLElement) => void) {
+  let current = run;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let from = { x: 0, y: 0 };
+  let fired = false;
+  const stop = () => clearTimeout(timer);
+  const onDown = (e: PointerEvent) => {
+    stop();
+    fired = false;
+    if (e.pointerType === 'mouse' || !e.isPrimary) return;
+    from = { x: e.clientX, y: e.clientY };
+    timer = setTimeout(() => {
+      fired = true;
+      current(node);
+    }, HOLD_MS);
+  };
+  const onMove = (e: PointerEvent) => {
+    if (Math.hypot(e.clientX - from.x, e.clientY - from.y) > HOLD_SLOP) stop();
+  };
+  const onClick = (e: MouseEvent) => {
+    // A key press counts no click, and is never the end of a hold.
+    if (!fired || e.detail === 0) return;
+    fired = false;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  node.addEventListener('pointerdown', onDown);
+  node.addEventListener('pointermove', onMove);
+  for (const end of ['pointerup', 'pointercancel', 'contextmenu']) node.addEventListener(end, stop);
+  node.addEventListener('click', onClick, true);
+  // The node takes its listeners along when it goes; only the timer would outlive it.
+  return {
+    update(next: (node: HTMLElement) => void) {
+      current = next;
+    },
+    destroy: stop,
+  };
+}
+
 export function autofocus(node: HTMLElement) {
   queueMicrotask(() => {
     node.focus();

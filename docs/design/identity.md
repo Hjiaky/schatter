@@ -335,8 +335,9 @@ off. Rules for its use:
 - Never the only way to learn something one needs in order to act safely; that is a `.hint`.
 - Not on a heading, not inside a button, not on a whole sentence.
 
-`Modal` comes in four widths: the plain one, `wide` (520 px), `large` (720 px, for a dialog with
-tabs beside its page) and `huge` (920 px).
+`Modal` comes in five widths: the plain one, `wide` (520 px), `large` (720 px, for a dialog with
+tabs beside its page), `huge` (920 px) and `vast` (1240 px and up to 960 px high instead of 720, for
+the collection).
 
 The stylesheet is four files, loaded in this order by `main.ts`: `theme/tokens.css`,
 `theme/themes.css`, `base.css` (reset, page, focus), `controls.css`.
@@ -514,7 +515,9 @@ which carries a count while cases wait (the accent: something new, L2), from one
 and from the notice of a new case. It holds the cases and how they are earned, said from the
 server's limits; the opening; the shelf (`ItemGrid.svelte`), which draws only what is in view
 and so may hold hundreds; the chosen item with "Put it on your card" and "Discard…", which
-asks once more in place; and one's card as others see it.
+asks once more in place; and one's card as others see it. The chosen item and the card stand in a
+column beside the shelf that scrolls by itself: choosing one never moves the shelf. In one column
+(under 760 px) the chosen item is above the shelf, and is brought into view.
 
 **Opening a case** (`CaseOpening.svelte`, `lib/unbox.ts`). The button asks the server, and
 **nothing moves until its answer is there**: what was in the case is the server's roll, and the
