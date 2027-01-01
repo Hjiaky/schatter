@@ -168,12 +168,14 @@ await check('a window closed between storing and sending is made good', async ()
 await check('a device that does not read begins anew and keeps what it could read', async () => {
   const { store } = await caughtUp();
   store.kept.set('device', new Uint8Array([1, 2, 3]));
+  const whole = store.kept.get(`group/${v.channel}`).length;
   const d = deskOn(store);
   await d.desk.start();
   const messages = v.messages.map((m) => ({ channel: v.channel, ...m.message, new: false }));
   const opened = await d.desk.ask({ f: 'open_messages', messages });
   assert.ok(opened.some((o) => o.is === 'open'), JSON.stringify(opened));
-  assert.ok(![...store.kept.keys()].some((k) => k.startsWith('group/')));
+  // Of the group only whom nobody has said yes to: see to_begin_anew_is_no_yes in mls/tests/channels.rs.
+  assert.ok(store.kept.get(`group/${v.channel}`).length < whole / 10);
   assert.ok(store.kept.get('device').length > 3);
 });
 await check('a channel the server never took is not missing, and one it hides is, by its name', async () => {
@@ -722,6 +724,22 @@ try {
     assert.equal(d.conn.activeChannel, d.id);
     assert.ok(d.conn.channel(d.id));
     assert.ok(!sends(sockets.at(-1), 'history').length, 'nothing is asked for before it is listed');
+  });
+  await check('leaving signs the newest list without oneself, and none that leaves somebody else out', async () => {
+    const c = await made();
+    const lists = (people) => c.ws.deliver({ t: 'acl', channel: c.id, lists: { view: people.map((p) => `u:${p}`) } });
+    const acts = () => sends(c.ws, 'act').map((f) => JSON.parse(f.act)).filter((a) => a.k === 'acl_set');
+    lists([ME.pub, 'ee'.repeat(32)]);
+    let left = c.conn.leaveChannel(c.id);
+    assert.equal(sends(c.ws, 'acl_get').length, 1, 'it is asked for');
+    lists([ME.pub, MALLORY.pub]);
+    await left;
+    assert.deepEqual(acts(), [{ k: 'acl_set', channel: c.id, perm: 'view', subjects: [`u:${MALLORY.pub}`] }]);
+    // A list without somebody who is in: here it is without ourselves.
+    left = c.conn.leaveChannel(c.id);
+    lists([MALLORY.pub]);
+    await assert.rejects(left);
+    assert.equal(acts().length, 1);
   });
   await check('forgotten is forgotten, on the disk too', async () => {
     const c = await made();

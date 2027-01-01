@@ -56,10 +56,8 @@
     leave: { why: 'encrypted.leaveWhy', go: 'encrypted.leave' },
   } as const;
   function go(what: keyof typeof ASK, id: string) {
-    if (what === 'leave') {
-      conn.leaveChannel(channel);
-      onclose();
-    } else void run(() => (what === 'in' ? conn.letIn(channel, [id]) : conn.takeOut(channel, [id])));
+    if (what === 'leave') void run(() => conn.leaveChannel(channel).then(onclose));
+    else void run(() => (what === 'in' ? conn.letIn(channel, [id]) : conn.takeOut(channel, [id])));
   }
   /** What was pressed and is asked about, with whom. */
   let asked = $state<{ what: keyof typeof ASK; user: string } | null>(null);

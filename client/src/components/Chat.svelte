@@ -1312,8 +1312,9 @@
     <div class="stands" role="status" data-testid="encrypted-state" data-is={stands.is}>
       <p>{stands.text}</p>
       {#if stands.is === 'unproven'}
-        <button class="btn" data-testid="strangers-look" onclick={() => (app.dialog = { kind: 'readers', conn, channel: channel.id })}>{t('encrypted.readers')}</button>
-        <button class="btn primary" data-testid="strangers-fine" onclick={() => conn.acceptStrangers(channel.id)}>{t('encrypted.strangersFine')}</button>
+        <!-- To look is the strong one: the press made without thinking is then not the yes. -->
+        <button class="btn primary" data-testid="strangers-look" onclick={() => (app.dialog = { kind: 'readers', conn, channel: channel.id })}>{t('encrypted.readers')}</button>
+        <button class="btn" data-testid="strangers-fine" onclick={() => conn.acceptStrangers(channel.id)}>{t('encrypted.strangersFine')}</button>
       {:else if stands.is === 'broken' && keeper && conn.enc.status(channel.id)?.is === 'broken'}
         <button class="btn" data-testid="repair-open" onclick={() => (app.dialog = { kind: 'readers', conn, channel: channel.id })}>{t('encrypted.repair')}</button>
       {:else if stands.is === 'off' && conn.deviceOut}
