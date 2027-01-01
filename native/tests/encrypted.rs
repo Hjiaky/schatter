@@ -406,12 +406,12 @@ async fn make(app: &App, name: &str) {
 }
 
 /// Lets in whoever is first in the list of the people there are.
-async fn let_in_first(app: &App, shot: Option<&str>) {
+async fn let_in_first(app: &App, at: (u32, u32), shot: Option<&str>) {
     click(SEAL);
     app.expect("who can read it", |l| l == "TRACE dialog readers")
         .await;
     pause(700).await;
-    click(FIRST_IN);
+    click(at);
     pause(400).await;
     if let Some(shot) = shot {
         screenshot(shot);
@@ -470,7 +470,7 @@ async fn a_channel_is_made_shared_and_taken_away() {
     );
 
     // ---- shared
-    let_in_first(&app, Some("3-let-in")).await;
+    let_in_first(&app, FIRST_IN, Some("3-let-in")).await;
     app.happened("Mo let Ada in").await;
     let line = app.stands("secret", "open", 2).await;
     ada.people(&secret, 2).await;
@@ -635,14 +635,232 @@ async fn a_channel_is_made_shared_and_taken_away() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A server that was set back to a backup: what is behind says so and is
+/// repaired, what is not there any more is missing, and whoever types
+/// meanwhile types nowhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn a_server_that_was_set_back() {
+    let (dir, app_dir) = scratch("back");
+    let (mut harbour, mut olivia, app, _) = two(&dir, &app_dir).await;
+    let ada = Identity::generate("Ada").unwrap();
+    let mut ada = Person::new(&harbour, &dir, ada, "web").await;
+    let general = olivia.channel("general").unwrap();
+    pause(800).await;
+    make(&app, "secret").await;
+    let_in_first(&app, FIRST_IN, None).await;
+    app.stands("secret", "open", 2).await;
+    key("Escape");
+    pause(400).await;
+    write("Before the backup.");
+    key("Return");
+    ada.reads("Before the backup.").await;
+
+    let backup = dir.join("backup");
+    harbour.stopped(|data| copy(data, &backup)).await;
+    app.stands("secret", "open", 2).await;
+    // The line has the keys again, and what is written in it still goes there.
+    pause(600).await;
+    write("After it.");
+    key("Return");
+    app.reads("Mo", "After it.").await;
+    let_in_first(&app, FIRST_OF_TWO, None).await;
+    app.stands("secret", "open", 3).await;
+    key("Escape");
+    pause(400).await;
+    make(&app, "later").await;
+    write("This one the backup does not know.");
+    key("Return");
+    app.reads("Mo", "This one the backup does not know.").await;
+
+    let typing = std::thread::spawn(|| {
+        let text = "One line while it is away.\nAnd another one of them.\n".repeat(3);
+        xdotool(&["type", "--delay", "40", &text]);
+    });
+    harbour.stopped(|data| copy(&backup, data)).await;
+    app.expect("that it is missing", |l| {
+        l.starts_with("TRACE encrypted later ") && l.contains("missing=true")
+    })
+    .await;
+    typing.join().unwrap();
+    key("Return");
+    pause(600).await;
+    app.nothing_opened();
+    screenshot("12-missing");
+    olivia.again(&harbour).await;
+    assert_eq!(said_in(&mut olivia, &general).await, [""; 0]);
+    click(FORGET);
+    app.expect("the question", |l| l == "TRACE dialog confirm")
+        .await;
+    screenshot("13-forget");
+    key("Return");
+    pause(600).await;
+
+    click(SECRET);
+    pause(700).await;
+    screenshot("14-set-back");
+    click(REPAIR);
+    pause(700).await;
+    xdotool(&["mousemove", "800", "600"]);
+    xdotool(&["click", "--repeat", "20", "5"]);
+    pause(700).await;
+    screenshot("15-repair");
+    click(REPAIR_GO);
+    app.stands("secret", "open", 3).await;
+    key("Escape");
+    pause(500).await;
+    ada.again(&harbour).await;
+    ada.people(&app_channel(&olivia, "secret"), 3).await;
+    write("And on we go.");
+    key("Return");
+    ada.reads("And on we go.").await;
+    screenshot("16-repaired");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn app_channel(person: &Person, name: &str) -> String {
+    person.channel(name).unwrap()
+}
+
+/// One's own devices, and a server that lost what happened while this one
+/// was away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a display with a window manager and xdotool: run ./e2e.sh"]
+async fn devices_and_strangers() {
+    let (dir, app_dir) = scratch("devices");
+    let (mut harbour, mut olivia, app, mo) = two(&dir, &app_dir).await;
+    let (act, secret) = olivia.session.create_encrypted("secret").await.unwrap();
+    olivia.acted(&act).await;
+    olivia.people(&secret, 1).await;
+    olivia.let_in(&secret, &[mo]).await;
+    app.stands("secret", "open", 2).await;
+    pause(500).await;
+    click(SECRET);
+
+    // ---- another device of the program's person, and off the list again
+    let me = std::fs::read_to_string(app_dir.join("identity.json")).unwrap();
+    let me = || Identity::import(&me).unwrap();
+    let browser = Person::new(&harbour, &dir, me(), "web").await;
+    app.expect("its news", |l| l == "TRACE devices 2 new=1")
+        .await;
+    app.happened("Mo uses a new device (Browser)").await;
+    pause(400).await;
+    screenshot("20-new-device");
+    click(NEW_DEVICE);
+    app.expect("the settings", |l| l == "TRACE dialog settings")
+        .await;
+    pause(600).await;
+    xdotool(&["mousemove", "900", "600"]);
+    xdotool(&["click", "--repeat", "20", "5"]);
+    pause(600).await;
+    screenshot("21-devices");
+    click(REMOVE_DEVICE);
+    pause(500).await;
+    screenshot("22-remove-device");
+    key("Return");
+    app.happened("A device of Mo was removed (Browser)").await;
+    drop(browser);
+
+    // ---- what happened while it was away, the server no longer has
+    drop(app);
+    let bo = Identity::generate("Bo").unwrap();
+    let mut bo = Person::new(&harbour, &dir, bo, "bot").await;
+    olivia.let_in(&secret, &[bo.id()]).await;
+    bo.people(&secret, 3).await;
+    harbour
+        .stopped(|data| {
+            let lose = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); \
+                        c.execute('DELETE FROM mls_log'); c.commit()";
+            let python = Command::new("python3")
+                .args(["-c", lose])
+                .arg(data.join("schatter.db"))
+                .status();
+            assert!(python.expect("python3 runs").success());
+        })
+        .await;
+    look(&app_dir, "moss-light", "de");
+    let app = App::start(&["--address", &harbour.url], &app_dir);
+    app.stands("secret", "unproven", 3).await;
+    pause(500).await;
+    click(SECRET);
+    pause(700).await;
+    screenshot("23-strangers");
+    // Nothing is written before somebody looked.
+    write("Too early.");
+    key("Return");
+    olivia.again(&harbour).await;
+    bo.again(&harbour).await;
+    click(FINE);
+    app.stands("secret", "open", 3).await;
+    pause(400).await;
+    click(LINE);
+    write("Willkommen, Bo.");
+    key("Return");
+    bo.reads("Willkommen, Bo.").await;
+    assert!(bo.message("Too early.").is_none());
+    pause(400).await;
+    screenshot("24-chat");
+    click(SEAL_DE);
+    pause(900).await;
+    screenshot("25-readers");
+    key("Escape");
+    pause(400).await;
+    click(NEW_TEXT);
+    pause(600).await;
+    write("geheim");
+    click(ENCRYPT);
+    pause(400).await;
+    screenshot("26-make");
+    key("Escape");
+
+    // ---- the program's own device is removed from another one
+    let mut phone = Person::new(&harbour, &dir, me(), "android").await;
+    let native = |p: &Person| {
+        let all = p.state.devices.iter();
+        all.into_iter()
+            .find(|d| d.kind == "native")
+            .map(|d| d.key.clone())
+    };
+    phone.until("the program", |p| native(p).is_some()).await;
+    let key_of = native(&phone).unwrap();
+    phone.session.remove_device(&key_of).await.unwrap();
+    olivia.people(&secret, 3).await;
+    harbour.stopped(|_| {}).await;
+    app.expect("that it is out", |l| l == "TRACE device out Removed")
+        .await;
+    pause(600).await;
+    screenshot("27-removed");
+    click(OWN);
+    pause(700).await;
+    xdotool(&["mousemove", "900", "600"]);
+    xdotool(&["click", "--repeat", "20", "5"]);
+    pause(600).await;
+    screenshot("28-removed-settings");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Where things are in the window, which `openbox` puts in the middle of a
 /// screen of 1600 by 1000.
 const NEW_TEXT: (u32, u32) = (398, 157);
 const ENCRYPT: (u32, u32) = (624, 500);
 const CREATE: (u32, u32) = (944, 797);
 const SEAL: (u32, u32) = (1140, 105);
+const SEAL_DE: (u32, u32) = (1130, 105);
 const FIRST_IN: (u32, u32) = (1003, 704);
+/// The same, once there are two in it, one in a browser.
+const FIRST_OF_TWO: (u32, u32) = (1003, 777);
 const KEEP_SECOND: (u32, u32) = (898, 442);
 const OFF_FIRST: (u32, u32) = (998, 561);
 const GENERAL: (u32, u32) = (260, 191);
+const SECRET: (u32, u32) = (260, 227);
 const THIRD_CHANNEL: (u32, u32) = (260, 263);
+const LINE: (u32, u32) = (800, 887);
+const FORGET: (u32, u32) = (221, 235);
+const REPAIR: (u32, u32) = (1166, 862);
+const REPAIR_GO: (u32, u32) = (635, 837);
+const NEW_DEVICE: (u32, u32) = (862, 198);
+const REMOVE_DEVICE: (u32, u32) = (1099, 834);
+const FINE: (u32, u32) = (1196, 859);
+const OWN: (u32, u32) = (1180, 862);

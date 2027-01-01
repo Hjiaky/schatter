@@ -2791,10 +2791,13 @@ impl Client {
     /// The keys go back to what opened a dialog or a menu that closes; or
     /// nowhere, where that went with the line to write in ([`Self::line_went`]).
     fn keys_back(&mut self, opener: String, tx: &mut Tx) {
-        let gone = opener.starts_with("chat-") || opener.starts_with("enc-");
-        if gone && !self.line_shown() {
+        let of_state = opener.starts_with("enc-");
+        if (of_state || opener.starts_with("chat-")) && !self.line_shown() {
             self.trace(|| "keys nowhere".into());
             tx.blur();
+        } else if of_state {
+            // What was said of the channel is over, and its buttons with it.
+            self.composer.focused = true;
         } else {
             tx.focus_when_shown(opener, tx.focus_visible());
         }

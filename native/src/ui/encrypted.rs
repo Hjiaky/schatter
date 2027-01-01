@@ -61,6 +61,9 @@ pub struct Enc {
     pub(super) out: Option<Out>,
     /// Devices of one's own the person was not told of yet.
     pub(super) fresh: Vec<Gadget>,
+    /// Those there was something to say of in this run of the program: the
+    /// core says it again with the next connection.
+    told: HashSet<String>,
     /// What the open one is called, to say it when it is gone.
     pub(super) open_name: String,
     /// One that was asked for, by the action that makes it: opened once it
@@ -487,10 +490,11 @@ impl Client {
                 let Some(s) = self.server_mut(key) else {
                     return;
                 };
-                let fresh = &mut s.enc.fresh;
+                let (fresh, told) = (&mut s.enc.fresh, &mut s.enc.told);
                 fresh.retain(|f| devices.iter().any(|d| d.key == f.key));
                 for d in devices.iter().filter(|d| !d.here && new.contains(&d.key)) {
-                    if fresh.len() < MAX_FRESH && fresh.iter().all(|f| f.key != d.key) {
+                    // (As many as a server can make up, and no more.)
+                    if fresh.len() < MAX_FRESH && told.len() < 1000 && told.insert(d.key.clone()) {
                         fresh.push(d.clone());
                     }
                 }
@@ -797,7 +801,16 @@ impl Client {
                         .child(words.grow(1.0).min_w(160.0))
                         .child(row().gap(S1).flex_wrap().justify_end().children(does)),
                 )
-                .children(question.map(|(what, _)| self.readers_question(*what, id, busy, state)))
+                .children(question.map(|(what, _)| {
+                    // Who can be let in scroll in a list of their own.
+                    let own = *what == Press::In
+                        && !held.is_some_and(|e| e.waiting.iter().any(|w| w == id));
+                    let list = match own {
+                        true => "rd-others".to_owned(),
+                        false => format!("rd-{}", self.dialog_opened),
+                    };
+                    self.readers_question(*what, id, busy, state, list)
+                }))
         };
         let section = |title: String| col().gap(S2).child(parts::heading(title, th));
 
@@ -1026,7 +1039,14 @@ impl Client {
     }
 
     /// What was pressed, asked once more, with what it means.
-    fn readers_question(&self, what: Press, id: &str, busy: bool, state: &State) -> El {
+    fn readers_question(
+        &self,
+        what: Press,
+        id: &str,
+        busy: bool,
+        state: &State,
+        list: String,
+    ) -> El {
         let th = &self.th;
         let (why, go) = what.words();
         let name = cut(&state.name_of(id), 64);
@@ -1036,7 +1056,7 @@ impl Client {
             Press::Out | Press::Leave => Kind::Danger,
         };
         let b = parts::small_btn("rd-go", t(go), kind, th);
-        question(tp(why, &[("name", &name)]), th).child(
+        question(tp(why, &[("name", &name)]), list, th).child(
             row()
                 .justify_end()
                 .gap(S2)
@@ -1170,12 +1190,14 @@ impl Client {
 
     fn device_question(&self, key: Key, device: String) -> El {
         let th = &self.th;
+        let tab = super::settings::Tab::Profile as u8;
+        let page = format!("set-page-{}-{tab}", self.dialog_opened);
         let put_away = |s: &mut Client| {
             if let Some(Dialog::Settings(d)) = &mut s.dialog {
                 d.device = None;
             }
         };
-        question(t("encrypted.ownRemoveWhy"), th).child(
+        question(t("encrypted.ownRemoveWhy"), page, th).child(
             row()
                 .justify_end()
                 .gap(S2)
@@ -1314,7 +1336,8 @@ impl Client {
                 .fill(th.danger_soft)
                 .child(parts::small(tp("encrypted.missing", &[("name", &name)]), th.text).wrap())
                 .child(
-                    row().child(
+                    // Its words stand where the ones above do.
+                    row().ml(-S3).child(
                         parts::small_btn(
                             format!("missing-forget-{}", e.channel),
                             t("encrypted.missingForget"),
@@ -1514,9 +1537,12 @@ fn needs_repair(state: &State, e: &Encrypted) -> bool {
     }
 }
 
-/// What a press would do, in a box under what it is about.
-fn question(words: String, th: &Theme) -> El {
+/// What a press would do, in a box under what it is about, scrolled to in
+/// `list`.
+fn question(words: String, list: String, th: &Theme) -> El {
     col()
+        .key("enc-question")
+        .on_mount(move |_: &mut Client, tx| tx.scroll_center_in(list.clone(), "enc-question"))
         .role("alertdialog")
         .label(words.clone())
         .gap(S2)
