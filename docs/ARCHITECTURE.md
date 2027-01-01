@@ -165,6 +165,59 @@ client                                   server
   from an owner (`--reset-owner`), everyone online is told, and it is in the
   audit log on the server's word alone (`role`, `sig: null`).
 
+### Certificates without an authority
+
+A server is its key, so its key can say which TLS certificate is its own, and
+an app needs no authority to know it. `GET /api/tls?nonce={N}` (64 lowercase
+hex digits, else 400) answers `{server, sig}`: the server's id and its
+signature over `schatter-tls-v1\n{N}\n{C}`, where `C` is the SHA-256 of the
+certificate it shows (the whole DER, in hex). The certificate is noted as it
+is handed out (`Shown` in `server/src/tls.rs`), so the word follows a renewal
+by ACME. A server that does not end TLS itself has nothing to vouch for: 404,
+as from one older than this.
+
+The apps (native client, Android, desktop) ask it where no authority vouches
+for the certificate, on a connection whose TLS handshake is done, with a
+nonce of their own, and compare `C` with the certificate they see:
+
+- Until it holds, nothing else is said on any connection to that server: no
+  `hello`, no login, no invite, no file's address. Whoever is in between can
+  pass the question on, and gets the real server's word for the real server's
+  certificate, which is not the one they show. With their own key they are
+  another server. An answer kept from before has another nonce.
+- **First contact.** No invite link or address names the server's key, so the
+  person is asked: that no authority vouches, the server's id, and to compare
+  it with whoever runs the server, who finds it in the log (`server id`, at
+  each start). Going on pins that id. It is trust on first use, said as such.
+- **Known servers.** The id has to be the pinned one; another is refused as a
+  changed identity. Without a word the connection is refused, as it always
+  was.
+- **Nothing weaker afterwards.** A server let in on its key's word is kept as
+  one (`by_key` beside the pin, `schatter.by-key` in the desktop app), and
+  from then on only that word counts, also where an authority vouches: a
+  certificate someone got for its name does not get them in. If the word
+  stops (the server moved behind a proxy, or someone is in between), the
+  person is told and has to take the server anew. Where an authority
+  always was enough the word is not asked for, and all is as it was.
+- **Everything over HTTPS.** In the Rust core one function makes every TLS
+  connection (`core/src/tls.rs`): the WebSocket, and `http`, by which
+  pictures, files, thumbnails, sounds, the pieces of uploads and update
+  packages go. What a session found out holds for the requests beside it: the
+  certificate then shown is taken, and another is asked about first. In the
+  desktop app the page sees no certificate, so main asks
+  (`desktop/vouch.js`), before the page connects and whenever Chromium meets
+  another certificate at that host, and hands Chromium its verdict
+  (`setCertificateVerifyProc`) for the whole session: the WebSocket, `fetch`,
+  pictures, sounds, uploads, and the app's own update. What opens in the
+  system's browser (a file's original, a download the app cannot install
+  itself) meets that browser's warning.
+
+The word is over the certificate and not a TLS exporter, which Electron cannot
+read. It is enough: a TLS 1.3 handshake shows that the other side holds the
+certificate's private key, so whoever passes it ends the connection
+themselves, and the login needs no binding of its own. Browsers give a page no
+way to any of this and go by their authorities.
+
 ### Messages
 
 The author signs `schatter-msg-v1\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{content}`.
@@ -1122,7 +1175,7 @@ files from `app://schatter/` (with the server's CSP) and runs the page with
 `nodeIntegration` off, `contextIsolation` on and the sandbox on. The page's
 only way out is `window.schatterDesktop`: `version`, `setVoiceState`,
 `setUnread`, `setBackground`, `setKeys`, `setWords`, `notify`, `flash`, `onKey`, `onOpen`,
-`gpuEncoding`, `setGpuEncoding` and `allowCamera`, the key to talk (`talkWay`, `setTalkKey`, `onTalk`), the share's sound and title below, and for the app updating
+`gpuEncoding`, `setGpuEncoding`, `allowCamera`, `lookAt` and `tookKey` ([a server's own certificate](#certificates-without-an-authority)), the key to talk (`talkWay`, `setTalkKey`, `onTalk`), the share's sound and title below, and for the app updating
 itself `canUpdate`, `offerSigned`, `update`, `restartToUpdate`, `onUpdateProgress` (`desktop/preload.js`).
 Main takes a message only from the main frame of its window at `app://schatter`, and
 treats every argument as untrusted: states and keys are checked against fixed sets, text is
@@ -1975,11 +2028,15 @@ It holds the server to what the server holds clients to:
 
 Not in it: reconnecting, checking a file against its signed hash, and
 everything that makes or plays media.
-Those are the program's around it (see [The native client](#the-native-client)). A core that trusts the server's key in place of its
-certificate needs the login bound to the TLS connection first; until then
-it checks certificates as a browser does (see Known gaps), against the
-usual authorities, the ones this computer trusts and whatever roots the
-caller adds, and speaks TLS 1.3 only, as every Schatter server does. The
+Those are the program's around it (see [The native client](#the-native-client)).
+
+The core checks certificates as a browser does, and where that fails takes
+the word of the server's own key
+([Certificates without an authority](#certificates-without-an-authority);
+`Error::NewServer` asks for the person's word, `Options::expect_server` is
+it, `Options::by_key` and `Session::by_key` keep it). The authorities are the
+usual ones, the ones this computer trusts and whatever roots the
+caller adds. It speaks TLS 1.3 only, as every Schatter server does. The
 usual authorities come with the program (`webpki-roots`), so a computer
 with an empty store connects all the same. The computer's own (a
 company's, or one a person installed) are read from the system's store
@@ -3363,7 +3420,9 @@ authority.
 
 - The server speaks HTTPS itself (TLS 1.3 only: a client that has nothing
   newer than 1.2 is refused; certificate via ACME, your own, or
-  self-signed) or sits behind a proxy that does. See [Encryption](#encryption).
+  self-signed, which the apps take on the server's own key's word and
+  browsers warn of) or sits behind a proxy that does. See
+  [Encryption](#encryption).
   With a certificate browsers trust (`--tls-cert` or `--domain`) every
   answer carries `Strict-Transport-Security: max-age=31536000` (not for
   subdomains, which may be anyone's; not with a self-signed certificate,
@@ -3928,13 +3987,12 @@ numbers:
     lets through a few sequences that look alike or like nothing, and
     `meta` carries whatever else a client puts in it, up to its 4 kB.
 17. The login is signed for a server and a host name, not for the TLS
-    connection it travels in. A browser's certificate check makes up for
-    that. A client that trusted the server's key instead of a certificate
-    (roadmap step 3) could have its login passed on by whoever sits in
-    between, as in gap 10 and whatever `--public-url` says. Binding the
-    login to the connection (a TLS exporter in a new signed string, for
-    clients that can read one) closes it; the Rust core checks
-    certificates until then.
+    connection it travels in. Where the apps go by the server's key
+    ([Certificates without an authority](#certificates-without-an-authority))
+    nobody can sit in that connection. Where an authority's word is enough,
+    in every browser and in the apps for a server an authority vouched for
+    from the start, whoever gets a certificate for its name from any
+    authority can, and pass the login on, whatever `--public-url` says.
 18. Outside the server itself: the base images are pinned by digest and
     pnpm by version, but the Debian packages the image installs are those
     of the day it is built. Releases are signed for the updaters of the two apps alone; `SHA256SUMS` lies
@@ -4802,6 +4860,30 @@ numbers:
       more than that ends a call whose connection breaks in the two minutes
       after it; one that is set back while the connection is away begins them
       anew.
+44. Certificates the server's own key vouches for (see
+    [Certificates without an authority](#certificates-without-an-authority))
+    leave these open.
+    - The first contact is as good as the person's comparison. An invite
+      link names no key, so whoever presses on without comparing trusts
+      whoever answered.
+    - A server behind a proxy that ends TLS cannot vouch for the proxy's
+      certificate: it needs an authority. One that moves behind a proxy after
+      people were let in on its key's word has each of them asked again.
+    - The word for a certificate is asked anew for every session, not for
+      every request beside one. A certificate whose private key was stolen
+      and that was replaced is taken by those requests until the next
+      connection of the session.
+    - Chromium says for which host it judges a certificate, not for which
+      port. In the desktop app the certificate of one server is therefore
+      taken for every port of its host; the server's key is still checked at
+      each login. It also keeps a refusal for half an hour: a server whose
+      certificate it met before the person added that server (a picture
+      linked in a message) may take that long to be reached, or a restart.
+      Refusals at a known server's host are held back for that reason and
+      show as a connection that does not come up, for up to 30 seconds.
+    - The desktop app asks for the word directly, not through the system's
+      proxy: behind a proxy that is the only way out, such a server is not
+      reached.
 
 ## Encryption
 
@@ -4823,9 +4905,12 @@ Notes:
   whole web, so a quantum attacker could impersonate a server in real time
   but not read what was recorded earlier.
 - A certificate authority is a third party, tolerated because browsers demand
-  it. It never sees traffic. The desktop app goes through the same
-  certificates today; that it verifies the server key directly and needs no
-  authority at all is **planned**.
+  it. It never sees traffic. The apps (native, Android, desktop) need none:
+  where no authority vouches for a certificate the server's own key does
+  ([Certificates without an authority](#certificates-without-an-authority)),
+  and whoever is in between with another certificate does not get in. A
+  browser cannot, and warns. Where an authority vouches, its word is taken in
+  the apps as in a browser.
 - Signatures hide nothing, so nothing signed today becomes readable later.
   The risk is forgery in the future; the answer is hybrid identities
   (Ed25519 + ML-DSA). Every signed string carries a version prefix so this
@@ -4863,13 +4948,14 @@ Roughly in order. Each step is usable on its own.
    (`desktop/`, an Electron shell around the same client): a tray icon,
    keys for mute, deafen and push to talk that work in other programs, system
    notifications, the identity key sealed with the system's keyring, no code loaded from
-   servers. Not built: server keys verified directly instead of via certificate
-   authorities, a macOS package, an app for iPhones. An app for Android
+   servers. The apps verify a server's key directly where no certificate
+   authority vouches for it
+   ([Certificates without an authority](#certificates-without-an-authority)).
+   Not built: a macOS package, an app for iPhones. An app for Android
    exists (`android/`; [The Android app](#the-android-app)). A program that loads no
    code from servers and has no browser inside is begun as `native/` (Rust,
    Rune; 0.1.0 does what the web client does, in its design, on Linux
-   and built for Windows); still to come there: server keys verified directly
-   (Known gap 17), and macOS.
+   and built for Windows); still to come there: macOS.
 4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel with a
    hybrid post-quantum ciphersuite; SFrame for voice so the SFU forwards
    ciphertext. Opt-in per channel, because it

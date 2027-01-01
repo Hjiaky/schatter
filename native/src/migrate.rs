@@ -882,6 +882,27 @@ mod tests {
         }
     }
 
+    /// A server the desktop app let in on its key's word is held to that
+    /// key's word here too.
+    #[test]
+    fn whose_word_a_server_was_let_in_on_comes_along() {
+        let dir = scratch("by-key");
+        let store = Store::at(&dir).unwrap();
+        let [own, usual] = ["https://10.0.0.7", "https://chat.example.org"].map(str::to_owned);
+        let found = Found {
+            pins: vec![
+                (own.clone(), "ab".repeat(32)),
+                (usual.clone(), "cd".repeat(32)),
+            ],
+            by_key: vec![own.clone()],
+            ..Found::default()
+        };
+        take_servers(&store, &found).unwrap();
+        assert!(store.by_key(&own) && !store.by_key(&usual));
+        assert_eq!(store.pin(&usual).unwrap(), Some("cd".repeat(32)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn it_is_taken_over_and_the_desktop_apps_folder_is_left_as_it_was() {
         let here = scratch("taken");

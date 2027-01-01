@@ -695,12 +695,14 @@ without a window (which key is meant on a German and an American keyboard, when 
 what a desktop's portal, or whoever else is on its bus, may say, and a screen that was locked
 before it listened; tried by hand under Xvfb with xfce4-screensaver, which it hears, and i3lock,
 which says nothing to anyone). Then `keyring.check.mjs`: what
-counts as a keyring, and that one which is locked, silent or lying is told apart. Then it starts the unpacked app with `--auto` and fails unless
-each of its 29 checks prints `ok`: origin, bridge, the key sealed and opened again (or why not), the sender of every message to the main
+counts as a keyring, and that one which is locked, silent or lying is told apart. Then
+`vouch.check.mjs`: when a server's own key is taken for its certificate, against servers that lie
+(it makes its certificates with `openssl`). Then it starts the unpacked app with `--auto` and fails unless
+each of its 30 checks prints `ok`: origin, bridge, the key sealed and opened again (or why not), the sender of every message to the main
 process, permissions, the client rendered, the graphics-card switch being kept, full screen for
 the app's own page only, screen-source order, which programs' sound a share links, navigation, the empty window a watched screen is given,
 the camera refused, a bounded list of shown notifications, CSP, single instance, tray image, the words of the menus, global keys (taken,
-refused, sent, and the rule for them), the way the key to talk is heard, notifications, the taskbar blinking, the update, and close
+refused, sent, and the rule for them), the way the key to talk is heard, notifications, the taskbar blinking, a certificate only the server's key vouches for, the update, and close
 hides. It needs a display (CI gives it one with `xvfb-run -a`). Where Electron's sandbox cannot
 start, as on CI's runners and as root, it needs `--no-sandbox`, which `check.mjs` adds when `CI`
 is set: there run `CI=1 npm run check`. `node check.mjs --packaged`, after `npx electron-builder
