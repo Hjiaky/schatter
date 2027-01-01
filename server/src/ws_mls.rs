@@ -218,7 +218,7 @@ impl Conn {
     }
 
     /// An encrypted channel `me` may read. Any other is not there.
-    fn mls_channel(&self, me: &Member, id: &str) -> Reply {
+    pub(super) fn mls_channel(&self, me: &Member, id: &str) -> Reply {
         if !is_enc_channel(id) {
             return Err(Reject::not_found("Channel"));
         }
@@ -227,7 +227,7 @@ impl Conn {
     }
 
     /// Whether `me` keeps the encrypted channel `channel`, and may read it.
-    pub(super) fn keeps(&self, me: &Member, channel: &str) -> Reply<bool> {
+    fn keeps(&self, me: &Member, channel: &str) -> Reply<bool> {
         if self.mls_channel(me, channel).is_err() {
             return Ok(false);
         }
@@ -253,14 +253,17 @@ impl Conn {
         if !auth::is_hex(key, 64) || whose.is_some_and(|(d, _)| d.user != me.id) {
             return Err(Reject::bad("That is no device of yours."));
         }
-        if !app.set_device(self.session, key) {
-            return Err(Reject::bad("This connection said which device it is."));
+        // The same again is a window that goes on for another one: it is told
+        // where the groups stand, and nothing else.
+        let again = app.device_of(self.session).is_some_and(|d| d == key);
+        if !again && !app.set_device(self.session, key) {
+            return Err(Reject::bad("This connection is another device."));
         }
         app.db.mls_seen(&[key.to_owned()])?;
         // From here on it is told of encrypted channels: of those there are,
         // and of those its person is no longer in.
         let channels = app.db.mls_channels()?;
-        if channels.iter().any(|c| app.sees(me, c)) {
+        if !again && channels.iter().any(|c| app.sees(me, c)) {
             let mut me = me.clone();
             me.online = true;
             let (ready, names) = ready_for(app, &Common::read(app)?, &me, true)?;
@@ -269,7 +272,11 @@ impl Conn {
                 app.send_to(self.session, &names);
             }
         }
-        for (channel, act) in app.db.mls_out_of(&me.id)? {
+        let gone = match again {
+            true => Vec::new(),
+            false => app.db.mls_out_of(&me.id)?,
+        };
+        for (channel, act) in gone {
             app.send_to(self.session, &ServerMsg::MlsGone { channel, act });
         }
         let (mut heads, mut welcomes, mut size) = (Vec::new(), Vec::new(), 0usize);
@@ -283,7 +290,8 @@ impl Conn {
             head.welcome = false;
             // More than fits at once is not promised: such a device comes
             // into the group by itself.
-            if size < WELCOMES
+            if !again
+                && size < WELCOMES
                 && let Some((at, welcome, tree)) = app.db.mls_welcome(&channel, key)?
             {
                 head.welcome = true;
@@ -419,7 +427,7 @@ impl Conn {
         self.mls_channel(me, channel)?;
         let device = self.mls_here()?;
         // Nothing would come of it.
-        if !self.budgets.mls_joins.has_one() {
+        if !self.budgets.mls_joins.has_one(channel) {
             return Err(Reject::new("rate_limited", "Slow down a little."));
         }
         let size = app.db.mls_group(channel)?.map_or(0, |g| g.tree.len());
@@ -511,7 +519,8 @@ impl Conn {
     }
 
     /// `acl_set` of who may read an encrypted channel, by itself: it takes
-    /// people out. Letting somebody in takes a keeper's device.
+    /// people out, or is how somebody goes. Letting somebody in takes a
+    /// keeper's device.
     pub(super) fn mls_acl(
         &self,
         me: &Member,
@@ -523,8 +532,19 @@ impl Conn {
         if self.find(channel)?.is_none() || !app.sees(me, channel) {
             return Err(Reject::not_found("Channel"));
         }
-        let (old, new) = (app.db.mls_list(channel)?, self.mls_people(subjects)?);
-        self.mls_may_list(me, self.keeps(me, channel)?, &old, &new)?;
+        let old = app.db.mls_list(channel)?;
+        let mut others = old.clone();
+        let inside = others.remove(&me.id);
+        if inside && others.is_empty() && subjects.as_ref().is_some_and(Vec::is_empty) {
+            return Err(Reject::bad(
+                "You are the last one in this channel. It can only be deleted.",
+            ));
+        }
+        let new = self.mls_people(subjects)?;
+        // Whoever is in it may go, a keeper too, and change nothing else.
+        if !inside || new != others {
+            self.mls_may_list(me, self.keeps(me, channel)?, &old, &new)?;
+        }
         let audit = &audit.about(channel);
         if old == new {
             self.unchanged(audit);
@@ -729,7 +749,9 @@ impl Conn {
         }
         self.mls_reason(me, &change, keeper, due, &new)?;
         if change.joined {
-            self.limit(&self.budgets.mls_joins)?;
+            let room = self.budgets.mls_joins.take(channel);
+            room.then_some(())
+                .ok_or_else(|| Reject::new("rate_limited", "Slow down a little."))?;
         }
         let frame = ServerMsg::Mls(Frame::MlsCommit {
             channel: channel.to_owned(),

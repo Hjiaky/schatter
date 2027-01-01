@@ -1790,8 +1790,9 @@ impl Conn {
             }
 
             ClientMsg::AclGet { channel } => {
-                // Whoever keeps an encrypted channel says who is in it.
-                if !self.keeps(&me, &channel)? {
+                // Whoever is on the list of an encrypted channel signs it
+                // without themselves as they go, so they have to know it.
+                if self.mls_channel(&me, &channel).is_err() {
                     require(&me, Role::Admin)?;
                 }
                 self.read()?;

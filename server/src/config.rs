@@ -152,9 +152,13 @@ pub struct Config {
 
     /// A trial: encrypted text channels, which this server cannot read. Not
     /// every client can open them yet, and nobody from outside has looked
-    /// at them: for trying out, not for what must not be lost. Without it
-    /// nobody is told of those there are.
+    /// at them: for trying out, not for what must not be lost. Their keys take up to
+    /// 16 MB a channel in the database, 0.8 GB for all 50, which
+    /// --storage-quota-gb does not count. Without this nobody is told of
+    /// those there are.
     #[arg(long, env = "SCHATTER_TRIAL_ENCRYPTED_CHANNELS")]
+    // Not to be on for everyone before OpenMLS in the server was fuzzed
+    // (docs/design/channel-encryption.md, §12): it reads what strangers send.
     pub trial_encrypted_channels: bool,
 
     /// Whether a new server starts in guest mode, with a lobby: whoever

@@ -1126,8 +1126,8 @@ async fn frames_that_make_no_sense() {
     };
     let end = u64::MAX;
     let mut frames = vec![
-        // Once is enough, and nobody is somebody else's device.
-        json!({"t": "mls_hello", "key": key}),
+        // A connection is one device, and nobody is somebody else's.
+        json!({"t": "mls_hello", "key": "ab".repeat(32)}),
         json!({"t": "mls_hello", "key": others.key}),
         json!({"t": "mls_hello", "key": "x"}),
         json!({"t": "mls_hello"}),
@@ -1736,7 +1736,7 @@ async fn devices_and_budgets_have_an_end() {
     assert_eq!(code_for(mia, state("AAAA")).await, "rate_limited");
 
     // Every other budget, used up: refused before anything is done.
-    while budgets.mls_joins.take() {}
+    while budgets.mls_joins.take(&channel) {}
     assert_eq!(code_for(mia, frame).await, "rate_limited");
     while budgets.mls_commits.take() {}
     let at = group(&app, &channel).0;
@@ -1859,7 +1859,13 @@ async fn keepers() {
     };
     let [o, m, x] = [&olivia.c.id, &mia.c.id, &max.c.id].map(Clone::clone);
     let list = json!({"t": "acl_get", "channel": channel});
-    assert_eq!(code_for(mia, list.clone()).await, "forbidden");
+    // Whoever is on the list may know it, and sets nothing by that.
+    mia.c.send(list.clone()).await;
+    let lists = mia.c.recv_t("acl").await["lists"].clone();
+    assert_eq!(lists["view"].as_array().unwrap().len(), 3);
+    let only =
+        json!({"k": "acl_set", "channel": channel, "perm": "view", "subjects": [format!("u:{m}")]});
+    assert_eq!(mia.c.refused(only).await, "forbidden");
     let out = olivia
         .machine
         .name_keepers(&channel, &[o.clone(), m.clone()], now())
@@ -1917,4 +1923,117 @@ async fn keepers() {
     );
     assert!(of("acl_set").iter().all(|e| e["sig"].is_string()) && of("channel_create").len() == 1);
     assert_eq!(x, max.c.id);
+}
+
+/// Whoever is in a channel goes by their own word and changes nothing else
+/// with it; the last one cannot. Let in again, they are not shown how they
+/// went.
+#[tokio::test(flavor = "multi_thread")]
+async fn going_by_oneself() {
+    let (server, app, channel, mut devs) = room(&["Mia", "Max"]).await;
+    let [olivia, mia, max] = &mut devs[..] else {
+        unreachable!()
+    };
+    let [o, m, x] = [&olivia.c.id, &mia.c.id, &max.c.id].map(Clone::clone);
+    let list = |people: &[&String]| {
+        let people: Vec<String> = people.iter().map(|p| format!("u:{p}")).collect();
+        json!({"k": "acl_set", "channel": channel, "perm": "view", "subjects": people})
+    };
+    // Somebody else, somebody else as well, and nobody.
+    for people in [&[&o][..], &[&o, &x], &[&x]] {
+        assert_eq!(max.c.refused(list(people)).await, "forbidden");
+    }
+    assert_eq!(max.c.refused(list(&[])).await, "bad_request");
+    assert_eq!(group(&app, &channel).1, set([&o, &m, &x]));
+    max.c.act(list(&[&o, &m])).await;
+    until(&mut [olivia, mia, max], "Max went", |_| {
+        group(&app, &channel).1 == set([&o, &m])
+    })
+    .await;
+    agree(&mut [olivia, mia], &channel).await;
+    assert_eq!(max.status(&channel), Some(Status::Closed));
+    assert_eq!(max.took("acted").len(), 1);
+    assert_eq!(max.took("mls_gone")[0]["act"]["user"], x.as_str());
+    assert_eq!(max.c.refused(list(&[&o])).await, "not_found");
+
+    // Back in, and nothing of it is said again.
+    let_in(&mut [olivia, mia, max], &channel, &[&x], &[&o, &m, &x]).await;
+    let mut max = back(&server, &max.c.key, max.store.clone()).await;
+    agree(&mut [olivia, mia, &mut max], &channel).await;
+    assert!(max.took("mls_gone").is_empty());
+
+    // Two windows of one device, of which one has the machine: what happens
+    // goes to both, and the other can ask again where the groups stand, and
+    // is told that alone.
+    let (mut window, _) = again(&server, &max.c.key, "Max").await;
+    let hello = json!({"t": "mls_hello", "key": max.machine.device().key});
+    window.send(hello.clone()).await;
+    window.recv_t("mls_ready").await;
+    window.send(hello).await;
+    assert_eq!(window.recv().await["t"], "mls_ready");
+    max.came.clear();
+
+    // The only keeper goes too, and then the last one is the last one.
+    olivia.c.act(list(&[&m, &x])).await;
+    until(&mut [olivia, mia, &mut max], "Olivia went", |_| {
+        group(&app, &channel).1 == set([&m, &x])
+    })
+    .await;
+    let commit = max.took("mls_commit");
+    assert_eq!(commit, [window.recv_t("mls_commit").await]);
+    assert!(
+        app.db
+            .mls_leaves(&channel)
+            .unwrap()
+            .iter()
+            .all(|l| !l.keeper)
+    );
+    mia.c.act(list(&[&x])).await;
+    until(&mut [mia, &mut max], "Mia went", |_| {
+        group(&app, &channel).1 == set([&x])
+    })
+    .await;
+    max.came.clear();
+    max.c.act(list(&[])).await;
+    let error = refusal(&mut max).await;
+    assert!(
+        error["message"].as_str().unwrap().contains("the last one"),
+        "{error}"
+    );
+    olivia
+        .c
+        .acted(json!({"k": "channel_delete", "id": channel}))
+        .await;
+}
+
+/// A new device of somebody in twenty channels is in all of them soon.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_in_many_channels() {
+    let (server, app, _, mut devs) = room(&[]).await;
+    let mut olivia = devs.pop().unwrap();
+    let mut channels = app.db.mls_channels().unwrap();
+    while channels.len() < 20 {
+        channels.push(make(&mut olivia, "another").await);
+    }
+    // Somebody who did not just make them has all of their budgets left.
+    drop(app);
+    let dir = server.dir.clone();
+    stop(&dir).await;
+    let (second, _app) = watched(Some(copied(&server)), &[TRIAL]).await;
+    let mut new = back(&second, &olivia.c.key, BTreeMap::new()).await;
+    let started = std::time::Instant::now();
+    let open = |dev: &Dev| {
+        let open = |c: &&String| dev.status(c) == Some(Status::Open);
+        channels.iter().filter(open).count()
+    };
+    while open(&new) < channels.len() {
+        new.step().await;
+        let out = new.machine.tick(new.now());
+        new.done(out).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "{}",
+            open(&new)
+        );
+    }
 }
