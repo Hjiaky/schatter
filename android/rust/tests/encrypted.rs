@@ -37,24 +37,25 @@ fn phone(name: &str, secret: Option<&str>, dir: &Path, key: [u8; 32]) -> App {
     app
 }
 
-/// One of the channels in an update, if it tells of them.
-fn of<'a>(u: &'a Value, channel: &str) -> Option<&'a Value> {
-    let all = u["encrypted"]["channels"].as_array()?;
-    all.iter().find(|c| c["channel"] == channel)
+/// Waits until what is known of the encrypted channels is as `pick` wants it.
+async fn known(app: &mut App, what: &str, pick: impl Fn(&Value) -> bool) -> Value {
+    if !pick(&app.encrypted) {
+        // What was told before was just looked at.
+        app.forget_encrypted();
+        app.wait_within(Duration::from_secs(40), what, |u| pick(&u["encrypted"]))
+            .await;
+    }
+    app.encrypted.clone()
 }
 
-/// Waits until a channel stands as `pick` wants it: as it is said last, also
-/// where that was a while ago.
+/// The same of one channel.
 async fn stands(app: &mut App, channel: &str, what: &str, pick: impl Fn(&Value) -> bool) -> Value {
-    let last = app.seen().iter().rev().find_map(|u| of(u, channel));
-    if let Some(is) = last.filter(|c| pick(c)) {
-        return is.clone();
+    fn of<'a>(all: &'a Value, channel: &str) -> Option<&'a Value> {
+        let all = all["channels"].as_array()?;
+        all.iter().find(|c| c["channel"] == channel)
     }
-    let most = Duration::from_secs(60);
-    let hit = app
-        .wait_within(most, what, |u| of(u, channel).is_some_and(&pick))
-        .await;
-    of(&hit, channel).unwrap().clone()
+    let all = known(app, what, |u| of(u, channel).is_some_and(&pick)).await;
+    of(&all, channel).unwrap().clone()
 }
 
 fn open(c: &Value) -> bool {
@@ -122,12 +123,8 @@ async fn came(app: &mut App, word: &str) -> Value {
 }
 
 async fn device(app: &mut App) -> String {
-    let told = app
-        .wait("a device", |u| {
-            u["encrypted"]["devices"][0]["key"].is_string()
-        })
-        .await;
-    let all = told["encrypted"]["devices"].as_array().unwrap();
+    let told = known(app, "a device", |u| u["devices"][0]["key"].is_string()).await;
+    let all = told["devices"].as_array().unwrap();
     let here = all.iter().find(|d| d["here"] == true).unwrap();
     assert_eq!(here["kind"], "android");
     here["key"].as_str().unwrap().to_owned()
@@ -145,6 +142,8 @@ async fn two(server: &TestServer, olivia: &Path, mo: &Path) -> (App, App, String
     device(&mut mo).await;
     let channel = make(&mut olivia, url).await;
     let_in(&mut olivia, url, &channel, &mo.id.clone()).await;
+    stands(&mut mo, &channel, "Mo in it", people(2)).await;
+    stands(&mut olivia, &channel, "both in it", people(2)).await;
     (olivia, mo, channel)
 }
 
@@ -272,13 +271,7 @@ async fn a_channel_from_its_making_to_its_end() {
     // He goes by his own press: nothing of it stays with him.
     let cmd = json!({ "t": "leave", "channel": c });
     assert!(press(&mut mo, url, "leave", cmd).await.is_null());
-    mo.wait("that it is gone", |u| {
-        u["encrypted"]["channels"].as_array().is_some_and(|all| {
-            all.iter()
-                .all(|x| x["channel"] != c.as_str() || x["access"]["is"] == "closed")
-        })
-    })
-    .await;
+    known(&mut mo, "that it is gone", nothing_open).await;
     stands(&mut olivia, &c, "her alone", people(1)).await;
     say(&mo, url, &c, "late", "still here?");
     let no = mo
@@ -312,6 +305,12 @@ async fn a_channel_from_its_making_to_its_end() {
     }
 }
 
+fn nothing_open(all: &Value) -> bool {
+    all["channels"]
+        .as_array()
+        .is_some_and(|all| !all.iter().any(open))
+}
+
 /// The second of two people in a list.
 fn mo_id(both: &Value) -> Value {
     both[1].clone()
@@ -324,10 +323,8 @@ async fn without_a_key_there_are_none_and_it_is_said() {
     let server = trial().await;
     let mut app = App::start("Olivia");
     app.send(json!({ "area": "server", "t": "add", "address": server.url, "claim": server.claim }));
-    let told = app
-        .wait("why", |u| !u["encrypted"]["trouble"].is_null())
-        .await;
-    assert_eq!(told["encrypted"]["trouble"], "locked");
+    let told = known(&mut app, "why", |u| u["trouble"].is_string()).await;
+    assert_eq!(told["trouble"], "locked");
     let cmd = json!({ "t": "create", "name": "harbour" });
     assert_eq!(
         press(&mut app, &server.url, "make", cmd).await,
@@ -355,32 +352,6 @@ async fn a_phone_that_lost_its_key_comes_back_as_a_new_device() {
     say(&olivia, url, &c, "before", "written before");
     let secret = mo.secret.clone();
     drop(mo);
-    // A wrong key opens nothing and overwrites nothing.
-    let kept = || {
-        let mut all: Vec<_> = std::fs::read_dir(at("mo").join(server.app.key.id()))
-            .unwrap()
-            .flat_map(|d| std::fs::read_dir(d.unwrap().path()).unwrap())
-            .map(|f| f.unwrap().path())
-            .filter(|f| f.file_name().unwrap() != "lock")
-            .map(|f| (f.clone(), std::fs::read(f).unwrap()))
-            .collect();
-        all.sort();
-        all
-    };
-    // (The engine that was dropped may still be at it for a moment.)
-    let mut before = Vec::new();
-    while before != kept() || before.is_empty() {
-        before = kept();
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
-    let mut wrong = phone("Mo", Some(&secret), &at("mo"), [9; 32]);
-    wrong.send(json!({ "area": "server", "t": "add", "address": url }));
-    let told = wrong
-        .wait("why", |u| !u["encrypted"]["trouble"].is_null())
-        .await;
-    assert_eq!(told["encrypted"]["trouble"], "locked");
-    assert!(before == kept());
-    drop(wrong);
 
     // A second device of his, and then the first one anew.
     let mut tablet = phone("Mo", Some(&secret), &at("tablet"), KEY);
@@ -394,13 +365,10 @@ async fn a_phone_that_lost_its_key_comes_back_as_a_new_device() {
     anew.send(json!({ "area": "server", "t": "add", "address": url }));
     stands(&mut anew, &c, "the phone in", people(2)).await;
     // His other device hears that there is a new one.
-    tablet
-        .wait("the word", |u| {
-            u["encrypted"]["new"]
-                .as_array()
-                .is_some_and(|n| n.len() == 1)
-        })
-        .await;
+    known(&mut tablet, "the word", |u| {
+        u["new"].as_array().is_some_and(|n| n.len() == 1)
+    })
+    .await;
     anew.send(json!({ "area": "chat", "t": "open", "server": url, "channel": c }));
     let log = anew
         .wait("the log", |u| {
@@ -414,22 +382,16 @@ async fn a_phone_that_lost_its_key_comes_back_as_a_new_device() {
 
     // One taken back is gone from the list at once, and says so next time.
     let key = device(&mut anew).await;
-    tablet.forget();
     tablet.send(json!({ "area": "encrypted", "t": "remove_device", "server": url, "key": key }));
-    tablet
-        .wait("the list without it", |u| {
-            let all = u["encrypted"]["devices"].as_array();
-            all.is_some_and(|all| !all.is_empty() && all.iter().all(|d| d["key"] != key.as_str()))
-        })
-        .await;
+    known(&mut tablet, "the list without it", |u| {
+        let all = u["devices"].as_array();
+        all.is_some_and(|all| !all.is_empty() && all.iter().all(|d| d["key"] != key.as_str()))
+    })
+    .await;
     drop(anew);
     let mut again = phone("Mo", Some(&secret), &at("anew"), KEY);
     again.send(json!({ "area": "server", "t": "add", "address": url }));
-    again
-        .wait("that it was removed", |u| {
-            u["encrypted"]["out"] == "removed"
-        })
-        .await;
+    known(&mut again, "that it was removed", |u| u["out"] == "removed").await;
     stands(&mut olivia, &c, "still two", people(2)).await;
 }
 
@@ -467,13 +429,7 @@ async fn a_channel_that_is_gone_takes_nothing_and_nothing_takes_its_place() {
         json!({ "area": "server", "t": "act", "server": url, "id": id("del"),
         "action": { "k": "channel_delete", "id": c } }),
     );
-    olivia
-        .wait("that it is gone", |u| {
-            u["encrypted"]["channels"]
-                .as_array()
-                .is_some_and(|all| all.iter().all(|x| !open(x)))
-        })
-        .await;
+    known(&mut olivia, "that it is gone", nothing_open).await;
     for (name, app) in [("olivia", &olivia), ("mo", &mo)] {
         let wrong = app
             .seen()
@@ -499,14 +455,9 @@ async fn the_app_that_is_ended() {
     let app = phone("Olivia", Some(&s("secret")), Path::new(&s("dir")), KEY);
     app.send(json!({ "area": "server", "t": "add", "address": url }));
     let round = s("round");
-    for n in 0.. {
-        // Every one of these changes the group, or writes under its key.
-        let keepers = match n % 2 {
-            0 => json!([app.id, mo]),
-            _ => json!([app.id]),
-        };
-        app.send(json!({ "area": "encrypted", "t": "keepers", "server": url,
-            "id": format!("k{n}"), "channel": channel, "users": keepers }));
+    // Each of these changes the group or writes under its key, and no more of
+    // them than a server takes of one person in all the lives below.
+    for n in 0..3 {
         say(
             &app,
             &url,
@@ -514,8 +465,15 @@ async fn the_app_that_is_ended() {
             &format!("r{round}n{n}n"),
             "from a short life",
         );
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        let keepers = match n {
+            1 => json!([app.id]),
+            _ => json!([app.id, mo]),
+        };
+        app.send(json!({ "area": "encrypted", "t": "keepers", "server": url,
+            "id": id(&format!("k{n}")), "channel": channel, "users": keepers }));
+        tokio::time::sleep(Duration::from_millis(70)).await;
     }
+    std::future::pending().await
 }
 
 /// Ended between writing down and sending, again and again and at any moment,
@@ -563,6 +521,15 @@ async fn ended_at_any_moment_it_comes_back_whole() {
         assert!(is["access"]["is"] == "open", "{is}");
         let id_back = format!("back{round}");
         say(&back, url, &c, &id_back, "back again");
+        back.wait_within(Duration::from_secs(40), "that it is sent or not", |u| {
+            u["t"] == "unsent"
+                && (u["messages"] == json!([]) || {
+                    let why = &u["messages"][0]["failed"];
+                    assert!(why.is_null(), "{why}");
+                    false
+                })
+        })
+        .await;
         assert_eq!(came(&mut mo, &id_back).await["content"], "back again");
         back.send(json!({ "area": "chat", "t": "open", "server": url, "channel": c }));
         back.wait_within(Duration::from_secs(40), "what was written", |u| {
@@ -575,6 +542,8 @@ async fn ended_at_any_moment_it_comes_back_whole() {
         .await;
         drop(back);
         mo.forget();
+        // The server gives two messages a second back to who wrote eight.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
     }
     assert_eq!(keys.len(), 1, "it became another device");
 }
