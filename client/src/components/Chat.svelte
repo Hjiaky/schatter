@@ -1033,7 +1033,7 @@
         <p class="day">{day}</p>
       {/if}
       {#if closed}
-        <p class="happened" data-testid="closed-before"><Icon name="lock" size={14} /> {tn('encrypted.before', closed)}</p>
+        <p class="happened" data-testid="closed-before">{tn('encrypted.before', closed)}</p>
       {:else}
       <article
         class="msg"
@@ -1544,7 +1544,7 @@
 
   .shut {
     display: inline-flex;
-    align-items: center;
+    align-items: baseline;
     gap: var(--s1);
     color: var(--text-3);
   }
@@ -1576,7 +1576,7 @@
     margin-bottom: var(--s2);
     padding: var(--s3) var(--s4);
     border-radius: var(--radius-s);
-    background: var(--fill);
+    background: var(--surface-side);
     color: var(--text-2);
   }
 
@@ -2026,14 +2026,14 @@
     color: var(--text-3);
   }
 
-  .pending {
+  ul.pending {
     display: grid;
     gap: var(--s1);
     padding: 0 var(--s4) var(--s2);
     list-style: none;
   }
 
-  .pending li {
+  ul.pending li {
     display: flex;
     align-items: center;
     gap: var(--s2);

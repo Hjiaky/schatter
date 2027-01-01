@@ -17,8 +17,25 @@ const MSG_ID = /^[0-9A-Za-z]{16,40}$/;
 /** Whether `id` is that of an encrypted channel: 32 hex digits, which no other channel has. */
 export const isEncrypted = (id: unknown): boolean => typeof id === 'string' && /^[0-9a-f]{32}$/.test(id);
 
-/** What may name such a channel and carries nothing that was written. */
-const BARE = new Set(['acl_get', 'delete', 'history', 'messages_get', 'mls_bad', 'mls_commit', 'mls_group', 'mls_log', 'mls_packages', 'mls_restart', 'notify_set', 'react', 'read']);
+/** What may name such a channel, each with all the fields it has, and carries nothing that was written. */
+const BARE: Record<string, string[]> = {
+  acl_get: ['channel'],
+  delete: ['channel', 'id', 'ts', 'sig'],
+  history: ['channel', 'before', 'after', 'around', 'limit'],
+  messages_get: ['channel', 'ids'],
+  mls_bad: ['channel', 'generation', 'epoch', 'hash'],
+  mls_commit: ['channel', 'generation', 'epoch', 'commit', 'info', 'welcome', 'act'],
+  mls_group: ['channel'],
+  mls_log: ['channel', 'generation', 'epoch'],
+  mls_packages: ['channel', 'users'],
+  mls_restart: ['channel', 'generation', 'state', 'sig', 'act'],
+  notify_set: ['scope', 'level'],
+  react: ['channel', 'id', 'emoji', 'on', 'ts', 'sig'],
+  read: ['channel', 'seq'],
+};
+/** The fields of what goes only sealed, and of an action: one that makes a channel has the state of its group beside it. */
+const SEALED = ['channel', 'id', 'ts', 'ttl', 'content', 'meta', 'sig'];
+const ACT = ['user', 'id', 'ts', 'act', 'sig', 'state'];
 /** Actions that may. */
 const ACTS = new Set(['acl_set', 'channel_create', 'channel_delete', 'channel_update']);
 /** Kinds whose `id` is that of something else: a message, an action, a file. Of every other kind it may be a channel's. */
@@ -33,8 +50,12 @@ const OTHER = new Set([
 ]);
 
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
-const names = (kind: string, map: Obj): boolean => Object.entries(map).some(([key, value]) => !(key === 'id' ? OWN_ID.has(kind) : OTHER.has(key)) && isNamed(value));
-const isNamed = (v: unknown): boolean => (Array.isArray(v) ? v.some(isNamed) : isObj(v) ? names('', v) : isEncrypted(v));
+/** Whether something in `map`, which is of the kind `kind`, is the id of an encrypted channel. */
+const names = (kind: string, map: Obj): boolean => Object.entries(map).some(([key, value]) => isEncrypted(key) || isNamed(value, key === 'id' ? OWN_ID.has(kind) : OTHER.has(key)));
+/** In a field that holds something `other`: that goes for a text and a list of them, not for what has fields of its own. */
+const isNamed = (v: unknown, other: boolean): boolean => (Array.isArray(v) ? v.some((x) => isNamed(x, other)) : isObj(v) ? names('', v) : !other && isEncrypted(v));
+/** Whether `map` has no field but these and its kind: another would carry out what nobody looked at. */
+const only = (map: Obj, fields: string[]): boolean => Object.keys(map).every((k) => k === 't' || fields.includes(k));
 
 /** A stretch of a channel's life: the group's generation, and its epoch. They rise together. */
 export interface At {
@@ -71,29 +92,30 @@ function isSealed(frame: Obj, edit: boolean): boolean {
   }
 }
 
+/** Made as an encrypted one, or its id would be a promise nobody keeps. */
+const actMay = (act: unknown): boolean => isObj(act) && ACTS.has(act.k as string) && (act.k !== 'channel_create' || act.enc === CHANNEL_ENC);
+
 /** Whether `frame`, as it would be sent, may go. */
 export function mayLeave(frame: unknown): boolean {
-  if (!isObj(frame)) return true;
+  if (!isObj(frame)) return !isNamed(frame, false);
   const kind = typeof frame.t === 'string' ? frame.t : '';
+  const named = names(kind, frame);
   if (kind === 'act' || Object.hasOwn(frame, 'act')) {
     // Signed as text: read as what it says.
+    const around = isObj(frame.act) ? frame.act : kind === 'act' ? frame : null;
     const text = isObj(frame.act) ? frame.act.act : frame.act;
-    let act: unknown = null;
+    let act: unknown;
     try {
-      act = typeof text === 'string' ? JSON.parse(text) : null;
+      act = JSON.parse(typeof text === 'string' ? text : '');
     } catch {
-      /* read by nobody */
+      // Nobody takes what does not read, and nobody can say what is in it.
+      return false;
     }
-    // Nobody takes it, and nobody can say what is in it.
-    if (act === null) return false;
-    if (isObj(act)) {
-      const what = typeof act.k === 'string' ? act.k : '';
-      // Made as an encrypted one, or its id would be a promise nobody keeps.
-      if (names(what, act) && !(ACTS.has(what) && (what !== 'channel_create' || act.enc === CHANNEL_ENC))) return false;
-    }
+    const about = isObj(act) ? names(typeof act.k === 'string' ? act.k : '', act) : isNamed(act, false);
+    if ((about || named) && !(actMay(act) && around && only(around, ACT))) return false;
   }
-  if (kind === 'act' || !names(kind, frame)) return true;
-  if (kind === 'send' || kind === 'eph') return isSealed(frame, false);
-  if (kind === 'edit') return isSealed(frame, true);
-  return BARE.has(kind);
+  if (kind === 'act' || !named) return true;
+  if (kind === 'send' || kind === 'eph') return only(frame, SEALED) && isSealed(frame, false);
+  if (kind === 'edit') return only(frame, SEALED) && isSealed(frame, true);
+  return Object.hasOwn(BARE, kind) && only(frame, BARE[kind]);
 }

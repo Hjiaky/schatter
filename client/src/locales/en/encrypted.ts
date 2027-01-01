@@ -38,16 +38,16 @@ export default {
 
   // A message that does not open.
   'encrypted.shut.noKey': 'Written while this device was not in the channel.',
-  'encrypted.shut.split': 'Written in another group: this server has split the channel. Compare the code with the others.',
+  'encrypted.shut.split': 'Not shown: the server keeps two versions of this channel, and this belongs to the other one. Compare the channel’s code with the others.',
   'encrypted.shut.author': 'Not shown: whoever it is said to be from was not in the channel then.',
-  'encrypted.shut.old': 'Not shown: it was put here later, under a key that is over.',
+  'encrypted.shut.old': 'Not shown: somebody put this here later than it says.',
   'encrypted.shut.form': 'Not shown: it was not encrypted.',
   'encrypted.shut.damaged': 'This message cannot be opened.',
-  'encrypted.sendWait': 'Waiting for the channel’s new key…',
+  'encrypted.sendWait': 'Goes out as soon as this channel has changed its keys…',
   'encrypted.noFiles': 'Files cannot be sent in encrypted channels yet.',
   'encrypted.noEdit': 'This device cannot edit this message: it was written before it was here.',
   'encrypted.notNow': 'Not sent: nothing can be written in this channel at the moment.',
-  'encrypted.noKeyCame': 'Not sent: the channel’s new key did not come.',
+  'encrypted.noKeyCame': 'Not sent: this channel did not get done changing its keys.',
   'encrypted.stopped': 'Not sent: it would have gone out unencrypted.',
   'encrypted.eph': 'Ephemeral: only people online now get it, and nothing is stored. It is encrypted.',
   'encrypted.before_one': '{count} message from before this device was in the channel. It stays closed here.',
@@ -55,7 +55,7 @@ export default {
 
   // Who can read this.
   'encrypted.readers': 'Who can read this',
-  'encrypted.readersWhy': 'These devices have the keys. The list comes from the channel itself, the names and pictures from the server.',
+  'encrypted.readersWhy': 'These people can read along, each with the devices named here. The list comes from the channel itself; names and pictures come from the server.',
   'encrypted.devices_one': '{count} device',
   'encrypted.devices_other': '{count} devices',
   'encrypted.kind.web': 'Browser',
@@ -84,6 +84,8 @@ export default {
   'encrypted.letInWhy': '{name} can read from now on, on all their devices.',
   'encrypted.takeOut': 'Take out',
   'encrypted.takeOutWhy': '{name} keeps what they could read so far, and gets nothing new.',
+  'encrypted.leave': 'Leave',
+  'encrypted.leaveWhy': 'You can then read nothing here any more, not even what was written so far. Only a keeper can let you in again, and what you could read does not come back.',
   'encrypted.noDevice': '{name} has no device that can read encrypted channels, and cannot be let in yet.',
   'encrypted.full': 'An encrypted channel has room for {people} people with {devices} devices.',
 
@@ -103,8 +105,8 @@ export default {
   'encrypted.broken.rules': 'The server passed on a change that nobody may make. Nothing is written here until a keeper repairs the channel.',
   'encrypted.broken.split': 'What the server shows of this channel does not fit what happened in it. Nothing is written here until a keeper repairs it.',
   'encrypted.broken.full': 'This channel has changed its keys too often for this device. What you have can still be read; make a new channel.',
-  'encrypted.bad': 'A device of {name} could not take a change that {who} made.',
-  'encrypted.badNobody': 'A device of {name} could not take a change to this channel.',
+  'encrypted.bad': 'A device of {name} lost the thread at a change {who} made, and comes back in by itself.',
+  'encrypted.badNobody': 'A device of {name} lost the thread at a change to this channel, and comes back in by itself.',
   'encrypted.repair': 'Repair this channel',
   'encrypted.repairWhy':
     'It gets new keys, and the people below are let in again. Look at who was removed of late: after a backup was put back, the server may have them on its list again. What could be read so far stays readable.',
@@ -118,7 +120,7 @@ export default {
   'encrypted.ownSince': 'Since {date}',
   'encrypted.ownNew': 'A new device uses your identity: {kind}',
   'encrypted.ownNewWhy': 'If that was not you, somebody has your identity file. Make a new identity, and have a keeper take the old one out.',
-  'encrypted.ownRemove': 'Remove this device',
+  'encrypted.ownRemove': 'Remove device',
   'encrypted.ownRemoveWhy':
     'For a device you no longer use. It does not help against a thief: every device holds your identity and can come back with it. Then you need a new identity.',
   'encrypted.ownFull': 'You have {count} devices here, the most there can be. Remove one you no longer use.',

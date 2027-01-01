@@ -23,7 +23,7 @@
 {#if pokes.length > 0 || cases.length > 0 || fresh.length > 0}
   <div class="pokes">
     {#each fresh as { conn, device } (conn.base + device.key)}
-      <div class="poke" role="alert" data-testid="new-device">
+      <div class="poke long" role="alert" data-testid="new-device">
         <div class="words">
           <p class="who">{t('encrypted.ownNew', { kind: kindName(device.kind) })}{app.servers.length > 1 ? ` · ${conn.name}` : ''}</p>
           <p class="hint">{t('encrypted.ownNewWhy')}</p>
@@ -152,5 +152,15 @@
     .poke {
       animation: none;
     }
+  }
+
+  /* More to say than a line: the buttons stand below it. */
+  .long {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .long .words {
+    flex: 1 1 100%;
   }
 </style>

@@ -1759,6 +1759,13 @@ export class ServerConn {
     this.loadAcl(channel);
   }
 
+  /** Leaves an encrypted channel: our name goes from its list, and one of the others takes our devices out. */
+  leaveChannel(channel: string): void {
+    const me = this.me?.id ?? '';
+    const act = this.listAct(channel, [...this.inside(channel), ...this.listed(channel)].filter((u) => u !== me));
+    if (act) this.send({ t: 'act', ...act });
+  }
+
   async nameKeepers(channel: string, keepers: string[]): Promise<void> {
     await this.press(channel, { f: 'name_keepers', keepers });
   }
@@ -1820,6 +1827,8 @@ export class ServerConn {
   /** The server says how a channel ended for us. Where that is signed, its group goes now and its keys later. */
   private onGone(channel: string, act: SignedAct | undefined): void {
     if (!act || !this.endsIt(channel, act)) return;
+    // By our own press nothing of it stays; what others did might be a word too many, and its keys go later.
+    if (act.user === this.me?.id && !('k' in (object(act.act) ?? {}) && object(act.act)?.k === 'channel_delete')) return this.forgetChannel(channel);
     void this.enc.ask<boolean>({ f: 'ended', channel, ts: act.ts }).then((counts) => {
       if (!counts) return;
       this.encOver.add(channel);

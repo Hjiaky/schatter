@@ -1,5 +1,6 @@
 // What is said of an encrypted channel, in one place for every screen that says it.
 import { t, type Key } from '../i18n.svelte';
+import { shortId } from '../util';
 import type { ServerConn } from '../server.svelte';
 import type { Line } from './desk';
 import type { Shut } from './encrypted.svelte';
@@ -72,7 +73,7 @@ export function standing(conn: ServerConn, channel: string): Standing {
     case 'open':
       return say('open', null, true);
     case 'unproven':
-      return say('unproven', t('encrypted.strangers', { names: status.strangers.map((id) => conn.memberName(id)).join(', ') }));
+      return say('unproven', t('encrypted.strangers', { names: status.strangers.map((id) => `${conn.memberName(id)} (${shortId(id)})`).join(', ') }));
     case 'broken':
       return say('broken', t(status.why === 'set_back' ? 'encrypted.broken.setBack' : `encrypted.broken.${status.why}`));
     case 'closed':

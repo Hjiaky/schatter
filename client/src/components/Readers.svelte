@@ -9,7 +9,6 @@
   import type { ServerConn } from '../lib/server.svelte';
   import { copyText, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
-  import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
 
   let { conn, channel, onclose }: { conn: ServerConn; channel: string; onclose: () => void } = $props();
@@ -46,8 +45,19 @@
   });
   const full = $derived(people.length >= MOST.people || (readers?.devices.length ?? 0) >= MOST.devices);
 
+  const ASK = {
+    in: { why: 'encrypted.letInWhy', go: 'encrypted.letIn' },
+    out: { why: 'encrypted.takeOutWhy', go: 'encrypted.takeOut' },
+    leave: { why: 'encrypted.leaveWhy', go: 'encrypted.leave' },
+  } as const;
+  function go(what: keyof typeof ASK, id: string) {
+    if (what === 'leave') {
+      conn.leaveChannel(channel);
+      onclose();
+    } else void run(() => (what === 'in' ? conn.letIn(channel, [id]) : conn.takeOut(channel, [id])));
+  }
   /** What was pressed and is asked about, with whom. */
-  let asked = $state<{ what: 'in' | 'out'; user: string } | null>(null);
+  let asked = $state<{ what: keyof typeof ASK; user: string } | null>(null);
   let working = $state(false);
   let error = $state<string | null>(null);
   let copied = $state(false);
@@ -75,23 +85,23 @@
   <Avatar {id} name={conn.memberName(id)} size={32} src={conn.avatarOf(id)} bot={conn.isBot(id)} />
 {/snippet}
 
-{#snippet question(id: string, what: 'in' | 'out')}
+{#snippet question(id: string, what: keyof typeof ASK)}
   {#if asked?.user === id && asked.what === what}
     <div class="ask" role="alertdialog" aria-labelledby="ask-{id}">
-      <p id="ask-{id}">{t(what === 'in' ? 'encrypted.letInWhy' : 'encrypted.takeOutWhy', { name: conn.memberName(id) })}</p>
+      <p id="ask-{id}">{t(ASK[what].why, { name: conn.memberName(id) })}</p>
       <div class="line">
         <button class="btn quiet" onclick={() => (asked = null)}>{t('common.cancel')}</button>
         <!-- svelte-ignore a11y_autofocus (the question was opened by a press, and this is its answer) -->
         <button
           class="btn"
           class:primary={what === 'in'}
-          class:danger={what === 'out'}
+          class:danger={what !== 'in'}
           autofocus
           disabled={working}
           data-testid="readers-{what}-go"
-          onclick={() => run(() => (what === 'in' ? conn.letIn(channel, [id]) : conn.takeOut(channel, [id])))}
+          onclick={() => go(what, id)}
         >
-          {t(what === 'in' ? 'encrypted.letIn' : 'encrypted.takeOut')}
+          {t(ASK[what].go)}
         </button>
       </div>
     </div>
@@ -122,9 +132,9 @@
               </span>
               <span class="hint" data-testid="reader-devices">{tn('encrypted.devices', p.devices.length)}: {kinds(p.devices)}</span>
             </span>
-            {#if keeper}
+            {#if keeper || p.id === me}
               <span class="does">
-                {#if !(keeps && readers.keepers.length === 1)}
+                {#if keeper && !(keeps && readers.keepers.length === 1)}
                   <button class="btn quiet" disabled={working} data-testid="keeper-toggle" aria-label="{t(keeps ? 'encrypted.keeperTake' : 'encrypted.keeperMake')}: {conn.memberName(p.id)}" onclick={() => setKeeper(p.id, !keeps)}>
                     {t(keeps ? 'encrypted.keeperTake' : 'encrypted.keeperMake')}
                   </button>
@@ -133,15 +143,18 @@
                   <button class="btn quiet" disabled={working} data-testid="take-out" aria-label="{t('encrypted.takeOut')}: {conn.memberName(p.id)}" onclick={() => (asked = { what: 'out', user: p.id })}>
                     {t('encrypted.takeOut')}
                   </button>
+                {:else if people.length > 1}
+                  <button class="btn quiet" disabled={working} data-testid="leave" onclick={() => (asked = { what: 'leave', user: me })}>{t('encrypted.leave')}</button>
                 {/if}
               </span>
             {/if}
           </div>
           {@render question(p.id, 'out')}
+          {@render question(p.id, 'leave')}
         </li>
       {/each}
     </ul>
-    {#if has('web')}<p class="hint" data-testid="browser-why"><Icon name="warning" size={14} /> {t('encrypted.browserWhy')}</p>{/if}
+    {#if has('web')}<p class="hint" data-testid="browser-why">{t('encrypted.browserWhy')}</p>{/if}
     {#if has('bot') || people.some((p) => conn.isBot(p.id))}<p class="hint">{t('encrypted.botWhy')}</p>{/if}
 
     <section aria-labelledby="readers-code">
@@ -185,21 +198,7 @@
     </section>
   {/if}
 
-  {#if repairs}
-    <section aria-labelledby="readers-repair" data-testid="repair">
-      <h3 id="readers-repair">{t('encrypted.repair')}</h3>
-      <p class="hint">{t('encrypted.repairWhy')}</p>
-      {#each people.filter((p) => p.id !== me) as p (p.id)}
-        <label class="check">
-          <input type="checkbox" data-testid="repair-without-{p.id}" bind:group={without} value={p.id} />
-          <span>{t('encrypted.repairWithout', { name: conn.memberName(p.id) })}</span>
-        </label>
-      {/each}
-      <div class="line">
-        <button class="btn primary" disabled={working} data-testid="repair-go" onclick={() => run(() => conn.repair(channel, $state.snapshot(without)))}>{t('encrypted.repair')}</button>
-      </div>
-    </section>
-  {:else if keeper && held?.status.is === 'open'}
+  {#if keeper && held?.status.is === 'open'}
     <section aria-labelledby="readers-in">
       <h3 id="readers-in">{t('encrypted.letInWho')}</h3>
       {#if full}
@@ -221,6 +220,22 @@
           {/each}
         </ul>
       {/if}
+    </section>
+  {/if}
+
+  {#if repairs}
+    <section aria-labelledby="readers-repair" data-testid="repair">
+      <h3 id="readers-repair">{t('encrypted.repair')}</h3>
+      <p class="hint">{t('encrypted.repairWhy')}</p>
+      {#each people.filter((p) => p.id !== me) as p (p.id)}
+        <label class="check">
+          <input type="checkbox" data-testid="repair-without-{p.id}" bind:group={without} value={p.id} />
+          <span>{t('encrypted.repairWithout', { name: conn.memberName(p.id) })}</span>
+        </label>
+      {/each}
+      <div class="line">
+        <button class="btn primary" disabled={working} data-testid="repair-go" onclick={() => run(() => conn.repair(channel, $state.snapshot(without)))}>{t('encrypted.repair')}</button>
+      </div>
     </section>
   {/if}
 </Modal>

@@ -65,6 +65,10 @@
     padding: 0;
   }
 
+  h3 {
+    font-size: var(--fs-m);
+  }
+
   .line {
     display: flex;
     align-items: center;
