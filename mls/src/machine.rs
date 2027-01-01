@@ -1514,7 +1514,10 @@ impl Machine {
             Ok(made) => send_commit(id, c, at, made, None, act, now, out),
             // Against the rules, or more than there is room for: what was
             // asked for cannot be done.
-            Err(_) => c.want = None,
+            Err(_) => {
+                c.want = None;
+                c.not_before = now.saturating_add(60 * SECOND);
+            }
         }
     }
 
@@ -1956,17 +1959,15 @@ impl Machine {
             if !self.connected || c.broken.is_some() {
                 continue;
             }
-            if let Some((_, when)) = c.asked {
-                at(when.saturating_add(PATIENCE));
-            }
-            if let Some(sent) = &c.sent {
-                at(sent.when.saturating_add(PATIENCE));
-            }
-            if c.not_before > now {
-                at(c.not_before);
-            }
-            if c.inside() {
-                at(c.fresh.saturating_add(KEYS_LIFE).max(self.renew_at));
+            // One thing at a time: what is waited for first, or nothing would
+            // come of waking for the others.
+            let renew = c.fresh.saturating_add(KEYS_LIFE).max(self.renew_at);
+            match (&c.asked, &c.sent) {
+                (Some((_, when)), _) => at(when.saturating_add(PATIENCE)),
+                (None, Some(sent)) => at(sent.when.saturating_add(PATIENCE)),
+                (None, None) if c.not_before > now => at(c.not_before),
+                (None, None) if c.inside() => at(renew),
+                (None, None) => {}
             }
         }
         // Never in the past: what could not be done yet is not asked for in

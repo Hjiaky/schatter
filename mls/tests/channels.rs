@@ -324,6 +324,42 @@ fn a_restart_reaches_who_was_away() {
     );
 }
 
+/// Run by its own [`schatter_mls::Out::wake`], with a server that says
+/// nothing any more: it asks again now and then, and not in a circle.
+#[test]
+fn it_wakes_when_there_is_something_to_do() {
+    // Nothing to do; behind; with keys that are to be renewed. What gets no
+    // answer is asked for again after half a minute.
+    let asks = 2 * 24 * 60 + 20;
+    for (behind, days, most) in [(false, 1, 5), (true, 1, asks), (false, 31, asks)] {
+        let mut w = World::with(&[1, 2]);
+        if behind {
+            let at = w.server.rooms[&w.channel].at();
+            let head = schatter_mls::wire::Head {
+                channel: w.channel.clone(),
+                generation: at.generation,
+                epoch: at.epoch + 1,
+                welcome: false,
+            };
+            w.server.lie(1, Frame::MlsState(head));
+        }
+        w.settle();
+        let mut now = w.now + days * DAY;
+        let end = now + DAY;
+        let (mut wakes, mut sent) = (0, 0);
+        while now < end {
+            let out = w.devs[1].machine.tick(now);
+            wakes += 1;
+            sent += out.send.len();
+            let Some(wake) = out.wake else { break };
+            assert!(wake > now);
+            now = wake;
+        }
+        assert!(wakes <= most, "{wakes} times in a day");
+        assert!(sent <= wakes, "{sent}");
+    }
+}
+
 /// Whoever waits to be let in again reads what they could read before.
 #[test]
 fn waiting_closes_nothing() {

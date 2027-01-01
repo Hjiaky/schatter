@@ -37,6 +37,9 @@ use crate::config::Config;
 use crate::db::Db;
 use crate::limits::Limited;
 
+// Encrypted channels: not served yet, and in the lock files already.
+use schatter_mls as _;
+
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Creates the data directory readable by the server's user only. An
