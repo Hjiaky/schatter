@@ -18,13 +18,13 @@ use std::sync::{Arc, Mutex};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use schatter_mls::machine::Put;
-use schatter_mls::{At, Error as MlsError, Machine, Out};
+use schatter_mls::{At, Error as MlsError, Machine, Out, Status};
 use schatter_proto as proto;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::identity::{Identity, random_bytes};
-use crate::wire::{Ended, Trouble};
+use crate::wire::{Ended, Line, Trouble, What};
 
 /// One program's devices: one for each of its identities on each server.
 /// One of these for the whole program, handed to every session
@@ -88,9 +88,11 @@ impl Devices {
         self.path(server, user).join(DEVICE).exists()
     }
 
-    /// Deletes all that is kept of an identity on a server, keys and all: for
-    /// a server the person took off their list. Whoever leaves one by
-    /// [`crate::wire::Action::Leave`] need not ask for it.
+    /// Deletes all that is kept of an identity on a server, keys and all: where
+    /// the person asked for just that. **Not for a server that is taken off
+    /// the list**: they are a member there still, and the history has to be
+    /// there when they add it again. Whoever leaves one by
+    /// [`crate::wire::Action::Leave`] need not ask for it either.
     pub async fn forget(&self, server: &str, user: &str) -> io::Result<()> {
         if !proto::is_hex(server, 64) || !proto::is_hex(user, 64) {
             return Ok(());
@@ -106,26 +108,71 @@ impl Devices {
         }
     }
 
+    /// "Use this device again", after it was taken back from another one
+    /// (`no_device`): with the next session it is a new device, which can
+    /// still read what this one could. Connect anew afterwards. Whoever the
+    /// person had not said yes to ([`crate::wire::Access::Unproven`]) is asked
+    /// about again.
+    pub async fn renew(&self, server: &str, user: &str) -> Result<(), Trouble> {
+        if !proto::is_hex(server, 64) || !proto::is_hex(user, 64) {
+            return Ok(());
+        }
+        let slot = self.slot(server, user);
+        let mut place = slot.lock_owned().await;
+        place.session = place.session.wrapping_add(1);
+        let (devices, server, user) = (self.clone(), server.to_owned(), user.to_owned());
+        let done = tokio::task::spawn_blocking(move || match place.room.take() {
+            Some(mut room) => {
+                // What is wrong on this connection hides who is not proven.
+                room.machine.disconnected();
+                let all: Vec<String> = room.machine.channels().map(str::to_owned).collect();
+                for id in all {
+                    if let Some(Status::Unproven { strangers }) = room.machine.status(&id) {
+                        room.note(|more| drop(more.strangers.insert(id, strangers)))?;
+                    }
+                }
+                room.folder.renew()
+            }
+            None => devices.folder(&server, &user)?.renew(),
+        });
+        done.await.unwrap_or(Err(Trouble::Storage))
+    }
+
+    fn folder(&self, server: &str, user: &str) -> Result<Folder, Trouble> {
+        let bound = format!("schatter-store-v1\n{server}\n{user}");
+        Folder::open(self.path(server, user), self.0.key.clone(), bound)
+    }
+
     /// Opens what there is, or begins a new device.
     pub(crate) fn open(&self, me: &Identity, server: &str, now: i64) -> Result<Room, Trouble> {
-        let folder = Folder::open(self.path(server, me.id()), self.0.key.clone(), {
-            format!("schatter-store-v1\n{server}\n{}", me.id())
-        })?;
+        let folder = self.folder(server, me.id())?;
         let mut stored = folder.read()?;
-        let more = stored
+        let more: More = stored
             .remove(MORE)
             .and_then(|text| serde_json::from_slice(&text).ok())
             .unwrap_or_default();
+        let mut lines = BTreeMap::new();
+        stored.retain(|key, text| {
+            let of = key.strip_prefix("lines/");
+            if let Some(channel) = of
+                && let Ok(all) = serde_json::from_slice::<Vec<KeptLine>>(text)
+            {
+                lines.insert(channel.to_owned(), all);
+            }
+            of.is_none()
+        });
         let machine = |stored: &BTreeMap<String, Zeroizing<Vec<u8>>>| {
             let signer = me.clone();
             let stored = stored.iter().map(|(k, v)| (k.clone(), v.clone()));
             let sign = Box::new(move |text: &str| signer.sign(text));
             Machine::open(server, me.id(), &self.0.kind, stored, sign, now)
         };
+        let mut anew = !stored.contains_key(DEVICE);
         let (machine, out) = match machine(&stored) {
             // The device is lost, and with it its place in every group. What
             // it could read it still can, and it comes in anew.
             Err(MlsError::Damaged) => {
+                anew = true;
                 stored.retain(|key, _| key.starts_with("keys/"));
                 machine(&stored)
             }
@@ -137,7 +184,17 @@ impl Devices {
             folder,
             more,
             written: Written::default(),
+            lines,
         };
+        // A new device with the keys of one before it counts everybody in those
+        // as known. Who was not is held back here.
+        if anew {
+            room.note(|more| {
+                for (channel, strangers) in std::mem::take(&mut more.strangers) {
+                    more.held.entry(channel).or_default().extend(strangers);
+                }
+            })?;
+        }
         room.write(&out.store)?;
         Ok(room)
     }
@@ -156,8 +213,20 @@ pub(crate) struct More {
     pub ended: BTreeMap<String, (i64, Ended)>,
     /// Channels that were to be made, until the server is seen to have them.
     pub making: BTreeSet<String>,
+    /// Who is new in a channel and not said yes to, as the machine has it.
+    pub strangers: BTreeMap<String, Vec<String>>,
+    /// The same, of a device before this one.
+    pub held: BTreeMap<String, Vec<String>>,
     /// One's own devices that the person was told of.
     pub devices: BTreeSet<String>,
+}
+
+/// A line of a channel, as it is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct KeptLine {
+    at: i64,
+    epoch: Option<At>,
+    what: What,
 }
 
 /// A device on one server: the machine, and its disk.
@@ -166,9 +235,58 @@ pub(crate) struct Room {
     folder: Folder,
     pub more: More,
     pub written: Written,
+    /// The last lines of each channel. They go with its keys.
+    lines: BTreeMap<String, Vec<KeptLine>>,
 }
 
 impl Room {
+    /// Who is in a channel that a device before this one was not told yes to.
+    pub fn held(&self, channel: &str) -> Vec<String> {
+        let Some(held) = self.more.held.get(channel) else {
+            return Vec::new();
+        };
+        // Who is in is not known yet: then all of them.
+        let roster = self.machine.readers(channel).map(|(roster, _)| roster);
+        let here = held
+            .iter()
+            .filter(|u| roster.as_ref().is_none_or(|r| r.has(u)));
+        here.cloned().collect()
+    }
+
+    /// Adds lines to those of a channel, and writes them down.
+    pub fn add_lines(&mut self, channel: &str, new: &[Line]) -> Result<(), Trouble> {
+        // Of one that was let go of in the same step nothing is kept.
+        if !self.machine.channels().any(|c| c == channel) {
+            return Ok(());
+        }
+        let lines = self.lines.entry(channel.to_owned()).or_default();
+        lines.extend(new.iter().map(|line| KeptLine {
+            at: line.at,
+            epoch: line.epoch,
+            what: line.what.clone(),
+        }));
+        let over = lines.len().saturating_sub(crate::state::MAX_LINES);
+        lines.drain(..over);
+        let text = serde_json::to_vec(lines).map_err(|_| Trouble::Storage)?;
+        self.folder.put(&format!("lines/{channel}"), Some(&text))
+    }
+
+    pub fn lines(&self) -> Vec<(String, Line)> {
+        let all = self.lines.iter();
+        all.flat_map(|(channel, lines)| {
+            lines.iter().map(|line| {
+                let line = Line {
+                    at: line.at,
+                    after: 0,
+                    epoch: line.epoch,
+                    what: line.what.clone(),
+                };
+                (channel.clone(), line)
+            })
+        })
+        .collect()
+    }
+
     /// Does something with the machine and writes down what it says, all of
     /// it, before anybody hears of the rest.
     pub fn step<T>(
@@ -184,6 +302,10 @@ impl Room {
         for put in all {
             self.folder
                 .put(&put.key, put.value.as_ref().map(|v| v.as_slice()))?;
+            if let (Some(channel), None) = (put.key.strip_prefix("keys/"), &put.value) {
+                self.lines.remove(channel);
+                self.folder.put(&format!("lines/{channel}"), None)?;
+            }
         }
         Ok(())
     }
@@ -252,7 +374,7 @@ fn trouble(_: io::Error) -> Trouble {
 fn known(name: &str) -> Option<String> {
     match name.split_once('-') {
         None => (name == DEVICE || name == MORE).then(|| name.to_owned()),
-        Some((kind @ ("group" | "keys"), id)) if proto::is_enc_channel(id) => {
+        Some((kind @ ("group" | "keys" | "lines"), id)) if proto::is_enc_channel(id) => {
             Some(format!("{kind}/{id}"))
         }
         Some(_) => None,
@@ -279,6 +401,20 @@ impl Folder {
             bound,
             _lock: lock,
         })
+    }
+
+    /// Lets go of the device and its places, and keeps what it could read.
+    /// The device goes last: without it the rest would be another's.
+    fn renew(&self) -> Result<(), Trouble> {
+        for entry in fs::read_dir(&self.dir).map_err(trouble)? {
+            let name = entry.map_err(trouble)?.file_name();
+            if let Some(key) = known(&name.to_string_lossy())
+                && key.starts_with("group/")
+            {
+                self.put(&key, None)?;
+            }
+        }
+        self.put(DEVICE, None)
     }
 
     fn path(&self, key: &str) -> PathBuf {
