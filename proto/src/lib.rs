@@ -128,6 +128,55 @@ pub fn dm_key_payload(server_id: &str, enc: u32, ts: i64) -> String {
     format!("schatter-dmkey-v1\n{server_id}\n{enc}\n{ts}")
 }
 
+/// The form of sealed text in an encrypted channel (`enc` in a message's
+/// `meta`, feature `mls`): docs/design/channel-encryption.md.
+pub const CHANNEL_ENC: u32 = 2;
+
+/// Hex digits in the id of an encrypted channel, which its maker chooses.
+/// Every other channel and every conversation has [`DM_CHANNEL_ID_LEN`]: the
+/// id alone says that nothing goes there in the clear.
+pub const ENC_CHANNEL_ID_LEN: usize = 32;
+
+/// Whether `id` is that of an encrypted channel, whatever a server says of it.
+pub fn is_enc_channel(id: &str) -> bool {
+    is_hex(id, ENC_CHANNEL_ID_LEN)
+}
+
+/// The kinds of program a device can say it is.
+pub const DEVICE_KINDS: [&str; 5] = ["web", "desktop", "native", "android", "bot"];
+
+/// An identity vouches for the signing key of one of its devices, on one
+/// server. `device` is that key in hex, `kind` one of [`DEVICE_KINDS`].
+pub fn device_payload(server_id: &str, device: &str, kind: &str, ts: i64) -> String {
+    format!("schatter-device-v1\n{server_id}\n{device}\n{kind}\n{ts}")
+}
+
+/// An identity takes one of its devices back.
+pub fn device_del_payload(server_id: &str, device: &str, ts: i64) -> String {
+    format!("schatter-device-del-v1\n{server_id}\n{device}\n{ts}")
+}
+
+/// A keeper restarts the group of an encrypted channel. `state` is the
+/// SHA-256 in hex of the public state the new group begins with
+/// (`schatter_mls::Founding::hash`).
+pub fn group_payload(server_id: &str, channel: &str, generation: u32, state: &str) -> String {
+    format!("schatter-group-v1\n{server_id}\n{channel}\n{generation}\n{state}")
+}
+
+/// Whoever shares a screen in an encrypted call states that the picture of
+/// it goes out unsealed. `voice` is the key id of their sealed voice, in
+/// hex, which names the call.
+pub fn share_clear_payload(
+    server_id: &str,
+    channel: &str,
+    generation: u32,
+    epoch: u64,
+    voice: &str,
+    ts: i64,
+) -> String {
+    format!("schatter-share-clear-v1\n{server_id}\n{channel}\n{generation}\n{epoch}\n{voice}\n{ts}")
+}
+
 /// What a sealed text is filled up to before it is sealed, in bytes: all
 /// that shows of its length is which of these it is. The last holds a text
 /// of 4000 characters of four bytes each and a `meta` of 4096 bytes.

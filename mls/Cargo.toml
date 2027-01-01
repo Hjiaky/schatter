@@ -1,0 +1,40 @@
+[package]
+name = "schatter-mls"
+description = "Encrypted channels: MLS groups of devices, the rules everyone holds them to, and the sealing of what is written"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+# The cdylib is the web client's (build.sh).
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# A server in memory, for the tests of whoever builds on this crate.
+testing = []
+
+[dependencies]
+schatter-proto = { path = "../proto" }
+# Pinned to the byte: what a device stores is in this version's own form, and
+# a move to another is a change of its own (docs/design/channel-encryption.md, §11).
+openmls = { version = "=0.10.0", default-features = false, features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_rust_crypto = { version = "=0.7.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_traits = { version = "=0.7.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+base64 = "0.22"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "3", features = ["zeroize"] }
+getrandom = "0.4"
+hex = "0.4"
+hkdf = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+zeroize = "1"
+
+[dev-dependencies]
+schatter-mls = { path = ".", features = ["testing"] }
+
+[lints]
+workspace = true

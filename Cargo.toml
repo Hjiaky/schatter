@@ -1,19 +1,24 @@
 [workspace]
 resolver = "2"
-members = ["proto", "core", "server"]
+members = ["proto", "mls", "core", "server"]
 # With dependencies of their own: a GUI toolkit needs system libraries the
 # server and the core do not, and GPUI needs the versions it was released
 # with (see native/README.md).
-exclude = ["spikes", "native"]
+exclude = ["spikes", "native", "third_party"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-# The dependencies in Cargo.lock ask for 1.89 (str0m, rusqlite); the code
-# itself needs 1.88 for let chains.
-rust-version = "1.89"
+# What OpenMLS (`mls/`) asks for; the other dependencies ask for 1.89, the
+# code itself for 1.88.
+rust-version = "1.94"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/hjiaky/schatter"
+
+[patch.crates-io]
+# Never compiled: it keeps a second SQLite out of the lock file
+# (third_party/openmls_sqlite_storage/SCHATTER.md).
+openmls_sqlite_storage = { path = "third_party/openmls_sqlite_storage" }
 
 [profile.release]
 # As in the builds the tests run: arithmetic that overflows ends the request
@@ -69,6 +74,40 @@ opt-level = 3
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]
+opt-level = 3
+
+# Groups (mls/): each commit is signatures and key exchanges for everybody in
+# the group, and its state is read and written as a whole.
+# The library's generic code is compiled into ours.
+[profile.dev.package.schatter-mls]
+opt-level = 3
+[profile.dev.package.openmls]
+opt-level = 3
+[profile.dev.package.ml-kem]
+opt-level = 3
+[profile.dev.package.module-lattice]
+opt-level = 3
+[profile.dev.package.sha3]
+opt-level = 3
+[profile.dev.package.keccak]
+opt-level = 3
+[profile.dev.package.x-wing]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+[profile.dev.package.x25519-dalek]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.tls_codec]
+opt-level = 3
+[profile.dev.package.serde_json]
+opt-level = 3
+[profile.dev.package.serde]
+opt-level = 3
+[profile.dev.package.serde_core]
 opt-level = 3
 
 # The rules of CLAUDE.md that a machine can hold the code to: nothing a
