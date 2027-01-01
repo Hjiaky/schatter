@@ -1905,6 +1905,12 @@ impl Machine {
         Some((group.roster(), group.code()))
     }
 
+    /// The first epoch this device has a key of: what was written before it
+    /// stays closed here, so there is no use in asking for more of it.
+    pub fn reads_from(&self, id: &str) -> Option<At> {
+        self.channels.get(id)?.keys.first()
+    }
+
     pub fn status(&self, id: &str) -> Option<Status> {
         self.channels.get(id).map(Channel::status)
     }

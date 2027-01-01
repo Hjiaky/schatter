@@ -168,6 +168,9 @@ enum Ask<'a> {
     Readers {
         channel: &'a str,
     },
+    ReadsFrom {
+        channel: &'a str,
+    },
     Channels,
     MayLeave {
         frame: Value,
@@ -282,6 +285,7 @@ fn answer(ask: Ask<'_>) -> Result<Value, Error> {
                 "code": code,
             }),
         }),
+        Ask::ReadsFrom { channel } => value(machine.reads_from(channel)),
         Ask::Channels => value(machine.channels().collect::<Vec<_>>()),
         Ask::Open { .. } | Ask::NewChannel | Ask::InOrder { .. } | Ask::MayLeave { .. } => {
             Err(Error::NotNow)

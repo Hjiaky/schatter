@@ -9,6 +9,7 @@
 // `eph_piece`, `poke`, `table`, `table_data`, `cases`, `case_opened`, `case_crafted`, `reactions`)
 // are only held to their outer form here.
 import { isLayer } from './layers';
+import { isEncrypted } from './mls/exit';
 import { MAX_STILL_TEXT } from './still';
 import {
   HISTORY_PAGE,
@@ -31,11 +32,13 @@ import {
   type MemberName,
   type Message,
   type NotifyLevel,
+  type OwnDevice,
   type Perm,
   type Presence,
   type Role,
   type ServerInfo,
   type ServerMsg,
+  type SignedAct,
   type Sound,
   type Soundboard,
   type VoiceLink,
@@ -194,8 +197,11 @@ export function readChannel(v: unknown, limits: NameLimits = NAME_LIMITS): Chann
   const cid = channelId(v.id);
   const kind = KINDS.includes(v.kind as ChannelKind) ? (v.kind as ChannelKind) : undefined;
   const position = int(v.position, -1e9, 1e9);
-  const last = int(v.last_seq);
+  // Of an encrypted one we are not in, the server says no more than that it is there.
+  const last = v.last_seq === undefined && isEncrypted(v.id) ? 0 : int(v.last_seq);
   if (!cid || !kind || position === undefined || last === undefined) return undefined;
+  // An encrypted channel is a text channel, whatever a server calls it: no other can be one yet.
+  if (isEncrypted(cid) && kind !== 'text') return undefined;
   const c: Channel = { id: cid, name: kind === 'dm' ? '' : readName(v.name, limits.channel, shortOf(cid)), kind, position, last_seq: last };
   const read = opt(v.read_seq, (x) => int(x));
   if (!read.ok) return undefined;
@@ -431,6 +437,23 @@ function readBan(v: unknown, limits: NameLimits): Ban | undefined {
   return { user, name, by, at, until: time(v.until) ?? null, reason: str(v.reason, 4 * 1024) ?? null };
 }
 
+/** Devices of one person that are read: a server allows ten. */
+const MAX_OWN_DEVICES = 32;
+
+function readDevice(v: unknown): OwnDevice | undefined {
+  if (!isObj(v)) return undefined;
+  const d = need({ user: userId(v.user)!, key: id(v.key, HASH)!, kind: id(v.kind, /^[a-z]{1,16}$/)!, ts: time(v.ts)!, sig: id(v.sig, SIG)! });
+  const seen = time(v.seen);
+  // `package` is for the module.
+  const out = d && { ...d, ...(typeof v.package === 'string' ? { package: v.package } : {}) };
+  return !out ? undefined : seen === undefined ? out : { ...out, seen };
+}
+
+function readAct(v: unknown): SignedAct | undefined {
+  if (!isObj(v)) return undefined;
+  return need({ user: userId(v.user)!, id: msgId(v.id)!, ts: time(v.ts)!, act: line(v.act, MAX_TEXT)!, sig: id(v.sig, SIG)! }) ?? undefined;
+}
+
 function readAudit(v: unknown): AuditEntry | undefined {
   if (!isObj(v)) return undefined;
   const seq = int(v.seq);
@@ -601,6 +624,31 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
     }
     case 'channel_deleted':
       return need({ t: 'channel_deleted' as const, id: channelId(f.id)! });
+    // Encrypted channels. The module reads these to the last byte (mls/src/wire.rs); here they are
+    // held to naming a channel that can be one, and what the page itself uses is read.
+    case 'mls_ready': {
+      const devices = list(f.devices, readDevice, MAX_OWN_DEVICES);
+      return devices && Array.isArray(f.channels) ? { ...f, t: 'mls_ready', devices, channels: f.channels.filter((c) => isObj(c) && isEncrypted(c.channel)) } : null;
+    }
+    case 'mls_device': {
+      const device = readDevice(f);
+      return device ? { ...f, t: 'mls_device', ...device, gone: f.gone === true } : null;
+    }
+    case 'mls_gone': {
+      const act = readAct(f.act);
+      return isEncrypted(f.channel) ? { t: 'mls_gone', channel: f.channel as string, ...(act ? { act } : {}) } : null;
+    }
+    case 'mls_state':
+    case 'mls_packages':
+    case 'mls_group':
+    case 'mls_log':
+    case 'mls_commit':
+    case 'mls_welcome':
+    case 'mls_due':
+    case 'mls_stale':
+    case 'mls_restart':
+    case 'mls_bad':
+      return isEncrypted(f.channel) ? { ...f, t: f.t, channel: f.channel as string } : null;
     case 'server': {
       const server = readServerInfo(f.server);
       return server ? { t: 'server', server } : null;

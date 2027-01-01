@@ -21,6 +21,7 @@
   import { cleanName, copyText, formatBytes, fingerprint, nameError } from '../lib/util';
   import { cardLook } from '../lib/look';
   import { KEYS, tookKey, writes } from '../lib/keys';
+  import Devices from './Devices.svelte';
   import CameraSettings from './CameraSettings.svelte';
   import Avatar from './Avatar.svelte';
   import SkinBand from './SkinBand.svelte';
@@ -302,6 +303,9 @@
     offered = null;
   }
 
+  /** The servers with encrypted channels, on each of which this is a device of its own. */
+  const encrypting = $derived(app.servers.filter((c) => c.status === 'ready' && c.has('mls')));
+
   let sealing = $state(false);
   /** Asked for here, so the system may ask back: for its password, or for a new one. */
   async function sealNow() {
@@ -577,6 +581,10 @@
             {/if}
           {/if}
         </section>
+
+        {#each encrypting as conn (conn.base)}
+          <Devices {conn} several={encrypting.length > 1} />
+        {/each}
       {:else if tab === 'voice'}
         <section>
           {#if !voice.supported}

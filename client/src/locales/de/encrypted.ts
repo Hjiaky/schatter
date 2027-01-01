@@ -7,9 +7,21 @@ const de: Record<keyof typeof en, string> = {
     'Was hier geschrieben wird, wird auf euren Geräten verschlossen. Wer diesen Server betreibt, sieht Name und Thema des Kanals, wer darin ist und wer wann schreibt, aber nicht was. Das lässt sich für diesen Kanal nie wieder ausschalten.',
   'encrypted.makePrice':
     'Neue sehen nichts aus der Zeit vor ihnen, der Server kann hier nicht suchen, und wenn alle ihre Geräte verlieren, ist das Geschriebene endgültig weg.',
+  'encrypted.makeNotYet':
+    'Noch nicht dabei: Dateien, Spiele und Anrufe. Im Browser ist weg, was du lesen konntest, sobald sein Speicher gelöscht wird; die Apps behalten es.',
+  'encrypted.makeThen': 'Zuerst bist nur du darin. Die anderen lässt du danach ein.',
   'encrypted.trial': 'Erprobung',
   'encrypted.trialWhy': 'Noch hat niemand von außen diese Verschlüsselung geprüft. Verlass dich nicht darauf, wo viel davon abhängt.',
   'encrypted.lock': 'Verschlüsselter Kanal',
+  'encrypted.letPeopleIn': 'Andere einlassen',
+
+  // Where it cannot be, and why.
+  'encrypted.cannot':
+    'Verschlüsselte Kanäle gehen hier nicht auf: Diesem Browser fehlt etwas, das sie brauchen, oder der Server wird nicht über HTTPS erreicht. Alles andere geht wie sonst.',
+  'encrypted.cannotStore':
+    'Verschlüsselte Kanäle gehen hier nicht auf: Dieser Browser ließ nichts speichern. Schaff etwas Platz, oder erlaube dieser Seite, Daten zu behalten.',
+  'encrypted.cannotEnded': 'Verschlüsselte Kanäle gehen in diesem Fenster nicht mehr. Lade es neu.',
+  'encrypted.off': 'Dieser Server bedient verschlüsselte Kanäle gerade nicht. Hier lässt sich nichts lesen oder schreiben.',
 
   // At its beginning, and when it cannot be read.
   'encrypted.begin': 'Ab hier kannst du mitlesen.',
@@ -18,9 +30,12 @@ const de: Record<keyof typeof en, string> = {
   'encrypted.waiting': 'Dieser Kanal wird aufgeholt…',
   'encrypted.waitingKeeper': 'Warten, bis jemand von den Hütern dieses Kanals dich wieder einlässt.',
   'encrypted.closed': 'Du bist nicht in diesem Kanal.',
+  'encrypted.closedAdmin':
+    'Du bist nicht in diesem Kanal und kannst ihn nicht lesen. Du siehst seinen Namen und wer auf seiner Liste steht, kannst Leute herausnehmen und ihn löschen. Einlassen kann dich nur, wer ihn hütet.',
   'encrypted.missed': 'Dieses Gerät konnte eine Zeit lang nicht folgen. Was dazwischen geschrieben wurde, bleibt hier verschlossen.',
   'encrypted.missing': 'Dieser Server führt den verschlüsselten Kanal „{name}“ nicht mehr auf, und es ist nicht zu sehen, dass ihn jemand gelöscht hat.',
-  'encrypted.missingForget': 'Vergessen, samt allem, was du dort lesen konntest',
+  'encrypted.missingForget': 'Vergessen',
+  'encrypted.missingForgetWhy': 'Was du in „{name}“ lesen konntest, ist dann auf diesem Gerät endgültig weg, auch wenn der Server ihn wieder aufführt.',
 
   // A message that does not open.
   'encrypted.shut.noKey': 'Geschrieben, als dieses Gerät nicht im Kanal war.',
@@ -31,8 +46,13 @@ const de: Record<keyof typeof en, string> = {
   'encrypted.shut.damaged': 'Diese Nachricht lässt sich nicht öffnen.',
   'encrypted.sendWait': 'Warten auf den neuen Schlüssel des Kanals…',
   'encrypted.noFiles': 'In verschlüsselten Kanälen lassen sich noch keine Dateien senden.',
-  'encrypted.noGames': 'In verschlüsselten Kanälen lässt sich noch nicht spielen.',
   'encrypted.noEdit': 'Dieses Gerät kann die Nachricht nicht bearbeiten: Sie wurde vor seiner Zeit geschrieben.',
+  'encrypted.notNow': 'Nicht gesendet: In diesem Kanal lässt sich gerade nichts schreiben.',
+  'encrypted.noKeyCame': 'Nicht gesendet: Der neue Schlüssel des Kanals kam nicht.',
+  'encrypted.stopped': 'Nicht gesendet: Es wäre unverschlüsselt hinausgegangen.',
+  'encrypted.eph': 'Flüchtig: Nur wer gerade online ist, bekommt sie, und nichts wird gespeichert. Sie ist verschlüsselt.',
+  'encrypted.before_one': '{count} Nachricht aus der Zeit, bevor dieses Gerät im Kanal war. Sie bleibt hier verschlossen.',
+  'encrypted.before_other': '{count} Nachrichten aus der Zeit, bevor dieses Gerät im Kanal war. Sie bleiben hier verschlossen.',
 
   // Who can read this.
   'encrypted.readers': 'Wer das lesen kann',
@@ -57,6 +77,11 @@ const de: Record<keyof typeof en, string> = {
   'encrypted.keeperAlone': 'Nur du hütest diesen Kanal. Ernenne noch jemanden: Ohne Hüter kann niemand eingelassen und ein kaputter Kanal nicht repariert werden.',
   'encrypted.keeperNone': 'Diesen Kanal hütet niemand mehr. Es kann niemand Neues eingelassen werden.',
   'encrypted.letIn': 'Einlassen',
+  'encrypted.letInWho': 'Jemanden einlassen',
+  'encrypted.listed': 'Warten darauf, eingelassen zu werden',
+  'encrypted.listedWhy': 'Sie stehen auf der Liste des Servers und haben kein Gerät im Kanal: Alle ihre Geräte sind neu oder waren lange weg. Lass nur ein, wen du hier erwartest.',
+  'encrypted.listedAdmin': 'Auf seiner Liste, so wie der Server sie führt',
+  'encrypted.busy': 'Gerade nicht möglich: Eine andere Änderung an diesem Kanal läuft noch. Versuch es gleich noch einmal.',
   'encrypted.letInWhy': '{name} kann ab jetzt mitlesen, auf allen eigenen Geräten.',
   'encrypted.takeOut': 'Herausnehmen',
   'encrypted.takeOutWhy': '{name} behält, was bisher zu lesen war, und bekommt nichts Neues mehr.',
@@ -90,6 +115,8 @@ const de: Record<keyof typeof en, string> = {
   'encrypted.own': 'Deine Geräte',
   'encrypted.ownWhy': 'Jede App und jeder Browser, mit dem du hier bist, ist ein eigenes Gerät. Höchstens {count}.',
   'encrypted.ownThis': 'Dieses Gerät',
+  'encrypted.ownSeen': 'Zuletzt verbunden am {date}',
+  'encrypted.ownSince': 'Seit {date}',
   'encrypted.ownNew': 'Ein neues Gerät benutzt deine Identität: {kind}',
   'encrypted.ownNewWhy': 'Warst du das nicht, hat jemand deine Identitätsdatei. Mach eine neue Identität, und lass die alte von einem Hüter herausnehmen.',
   'encrypted.ownRemove': 'Dieses Gerät entfernen',

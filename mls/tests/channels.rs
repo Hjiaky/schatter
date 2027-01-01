@@ -322,6 +322,8 @@ fn a_restart_reaches_who_was_away() {
             .iter()
             .any(|e| matches!(e, Event::Restarted { by, .. } if *by == user(1)))
     );
+    let mine = w.devs[2].machine.reads_from(&c);
+    assert!(mine.is_some_and(|at| at.generation == 1), "{mine:?}");
     // Each line says which epoch it led to, in order, and the last is now.
     let lines: Vec<_> = w.devs[2]
         .told

@@ -2,6 +2,7 @@
   import { app } from '../lib/app.svelte';
   import { t, tn } from '../lib/i18n.svelte';
   import { entryKey } from '../lib/inbox';
+  import { kindName } from '../lib/mls/words';
   import { person } from '../lib/people.svelte';
   import Avatar from './Avatar.svelte';
 
@@ -15,10 +16,28 @@
       return gain && conn.has('cases') && gain.serial !== (app.caseNewsSeen[conn.base] ?? 0) ? [{ conn, gain }] : [];
     }),
   );
+  // A device of one's own that is new: said on every other, since it may be somebody else's hand.
+  const fresh = $derived(app.servers.flatMap((conn) => conn.enc.fresh.map((device) => ({ conn, device }))));
 </script>
 
-{#if pokes.length > 0 || cases.length > 0}
+{#if pokes.length > 0 || cases.length > 0 || fresh.length > 0}
   <div class="pokes">
+    {#each fresh as { conn, device } (conn.base + device.key)}
+      <div class="poke" role="alert" data-testid="new-device">
+        <div class="words">
+          <p class="who">{t('encrypted.ownNew', { kind: kindName(device.kind) })}{app.servers.length > 1 ? ` · ${conn.name}` : ''}</p>
+          <p class="hint">{t('encrypted.ownNewWhy')}</p>
+        </div>
+        <button
+          class="btn"
+          onclick={() => {
+            conn.enc.saw(device.key);
+            app.dialog = { kind: 'settings', tab: 'profile' };
+          }}>{t('encrypted.own')}</button
+        >
+        <button class="btn quiet" data-testid="new-device-dismiss" onclick={() => conn.enc.saw(device.key)}>{t('sidebar.dismiss')}</button>
+      </div>
+    {/each}
     {#each cases as { conn, gain } (conn.base)}
       <div class="poke" role="status" data-testid="case-news" data-by={gain.by}>
         <div class="words">

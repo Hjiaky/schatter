@@ -6,9 +6,21 @@ export default {
     'What is written here is sealed on your devices. The person running this server sees the channel’s name and topic, who is in it and who writes when, but not what. This can never be turned off for this channel.',
   'encrypted.makePrice':
     'New people see nothing from before they came, the server cannot search here, and if everybody loses their devices, what was written is gone for good.',
-  'encrypted.trial': 'Trial',
+  'encrypted.makeNotYet':
+    'Not here yet: files, games and calls. In a browser, what you can read goes once its storage is cleared; the apps keep it.',
+  'encrypted.makeThen': 'At first only you are in it. You let the others in afterwards.',
+  'encrypted.trial': 'trial',
   'encrypted.trialWhy': 'Nobody from outside has looked over this encryption yet. Do not rely on it where a lot depends on it.',
   'encrypted.lock': 'Encrypted channel',
+  'encrypted.letPeopleIn': 'Let people in',
+
+  // Where it cannot be, and why.
+  'encrypted.cannot':
+    'Encrypted channels do not open here: this browser lacks something they need, or the server is not reached over HTTPS. Everything else works as usual.',
+  'encrypted.cannotStore':
+    'Encrypted channels do not open here: this browser let nothing be stored. Free some space, or allow this site to keep data.',
+  'encrypted.cannotEnded': 'Encrypted channels stopped working in this window. Load it again.',
+  'encrypted.off': 'This server does not serve encrypted channels at the moment. Nothing can be read or written here.',
 
   // At its beginning, and when it cannot be read.
   'encrypted.begin': 'You can read from here on.',
@@ -17,9 +29,12 @@ export default {
   'encrypted.waiting': 'Catching up with this channel…',
   'encrypted.waitingKeeper': 'Waiting for a keeper of this channel to let you in again.',
   'encrypted.closed': 'You are not in this channel.',
+  'encrypted.closedAdmin':
+    'You are not in this channel and cannot read it. You can see its name and who is on its list, take people out and delete it. Only one of its keepers can let you in.',
   'encrypted.missed': 'This device could not follow for a while. What was written in between stays closed here.',
   'encrypted.missing': 'The encrypted channel “{name}” is no longer listed by this server, and nobody is seen to have deleted it.',
-  'encrypted.missingForget': 'Forget it, with what you could read there',
+  'encrypted.missingForget': 'Forget it',
+  'encrypted.missingForgetWhy': 'What you could read in “{name}” is gone from this device then, for good, also if the server lists it again.',
 
   // A message that does not open.
   'encrypted.shut.noKey': 'Written while this device was not in the channel.',
@@ -30,8 +45,13 @@ export default {
   'encrypted.shut.damaged': 'This message cannot be opened.',
   'encrypted.sendWait': 'Waiting for the channel’s new key…',
   'encrypted.noFiles': 'Files cannot be sent in encrypted channels yet.',
-  'encrypted.noGames': 'Games cannot be played in encrypted channels yet.',
   'encrypted.noEdit': 'This device cannot edit this message: it was written before it was here.',
+  'encrypted.notNow': 'Not sent: nothing can be written in this channel at the moment.',
+  'encrypted.noKeyCame': 'Not sent: the channel’s new key did not come.',
+  'encrypted.stopped': 'Not sent: it would have gone out unencrypted.',
+  'encrypted.eph': 'Ephemeral: only people online now get it, and nothing is stored. It is encrypted.',
+  'encrypted.before_one': '{count} message from before this device was in the channel. It stays closed here.',
+  'encrypted.before_other': '{count} messages from before this device was in the channel. They stay closed here.',
 
   // Who can read this.
   'encrypted.readers': 'Who can read this',
@@ -56,6 +76,11 @@ export default {
   'encrypted.keeperAlone': 'You are the only keeper. Name a second one: without a keeper nobody can be let in, and a broken channel cannot be repaired.',
   'encrypted.keeperNone': 'This channel has no keeper any more. Nobody new can be let in.',
   'encrypted.letIn': 'Let in',
+  'encrypted.letInWho': 'Let somebody in',
+  'encrypted.listed': 'Waiting to be let in',
+  'encrypted.listedWhy': 'They are on the server’s list and have no device in the channel: all of theirs are new, or were away for long. Let in only whom you expect here.',
+  'encrypted.listedAdmin': 'On its list, as the server has it',
+  'encrypted.busy': 'Not possible right now: another change to this channel is under way. Try again in a moment.',
   'encrypted.letInWhy': '{name} can read from now on, on all their devices.',
   'encrypted.takeOut': 'Take out',
   'encrypted.takeOutWhy': '{name} keeps what they could read so far, and gets nothing new.',
@@ -89,6 +114,8 @@ export default {
   'encrypted.own': 'Your devices',
   'encrypted.ownWhy': 'Each app and each browser you use here is a device of its own. At most {count}.',
   'encrypted.ownThis': 'This device',
+  'encrypted.ownSeen': 'Last connected {date}',
+  'encrypted.ownSince': 'Since {date}',
   'encrypted.ownNew': 'A new device uses your identity: {kind}',
   'encrypted.ownNewWhy': 'If that was not you, somebody has your identity file. Make a new identity, and have a keeper take the old one out.',
   'encrypted.ownRemove': 'Remove this device',

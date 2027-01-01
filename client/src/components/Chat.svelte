@@ -17,6 +17,9 @@
   import { tick, untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { limitOf, type Channel } from '../lib/protocol';
+  import { compareAt, isEncrypted } from '../lib/mls/exit';
+  import type { Line } from '../lib/mls/desk';
+  import { lineText, shutText, standing } from '../lib/mls/words';
   import { REACT_NAMES, type EphItem, type ServerConn, type ShownReaction, type UiMessage } from '../lib/server.svelte';
   import { parseMarkup, plainText } from '../lib/markup';
   import { commandsFor, commandsIn } from '../lib/commands';
@@ -55,26 +58,48 @@
     day: string | null;
     /** Ephemeral messages that came before this message. */
     before: EphItem[];
+    /** What happened in an encrypted channel before it: who came, who went. */
+    lines: Line[];
+    /** It and the ones after it, so many, are from before this device had the channel's keys: one line stands for all. */
+    closed: number;
   }
 
   const log = $derived(conn.logs[channel.id]);
   const items = $derived(log?.items ?? []);
   const ephs = $derived(conn.ephemeral[channel.id] ?? []);
+  /** The channel is an encrypted one, by its id and whatever the server says of it; and how it stands. */
+  const encrypted = $derived(isEncrypted(channel.id));
+  const stands = $derived(encrypted ? standing(conn, channel.id) : null);
+  const happenings = $derived(encrypted ? (conn.enc.lines[channel.id] ?? []) : []);
+  const readers = $derived(encrypted ? (conn.enc.held[channel.id]?.readers ?? null) : null);
+  const keeper = $derived(!!readers?.keepers.includes(conn.me?.id ?? ''));
   // Ephemeral messages stand among the messages where they came, by the server's clock.
   const shown = $derived.by(() => {
     const rows: Row[] = [];
     let prev: UiMessage | undefined;
     let k = 0;
+    const first = items.find((m) => m.written)?.written;
+    // What happened before the oldest message there is stands further up, once that is loaded.
+    const happened = happenings.filter((l) => !(log?.more && first && compareAt(l.at, first) <= 0));
+    let h = 0;
     for (const m of items) {
+      const run = rows[rows.length - 1];
+      if (m.why === 'no_key' && run?.closed) {
+        run.closed += 1;
+        prev = m;
+        continue;
+      }
+      const lines: Line[] = [];
+      while (h < happened.length && (!m.written || compareAt(happened[h].at, m.written) <= 0)) lines.push(happened[h++]);
       const newDay = !prev || dayKey(prev.at) !== dayKey(m.at);
       // A reply starts a group of its own, as in the native client: who answers stands above it.
       const head = newDay || prev!.author !== m.author || m.at - prev!.at > GROUP_MS || !!m.re;
       const before: EphItem[] = [];
       while (k < ephs.length && ephs[k].at <= m.at && !m.pending) before.push(ephs[k++]);
-      rows.push({ m, head: head || before.length > 0, day: newDay ? formatDay(m.at) : null, before });
+      rows.push({ m, head: head || before.length > 0 || lines.length > 0, day: newDay ? formatDay(m.at) : null, before, lines, closed: m.why === 'no_key' ? 1 : 0 });
       prev = m;
     }
-    return { rows, tail: ephs.slice(k) };
+    return { rows, tail: ephs.slice(k), lines: happened.slice(h) };
   });
   const rows = $derived(shown.rows);
 
@@ -225,7 +250,7 @@
       )
       .slice(0, 8)
       .map((m): Pick => ({ label: m.name, id: m.id }));
-    const groups: Pick[] = (conn.has('acl') ? conn.can(channel.id, 'mention_everyone') : conn.canModerate)
+    const groups: Pick[] = (encrypted ? conn.callsAll(channel.id, conn.me?.id ?? '') : conn.has('acl') ? conn.can(channel.id, 'mention_everyone') : conn.canModerate)
       ? ([
           { label: 'everyone', group: 'all' },
           { label: 'here', group: 'here' },
@@ -303,8 +328,8 @@
   const isLong = (text: string) => text.length > 1200 || text.split('\n').length > 16;
 
   const active = $derived(conn.connected && !conn.timedOutUntil);
-  const canWrite = $derived(active && conn.can(channel.id, 'send'));
-  const canReact = $derived(active && conn.can(channel.id, 'react'));
+  const canWrite = $derived(active && conn.can(channel.id, 'send') && (!stands || stands.writes));
+  const canReact = $derived(active && conn.can(channel.id, 'react') && (!stands || stands.writes));
 
   function startReply(m: UiMessage) {
     cancelEdit();
@@ -360,7 +385,7 @@
     // To a guest, one from before they came looks like one that is gone.
     if (p === null) return t(conn.isGuest && channel.kind !== 'dm' ? 'chat.preview.unseen' : 'chat.preview.deleted');
     if (p === 'unsigned') return t('chat.preview.unsigned');
-    if (p.seal === 'shut') return `${conn.memberName(p.author)}: ${t('chat.sealed.shut')}`;
+    if (p.seal === 'shut') return `${conn.memberName(p.author)}: ${shutText(p.why)}`;
     return `${conn.memberName(p.author)}: ${p.content ? plainText(p.content, nameOf, ' · ').slice(0, 140) : filesLabel(p.meta)}`;
   }
 
@@ -499,9 +524,9 @@
   let ephChips = $state<{ file: File; spoiler: boolean }[]>([]);
   const canEph = $derived(conn.has('eph') && !editing);
   const canAttach = $derived(
-    eph
+    !encrypted && (eph
       ? !!conn.info?.limits?.eph_files && !conn.isGuest && (dm || conn.can(channel.id, 'attach'))
-      : !dm && !editing && conn.has('files') && !!conn.info?.limits?.upload && conn.can(channel.id, 'attach'),
+      : !dm && !editing && conn.has('files') && !!conn.info?.limits?.upload && conn.can(channel.id, 'attach')),
   );
   // One that failed does not hold the message back: it says why, and is not sent.
   const waiting = $derived(!eph && chips.some((c) => !c.done && !c.error));
@@ -605,7 +630,16 @@
     app.staged.remove(conn.base, channel.id, chip);
   }
 
+  /** In an encrypted channel files are not taken yet: said so, and the browser does not open them either. */
+  function refuseFiles(e: Event, files: FileList | undefined): boolean {
+    if (!encrypted || !files?.length) return false;
+    e.preventDefault();
+    conn.notice = t('encrypted.noFiles');
+    return true;
+  }
+
   function onPaste(e: ClipboardEvent) {
+    if (refuseFiles(e, e.clipboardData?.files)) return;
     if (!canAttach || !e.clipboardData?.files.length) return;
     e.preventDefault();
     void attach(e.clipboardData.files);
@@ -618,6 +652,7 @@
   }
 
   function onDrop(e: DragEvent) {
+    if (refuseFiles(e, e.dataTransfer?.files)) return;
     if (!canAttach || !e.dataTransfer?.files.length) return;
     e.preventDefault();
     void attach(e.dataTransfer.files);
@@ -874,6 +909,13 @@
   });
 </script>
 
+<!-- Made by this client from what happened in the channel itself: no message of anybody, and none of the server's. -->
+{#snippet happenedHere(list: Line[])}
+  {#each list as l (l)}
+    <p class="happened" data-testid="happened" data-what={l.k}>{lineText(conn, l)}</p>
+  {/each}
+{/snippet}
+
 <header>
   <button class="icon-btn nav-toggle" aria-label={t('chat.nav.open')} onclick={() => (app.drawer = 'nav')}>
     <Icon name="menu" />
@@ -882,7 +924,7 @@
     {#if channel.kind === 'voice'}
       <span class="glyph voice-glyph"><Icon name="speaker" size={16} /></span>{conn.channelLabel(channel)}
     {:else}
-      <span class="glyph">{dm ? '@' : '#'}</span>{conn.channelLabel(channel)}
+      <span class="glyph" class:lock={encrypted}>{#if encrypted}<Icon name="lock" size={16} />{:else}{dm ? '@' : '#'}{/if}</span>{conn.channelLabel(channel)}
     {/if}
     {#if channel.topic}<span class="topic selectable" data-testid="topic">{channel.topic}</span>{/if}
   </h1>
@@ -900,9 +942,22 @@
       <span>{t(sealed ? 'chat.sealed.on' : 'chat.sealed.off')}</span>
     </button>
   {/if}
+  {#if encrypted}
+    <button
+      class="seal on"
+      data-testid="channel-seal"
+      aria-haspopup="dialog"
+      aria-label="{t('chat.sealed.on')}. {t('encrypted.readers')}"
+      title={t('encrypted.readers')}
+      onclick={() => (app.dialog = { kind: 'readers', conn, channel: channel.id })}
+    >
+      <Icon name="lock" size={16} />
+      <span>{t('chat.sealed.on')}</span>
+    </button>
+  {/if}
   <Inbox />
   <!-- A guest plays at no table; a game that is on somewhere can still be left from here. -->
-  {#if channel.kind !== 'voice' && (!conn.isGuest || app.game || app.waitingAtTable)}<GameMenu {conn} {channel} />{/if}
+  {#if channel.kind !== 'voice' && (!encrypted || app.game || app.waitingAtTable) && (!conn.isGuest || app.game || app.waitingAtTable)}<GameMenu {conn} {channel} />{/if}
   {#if !dm}
     <button
       class="icon-btn members-toggle"
@@ -941,7 +996,16 @@
   aria-label={t('chat.log', { label })}
 >
   <div class="inner">
-    {#if log?.loaded && !log.more}
+    {#if encrypted && log?.loaded && !conn.older(channel.id)}
+      <p class="edge" data-testid="encrypted-begin">
+        <span>{t('encrypted.begin')}</span>
+        {#if inBrowser}<span data-testid="encrypted-browser">{t('encrypted.beginBrowser')}</span>{/if}
+        <span>{t('encrypted.trialWhy')}</span>
+        {#if keeper && readers?.devices.every((d) => d.user === conn.me?.id)}
+          <button class="btn" data-testid="encrypted-let-in" onclick={() => (app.dialog = { kind: 'readers', conn, channel: channel.id })}>{t('encrypted.letPeopleIn')}</button>
+        {/if}
+      </p>
+    {:else if log?.loaded && !log.more}
       {#if dm}
         <p class="edge" data-testid="dm-notice">
           {#if sealed}
@@ -960,13 +1024,17 @@
       <p class="edge"><span class="breath" aria-label={t('chat.loading')}></span></p>
     {/if}
 
-    {#each rows as { m, head, day, before } (m.id)}
+    {#each rows as { m, head, day, before, lines, closed } (m.id)}
+      {@render happenedHere(lines)}
       {#each before as e (e.id)}
         <Ephemeral {conn} {e} now={clock} {nameOf} {sealed} />
       {/each}
       {#if day}
         <p class="day">{day}</p>
       {/if}
+      {#if closed}
+        <p class="happened" data-testid="closed-before"><Icon name="lock" size={14} /> {tn('encrypted.before', closed)}</p>
+      {:else}
       <article
         class="msg"
         class:head
@@ -1020,7 +1088,7 @@
             hidden={conn.blocked.includes(m.author) && !unfolded[m.id]}
           >
             {#if m.seal === 'shut'}
-              <span class="shut" data-testid="sealed-shut" title={t('chat.sealed.shutWhy')}><Icon name="lock" size={14} /> {t('chat.sealed.shut')}</span>
+              <span class="shut" data-testid="sealed-shut" data-why={m.why} title={m.why ? undefined : t('chat.sealed.shutWhy')}><Icon name="lock" size={14} /> {shutText(m.why)}</span>
             {:else}
               <Rich content={m.content} {nameOf} me={conn.me?.id} {conn} />
             {/if}
@@ -1099,6 +1167,7 @@
               {/if}
             </div>
           {/if}
+          {#if m.waits}<p class="hint" role="status" data-testid="waits-for-key">{t('encrypted.sendWait')}</p>{/if}
           {#if m.failed}
             <p class="flag">
               <span>{m.failed}</span>
@@ -1108,7 +1177,9 @@
           {/if}
         </div>
       </article>
+      {/if}
     {/each}
+    {@render happenedHere(shown.lines)}
     {#each shown.tail as e (e.id)}
       <Ephemeral {conn} {e} now={clock} {nameOf} {sealed} />
     {/each}
@@ -1180,7 +1251,7 @@
   {#if eph}
     <p class="mode eph-mode" data-testid="eph-mode">
       <Icon name="timer" size={14} />
-      <span>{t(sealed ? 'chat.eph.modeSealed' : dm ? 'chat.eph.modeDm' : 'chat.eph.mode')}</span>
+      <span>{t(encrypted ? 'encrypted.eph' : sealed ? 'chat.eph.modeSealed' : dm ? 'chat.eph.modeDm' : 'chat.eph.mode')}</span>
       <label class="notify">
         {t('chat.eph.ttl')}
         <select class="select" bind:value={ttl} data-testid="eph-ttl">
@@ -1237,7 +1308,20 @@
       {/each}
     </ul>
   {/if}
-  {#if !timedOutUntil && !conn.can(channel.id, 'send')}
+  {#if stands?.text}
+    <div class="stands" role="status" data-testid="encrypted-state" data-is={stands.is}>
+      <p>{stands.text}</p>
+      {#if stands.is === 'unproven'}
+        <button class="btn" data-testid="strangers-look" onclick={() => (app.dialog = { kind: 'readers', conn, channel: channel.id })}>{t('encrypted.readers')}</button>
+        <button class="btn primary" data-testid="strangers-fine" onclick={() => conn.acceptStrangers(channel.id)}>{t('encrypted.strangersFine')}</button>
+      {:else if stands.is === 'broken' && keeper && conn.enc.status(channel.id)?.is === 'broken'}
+        <button class="btn" data-testid="repair-open" onclick={() => (app.dialog = { kind: 'readers', conn, channel: channel.id })}>{t('encrypted.repair')}</button>
+      {:else if stands.is === 'off' && conn.devicesFull}
+        <button class="btn" onclick={() => (app.dialog = { kind: 'settings', tab: 'profile' })}>{t('encrypted.own')}</button>
+      {/if}
+    </div>
+  {/if}
+  {#if !timedOutUntil && !conn.can(channel.id, 'send') && (!stands || stands.writes)}
     <p class="notice quiet" role="status" data-testid="read-only">{t('chat.readOnly')}</p>
   {/if}
   {#if conn.isGuest && !dm}
@@ -1297,9 +1381,9 @@
   <div
     class="composer"
     class:eph
-    hidden={!!timedOutUntil || !conn.can(channel.id, 'send')}
+    hidden={!!timedOutUntil || !conn.can(channel.id, 'send') || (!!stands && !stands.writes)}
     role="presentation"
-    ondragover={(e) => canAttach && e.preventDefault()}
+    ondragover={(e) => (canAttach || encrypted) && e.preventDefault()}
     ondrop={onDrop}
   >
     {#if listed.length}
@@ -1467,6 +1551,37 @@
 
   .notice.quiet {
     color: var(--text-3);
+  }
+
+  .glyph.lock {
+    display: inline-grid;
+    vertical-align: -2px;
+    color: var(--accent);
+  }
+
+  /* What happened in an encrypted channel: between the messages, and quieter than they are. */
+  .happened {
+    padding: var(--s2) var(--s5);
+    font-size: var(--fs-s);
+    color: var(--text-3);
+    text-align: center;
+  }
+
+  /* How an encrypted channel stands, where it cannot be written in. */
+  .stands {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s2);
+    margin-bottom: var(--s2);
+    padding: var(--s3) var(--s4);
+    border-radius: var(--radius-s);
+    background: var(--fill);
+    color: var(--text-2);
+  }
+
+  .stands p {
+    flex: 1 1 240px;
   }
 
   .nav-toggle {

@@ -6,6 +6,7 @@ import { Inbox } from './inbox.svelte';
 import type { InboxEntry } from './inbox';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
+import { shutText } from './mls/words';
 import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type AppPackage, type Channel, type ChannelKind, type DesktopBridge, type DesktopKey, type DesktopWord, type Ephemeral } from './protocol';
 import { ServerConn, type ConnHooks, type Poke, type ReactionToMine, type Heard } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
@@ -41,6 +42,8 @@ export type Dialog =
   | { kind: 'moderation'; conn: ServerConn }
   | { kind: 'notifications'; conn: ServerConn }
   | { kind: 'channel-settings'; conn: ServerConn; channel: string }
+  /** Who can read an encrypted channel. */
+  | { kind: 'readers'; conn: ServerConn; channel: string }
   | { kind: 'groups'; conn: ServerConn }
   /** What we have of cases on a server: the cases, opening one, the items, our card. */
   | { kind: 'collection'; conn: ServerConn }
@@ -510,7 +513,7 @@ export class App {
     const body = !this.settings.data.notifyPreview
       ? t('core.notify.newMessage')
       : m.seal === 'shut'
-        ? t('chat.sealed.shut')
+        ? shutText(m.why)
         : (m.content ? plainText(m.content, (id) => conn.memberName(id)) : filesLabel(m.meta, (n) => tn('files.count', n))).slice(0, 200);
     if (desktop) return desktop.notify({ title, body, tag: m.id, server: conn.base, channel: m.channel });
     // The same tag in every tab of this browser: one notification, not several.
@@ -533,7 +536,7 @@ export class App {
       msg: m.id,
       from: m.author,
       emoji: '',
-      text: conn.wordsOf(m.content, m.meta, m.seal),
+      text: conn.wordsOf(m.content, m.meta, m.seal, m.why),
       at: Date.now(),
       read: false,
     });
