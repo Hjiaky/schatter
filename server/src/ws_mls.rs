@@ -761,10 +761,9 @@ impl Conn {
 
         let act = act.map(|a| a.id).unwrap_or_default();
         self.mls_tell_list(channel, &old, &new, &act)?;
-        // On the list before, and now with a device that can read.
-        self.mls_tell_heads(channel, |user| {
-            old.contains(user) && change.let_in.iter().any(|u| u == user)
-        })?;
+        // Whoever was on the list before is told by the commit alone. Said
+        // where the group stands as well, a device that is just reading the
+        // log would begin again in the middle of it.
         app.broadcast_channel(channel, &frame);
         if let Some(welcome) = welcome {
             let here = app.devices_here();
@@ -1045,5 +1044,18 @@ impl Conn {
             return Err(Reject::bad("The message was written under other keys."));
         }
         self.mls_current(channel, outer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A panic in the library ends the request it happened in.
+    #[test]
+    fn a_panic_is_a_refusal() {
+        let refused = guarded(|| -> Result<(), Error> { panic!("on what a client sent") });
+        assert_eq!(refused.err().unwrap().code, "mls_refused");
+        assert!(guarded(|| Ok(7)).is_ok_and(|n| n == 7));
     }
 }

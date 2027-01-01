@@ -804,3 +804,147 @@ pub fn drop_channel(tx: &Connection, id: &str, act: &str) -> Result<()> {
     tx.execute("INSERT OR IGNORE INTO mls_ids (id) VALUES (?1)", [id])?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(db: &Db, sql: &str) -> i64 {
+        db.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// A commit of `size` bytes out of `epoch`; with `to`, it added that
+    /// device and has a welcome and a tree of the same size.
+    fn commit(db: &Db, epoch: u64, size: usize, to: Option<&str>) {
+        let bytes = vec![7u8; size];
+        let devices = (0..3u32).map(|at| {
+            let (key, user) = (format!("d{at}"), format!("u{at}"));
+            let (kind, sig) = Default::default();
+            (
+                at,
+                Statement {
+                    key,
+                    user,
+                    kind,
+                    sig,
+                    ts: 0,
+                },
+            )
+        });
+        let roster = Roster {
+            devices: devices.collect(),
+            keepers: ["u0".to_owned()].into(),
+        };
+        db.write(|tx| {
+            step(
+                tx,
+                &Step {
+                    channel: "c",
+                    from: At {
+                        generation: 1,
+                        epoch,
+                    },
+                    commit: &bytes,
+                    info: b"info",
+                    tree: &bytes,
+                    roster: &roster,
+                    added: to.into_iter().collect(),
+                    welcome: to.map(|_| &bytes[..]),
+                    renewed: None,
+                },
+            )
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn the_log_has_an_end() {
+        let db = Db::in_memory().unwrap();
+        for epoch in 0..510 {
+            commit(&db, epoch, 10, None);
+        }
+        assert_eq!(rows(&db, "SELECT COUNT(*) FROM mls_log"), MAX_LOG);
+        assert_eq!(rows(&db, "SELECT MIN(epoch) FROM mls_log"), 10);
+        let from = |epoch| At {
+            generation: 1,
+            epoch,
+        };
+        assert!(db.mls_log("c", from(9), 1000).unwrap().cut);
+        let page = db.mls_log("c", from(10), 100).unwrap();
+        assert!(!page.cut && page.commits.len() == 10);
+        // Larger than a page is a page of its own.
+        assert_eq!(db.mls_log("c", from(10), 1).unwrap().commits.len(), 1);
+        let end = db.mls_log("c", from(510), 100).unwrap();
+        assert!(!end.cut && end.commits.is_empty());
+
+        // By their bytes: the welcomes go first, and the commits stay.
+        const MB: usize = 1024 * 1024;
+        for epoch in 510..520 {
+            commit(&db, epoch, MB, Some(["d0", "d1"][epoch as usize % 2]));
+        }
+        assert_eq!(rows(&db, "SELECT COUNT(*) FROM mls_log"), MAX_LOG);
+        let bytes =
+            "SELECT SUM(length(data) + COALESCE(length(welcome) + length(tree), 0)) FROM mls_log";
+        assert!(rows(&db, bytes) <= MAX_LOG_BYTES);
+        // Only the last one for each device waits.
+        assert_eq!(
+            rows(
+                &db,
+                "SELECT COUNT(*) FROM mls_log WHERE welcome IS NOT NULL"
+            ),
+            2
+        );
+        assert_eq!(db.mls_welcome("c", "d1").unwrap().unwrap().0, from(520));
+        assert!(db.mls_welcome("c", "d2").unwrap().is_none());
+        db.mls_welcomed("c", "d1").unwrap();
+        assert!(db.mls_waits("c", "d1").unwrap().is_none());
+        assert_eq!(
+            rows(
+                &db,
+                "SELECT COUNT(*) FROM mls_log WHERE welcome IS NOT NULL"
+            ),
+            1
+        );
+        for epoch in 520..540 {
+            commit(&db, epoch, MB, None);
+        }
+        assert!(rows(&db, bytes) <= MAX_LOG_BYTES);
+        assert!(
+            db.mls_waits("c", "d0").unwrap().is_none(),
+            "its welcome is gone"
+        );
+        assert!(db.mls_log("c", from(510), MB).unwrap().cut);
+    }
+
+    /// What fails in the middle leaves nothing behind, the list that came
+    /// with the commit included.
+    #[test]
+    fn all_of_it_or_nothing() {
+        let db = Db::in_memory().unwrap();
+        let people = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+        db.write(|tx| set_list(tx, "c", &people(&["u0", "u1"]), "act"))
+            .unwrap();
+        commit(&db, 0, 10, None);
+        let failed = db.write(|tx| {
+            set_list(tx, "c", &people(&["u0"]), "act")?;
+            tx.execute("DELETE FROM mls_log", [])?;
+            tx.execute("UPDATE mls_groups SET epoch = 9", [])?;
+            anyhow::bail!("here");
+            #[allow(unreachable_code)]
+            Ok(())
+        });
+        assert!(failed.is_err());
+        assert_eq!(db.mls_list("c").unwrap(), people(&["u0", "u1"]));
+        assert_eq!(db.mls_at("c").unwrap().unwrap().epoch, 1);
+        assert_eq!(rows(&db, "SELECT COUNT(*) FROM mls_log"), 1);
+        // And one that ends the transaction by a panic.
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            db.write(|tx| -> Result<()> {
+                tx.execute("DELETE FROM mls_log", [])?;
+                panic!("here");
+            })
+        }));
+        assert!(failed.is_err());
+        assert_eq!(rows(&db, "SELECT COUNT(*) FROM mls_log"), 1);
+    }
+}

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use schatter_mls::machine::{Came, Kind, NotSealed, Opened, Sealed, Shut, Why};
 use schatter_mls::message::What;
+use schatter_mls::wire::State;
 use schatter_mls::wire::{Act, Frame, Request};
-use schatter_mls::wire::{Bytes64, State};
 use schatter_mls::{Event, Machine, Out, Status};
 use schatter_server::app::{App, Perm};
 use zeroize::Zeroizing;
@@ -267,14 +267,16 @@ async fn until(devs: &mut [&mut Dev], what: &str, mut done: impl FnMut(&mut [&mu
         if !any && done(devs) {
             return;
         }
-        let last: Vec<_> = devs
-            .iter()
-            .map(|d| (d.came.last(), d.told.last()))
-            .collect();
-        assert!(
-            started.elapsed() < Duration::from_secs(25),
-            "{what}: {last:?}"
-        );
+        // What each of them stands at, and the last it was sent.
+        if started.elapsed() > Duration::from_secs(25) {
+            let brief = |f: &Value| format!("{} {} {}", f["t"], f["generation"], f["epoch"]);
+            let stand = devs.iter().map(|d| {
+                let status: Vec<_> = d.machine.channels().map(|c| d.status(c)).collect();
+                let came: Vec<_> = d.came.iter().rev().take(8).map(brief).collect();
+                format!("{status:?}, last {came:?}, told {:?}", d.told.last())
+            });
+            panic!("{what}: {:#?}", stand.collect::<Vec<_>>());
+        }
     }
 }
 
@@ -807,7 +809,7 @@ async fn older_clients_are_not_told() {
     let act = olivia.listing(&channel, &[&olivia.c.id.clone()]);
     let out = olivia
         .machine
-        .take_out(&channel, &[mia.c.id.clone()], act, now())
+        .take_out(&channel, std::slice::from_ref(&mia.c.id), act, now())
         .unwrap();
     olivia.done(out).await;
     settle(&mut [olivia, mia]).await;
@@ -1323,10 +1325,583 @@ async fn what_goes_into_which_channel() {
     assert_eq!(mia.took("edited").len(), 1);
     assert_eq!(
         app.db
-            .message_ref(&m["id"].as_str().unwrap().to_owned())
+            .message_ref(m["id"].as_str().unwrap())
             .unwrap()
             .unwrap()
             .meta,
         Some(good.meta)
     );
+}
+
+/// The data directory as it lies there while the server runs: what a crash,
+/// or a copy made by an operator, leaves.
+fn copied(server: &TestServer) -> std::path::PathBuf {
+    let to = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    std::fs::create_dir_all(&to).unwrap();
+    for name in ["schatter.db", "schatter.db-wal"] {
+        std::fs::copy(server.dir.join(name), to.join(name)).unwrap();
+    }
+    to
+}
+
+/// These devices, with what they have on their disks, at another server.
+async fn moved(server: &TestServer, devs: Vec<Dev>) -> Vec<Dev> {
+    let mut out = Vec::new();
+    for dev in devs {
+        out.push(back(server, &dev.c.key, dev.store).await);
+    }
+    out
+}
+
+/// The server ends at once, in the middle of it: what it said was taken is
+/// there, with the list that came with it, and everybody goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_loses_no_commit() {
+    let (server, app, channel, mut devs) = room_with(&[TRIAL], &["Mia", "Max"], 1).await;
+    let max = devs[2].c.id.clone();
+    let ids = [devs[0].c.id.clone(), devs[1].c.id.clone()];
+    {
+        // Max is let in, and nobody but the server has heard of it: no
+        // device took its answer.
+        let [olivia, _, _] = &mut devs[..] else {
+            unreachable!()
+        };
+        let act = olivia.listing(&channel, &[&ids[0], &ids[1], &max]);
+        olivia.held = Some(Vec::new());
+        let out = olivia
+            .machine
+            .let_in(&channel, std::slice::from_ref(&max), act, now())
+            .unwrap();
+        olivia.done(out).await;
+        let commit = commit_of(olivia, &channel).await;
+        olivia.c.send(commit).await;
+        for _ in 0..200 {
+            if group(&app, &channel).0 == (1, 2) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let dir = copied(&server);
+    let (second, app) = watched(Some(dir), &[TRIAL]).await;
+    let everybody = set([&ids[0], &ids[1], &max]);
+    assert_eq!(group(&app, &channel), ((1, 2), everybody.clone()));
+    assert_eq!(app.db.mls_list(&channel).unwrap(), everybody);
+    let mut devs = moved(&second, devs).await;
+    let [olivia, mia, max] = &mut devs[..] else {
+        unreachable!()
+    };
+    agree(&mut [olivia, mia, max], &channel).await;
+    max.write(&channel, "got in").await.unwrap();
+    settle(&mut [olivia, mia, max]).await;
+    assert_eq!(mia.took("message").len(), 1);
+}
+
+/// A backup is put back: the server is behind its clients, and who was
+/// removed is on its list again. Nobody writes until a keeper begins the
+/// group anew, without them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_is_put_back() {
+    let (server, app, channel, mut devs) = room(&["Mia", "Max"]).await;
+    let ids: Vec<String> = devs.iter().map(|d| d.c.id.clone()).collect();
+    let [o, m, x] = [0, 1, 2].map(|n| ids[n].as_str());
+    let backup = copied(&server);
+    {
+        let [olivia, mia, max] = &mut devs[..] else {
+            unreachable!()
+        };
+        let act = olivia.listing(&channel, &[o, m]);
+        let out = olivia
+            .machine
+            .take_out(&channel, &[x.to_owned()], act, now())
+            .unwrap();
+        olivia.done(out).await;
+        until(&mut [olivia, mia, max], "Max is out", |_| {
+            group(&app, &channel).1 == set([o, m])
+        })
+        .await;
+        agree(&mut [olivia, mia], &channel).await;
+        assert_eq!(max.status(&channel), Some(Status::Closed));
+    }
+    let (second, app) = watched(Some(backup), &[TRIAL]).await;
+    assert_eq!(app.db.mls_list(&channel).unwrap(), set([o, m, x]));
+    let mut devs = moved(&second, devs).await;
+    let [olivia, mia, max] = &mut devs[..] else {
+        unreachable!()
+    };
+    settle(&mut [olivia, mia, max]).await;
+    for dev in [&mut *olivia, &mut *mia] {
+        assert_eq!(
+            dev.status(&channel),
+            Some(Status::Broken { why: Why::SetBack })
+        );
+        assert!(dev.write(&channel, "into the past").await.is_err());
+    }
+    // Who keeps nothing cannot begin it, nor can a keeper jump ahead or go
+    // back.
+    let out = olivia.machine.restart(
+        &channel,
+        &[],
+        Some(olivia.listing(&channel, &[o, m])),
+        now(),
+    );
+    let out = out.unwrap();
+    let restart = serde_json::to_value(&out.send[0]).unwrap();
+    let signed = |dev: &Dev, generation: u32| {
+        let mut frame = restart.clone();
+        let state: State = serde_json::from_value(frame["state"].clone()).unwrap();
+        let hash = schatter_mls::Founding::hash(&state).unwrap();
+        let payload = schatter_proto::group_payload(&dev.c.server_id, &channel, generation, &hash);
+        frame["generation"] = json!(generation);
+        frame["sig"] = json!(dev.c.sign(&payload));
+        frame["act"] = Value::Null;
+        frame
+    };
+    let bent = signed(mia, 2);
+    assert_eq!(code_for(mia, bent).await, "forbidden");
+    for (generation, code) in [
+        (0, "bad_request"),
+        (1, "bad_request"),
+        (1002, "bad_request"),
+        (3, "mls_refused"),
+    ] {
+        assert_eq!(
+            code_for(olivia, signed(olivia, generation)).await,
+            code,
+            "{generation}"
+        );
+    }
+    assert_eq!(group(&app, &channel).0, (1, 1));
+    olivia.came.clear();
+    // (Their machines were told no for what they did not send.)
+    (olivia.ahead, mia.ahead) = (61_000, 61_000);
+    let act = olivia.listing(&channel, &[o, m]);
+    let at = olivia.now();
+    let out = olivia
+        .machine
+        .restart(&channel, &[], Some(act), at)
+        .unwrap();
+    olivia.done(out).await;
+    until(&mut [olivia, mia, max], "begun anew", |_| {
+        group(&app, &channel) == ((2, 1), set([o, m]))
+    })
+    .await;
+    agree(&mut [olivia, mia], &channel).await;
+    assert_eq!(app.db.mls_list(&channel).unwrap(), set([o, m]));
+    assert!(
+        mia.told
+            .iter()
+            .any(|e| matches!(e, Event::Restarted { by, .. } if by == o))
+    );
+    mia.write(&channel, "all well").await.unwrap();
+    settle(&mut [olivia, mia, max]).await;
+    assert_eq!(olivia.took("message").len(), 1);
+    assert!(max.took("message").is_empty());
+}
+
+/// Whoever is taken off the list is sent nothing more from that moment, and
+/// nobody writes until they are out of the group. A device that is asked to
+/// see to it and does nothing costs ten seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_holds_at_once() {
+    let (server, app, channel, mut devs) = room_with(&[TRIAL], &["Mia", "Max", "Ada"], 2).await;
+    let [olivia, mia, max, ada] = &mut devs[..] else {
+        unreachable!()
+    };
+    let [o, m, x] = [&olivia.c.id, &mia.c.id, &max.c.id].map(Clone::clone);
+    olivia
+        .c
+        .acted(json!({"k": "role", "user": ada.c.id, "role": "admin"}))
+        .await;
+    olivia.c.acted(json!({"k": "tables", "on": true})).await;
+    settle(&mut [olivia, mia, max, ada]).await;
+    let old = mia.write(&channel, "before").await.unwrap();
+    settle(&mut [olivia, mia, max, ada]).await;
+    max.came.clear();
+    // What their machines are asked they make, and it does not go out.
+    (olivia.held, mia.held) = (Some(Vec::new()), Some(Vec::new()));
+    let subjects = [format!("u:{o}"), format!("u:{m}")];
+    ada.c
+        .acted(json!({"k": "acl_set", "channel": channel, "perm": "view", "subjects": subjects}))
+        .await;
+    assert_eq!(
+        app.audience(&channel).unwrap(),
+        set([&o, &m]).into_iter().collect()
+    );
+    settle(&mut [max]).await;
+    assert_eq!(max.status(&channel), Some(Status::Closed));
+    assert_eq!(max.took("mls_gone")[0]["act"]["user"], ada.c.id.as_str());
+    for frame in reading(max, &channel, &old) {
+        assert_eq!(code_for(max, frame).await, "not_found");
+    }
+    max.came.clear();
+
+    // Mia has not heard of it yet, and seals under keys Max has.
+    let id = mia.write(&channel, "too soon").await.unwrap();
+    let error = refusal(mia).await;
+    assert_eq!(
+        (&error["code"], &error["ref"]),
+        (&json!("mls_stale"), &json!(id))
+    );
+    assert_eq!(mia.took("mls_stale").len(), 1);
+
+    // One is asked, and then the other.
+    let asked = |dev: &Dev| dev.came.iter().filter(|f| f["t"] == "mls_due").count();
+    let started = std::time::Instant::now();
+    until(&mut [olivia, mia], "one is asked", |d| {
+        asked(d[0]) + asked(d[1]) == 1
+    })
+    .await;
+    let first = asked(olivia);
+    until(&mut [olivia, mia], "both are", |d| {
+        asked(d[0]) == 1 && asked(d[1]) == 1
+    })
+    .await;
+    assert!(started.elapsed() > Duration::from_secs(8));
+    let late = if first == 1 { &mut *mia } else { &mut *olivia };
+    let commit = late.held.take().unwrap().pop().unwrap();
+    late.ask(&commit).await;
+    (olivia.held, mia.held) = (None, None);
+    until(&mut [olivia, mia, max], "Max is out", |_| {
+        group(&app, &channel).1 == set([&o, &m])
+    })
+    .await;
+    agree(&mut [olivia, mia], &channel).await;
+    // (Whoever lost the race waits up to two seconds.)
+    while mia.write(&channel, "now").await == Err(NotSealed::Wait) {
+        settle(&mut [olivia, mia, max]).await;
+    }
+    settle(&mut [olivia, mia, max]).await;
+    assert_eq!(olivia.took("message").len(), 2);
+    let heard: Vec<&Value> = max
+        .came
+        .iter()
+        .filter(|f| f.to_string().contains(&channel))
+        .collect();
+    assert!(heard.is_empty(), "{heard:?}");
+
+    // Let in again, the channel begins for them where it stands now.
+    let_in(&mut [olivia, mia, max], &channel, &[&x], &[&o, &m, &x]).await;
+    max.c
+        .send(json!({"t": "history", "channel": channel}))
+        .await;
+    max.c
+        .send(json!({"t": "messages_get", "channel": channel, "ids": [old]}))
+        .await;
+    let ready = max.took("ready").pop().unwrap();
+    assert_eq!(channel_named(&ready, "secret").unwrap()["last_seq"], 0);
+    settle(&mut [max]).await;
+    assert_eq!(max.took("history")[0]["messages"], json!([]));
+    assert_eq!(max.took("messages")[0]["gone"], json!([old]));
+    // Nor is what happens to an older message told to them.
+    max.came.clear();
+    mia.c.delete(&channel, &old).await;
+    settle(&mut [olivia, mia, max]).await;
+    assert_eq!(
+        (olivia.took("deleted").len(), max.took("deleted").len()),
+        (1, 0)
+    );
+    drop(server);
+}
+
+/// A commit that does not open for the others: each says so and comes in
+/// again, one at a time, and the keeper hears of it once from each.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_that_opens_for_nobody() {
+    let (server, app, channel, mut devs) = room(&["Mia", "Max", "Ben"]).await;
+    let [olivia, mia, max, ben] = &mut devs[..] else {
+        unreachable!()
+    };
+    // It is due, or it would not be taken.
+    let old = now() - 8 * 24 * 3_600_000;
+    database(&server)
+        .execute("UPDATE mls_groups SET since = ?1", [old])
+        .unwrap();
+    let out = mia.machine.bad_commit(&channel, |_| true, now());
+    mia.done(out).await;
+    until(&mut [olivia, mia, max, ben], "all are in again", |_| {
+        group(&app, &channel).0 == (1, 5)
+    })
+    .await;
+    agree(&mut [olivia, mia, max, ben], &channel).await;
+    let by = |e: &Event| matches!(e, Event::Bad { by: Some(by), .. } if *by == mia.c.id);
+    assert_eq!(
+        olivia.told.iter().filter(|e| by(e)).count(),
+        3,
+        "{:?}",
+        olivia.told
+    );
+    // Once of each, and only of a commit there was.
+    let commit = app.db.mls_commit_at(
+        &channel,
+        schatter_mls::At {
+            generation: 1,
+            epoch: 1,
+        },
+    );
+    let hash = schatter_mls::wire::hash(&commit.unwrap().unwrap());
+    olivia.came.clear();
+    max.came.clear();
+    let bad = |epoch: u64, hash: &str| json!({"t": "mls_bad", "channel": channel, "generation": 1, "epoch": epoch, "hash": hash});
+    max.c.send(bad(1, &hash)).await;
+    assert_eq!(code_for(max, bad(2, &hash)).await, "not_found");
+    assert_eq!(code_for(max, bad(1, &"ab".repeat(32))).await, "not_found");
+    settle(&mut [olivia, mia, max, ben]).await;
+    assert!(olivia.took("mls_bad").is_empty());
+}
+
+/// The state to come in by oneself is handed to one device at a time, and
+/// who does nothing with it loses the turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_at_a_time() {
+    let (server, app, channel, mut devs) = room(&["Mia", "Max"]).await;
+    let mut new = Vec::new();
+    for dev in &devs[1..] {
+        let mut dev = back(&server, &dev.c.key, BTreeMap::new()).await;
+        dev.held = Some(Vec::new());
+        new.push(dev);
+    }
+    let [mia, max] = &mut new[..] else {
+        unreachable!()
+    };
+    let started = std::time::Instant::now();
+    let has = |dev: &Dev| dev.held.as_ref().is_some_and(|h| !h.is_empty());
+    until(&mut [mia, max], "one has it", |d| has(d[0]) || has(d[1])).await;
+    assert!(!(has(mia) && has(max)));
+    until(&mut [mia, max], "both had it", |d| has(d[0]) && has(d[1])).await;
+    assert!(started.elapsed() > Duration::from_secs(4));
+    // The first to commit is in, the other is told that it is too late, and
+    // comes in after it.
+    for dev in [&mut *mia, &mut *max] {
+        let commit = dev.held.take().unwrap().remove(0);
+        dev.ask(&commit).await;
+    }
+    let [olivia, one, two] = &mut devs[..] else {
+        unreachable!()
+    };
+    agree(&mut [olivia, one, two, mia, max], &channel).await;
+    assert_eq!(app.db.mls_leaves(&channel).unwrap().len(), 5);
+    assert_eq!(mia.took("mls_stale").len() + max.took("mls_stale").len(), 1);
+}
+
+/// What grows has an end, and what costs has a budget.
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_and_budgets_have_an_end() {
+    let (server, app, channel, mut devs) = room(&["Mia"]).await;
+    let [olivia, mia] = &mut devs[..] else {
+        unreachable!()
+    };
+    let budgets = app.budgets(&mia.c.id);
+    // Ten devices; the eleventh is refused and is in nothing.
+    let db = database(&server);
+    for n in 0..9 {
+        db.execute(
+            "INSERT INTO mls_devices VALUES (?1, ?2, 'web', 1, '', '', ?3)",
+            rusqlite::params![format!("{n:064x}"), mia.c.id, now()],
+        )
+        .unwrap();
+    }
+    let mut eleventh = back(&server, &mia.c.key, BTreeMap::new()).await;
+    assert_eq!(refusal(&mut eleventh).await["code"], "full");
+    let frame = json!({"t": "mls_group", "channel": channel});
+    assert_eq!(code_for(&mut eleventh, frame.clone()).await, "no_device");
+    db.execute("DELETE FROM mls_devices WHERE sig = ''", [])
+        .unwrap();
+
+    // The same statement again changes nothing and costs nothing.
+    while budgets.mls_devices.take() {}
+    let device = mia.machine.device().clone();
+    let (_, package) = app.db.mls_device(&device.key).unwrap().unwrap();
+    let state = |package: &str| {
+        json!({"t": "mls_device", "key": device.key, "kind": device.kind, "ts": device.ts,
+            "sig": device.sig, "package": package})
+    };
+    mia.came.clear();
+    mia.c.send(state(&package)).await;
+    settle(&mut [mia]).await;
+    assert!(mia.came.is_empty());
+    assert_eq!(code_for(mia, state("AAAA")).await, "rate_limited");
+
+    // Every other budget, used up: refused before anything is done.
+    while budgets.mls_joins.take() {}
+    assert_eq!(code_for(mia, frame).await, "rate_limited");
+    while budgets.mls_commits.take() {}
+    let at = group(&app, &channel).0;
+    let commit = json!({"t": "mls_commit", "channel": channel, "generation": at.0, "epoch": at.1,
+        "commit": "AAAA", "info": "AAAA"});
+    assert_eq!(code_for(mia, commit).await, "rate_limited");
+    while budgets.mls_bad.take() {}
+    let bad = json!({"t": "mls_bad", "channel": channel, "generation": 1, "epoch": 0, "hash": ""});
+    assert_eq!(code_for(mia, bad).await, "rate_limited");
+    while budgets.mls_devices_gone.take() {}
+    let del = json!({"t": "mls_device_del", "key": device.key, "ts": now(), "sig": ""});
+    assert_eq!(code_for(mia, del).await, "rate_limited");
+
+    // Fifty such channels, and ten thousand ids.
+    let more = |n: u32| {
+        db.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO mls_groups SELECT printf('%032x', i), 1, 0, x'00', x'00', 0 FROM n",
+            [n],
+        )
+        .unwrap();
+    };
+    more(49);
+    let (_, full) = creating(olivia, "one more").await;
+    assert_eq!(code_for(olivia, full.clone()).await, "bad_request");
+    db.execute("DELETE FROM mls_groups WHERE since = 0", [])
+        .unwrap();
+    db.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9999)
+         INSERT INTO mls_ids SELECT printf('%032x', i) FROM n",
+        [],
+    )
+    .unwrap();
+    assert_eq!(code_for(olivia, full.clone()).await, "bad_request");
+    db.execute("DELETE FROM mls_ids WHERE id = printf('%032x', 1)", [])
+        .unwrap();
+    olivia.c.send(full).await;
+    settle(&mut [olivia]).await;
+    assert_eq!(app.db.mls_channels().unwrap().len(), 2);
+}
+
+/// Time: a device that was not here for ninety days goes, one that was away
+/// for longer than the log goes back comes in anew, and keys may be renewed
+/// when they are old.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_has_had_its_time() {
+    let (server, app, channel, mut devs) = room(&["Mia", "Max"]).await;
+    let max = devs.pop().unwrap();
+    let mia = devs.pop().unwrap();
+    let olivia = &mut devs[0];
+    let day = 24 * 3_600_000;
+    let (key, mia_key, mia_store) = (
+        max.machine.device().key.clone(),
+        mia.c.key.clone(),
+        mia.store.clone(),
+    );
+    let (max_key, max_store) = (max.c.key.clone(), max.store.clone());
+    drop((max, mia));
+    settle(&mut [olivia]).await;
+    let db = database(&server);
+    db.execute(
+        "UPDATE mls_devices SET seen = ?1 WHERE key = ?2",
+        rusqlite::params![now() - 91 * day, key],
+    )
+    .unwrap();
+    app.mls_sweep(now());
+    until(&mut [olivia], "Max's device goes", |_| {
+        app.db.mls_leaves(&channel).unwrap().len() == 2
+    })
+    .await;
+    agree(&mut [olivia], &channel).await;
+    let due = olivia.took("mls_due");
+    assert_eq!(
+        (&due[0]["users"], &due[0]["devices"]),
+        (&json!([]), &json!([key]))
+    );
+
+    // An old epoch is followed by one with fresh keys before anybody writes.
+    db.execute("UPDATE mls_groups SET since = ?1", [now() - 8 * day])
+        .unwrap();
+    olivia.ahead = 8 * day;
+    let at = group(&app, &channel).0;
+    assert_eq!(olivia.write(&channel, "x").await, Err(NotSealed::Wait));
+    until(&mut [olivia], "a new epoch", |_| {
+        group(&app, &channel).0 == (at.0, at.1 + 1)
+    })
+    .await;
+    olivia.ahead = 0;
+
+    // The commits Mia missed are gone: she comes in by herself and is told.
+    db.execute("UPDATE mls_log SET at = ?1", [now() - 91 * day])
+        .unwrap();
+    app.mls_sweep(now());
+    let n: i64 = db
+        .query_row("SELECT COUNT(*) FROM mls_log", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+    let mut mia = back(&server, &mia_key, mia_store).await;
+    agree(&mut [olivia, &mut mia], &channel).await;
+    assert!(mia.told.contains(&Event::Missed {
+        channel: channel.clone()
+    }));
+    // Max is on the list and has no device in it: he waits for a keeper.
+    let mut max = back(&server, &max_key, max_store).await;
+    settle(&mut [olivia, &mut mia, &mut max]).await;
+    assert_ne!(max.status(&channel), Some(Status::Open));
+    let list: Vec<String> = app.db.mls_list(&channel).unwrap().into_iter().collect();
+    let list: Vec<&str> = list.iter().map(String::as_str).collect();
+    let id = max.c.id.clone();
+    let_in(&mut [olivia, &mut mia, &mut max], &channel, &[&id], &list).await;
+}
+
+/// Who keeps the channel is logged on the server's word, and a keeper who
+/// is nobody on the server takes people out and sees the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn keepers() {
+    let (_server, app, channel, mut devs) = room(&["Mia", "Max"]).await;
+    let [olivia, mia, max] = &mut devs[..] else {
+        unreachable!()
+    };
+    let [o, m, x] = [&olivia.c.id, &mia.c.id, &max.c.id].map(Clone::clone);
+    let list = json!({"t": "acl_get", "channel": channel});
+    assert_eq!(code_for(mia, list.clone()).await, "forbidden");
+    let out = olivia
+        .machine
+        .name_keepers(&channel, &[o.clone(), m.clone()], now())
+        .unwrap();
+    olivia.done(out).await;
+    until(&mut [olivia, mia, max], "Mia keeps it", |_| {
+        app.db
+            .mls_leaves(&channel)
+            .unwrap()
+            .iter()
+            .filter(|l| l.keeper)
+            .count()
+            == 2
+    })
+    .await;
+    agree(&mut [olivia, mia, max], &channel).await;
+    mia.c.send(list).await;
+    assert_eq!(
+        mia.c.recv_t("acl").await["lists"]["view"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    // Not the rest of what an admin sets.
+    let send = json!({"k": "acl_set", "channel": channel, "perm": "send", "subjects": ["r:mod"]});
+    assert_eq!(mia.c.refused(send).await, "forbidden");
+    let subjects = [format!("u:{o}"), format!("u:{m}")];
+    mia.c
+        .act(json!({"k": "acl_set", "channel": channel, "perm": "view", "subjects": subjects}))
+        .await;
+    until(&mut [olivia, mia, max], "Max is out", |_| {
+        group(&app, &channel).1 == set([&o, &m])
+    })
+    .await;
+
+    olivia.c.send(json!({"t": "audit_get", "limit": 100})).await;
+    let entries = olivia.c.recv_t("audit").await["entries"].clone();
+    let of = |k: &str| -> Vec<&Value> {
+        let all = entries.as_array().unwrap().iter();
+        all.filter(|e| {
+            e["act"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("\"k\":\"{k}\""))
+        })
+        .collect()
+    };
+    let named = of("mls_keepers");
+    assert_eq!((named.len(), &named[0]["sig"]), (1, &Value::Null));
+    let said: Value = serde_json::from_str(named[0]["act"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        (&said["added"], &said["removed"]),
+        (&json!([m]), &json!([]))
+    );
+    assert!(of("acl_set").iter().all(|e| e["sig"].is_string()) && of("channel_create").len() == 1);
+    assert_eq!(x, max.c.id);
 }
