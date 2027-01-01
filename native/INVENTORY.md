@@ -850,7 +850,8 @@ Native today: `Dialog::Picture` (dialogs.rs:2917-2946): the name as title, a clo
 Built in the web client and the desktop app (package W); the native client follows on the core
 (package N), with the words of `client/src/locales/*/encrypted.ts`. Until then no server lists `mls` that is
 not started for a trial. The thread, Web Locks and the browser's storage are the web client's own; here the core
-keeps the state on the disk.
+keeps the state on the disk. The Android app has all of it on the same core (package A; `android/README.md`, "Encrypted
+channels"); there drafts are not kept over its end, and ephemeral text is offered only while the channel has its key.
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|

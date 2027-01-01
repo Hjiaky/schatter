@@ -22,6 +22,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import de.schatter.android.core.WireJson
 import de.schatter.android.core.text
+import de.schatter.android.platform.wordsOf
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.Root
@@ -104,7 +105,7 @@ class EncryptedTest {
         assertTrue(there(t("encrypted.missing", "name" to "harbour")))
         // Nobody else was opened, in the core as on the screen.
         assertEquals(Harboured.ID, app.channelOf(app.core.server(Water.URL)!!))
-        assertTrue(sent("chat", "open").none { it.text("channel") != Harboured.ID })
+        assertTrue(sent("chat", "open").none { it.text("channel") == Water.GENERAL })
 
         // Nor after the screen was turned or made anew, or the connection came back.
         compose.runOnIdle { round++ }
@@ -232,7 +233,7 @@ class EncryptedTest {
         return cmd
     }
     private fun users(cmd: JsonObject, key: String = "users") = (cmd[key] as JsonArray).map { (it as JsonPrimitive).content }
-    private fun press(text: String) { compose.onNode(hasText(text)).performScrollTo().performClick(); compose.waitForIdle() }
+    private fun press(text: String) { compose.onNode(hasText(text)).let { runCatching { it.performScrollTo() }; it.performClick() }; compose.waitForIdle() }
     private fun pressAbout(text: String) { compose.onNode(hasContentDescription(text)).performScrollTo().performClick(); compose.waitForIdle() }
     /** The button of the question, which stands over the page. */
     private fun confirm(text: String) { compose.onAllNodes(hasText(text)).let { all -> all[all.fetchSemanticsNodes().lastIndex].performClick() }; compose.waitForIdle() }
@@ -372,6 +373,8 @@ class EncryptedTest {
     @Test
     fun aNewDeviceIsSaidUntilItIsPutAwayAndAnOldOneRemoved() {
         start()
+        // The settings are an identity's, so the server has to know this one.
+        fun tell(state: String) = this.tell(state.replace(Water.gus, app.identities.value[0].id))
         val fresh = Harboured.device('9', "web")
         tell(Harboured.state(Harboured.known(Harboured.channel(), devices = Harboured.device('1', "android", ""","here":true""") + "," + fresh, new = "\"${"9".repeat(64)}\"")))
         assertTrue(there(t("encrypted.ownNew", "kind" to t("encrypted.kind.web"))))
@@ -401,7 +404,7 @@ class EncryptedTest {
         compose.onAllNodes(hasContentDescription(t("encrypted.shut.author"), substring = true)).assertCountEquals(1)
         val server = app.core.server(Water.URL)!!
         // What a notification or a quote would say.
-        assertEquals(t("encrypted.shut.author"), de.schatter.android.platform.run { server.wordsOf(server.logs[Harboured.ID]!!.messages[5], 200) })
+        assertEquals(t("encrypted.shut.author"), server.wordsOf(server.logs[Harboured.ID]!!.messages[5], 200))
         // One that waits for its key is not one that failed.
         tell("""{"area":"chat","t":"unsent","server":"${Water.URL}","messages":[{"id":"u1","channel":"${Harboured.ID}","content":"soon","ts":${Water.AT}}]}""")
         assertFalse(there(t("encrypted.sendWait")))

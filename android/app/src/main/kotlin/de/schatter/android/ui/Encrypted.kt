@@ -93,7 +93,8 @@ fun Server.standing(channel: String): Standing {
         )
         "closed" -> Standing(Stands.CLOSED, t("encrypted.closed"))
         "waiting" -> if (access.keeper) Standing(Stands.KEEPER, t("encrypted.waitingKeeper")) else Standing(Stands.WAITING, t("encrypted.waiting"))
-        else -> Standing(Stands.WAITING, t("encrypted.waiting"))
+        // Nothing is known of it yet, or something this app does not know.
+        else -> Standing(Stands.OFF, t("encrypted.waiting"))
     }
 }
 

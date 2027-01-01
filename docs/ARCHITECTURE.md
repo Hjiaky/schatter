@@ -3466,6 +3466,11 @@ the whole is here.
   as the same file as everywhere, with a password or without. What is to
   go into a file is held only until the system has asked where: an app that
   was ended meanwhile writes nothing and says so.
+- **Encrypted channels** are kept in a folder that goes into no backup,
+  sealed with a key the Keystore protects. Where that key is lost the phone
+  is a new device; where the Keystore does not answer there are none for
+  now, and it says so. What took a channel away leaves its place empty, also
+  over the end of the app (`android/README.md`).
 - **While the app is not in front** a call goes on by a foreground service.
   Messages reach a phone only while the app runs: there is no push server,
   since nothing here goes through a third party. Whoever wants to be

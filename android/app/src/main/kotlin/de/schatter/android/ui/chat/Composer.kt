@@ -213,8 +213,8 @@ private fun HowItStands(server: Server, channel: String, stands: Standing) {
                         app.scope.launch { app.core.encrypted.accept(server.address, channel, shown)?.let { app.nav.remark = it } }
                     })
                 }
-                stands.how == Stands.BROKEN && mends(server, channel) -> Button(t("encrypted.repair"), readers)
-                stands.how == Stands.OFF && server.enc.out != null -> Button(t("encrypted.own"), { app.nav.to(Place.Settings("profile")) })
+                stands.how == Stands.BROKEN && mends(server, channel) -> Button(t("encrypted.repair"), readers, kind = de.schatter.android.ui.parts.Kind.PRIMARY)
+                stands.how == Stands.OFF && server.enc.out != null -> Button(t("encrypted.own"), { app.nav.to(Place.Settings("profile")) }, kind = de.schatter.android.ui.parts.Kind.PRIMARY)
             }
         }
     }

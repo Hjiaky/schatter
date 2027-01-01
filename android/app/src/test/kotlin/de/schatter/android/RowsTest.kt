@@ -174,6 +174,7 @@ class RowsTest {
         val waiting = at(message(3), lines = all.takeLast(2), unsent = listOf(Unsent("u", "c", "x", ts = noon)))
         assertEquals(listOf(0, 0), waiting.map { it.lines.size })
         assertEquals(2, waiting[1].after.size)
+        assertTrue(waiting[0].first)
         assertEquals(2, at(lines = all.takeLast(2), unsent = listOf(Unsent("u", "c", "x", ts = noon))).single().lines.size)
     }
 

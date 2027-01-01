@@ -36,7 +36,7 @@ class EncryptedScreens(private val theme: String, private val language: String, 
     private val door = ScriptDoor()
     private lateinit var app: AppState
 
-    private fun show(name: String, state: String, log: String? = Harboured.log(), more: List<String> = emptyList(), open: String? = Harboured.ID, then: () -> Unit = {}) {
+    private fun show(name: String, state: String, log: String? = Harboured.log(), more: List<String> = emptyList(), open: String? = Harboured.ID, before: () -> Unit = {}, then: () -> Unit = {}) {
         RuntimeEnvironment.setFontScale(large)
         app = Water.app(ApplicationProvider.getApplicationContext<Context>(), door)
         app.store.set { it.copy(theme = theme, language = language) }
@@ -47,6 +47,7 @@ class EncryptedScreens(private val theme: String, private val language: String, 
         door.tell("""{"area":"voice","t":"link","rtt":1}""")
         until { app.core.link.value.rtt == 1f }
         if (open != null) app.open(Water.URL, open)
+        before()
         compose.setContent { Root(app) }
         compose.waitForIdle()
         then()
@@ -55,7 +56,7 @@ class EncryptedScreens(private val theme: String, private val language: String, 
         compose.onRoot().captureRoboImage("screenshots/encrypted-$name-$theme-$language${if (large > 1) "-large" else ""}.png")
     }
 
-    private fun press(text: String) { compose.onNode(hasText(text)).performScrollTo().performClick(); compose.waitForIdle() }
+    private fun press(text: String) { compose.onNode(hasText(text)).let { runCatching { it.performScrollTo() }; it.performClick() }; compose.waitForIdle() }
     private val open = Harboured.state(Harboured.known(Harboured.channel()))
     private fun access(access: String, keeper: Boolean = true) = Harboured.state(Harboured.known(Harboured.channel(access, keeper = keeper)))
 
@@ -111,9 +112,13 @@ class EncryptedScreens(private val theme: String, private val language: String, 
     }
 
     @Test fun devices() = show("devices", open) {
+        // The settings are an identity's, so the server has to know this one.
+        val own = app.identities.value[0].id
+        door.tell(open.replace(Water.gus, own))
+        until { app.core.server(Water.URL)!!.me?.id == own }
         compose.runOnIdle { app.nav.to(Place.Settings("profile")) }
         compose.waitForIdle()
-        compose.onNode(hasText(t("encrypted.ownThis"))).performScrollTo()
+        compose.onNode(hasContentDescription("${t("encrypted.ownRemove")}: ${t("encrypted.kind.desktop")} 2222·2222")).performScrollTo()
     }
 
     @Test fun newDevice() = show(
@@ -121,10 +126,7 @@ class EncryptedScreens(private val theme: String, private val language: String, 
         Harboured.state(Harboured.known(Harboured.channel(), devices = Harboured.device('1', "android", ""","here":true""") + "," + Harboured.device('9', "web"), new = "\"${"9".repeat(64)}\"")),
     )
 
-    @Test fun lost() {
-        ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("schatter", Context.MODE_PRIVATE).edit().putBoolean("devices.lost", true).commit()
-        show("lost", open)
-    }
+    @Test fun lost() = show("lost", open, before = { app.store.devicesLost = true })
 
     @Test fun menu() = show("menu", open, open = Water.GENERAL) { compose.runOnIdle { app.nav.up(Place.ChannelMenu(Water.URL, Harboured.ID)) } }
 

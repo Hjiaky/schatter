@@ -129,7 +129,9 @@ data class Server(
     private fun canIn(perm: String, channel: String): Boolean {
         val said = channel(channel)?.can.orEmpty()
         return when (perm) {
-            "send", "react" -> perm in said && encrypted(channel)?.access?.writes == true && enc.trouble == null && enc.out != "removed" && has("mls")
+            "send", "react" -> encrypted(channel)?.access.let { access ->
+                perm in said && access?.writes == true && enc.trouble == null && has("mls") && (enc.out == null || (enc.out == "full" && access.open))
+            }
             // The server cannot look: who may call everybody the others decide, by this.
             "mention_everyone" -> encrypted(channel)?.keeper == true || atLeast(Role.MOD)
             "attach" -> false

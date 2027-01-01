@@ -12,7 +12,7 @@ in one line that it is played on a computer.
 
 | Path | What it is |
 |---|---|
-| `rust/` | the crate behind JNI, a workspace of its own. `engine.rs` runs a connection per server and gathers what changed; `chat.rs`, `voice.rs`, `media.rs` (what is fetched), `upload.rs` (what is sent), `ephemeral.rs`, `sounds.rs` are an area each, with its commands and updates; `sound/` reads sound files, with the native client's reader; `skin.rs` draws the pictures out of cases with the native client's crate (`native/crates/skin`); `pure.rs` answers questions that need no server; `jni.rs` is the door |
+| `rust/` | the crate behind JNI, a workspace of its own. `engine.rs` runs a connection per server and gathers what changed; `chat.rs`, `voice.rs`, `media.rs` (what is fetched), `upload.rs` (what is sent), `ephemeral.rs`, `encrypted.rs`, `sounds.rs` are an area each, with its commands and updates; `sound/` reads sound files, with the native client's reader; `skin.rs` draws the pictures out of cases with the native client's crate (`native/crates/skin`); `pure.rs` answers questions that need no server; `jni.rs` is the door |
 | `app/…/core/` | the other side of the door: `Core.kt` keeps the state as flows and sends commands, `Wire.kt` the protocol's shapes, `State.kt` the app's, `Lookups.kt` asks for what a message on the screen needs and does not bring |
 | `app/…/platform/` | what only a phone has: storage and the Keystore, notifications, the service of a call, sound in and out |
 | `app/…/ui/` | the screens. `Nav.kt` says where one is and lists everything that can open (`Place`), `Places.kt` what draws each; `parts/` the shared controls; `theme/` colours, spaces, type |
@@ -69,6 +69,43 @@ What is told is decided as in the web client (`platform/Attention.kt`, the
 list in `platform/InboxList.kt`) and shown by `platform/Notifier.kt`. One
 thing is the phone's own: connected again after a gap while nobody looks, it
 reads up on what is unread and puts it through the same rules.
+
+## Encrypted channels
+
+The core does them (docs/ARCHITECTURE.md, "Encrypted channels"); the app shows how they stand, in the web
+client's words (`ui/Encrypted.kt` has all of them). `rust/src/encrypted.rs` hands over what is known of them,
+whole whenever it changed, and gives each press the id Kotlin knows. A channel is one by its **id**
+(`isEncrypted`, 32 hex digits), whatever a server says of it, so a test's ordinary channel needs an id of 24.
+
+**Nothing takes the place of one that went.** `AppState.channelOf` keeps naming it, also after the app was
+ended and started again; then `Vanished` (`ui/shell/Shell.kt`) stands in the middle, without a field, until
+the person picks a channel. Whoever adds a way to open a channel, or something that falls back to another
+one, goes through `channelOf`. `EncryptedTest` tries the ways one can go, and `NotifierTest` the answer
+written into a notification, which goes to that channel at once or nowhere.
+
+**What the phone keeps of them** lies in `no_backup/devices`, which Android takes into no backup and to no
+other phone, sealed by the core with 32 bytes. Those are in the preferences, sealed with a key of the
+Keystore's of their own (`schatter-devices`), and go to the core as bytes and in no text (`Store.deviceKey`).
+
+- The Keystore **lost** the key: the folder is emptied and a new key made. The phone is a new device then,
+  says so (`DeviceNews`), and comes back in by itself if another device of its person is in the channel, else
+  a keeper lets it in again.
+- The Keystore **does not answer** now: nothing is touched, there are no encrypted channels until the next
+  start, and it is said. Never is the core given a folder without a key: it would write there openly.
+
+A server that is taken off the list leaves what was read there; who leaves the server takes it along.
+What is written in such a channel is in no list on the phone in the clear: the bell's list is kept without
+the words, and drafts are in memory alone.
+
+Notifications are made after opening, by the rules every channel has. After a gap a channel is read up on
+once it has caught up (`Notifier.missedSealed`).
+
+`rust/tests/encrypted.rs` goes through all this with the real server, and ends the app with SIGKILL in the
+middle of its work; `EncryptedScreens` draws the screens into `app/screenshots/encrypted-*.png`.
+
+Left open: that one's identity is used on a new device is said in the app and not by a notification. What was
+written while a channel waited for its key is in memory until it goes out, and lost if the system ends the app
+before. Removing an identity from the phone leaves what it kept of its channels, sealed.
 
 ## Cameras
 

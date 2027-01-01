@@ -99,9 +99,9 @@ fun rowsOf(log: Log, unsent: List<Unsent>, line: Long?, me: String, zone: ZoneId
                 return
             }
         }
-        val first = b == null || after || lines.isNotEmpty() || run != null || day != null || here || b.author != m.author || m.at - b.at > GROUP_MS || answers(m)
+        val first = b == null || after || lines.isNotEmpty() || rows.last().after.isNotEmpty() || run != null || day != null || here || b.author != m.author || m.at - b.at > GROUP_MS || answers(m)
         // Two kinds of keys: whatever ids a server makes up, no two rows have one.
-        rows += Row((if (waits == null) "m:" else "u:") + m.id, m, first, day, here, waits, lines, closed)
+        rows += Row((if (waits == null) "m:" else "u:") + m.id, m, first, day, here, waits, lines, if (m.shut == Shut.NO_KEY) closed else emptyList())
         before = m
     }
     for (m in log.messages) add(m, null)

@@ -19,7 +19,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -189,13 +188,11 @@ private fun Code(code: String) {
     val app = app
     var copied by remember(code) { mutableStateOf(false) }
     Section(t("encrypted.code"), hint = t("encrypted.codeWhy")) {
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(S2), Alignment.CenterVertically) {
-            SelectionContainer(Modifier.weight(1f)) { Say(code, Modifier.testTag("readers-code"), Mono) }
-            Button(t(if (copied) "common.copied" else "common.copy"), {
-                (app.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Schatter", code))
-                copied = true
-            }, kind = Kind.QUIET)
-        }
+        SelectionContainer { Say(code, Modifier.testTag("readers-code"), Mono) }
+        Button(t(if (copied) "common.copied" else "common.copy"), {
+            (app.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Schatter", code))
+            copied = true
+        })
     }
 }
 
