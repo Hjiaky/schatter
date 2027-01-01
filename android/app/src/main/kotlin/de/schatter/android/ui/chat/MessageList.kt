@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -233,12 +232,7 @@ private fun Messages(server: Server, channel: String, log: Log, modifier: Modifi
                     if (row.day != null) Edge(dayName(row.day, today), Modifier.padding(top = S5, bottom = S2))
                     if (row.line) UnreadLine()
                     if (row.unsent != null) Waiting(server, row, row.unsent)
-                    // Further back there is likely no more to be read here: that is asked for by a tap alone.
-                    else if (row.closed.isNotEmpty()) Edge(
-                        tn("encrypted.before", row.closed.size),
-                        (if (at == rows.lastIndex && log.moreBefore) Modifier.press({ chat.more(server.address, channel) }) else Modifier)
-                            .heightIn(min = Touch).wrapContentHeight().testTag("closed-before"),
-                    )
+                    else if (row.closed.isNotEmpty()) Edge(tn("encrypted.before", row.closed.size), Modifier.padding(vertical = S2).testTag("closed-before"))
                     else {
                         val light by animateColorAsState(if (lit == row.message.id) look.accentSoft else Color.Transparent, tween(if (calm) 0 else DUR), label = "lit")
                         Box(Modifier.background(light)) {
@@ -255,7 +249,7 @@ private fun Messages(server: Server, channel: String, log: Log, modifier: Modifi
             item("edge", "edge") {
                 when {
                     !log.loaded -> {}
-                    encrypted && (!log.moreBefore || closedOff(rows)) -> Begins(server, channel, log.lines.takeIf { rows.isEmpty() }.orEmpty())
+                    encrypted && !log.moreBefore -> Begins(server, channel, log.lines.takeIf { rows.isEmpty() }.orEmpty())
                     log.moreBefore -> Box(Modifier.fillMaxWidth().padding(vertical = S5), Alignment.Center) { Breath() }
                     else -> Edge(
                         when {
@@ -299,15 +293,11 @@ private fun Paging(list: LazyListState, rows: List<Row>, log: Log, older: () -> 
             if (info.totalItemsCount != rows.size + 1 || info.visibleItemsInfo.isEmpty()) false to false
             else (info.visibleItemsInfo.last().index >= rows.size - AHEAD) to (info.visibleItemsInfo.first().index <= AHEAD)
         }.distinctUntilChanged().collect { (top, bottom) ->
-            if (top && log.moreBefore && !closedOff(rows)) older()
+            if (top && log.moreBefore) older()
             if (bottom && log.moreAfter) newer()
         }
     }
 }
-
-/** What is oldest is closed here, a page of it and more: a phone that came late is not to go through all that was ever written. */
-private fun closedOff(rows: List<Row>) = (rows.lastOrNull()?.closed?.size ?: 0) >= CLOSED_MOST
-private const val CLOSED_MOST = 50
 
 /** What happened in an encrypted channel, made by this phone: no message of anybody, and none of the server's. */
 @Composable

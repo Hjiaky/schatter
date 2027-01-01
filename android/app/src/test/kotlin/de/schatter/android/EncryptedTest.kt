@@ -315,7 +315,9 @@ class EncryptedTest {
         // With the start of their key: the name is the server's word.
         assertTrue(there("Jonas (dddd·dddd)"))
         press(t("encrypted.strangersFine"))
-        assertEquals(Harboured.ID, pressed("accept").text("channel"))
+        // Exactly those who were shown are said yes to.
+        assertEquals(listOf(Water.jonas), users(pressed("accept", no = "encrypted.busy")))
+        assertTrue(there(t("encrypted.busy")))
     }
 
     @Test
@@ -382,6 +384,10 @@ class EncryptedTest {
         assertTrue(there(t("encrypted.ownRemoveWhy")))
         confirm(t("encrypted.ownRemove"))
         assertEquals("9".repeat(64), pressed("remove_device").text("key"))
+        // And this one, taken back from another, is used again by a press.
+        tell(Harboured.state(Harboured.known(Harboured.channel(), out = "removed")))
+        press(t("encrypted.ownAgain"))
+        pressed("renew")
     }
 
     // ---------------------------------------------------------------- what is shown
@@ -402,22 +408,6 @@ class EncryptedTest {
         tell(Harboured.state(Harboured.known(Harboured.channel("""{"is":"waiting"}"""))))
         assertTrue(there(t("encrypted.sendWait")))
         assertFalse(there(t("chat.sendAgain")))
-    }
-
-    /** A device that came late does not go through all that was ever written before it. */
-    @Test
-    fun aWallOfClosedMessagesIsNotReadToItsEnd() {
-        start(open = false)
-        val wall = (1..60).map { Harboured.shut(it, Water.olivia, "no_key") } + Harboured.message(61, Water.olivia, "hello")
-        door.tell(Harboured.log(wall, "[]", more = true))
-        compose.runOnIdle { app.open(Water.URL, Harboured.ID) }
-        tell()
-        Thread.sleep(50)
-        compose.waitForIdle()
-        assertTrue(sent("chat", "more").isEmpty())
-        assertTrue(there(t("encrypted.begin")))
-        compose.onNodeWithTag("closed-before").performClick()
-        assertEquals(1, sent("chat", "more").size)
     }
 
     @Test

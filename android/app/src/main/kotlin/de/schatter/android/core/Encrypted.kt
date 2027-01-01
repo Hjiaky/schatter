@@ -128,13 +128,16 @@ class Encrypteds internal constructor(private val core: Core) {
     suspend fun repair(server: String, channel: String, without: Collection<String>) =
         press(server, "repair", { put("channel", channel); putJsonArray("without") { without.forEach { add(JsonPrimitive(it)) } } })
 
-    /** The person looked at who is new in a channel, and it is right. */
-    fun accept(server: String, channel: String) = core.send("encrypted", "accept") { put("server", server); put("channel", channel) }
+    /** The person looked at who is new in a channel, [strangers] as they were shown, and it is right. Refused where somebody else is new by then. */
+    suspend fun accept(server: String, channel: String, strangers: List<String>) = people(server, "accept", channel, strangers)
 
     /** Lets go of a channel, with all that could be read there. */
     fun forget(server: String, channel: String) = core.send("encrypted", "forget") { put("server", server); put("channel", channel) }
 
     fun removeDevice(server: String, key: String) = core.send("encrypted", "remove_device") { put("server", server); put("key", key) }
+
+    /** This phone was taken back from another device: it becomes a new one, and keeps what it can read. */
+    fun renew(server: String) = core.send("encrypted", "renew") { put("server", server) }
 
     private suspend fun people(server: String, what: String, channel: String, users: List<String>) =
         press(server, what, { put("channel", channel); putJsonArray("users") { users.forEach { add(JsonPrimitive(it)) } } })

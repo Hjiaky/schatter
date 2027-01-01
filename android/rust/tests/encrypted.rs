@@ -294,12 +294,21 @@ async fn a_channel_from_its_making_to_its_end() {
         assert!(!bytes.windows(7).any(|w| w == b"harbour"));
     }
 
-    // Taken off the list, nothing of that server is left.
+    // Taken off the list, what could be read there stays: it may be added
+    // again. Who leaves the server takes it along.
     let hers = at_hers.join(server.app.key.id()).join(&olivia.id);
-    assert!(hers.exists());
     olivia.send(json!({ "area": "server", "t": "remove", "server": url }));
+    olivia.wait("that it is off", |u| u["t"] == "removed").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(hers.join(format!("keys-{c}")).exists());
+    let his = at_his.join(server.app.key.id()).join(&mo.id);
+    assert!(his.exists());
+    mo.send(
+        json!({ "area": "server", "t": "act", "server": url, "id": id("bye"),
+        "action": { "k": "leave" } }),
+    );
     let until = std::time::Instant::now() + Duration::from_secs(10);
-    while hers.exists() {
+    while his.exists() {
         assert!(std::time::Instant::now() < until, "it is still there");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -388,10 +397,30 @@ async fn a_phone_that_lost_its_key_comes_back_as_a_new_device() {
         all.is_some_and(|all| !all.is_empty() && all.iter().all(|d| d["key"] != key.as_str()))
     })
     .await;
-    drop(anew);
-    let mut again = phone("Mo", Some(&secret), &at("anew"), KEY);
-    again.send(json!({ "area": "server", "t": "add", "address": url }));
-    known(&mut again, "that it was removed", |u| u["out"] == "removed").await;
+    known(&mut anew, "that it was removed", |u| u["out"] == "removed").await;
+    say(&anew, url, &c, "no", "a secret");
+    let no = anew
+        .wait("why not", |u| u["frame"]["ref"] == id("no"))
+        .await;
+    assert_eq!(no["frame"]["message"], "encrypted.ownGone");
+    // Used again it is a new one, and reads what it read.
+    anew.send(json!({ "area": "encrypted", "t": "renew", "server": url }));
+    known(&mut anew, "a new device", |u| {
+        u["out"].is_null()
+            && u["devices"][0]["key"].is_string()
+            && u["devices"][0]["key"] != key.as_str()
+    })
+    .await;
+    stands(&mut anew, &c, "the phone in again", people(2)).await;
+    anew.forget();
+    anew.send(json!({ "area": "chat", "t": "open", "server": url, "channel": c }));
+    anew.wait("what it read before", |u| {
+        u["t"] == "log"
+            && u["messages"]
+                .as_array()
+                .is_some_and(|all| all.iter().any(|m| m["content"] == "written after"))
+    })
+    .await;
     stands(&mut olivia, &c, "still two", people(2)).await;
 }
 
@@ -476,6 +505,16 @@ async fn the_app_that_is_ended() {
     std::future::pending().await
 }
 
+/// Ended with the test, also where that fails.
+struct Life(std::process::Child);
+
+impl Drop for Life {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Ended between writing down and sending, again and again and at any moment,
 /// the phone is the same device in the same channel, reads what was written
 /// meanwhile, and writes.
@@ -492,13 +531,15 @@ async fn ended_at_any_moment_it_comes_back_whole() {
     for round in 0..6u64 {
         let how = json!({ "url": url, "channel": c, "mo": mo.id, "secret": secret,
             "dir": hers, "round": round.to_string() });
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["the_app_that_is_ended", "--exact", "--nocapture"])
-            .env("SCHATTER_ENDED", how.to_string())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = Life(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["the_app_that_is_ended", "--exact", "--nocapture"])
+                .env("SCHATTER_ENDED", how.to_string())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
         // Once it is at work, and then at another moment each time.
         let first = format!("r{round}n");
         mo.wait_within(Duration::from_secs(40), "its work", |u| {
@@ -509,8 +550,8 @@ async fn ended_at_any_moment_it_comes_back_whole() {
         })
         .await;
         tokio::time::sleep(Duration::from_millis(round * 37)).await;
-        child.kill().unwrap();
-        child.wait().unwrap();
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
 
         let word = format!("meanwhile{round}");
         say(&mo, url, &c, &word, "written meanwhile");

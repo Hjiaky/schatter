@@ -65,7 +65,7 @@ fun rowsOf(log: Log, unsent: List<Unsent>, line: Long?, me: String, zone: ZoneId
     var until = 0L
     var drawn = line == null
     // What happened before the oldest message there is stands further up, once that is loaded.
-    val happened = log.lines.filter { !log.moreBefore || log.messages.isEmpty() || it.after >= log.messages.first().seq }
+    val happened = log.lines.filter { !log.moreBefore || log.messages.isEmpty() || it.after >= log.messages.first().seq }.sortedBy(Line::after)
     var told = 0
     var closed = ArrayList<String>()
 

@@ -67,12 +67,20 @@ pub enum Cmd {
         id: String,
         channel: String,
     },
-    /// The person looked at who is new, and it is right.
-    Accept { server: String, channel: String },
+    /// The person looked at who is new, `users`, and it is right.
+    Accept {
+        server: String,
+        id: String,
+        channel: String,
+        users: Vec<String>,
+    },
     /// Lets go of one that is missing or closed, with all that could be read.
     Forget { server: String, channel: String },
     /// Takes back one of one's own devices.
     RemoveDevice { server: String, key: String },
+    /// This phone was taken back from another device: it becomes a new one,
+    /// and keeps what it can read.
+    Renew { server: String },
 }
 
 #[derive(Debug, Serialize)]
@@ -133,6 +141,8 @@ pub(crate) struct Conn {
     /// Devices this person took back on this connection: the server tells
     /// only the other ones.
     gone: Vec<String>,
+    /// The next connection is made as a new device.
+    pub renew: bool,
 }
 
 impl Conn {
@@ -256,9 +266,19 @@ impl Worker {
                 self.press(&server, id, |h| at_once_of(h.leave_channel(&channel)))
                     .await;
             }
-            Cmd::Accept { server, channel } => {
-                if let Some(h) = self.handle(&server) {
-                    let _ = at_once(h.accept(&channel));
+            Cmd::Accept {
+                server,
+                id,
+                channel,
+                users,
+            } => {
+                self.press(&server, id, |h| at_once_of(h.accept(&channel, &users)))
+                    .await;
+            }
+            Cmd::Renew { server } => {
+                if let Some(conn) = self.conns.get_mut(&server) {
+                    conn.enc.renew = true;
+                    self.connect(&server).await;
                 }
             }
             Cmd::Forget { server, channel } => {
@@ -338,6 +358,7 @@ impl Worker {
                     "enc_no_device" => "enc_no_device",
                     "enc_no_key" => "encrypted.noEdit",
                     "enc_not_now" => "encrypted.busy",
+                    "no_device" => "encrypted.ownGone",
                     "enc_closed" if pressed => "encrypted.busy",
                     "enc_closed" | "enc_invalid" => "encrypted.notNow",
                     _ => "",
@@ -390,29 +411,6 @@ impl Worker {
             conn.enc.trouble = Some(Trouble::Locked);
             conn.enc.dirty = true;
         }
-    }
-
-    /// Deletes what this phone kept of the encrypted channels of a server
-    /// that is taken off the list, unless the same one is still in it under
-    /// another address.
-    pub(crate) fn encrypted_gone(&self, conn: &engine::Conn) {
-        let (Some(devices), Some(pin)) = (self.devices.clone(), conn.pin.clone()) else {
-            return;
-        };
-        let Some(me) = self.identity(&conn.who).map(|i| i.id().to_owned()) else {
-            return;
-        };
-        let other = |c: &engine::Conn| {
-            c.pin.as_ref() == Some(&pin) && self.identity(&c.who).is_some_and(|i| i.id() == me)
-        };
-        if self.conns.values().any(other) {
-            return;
-        }
-        tokio::spawn(async move {
-            if devices.forget(&pin, &me).await.is_err() {
-                log::warn!("what was kept of a server could not be deleted");
-            }
-        });
     }
 }
 

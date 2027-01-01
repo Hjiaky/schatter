@@ -1233,7 +1233,9 @@ fn difference(
     let (messages, mut new): (Vec<Print>, Vec<Option<Shown>>) = held.into_iter().unzip();
     let now = Told {
         messages,
-        more_before: log.more_before || first > 0,
+        // In an encrypted channel no more than this phone could read.
+        more_before: first > 0
+            || (log.more_before && (!is_enc_channel(channel) || state.older(channel))),
         more_after: log.more_after,
         loaded: log.loaded,
         lines: encrypted::lines(state, channel),

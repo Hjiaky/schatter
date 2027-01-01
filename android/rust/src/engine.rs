@@ -432,7 +432,7 @@ pub(crate) enum Net {
 /// One server.
 pub(crate) struct Conn {
     /// Whose id goes there; empty for the first identity.
-    pub(crate) who: String,
+    who: String,
     pub(crate) pin: Option<String>,
     invite: Option<String>,
     claim: Option<String>,
@@ -659,8 +659,9 @@ impl Worker {
                 self.connect(&address).await;
             }
             ServerCmd::Remove { server } => {
-                if let Some(conn) = self.conns.remove(&server) {
-                    self.encrypted_gone(&conn);
+                // What was read in encrypted channels there stays: one may add
+                // the server again. Leaving it takes that along (the core).
+                if self.conns.remove(&server).is_some() {
                     self.uploads.forget(&server);
                     self.voice_server_gone(&server).await;
                     self.media_gone(&server);
@@ -759,7 +760,7 @@ impl Worker {
     }
 
     /// The identity that goes to a server.
-    pub(crate) fn identity(&self, who: &str) -> Option<&Identity> {
+    fn identity(&self, who: &str) -> Option<&Identity> {
         self.identities
             .iter()
             .find(|i| i.id() == who)
@@ -793,7 +794,7 @@ impl Worker {
             .await;
     }
 
-    async fn connect(&mut self, server: &str) {
+    pub(crate) async fn connect(&mut self, server: &str) {
         self.voice_down(server).await;
         let Some(conn) = self.conns.get_mut(server) else {
             return;
@@ -816,7 +817,15 @@ impl Worker {
         };
         let tx = self.net_tx.clone();
         let key = server.to_owned();
+        let renew = self.conns.get_mut(server).and_then(|c| {
+            std::mem::take(&mut c.enc.renew).then_some(())?;
+            self.devices.clone().zip(c.pin.clone())
+        });
         let task = tokio::spawn(async move {
+            if let Some((devices, pin)) = renew {
+                // What goes wrong here the session meets too, and says it.
+                let _ = devices.renew(&pin, identity.id()).await;
+            }
             match Session::connect(&identity, &options).await {
                 Err(e) => {
                     let _ = tx.send((key, generation, Net::Up(Box::new(Err(e))))).await;
