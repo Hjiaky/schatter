@@ -9,6 +9,8 @@
 //! They are made with chance, so every run gives others; `tests/vectors.rs`
 //! holds this crate to those that are there, `build.sh` the web client's
 //! WASM.
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

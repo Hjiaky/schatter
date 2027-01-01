@@ -1,5 +1,7 @@
 //! What a channel lives through, with every device run by the machine a
 //! client runs, and the server in memory.
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
 
 use common::*;
@@ -73,7 +75,7 @@ fn a_keeper_takes_out_and_names() {
     assert!(
         w.devs[1]
             .machine
-            .take_out(&c, &[three.clone()], act, w.now)
+            .take_out(&c, std::slice::from_ref(&three), act, w.now)
             .is_err()
     );
     let out = w.devs[0]
@@ -320,6 +322,29 @@ fn a_restart_reaches_who_was_away() {
             .iter()
             .any(|e| matches!(e, Event::Restarted { by, .. } if *by == user(1)))
     );
+}
+
+/// Whoever waits to be let in again reads what they could read before.
+#[test]
+fn waiting_closes_nothing() {
+    let mut w = World::with(&[1, 2]);
+    let c = w.channel.clone();
+    let id = "before00000000000000";
+    let before = w.seal(0, What::Message, id, None, "before").unwrap();
+    let out = w.devs[0]
+        .machine
+        .restart(&c, &[user(2)], None, w.now)
+        .unwrap();
+    w.done(0, out);
+    w.settle();
+    w.rest();
+    assert_eq!(w.status(1), Some(Status::Waiting));
+    let opened = w.open_as(1, 0, id, &before, Kind::Message, false);
+    assert!(matches!(opened, Opened::Open { .. }), "{opened:?}");
+    let after = "after000000000000000";
+    let sealed = w.seal(0, What::Message, after, None, "after").unwrap();
+    let opened = w.open_as(1, 0, after, &sealed, Kind::Message, true);
+    assert_eq!(opened, Opened::Later);
 }
 
 /// A server makes a group of its own, or lets somebody in by its own word.

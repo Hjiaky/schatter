@@ -1,4 +1,6 @@
 //! What the design named as untried (§10, "Not tried"), tried.
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
@@ -153,7 +155,7 @@ fn one_group(members: &[Member], srv: &Srv) {
     assert!(members.iter().all(|m| m.same(&srv.out)));
 }
 
-/// 3, and with every seal broken what 1 needs.
+/// The third, and with every seal broken as well.
 #[test]
 fn a_commit_that_is_good_for_some() {
     let crypto = Arc::new(RustCrypto::default());
@@ -228,9 +230,9 @@ fn a_commit_that_is_good_for_some() {
             .unwrap();
             srv.take(&made).unwrap();
             members[i] = joined;
-            for j in 0..members.len() {
+            for (j, other) in members.iter_mut().enumerate() {
                 if j != i && !lost[n..].contains(&j) {
-                    members[j].take(&made.commit).unwrap();
+                    other.take(&made.commit).unwrap();
                 }
             }
         }
@@ -238,7 +240,7 @@ fn a_commit_that_is_good_for_some() {
     }
 }
 
-/// 2. Everybody but the maker of a commit joins again, one after the other.
+/// The second. Everybody but the maker of a commit joins again, one after the other.
 #[test]
 fn a_hundred_and_ninety_nine_join_again() {
     let crypto = Arc::new(RustCrypto::default());
@@ -328,7 +330,7 @@ fn a_hundred_and_ninety_nine_join_again() {
     assert_eq!(srv.out.roster().unwrap().devices.len(), n);
 }
 
-/// 1. After a backup was put back: server at an older epoch, with somebody
+/// The first. After a backup was put back: server at an older epoch, with somebody
 /// back on it who was taken out since.
 #[test]
 fn a_keeper_restarts() {

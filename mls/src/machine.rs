@@ -1813,11 +1813,13 @@ impl Machine {
             return Err(Shut::Form);
         }
         let c = self.channels.get(came.channel).ok_or(Shut::NoKey)?;
-        let here = c.now.as_ref().filter(|_| c.inside()).map(|n| n.at);
-        if here.is_none_or(|here| outer.at > here) && c.ended.is_none() {
+        // By the last key there is: a device that lost its place in the group
+        // reads on what it could read.
+        let last = c.keys.last();
+        if last.is_none_or(|last| outer.at > last) && c.ended.is_none() {
             return Ok(Opened::Later);
         }
-        if came.new && here.is_some_and(|here| outer.at < here) && came.kind != Kind::Ephemeral {
+        if came.new && last.is_some_and(|last| outer.at < last) && came.kind != Kind::Ephemeral {
             return Err(Shut::Old);
         }
         let (text_key, name) = c.keys.get(outer.at).ok_or(Shut::NoKey)?;
@@ -2073,7 +2075,10 @@ fn send_commit(
     });
 }
 
-fn read_device(bytes: &[u8]) -> Option<(Device, Packed, Vec<(i64, Shelf)>)> {
+/// What is stored of the device: itself, its key package, and those before.
+type Mine = (Device, Packed, Vec<(i64, Shelf)>);
+
+fn read_device(bytes: &[u8]) -> Option<Mine> {
     let mut from = Reader(bytes);
     if from.num()? != FORM {
         return None;

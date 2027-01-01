@@ -1,5 +1,7 @@
 //! Whatever a server, a member or a disk hands in damaged: nothing ends the
 //! program, and nothing of it counts.
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
 
 use base64::Engine as _;

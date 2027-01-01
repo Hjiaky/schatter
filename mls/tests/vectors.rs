@@ -1,6 +1,8 @@
 //! Holds this crate to `vectors/`, which every other party is held to too:
 //! the rules, and a device that comes back after a while, as the web
 //! client's WASM runs it as well (`client/scripts/mls.check.mjs`).
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
 
 use std::collections::BTreeMap;

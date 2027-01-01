@@ -1,6 +1,7 @@
 //! People with devices, a server in memory between them, and time that
 //! passes when a test says so.
-#![allow(dead_code)]
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
 use std::collections::BTreeMap;
 
