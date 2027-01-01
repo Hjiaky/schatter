@@ -40,7 +40,7 @@ pub enum Tls {
     Acme(AxumAcceptor),
 }
 
-fn provider() -> Arc<CryptoProvider> {
+pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 

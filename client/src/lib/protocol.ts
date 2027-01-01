@@ -28,6 +28,8 @@ export interface ServerInfo {
   desktop?: Packages;
   /** The same of the native client, the one written in Rust. */
   native?: Packages;
+  /** With the feature `push`: the key a browser subscribes with. */
+  push?: string;
 }
 
 interface Packages {
@@ -558,6 +560,8 @@ export type ClientMsg =
   | { t: 'poke'; to: string; id: string; ts: number; text: string; sig: string }
   | { t: 'dm_key'; enc: number; ts: number; sig: string }
   | { t: 'dm_archive'; channel: string; on: boolean; seq?: number }
+  | { t: 'push_subscribe'; endpoint: string; p256dh: string; auth: string }
+  | { t: 'push_unsubscribe'; endpoint: string }
   | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
   | { t: 'presence_get'; user: string }

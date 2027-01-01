@@ -150,6 +150,18 @@ pub struct Config {
     #[arg(long, env = "SCHATTER_NO_TABLES")]
     pub no_tables: bool,
 
+    /// Let members switch on notifications that reach their browser while no
+    /// Schatter is open. They go through the browser maker's push service
+    /// (Google, Mozilla, Apple or Microsoft), which learns that the browser
+    /// was sent one and when, never what it is about. Needs HTTPS.
+    #[arg(long, env = "SCHATTER_WEB_PUSH")]
+    pub web_push: bool,
+
+    /// Tests only: who answers in place of the push services. There is no
+    /// flag and no variable for it.
+    #[arg(skip)]
+    pub push_stand_in: Option<crate::push::StandIn>,
+
     /// Whether a new server starts in guest mode, with a lobby: whoever
     /// joins is a guest, sees only what is open to guests, and nothing
     /// from before they came, until a moderator makes them a member. Read
@@ -365,6 +377,19 @@ impl Config {
         if self.storage_member_mb == Some(0) {
             out.push(
                 "--storage-member-mb 0: one member may fill the room for files for everyone."
+                    .to_owned(),
+            );
+        }
+        if self.web_push
+            && !self
+                .public_url
+                .as_ref()
+                .is_some_and(|url| url.starts_with("https://"))
+        {
+            out.push(
+                "--web-push without --domain or an https --public-url: browsers take it only \
+                 from a page over HTTPS, and Apple's push service wants to be told the \
+                 server's address."
                     .to_owned(),
             );
         }

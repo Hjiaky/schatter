@@ -12,6 +12,7 @@ use crate::proto::{
     FileRef, Group, InviteInfo, Item, Member, MemberInfo, MemberName, Message, Reaction,
     ReactionCount, Role, Skin, Sound,
 };
+use crate::push::Subscription;
 
 // ponytail: one connection behind a lock, and every query runs where it is
 // called, on the threads that also serve the connections. A query is short,
@@ -336,6 +337,17 @@ CREATE INDEX files_expires ON files(expires) WHERE expires IS NOT NULL;
 ALTER TABLE users ADD COLUMN dm_enc INTEGER;
 ALTER TABLE users ADD COLUMN dm_ts INTEGER;
 ALTER TABLE users ADD COLUMN dm_sig TEXT;
+"#,
+    // 21: the browsers members are notified in while they have no client
+    // open (`push.rs`), in the order they came.
+    r#"
+CREATE TABLE push_subs (
+    endpoint TEXT PRIMARY KEY,
+    user     TEXT NOT NULL,
+    p256dh   TEXT NOT NULL,
+    auth     TEXT NOT NULL
+);
+CREATE INDEX push_subs_by_user ON push_subs (user);
 "#,
 ];
 
@@ -1870,6 +1882,97 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Keeps a browser to notify `user` in, at most `max` of them: the
+    /// oldest go. False if it is someone else's. One that is known with
+    /// these very keys is left as it is.
+    pub fn add_push_sub(&self, user: &str, sub: &Subscription, max: usize) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let known: Option<(String, String, String)> = tx
+            .prepare_cached("SELECT user, p256dh, auth FROM push_subs WHERE endpoint = ?1")?
+            .query_row([&sub.endpoint], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        if let Some((owner, p256dh, auth)) = known {
+            if owner != user {
+                return Ok(false);
+            }
+            if p256dh == sub.p256dh && auth == sub.auth {
+                return Ok(true);
+            }
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO push_subs (endpoint, user, p256dh, auth)
+             VALUES (?1, ?2, ?3, ?4)",
+            [&sub.endpoint, user, &sub.p256dh, &sub.auth],
+        )?;
+        tx.execute(
+            "DELETE FROM push_subs WHERE user = ?1 AND rowid NOT IN
+                 (SELECT rowid FROM push_subs WHERE user = ?1 ORDER BY rowid DESC LIMIT ?2)",
+            params![user, max as i64],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Forgets a browser of `user`; nobody else's.
+    pub fn drop_push_sub(&self, user: &str, endpoint: &str) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM push_subs WHERE endpoint = ?1 AND user = ?2",
+            [endpoint, user],
+        )?;
+        Ok(())
+    }
+
+    pub fn push_subs(&self, user: &str) -> Result<Vec<Subscription>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare_cached("SELECT endpoint, p256dh, auth FROM push_subs WHERE user = ?1")?;
+        let rows = stmt.query_map([user], |r| {
+            Ok(Subscription {
+                endpoint: r.get(0)?,
+                p256dh: r.get(1)?,
+                auth: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Who of those with a browser to notify (or only whether `user`) wants
+    /// to be told of the message `seq`, by the rules of an open client
+    /// (`notifyLevel` and `onMessage` in the web client): not its author,
+    /// not who blocked them, not who has read it, and by the level chosen
+    /// for the channel, else for the server, else mentions; a conversation
+    /// has only its own level, and everything in it is meant for one. Who
+    /// may see the channel is for the caller ([`crate::app::App::push_wanted`]).
+    pub fn push_wanted(&self, seq: i64, user: Option<&str>) -> Result<HashSet<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT DISTINCT s.user
+             FROM push_subs s
+             JOIN users u ON u.id = s.user AND u.status = 'member'
+             JOIN messages m ON m.seq = ?1 AND m.del_ts IS NULL
+             JOIN channels c ON c.id = m.channel_id
+             WHERE (?2 IS NULL OR s.user = ?2) AND s.user != m.author
+               AND NOT EXISTS (SELECT 1 FROM blocks b
+                               WHERE b.user = s.user AND b.blocked = m.author)
+               AND NOT EXISTS (SELECT 1 FROM read_state r
+                               WHERE r.user = s.user AND r.channel = c.id AND r.seq >= m.seq)
+               AND CASE COALESCE(
+                       (SELECT level FROM notify_prefs WHERE user = s.user AND scope = c.id),
+                       CASE WHEN c.kind = 'dm' THEN 'all' ELSE
+                           (SELECT level FROM notify_prefs
+                            WHERE user = s.user AND scope = 'server') END,
+                       'mentions')
+                   WHEN 'all' THEN 1
+                   WHEN 'none' THEN 0
+                   ELSE c.kind = 'dm' OR m.mention_all = 1 OR EXISTS
+                       (SELECT 1 FROM mentions p
+                        WHERE p.user = s.user AND p.channel = c.id AND p.seq = m.seq) END",
+        )?;
+        let rows = stmt.query_map(params![seq, user], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn insert_channel(&self, id: &str, name: &str, kind: ChannelKind) -> Result<Channel> {
         insert_channel(&self.conn(), id, name, kind)
     }
@@ -2532,6 +2635,7 @@ pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
         [id, status],
     )?;
     conn.execute("DELETE FROM group_members WHERE user = ?1", [id])?;
+    conn.execute("DELETE FROM push_subs WHERE user = ?1", [id])?;
     // They are taken off every access list, or coming back would put them
     // into the private channels again. A list that names nobody else is
     // left to the admins: with no entry it would be no list, and the

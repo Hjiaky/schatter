@@ -108,6 +108,7 @@ export default {
   'core.notify.inDm': 'a direct message · {server}',
   'core.notify.inChannel': '#{channel} · {server}',
   'core.notify.newMessage': 'New message',
+  'core.push.new': 'New message on {server}',
   'core.notify.ephemeral': 'An ephemeral message: open the app to see it before it is gone.',
 
   // The tab's title while it blinks for attention

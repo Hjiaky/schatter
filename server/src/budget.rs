@@ -143,7 +143,8 @@ pub struct Budgets {
     /// into what the person then does to their name and picture.
     pub dm_key: TokenBucket,
     /// Settings that are told to nobody else: notifications, blocks, who
-    /// may start a conversation, which conversations are put away. Changing
+    /// may start a conversation, which conversations are put away, which
+    /// browsers are notified. Changing
     /// a handful in a row is ordinary.
     pub prefs: TokenBucket,
     /// Asking to upload a file. A picture is two (itself and its small
@@ -154,6 +155,9 @@ pub struct Budgets {
     pub new_dms: TokenBucket,
     /// Pokes: each one rings on someone else's devices.
     pub pokes: TokenBucket,
+    /// Notifications through a push service, which *this* member gets: what
+    /// comes meanwhile is told of with the next one.
+    pub pushes: TokenBucket,
     /// Bytes of ephemeral messages handed on, as the frames that carry
     /// them go out, counted once for every connection they go to: nothing
     /// of them is stored, but each costs the server what it sends out.
@@ -223,6 +227,7 @@ impl Budgets {
             // a noise of it. Whoever is poked by someone they do not want
             // to hear from blocks them.
             pokes: TokenBucket::new(3.0, 1.0 / 20.0),
+            pushes: TokenBucket::new(1.0, 1.0 / 30.0),
             // 640 MB at once (8 MB of files, as base64 in frames, to
             // about sixty connections), then 256 kB a second, which is
             // about 900 MB an hour.
@@ -275,6 +280,7 @@ impl Budgets {
             &self.reactions,
             &self.new_dms,
             &self.pokes,
+            &self.pushes,
             &self.relay,
             &self.reads,
             &self.tables,

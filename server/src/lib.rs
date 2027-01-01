@@ -14,6 +14,7 @@ pub mod layers;
 pub mod limits;
 pub mod media;
 pub mod proto;
+pub mod push;
 pub mod tables;
 pub mod tls;
 pub mod voice;
@@ -284,6 +285,10 @@ impl Server {
         )
         .await?;
 
+        let push = cfg
+            .web_push
+            .then(|| push::Push::open(&db, &cfg))
+            .transpose()?;
         let app = Arc::new(App::new(
             cfg,
             db,
@@ -293,7 +298,11 @@ impl Server {
             member_invites,
             guests_on,
             voice,
+            push,
         ));
+        if app.push.is_some() {
+            tokio::spawn(push::run(app.clone()));
+        }
 
         let relay = app.clone();
         tokio::spawn(async move {

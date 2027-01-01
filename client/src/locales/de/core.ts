@@ -109,6 +109,7 @@ const de: Record<keyof typeof en, string> = {
   'core.notify.inDm': 'einer Direktnachricht · {server}',
   'core.notify.inChannel': '#{channel} · {server}',
   'core.notify.newMessage': 'Neue Nachricht',
+  'core.push.new': 'Neue Nachricht auf {server}',
   'core.notify.ephemeral': 'Eine flüchtige Nachricht: Öffne die App, um sie zu sehen, bevor sie verschwindet.',
 
   // The tab's title while it blinks for attention

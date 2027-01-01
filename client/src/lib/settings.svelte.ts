@@ -70,6 +70,8 @@ export interface SettingsData {
   soundVolume: number;
   /** Show system notifications for new messages while the window is away. */
   notifications: boolean;
+  /** Also while no Schatter is open, by Web Push, where the server this page comes from does that. */
+  push: boolean;
   /** A notification shows what the message says; off, it only says who wrote and where. */
   notifyPreview: boolean;
   /** Which events make the taskbar icon (in a browser, the tab's title) blink while the window is away. */
@@ -146,6 +148,7 @@ const defaults: SettingsData = {
   formatsFolded: true,
   soundVolume: 0.6,
   notifications: false,
+  push: false,
   notifyPreview: true,
   attention: { ...ATTENTION_DEFAULTS },
   notifyReactions: false,
@@ -243,6 +246,8 @@ function load(): SettingsData {
   ) as Record<string, string>;
   data.attention = attentionPrefs(stored.attention);
   data.dnd = data.dnd === true;
+  // Only a clear yes: it goes through someone else's service.
+  data.push = data.push === true;
   // Only a clear yes: the key is then looked at while other programs are in front.
   data.pttElsewhere = data.pttElsewhere === true;
   const sound = data.shareSound as unknown;

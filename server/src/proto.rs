@@ -86,6 +86,7 @@ pub const FEATURES: &[&str] = &[
     "dm_enc",
     "simulcast",
     "call",
+    "push",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -255,6 +256,9 @@ pub struct ServerInfo {
     /// The native client's packages, the same way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<serde_json::Value>,
+    /// With the feature `push`: the key a browser subscribes with (base64url).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push: Option<String>,
 }
 
 /// Limits a client has to respect, sent instead of compiled into it.
@@ -1045,6 +1049,17 @@ pub enum ClientMsg {
         scope: String,
         #[serde(default)]
         level: Option<String>,
+    },
+    /// Notify this browser while I have no client open (feature `push`): its
+    /// `PushSubscription`. Answered only if refused.
+    PushSubscribe {
+        endpoint: String,
+        p256dh: String,
+        auth: String,
+    },
+    /// No longer.
+    PushUnsubscribe {
+        endpoint: String,
     },
     /// Asks to upload a file; the answer is a `file_ticket`.
     FileBegin {

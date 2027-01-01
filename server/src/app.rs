@@ -558,6 +558,8 @@ pub struct App {
     guests_on: AtomicBool,
     /// Whose time in voice was counting at the last look (`cases.rs`).
     case_counter: Mutex<crate::cases::Counter>,
+    /// Notifications with no client open; `None` without `--web-push`.
+    pub push: Option<crate::push::Push>,
     next_session: AtomicU64,
     next_voice: AtomicU64,
 }
@@ -587,6 +589,7 @@ impl App {
         member_invites: bool,
         guests_on: bool,
         voice: VoiceHandle,
+        push: Option<crate::push::Push>,
     ) -> Self {
         let ws_limits = cfg.trust_proxy.then(|| {
             Limits::new(
@@ -631,6 +634,7 @@ impl App {
             cases_on: AtomicBool::new(cases_on),
             guests_on: AtomicBool::new(guests_on),
             case_counter: Mutex::new(crate::cases::Counter::default()),
+            push,
             next_session: AtomicU64::new(1),
             next_voice: AtomicU64::new(1),
         }
@@ -704,6 +708,7 @@ impl App {
                     "table" => tables_on,
                     "table_switch" => !self.cfg.no_tables,
                     "cases" => cases_on,
+                    "push" => self.push.is_some(),
                     _ => true,
                 })
                 .filter(|f| self.cfg.lists(f))
@@ -712,6 +717,11 @@ impl App {
             icon: hub.icon.clone(),
             desktop: self.desktop.as_ref().map(|d| d.info()),
             native: self.native.as_ref().map(|d| d.info()),
+            push: self
+                .push
+                .as_ref()
+                .filter(|_| self.cfg.lists("push"))
+                .map(|p| p.public.clone()),
         }
     }
 
@@ -1101,6 +1111,31 @@ impl App {
                 Some(HashSet::new())
             }
         }
+    }
+
+    /// Who is to be told of the message `seq` in `channel` through a push
+    /// service, as things stand now (`user`: only whether they are): whom an
+    /// open client would notify, and who has none open.
+    pub fn push_wanted(
+        &self,
+        channel: &str,
+        seq: i64,
+        user: Option<&str>,
+    ) -> Result<HashSet<String>> {
+        let mut users = self.db.push_wanted(seq, user)?;
+        let online = self.online_users();
+        users.retain(|user| !online.contains(user));
+        if users.is_empty() {
+            return Ok(users);
+        }
+        if let Some(viewers) = self.viewers(channel) {
+            users.retain(|user| viewers.contains(user));
+        }
+        if self.guests_on() {
+            let late = self.db.guests_after(seq)?;
+            users.retain(|user| !late.contains(user));
+        }
+        Ok(users)
     }
 
     /// The one place that decides what a member may do in a channel: its

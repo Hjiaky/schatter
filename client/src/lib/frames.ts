@@ -150,6 +150,8 @@ export function readServerInfo(v: unknown): ServerInfo | undefined {
   // Read further where it is used (`desktopOffer`).
   if (isObj(v.desktop)) info.desktop = v.desktop as unknown as ServerInfo['desktop'];
   if (isObj(v.native)) info.native = v.native as unknown as ServerInfo['native'];
+  // A point of P-256 as base64url, whole and in its one spelling: it is compared.
+  if (typeof v.push === 'string' && /^B[A-P][\w-]{84}[AEIMQUYcgkosw048]$/.test(v.push)) info.push = v.push;
   info.name = readName(v.name, limitsOf(info).server, '');
   return info;
 }

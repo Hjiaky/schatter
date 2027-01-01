@@ -17,6 +17,7 @@ import { createIdentity } from './identity';
 import { AVATAR_KEY, CARD_KEY, keyring } from './keyring.svelte';
 import { GameSession, loadModule } from './game/session.svelte';
 import { invitationIn, invitationTo, newTableId, playable, type Invitation } from './game/invitation';
+import { PUSH_SCOPE, canPush, syncPush } from './push';
 import { REPEATS, keyAction, keyTypes, type KeyAction } from './keys';
 import { GAMES, type GameId, type GameInfo, type Hashes } from './game/games';
 
@@ -124,6 +125,7 @@ export class App {
     isViewing: (conn, channelId) =>
       this.focused && this.active === conn && conn.activeChannel === channelId && this.dialog === null,
     onReady: (conn) => {
+      if (conn === this.home && this.pushed) this.openPushed(this.pushed);
       void this.checkUpdate();
       this.voice.onConnReady(conn);
       // The picture kept here is this identity's: a server that has none of us yet gets it.
@@ -175,6 +177,9 @@ export class App {
     onVoiceRefused: (conn, what, message, call) => this.voice.onRefused(conn, what, message, call),
     onVoiceState: (conn, state, prev) => this.voice.onState(conn, state, prev),
     onPoke: (conn, poke) => this.poked(conn, poke),
+    onPushRefused: (conn, message) => {
+      if (conn === this.home) this.pushProblem = message;
+    },
     onTable: (conn, id, _channel, users) => this.tableSeen(conn, id, users),
     onTableData: (conn, id, from, data) => {
       const at = this.atTable;
@@ -200,7 +205,8 @@ export class App {
 
     // Invite / owner-claim links point at the server that served this page.
     const params = parseHashParams(location.hash);
-    if ((params.invite || params.claim) && origin) {
+    this.pushed = params.open ?? null;
+    if ((params.invite || params.claim || params.open) && origin) {
       const conn = this.servers.find((s) => s.base === origin);
       if (conn) {
         conn.invite = params.invite;
@@ -211,7 +217,7 @@ export class App {
 
     const wanted = loadJson<string | null>(ACTIVE_KEY, null);
     this.activeBase =
-      (params.invite || params.claim ? origin : null) ??
+      (params.invite || params.claim || params.open ? origin : null) ??
       this.servers.find((s) => s.base === wanted)?.base ??
       this.servers[0]?.base ??
       null;
@@ -241,6 +247,7 @@ export class App {
     });
 
     this.bridgeDesktop();
+    this.bridgePush();
     void this.checkUpdate();
     setInterval(() => void this.checkUpdate(), UPDATE_CHECK_MS);
 
@@ -488,6 +495,77 @@ export class App {
     this.blinking = false;
   }
 
+  /** The server this page comes from: the only one a service worker of this page can belong to. */
+  get home(): ServerConn | undefined {
+    const origin = originBase();
+    return this.servers.find((s) => s.base === origin);
+  }
+
+  /** Why notifications with no Schatter open could not be set up; null when nothing went wrong. */
+  pushProblem = $state<string | null>(null);
+  /** The channel of a notification that was tapped, until its server is ready. */
+  private pushed: string | null = null;
+
+  /** Keeps the browser's subscription as the settings and the server this page comes from have it. */
+  private bridgePush(): void {
+    if (!canPush()) return;
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      const open = (e.data as { open?: unknown } | null)?.open;
+      if (typeof open === 'string') this.openPushed(open);
+    });
+    let last: Promise<void> = Promise.resolve();
+    $effect.root(() => {
+      $effect(() => {
+        const { home } = this;
+        const s = this.settings.data;
+        const asked = s.push && s.notifications && !s.dnd && !!home;
+        // Not known yet what the server does: as it was.
+        if (asked && home.status !== 'ready') return;
+        const key = asked && home.has('push') ? home.info?.push : undefined;
+        const want = key && home ? { key, words: t('core.push.new', { server: home.name }) } : null;
+        last = last
+          .then(() => {
+            this.pushProblem = null;
+            return syncPush(want, (msg) => home?.send(msg));
+          })
+          .catch((e: unknown) => {
+            if (want) this.pushProblem = (e as Error).message || String(e);
+          });
+      });
+    });
+  }
+
+  private openPushed(channel: string): void {
+    const { home } = this;
+    if (home?.status !== 'ready') {
+      this.pushed = channel;
+      return;
+    }
+    this.pushed = null;
+    if (!home.channel(channel)) return;
+    this.selectServer(home.base);
+    this.selectChannel(home, channel);
+  }
+
+  /** Puts a system notification up in the browser; `open` is what a click on it does. */
+  private popup(conn: ServerConn, channel: string, title: string, options: NotificationOptions, open: () => void): void {
+    try {
+      const n = new Notification(title, options);
+      n.onclick = () => {
+        window.focus();
+        open();
+        n.close();
+      };
+    } catch {
+      // On a phone only a worker may: the one for push, where that is switched on.
+      const data = { channel: conn === this.home ? channel : '' };
+      void navigator.serviceWorker
+        ?.getRegistration(PUSH_SCOPE)
+        .then((reg) => reg?.showNotification(title, { ...options, data }))
+        .catch(() => {});
+    }
+  }
+
   /** System notifications are asked for and not held back by do not disturb. */
   private get notifying(): boolean {
     return this.settings.data.notifications && !this.settings.data.dnd;
@@ -514,13 +592,10 @@ export class App {
         : (m.content ? plainText(m.content, (id) => conn.memberName(id)) : filesLabel(m.meta, (n) => tn('files.count', n))).slice(0, 200);
     if (desktop) return desktop.notify({ title, body, tag: m.id, server: conn.base, channel: m.channel });
     // The same tag in every tab of this browser: one notification, not several.
-    const n = new Notification(title, { body, tag: m.id });
-    n.onclick = () => {
-      window.focus();
+    this.popup(conn, m.channel, title, { body, tag: m.id }, () => {
       this.selectServer(conn.base);
       this.selectChannel(conn, m.channel);
-      n.close();
-    };
+    });
   }
 
   /** A message that mentions us, or a direct message, goes on the list behind the bell. */
@@ -570,14 +645,11 @@ export class App {
     const body = this.settings.data.notifyPreview ? r.text : '';
     const tag = `${r.id} ${r.user.slice(0, 16)} ${r.emoji}`;
     if (desktop) return desktop.notify({ title, body, tag, server: conn.base, channel: r.channel });
-    const n = new Notification(title, { body, tag });
-    n.onclick = () => {
-      window.focus();
+    this.popup(conn, r.channel, title, { body, tag }, () => {
       this.selectServer(conn.base);
       this.selectChannel(conn, r.channel);
       conn.jump(r.channel, r.id);
-      n.close();
-    };
+    });
   }
 
   /** An entry of the list was opened: to its server, its channel and its message, and it is read. */
@@ -625,12 +697,9 @@ export class App {
     const title = t('people.poke.title', { name: conn.memberName(poke.from), server: conn.name });
     const body = poke.text || t('people.poke.noText');
     if (desktop) return desktop.notify({ title, body, tag: poke.id, server: conn.base, channel: conn.activeChannel ?? '' });
-    const n = new Notification(title, { body, tag: poke.id });
-    n.onclick = () => {
-      window.focus();
+    this.popup(conn, '', title, { body, tag: poke.id }, () => {
       this.selectServer(conn.base);
-      n.close();
-    };
+    });
   }
 
   /**
@@ -652,13 +721,10 @@ export class App {
     const title = t('core.notify.title', { author: conn.memberName(e.author), where });
     const body = t('core.notify.ephemeral');
     if (desktop) return desktop.notify({ title, body, tag: e.id, server: conn.base, channel: e.channel });
-    const n = new Notification(title, { body, tag: e.id });
-    n.onclick = () => {
-      window.focus();
+    this.popup(conn, e.channel, title, { body, tag: e.id }, () => {
       this.selectServer(conn.base);
       this.selectChannel(conn, e.channel);
-      n.close();
-    };
+    });
   }
 
   private persistServers(): void {
@@ -1394,6 +1460,9 @@ export class App {
     if (!kept && canStore()) return false;
     this.voice.leave();
     if (other) {
+      // This browser was notified for the identity that goes.
+      this.settings.data.push = false;
+      this.settings.save();
       // The picture kept here was chosen for the identity that goes; it is not the new one's to wear.
       this.avatar = null;
       saveJson(AVATAR_KEY, null);

@@ -630,9 +630,16 @@ fn client_missing() -> Response {
         .into_response()
 }
 
-async fn static_file(uri: Uri) -> Response {
+/// What makes the page installable and notified while closed: there only
+/// with `--web-push`.
+const PUSH_FILES: [&str; 3] = ["sw.js", "app.webmanifest", "icon.png"];
+const PUSH_HEAD: &str = "<link rel=\"manifest\" href=\"/app.webmanifest\" />\
+                         <link rel=\"apple-touch-icon\" href=\"/icon.png\" /></head>";
+
+async fn static_file(State(app): State<Arc<App>>, uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
-    if api_path(path) {
+    let push = app.push.is_some();
+    if api_path(path) || (!push && PUSH_FILES.contains(&path)) {
         return not_found();
     }
     let (path, file) = match Assets::get(path) {
@@ -651,7 +658,12 @@ async fn static_file(uri: Uri) -> Response {
     } else {
         "no-cache"
     };
-    let mut response = file.data.into_owned().into_response();
+    let mut response = match std::str::from_utf8(&file.data) {
+        Ok(page) if push && path == "index.html" => {
+            page.replacen("</head>", PUSH_HEAD, 1).into_response()
+        }
+        _ => file.data.into_owned().into_response(),
+    };
     let headers = response.headers_mut();
     if let Ok(value) = HeaderValue::from_str(mime.as_ref()) {
         headers.insert(header::CONTENT_TYPE, value);

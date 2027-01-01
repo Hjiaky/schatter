@@ -21,6 +21,7 @@ use crate::ephemeral;
 use crate::files::Refused;
 use crate::layers::{self, Layer, Layers};
 use crate::proto::*;
+use crate::push::Subscription;
 use crate::voice::SessionId;
 
 /// What a client has for logging in, from opening the WebSocket to its
@@ -1774,6 +1775,25 @@ impl Conn {
                 Ok(())
             }
 
+            ClientMsg::PushSubscribe {
+                endpoint,
+                p256dh,
+                auth,
+            } => self
+                .push_subscribe(&Subscription {
+                    endpoint,
+                    p256dh,
+                    auth,
+                })
+                .map_err(|r| r.with_ref("push_subscribe")),
+
+            ClientMsg::PushUnsubscribe { endpoint } => {
+                self.push_on()?;
+                self.limit(&self.budgets.prefs)?;
+                app.db.drop_push_sub(&self.user, &endpoint)?;
+                Ok(())
+            }
+
             // Of every channel at once: for those who see every channel.
             ClientMsg::FilesList { channel } if channel.is_empty() => {
                 require(&me, Role::Admin)?;
@@ -2008,6 +2028,31 @@ impl Conn {
                 .table_send(&me, &id, &data)
                 .map_err(|r| r.with_ref(&id)),
         }
+    }
+
+    fn push_on(&self) -> Reply {
+        match self.app.push {
+            Some(_) => Ok(()),
+            None => Err(Reject::new(
+                "unsupported",
+                "This server sends no notifications through push services.",
+            )),
+        }
+    }
+
+    fn push_subscribe(&self, sub: &Subscription) -> Reply {
+        self.push_on()?;
+        self.limit(&self.budgets.prefs)?;
+        sub.check().map_err(Reject::bad)?;
+        // Whoever names an endpoint knows it, so this tells them nothing.
+        if !self
+            .app
+            .db
+            .add_push_sub(&self.user, sub, crate::push::MAX_SUBS)?
+        {
+            return Err(Reject::bad("That push subscription is someone else's."));
+        }
+        Ok(())
     }
 
     /// Cases off: nothing is opened and nothing given.
@@ -3695,7 +3740,15 @@ impl Conn {
                         app.send_to_sessions(mine.keys(), &ServerMsg::Dm { dm });
                     }
                 }
+                let seq = m.seq;
                 app.broadcast_channel(channel, &ServerMsg::Message { m: *m });
+                // The message is there, whatever comes of this.
+                if let Some(push) = &app.push {
+                    match app.push_wanted(channel, seq, None) {
+                        Ok(users) => push.wait(users, channel, seq),
+                        Err(e) => tracing::error!("looking whom to notify: {e:#}"),
+                    }
+                }
                 Ok(())
             }
             InsertMessage::DuplicateId => Err(Reject::bad("Duplicate message id.")),

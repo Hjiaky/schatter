@@ -99,8 +99,8 @@ export function parseServerAddress(input: string): ParsedAddress | null {
   return out;
 }
 
-export function parseHashParams(hash: string): { invite?: string; claim?: string } {
-  const out: { invite?: string; claim?: string } = {};
+export function parseHashParams(hash: string): { invite?: string; claim?: string; open?: string } {
+  const out: { invite?: string; claim?: string; open?: string } = {};
   const h = hash.replace(/^#\/?/, '');
   for (const part of h.split('&')) {
     const eq = part.indexOf('=');
@@ -115,6 +115,8 @@ export function parseHashParams(hash: string): { invite?: string; claim?: string
     if (!v) continue;
     if (k === 'invite') out.invite = v;
     if (k === 'claim') out.claim = v;
+    // A channel of this page's server, from a notification (public/sw.js).
+    if (k === 'open') out.open = v;
   }
   return out;
 }

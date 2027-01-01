@@ -6,6 +6,7 @@
 
 <script lang="ts">
   import { autofocus } from '../lib/actions';
+  import { canPush } from '../lib/push';
   import { app } from '../lib/app.svelte';
   import type { AttentionTrigger } from '../lib/attention';
   import { IDENTITY_EXT, IDENTITY_MOST, readIdentity, type Identity, type Locked } from '../lib/identity';
@@ -991,6 +992,24 @@
             <span>{t('settings.messages.reactions')}</span>
           </label>
           <p class="hint">{t('settings.messages.countHint')}</p>
+          {#if app.home?.has('push') && !window.schatterDesktop}
+            <label class="check">
+              <input
+                type="checkbox"
+                data-testid="push-toggle"
+                bind:checked={s.push}
+                disabled={!s.notifications || !canPush()}
+                onchange={() => changed(false)}
+              />
+              <span>{t('settings.messages.push', { server: app.home.name })}</span>
+            </label>
+            {#if !canPush()}
+              <p class="hint" data-testid="push-unable">{t('settings.messages.pushUnable')}</p>
+            {:else if app.pushProblem !== null}
+              <p class="error-text" role="alert" data-testid="push-problem">{t('settings.messages.pushProblem', { reason: app.pushProblem })}</p>
+            {/if}
+            <p class="hint">{t('settings.messages.pushHint', { host: location.host })}</p>
+          {/if}
         </section>
         <section>
           <h3>{t('settings.messages.blink')}</h3>

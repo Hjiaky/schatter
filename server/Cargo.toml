@@ -14,6 +14,8 @@ path = "src/main.rs"
 [dependencies]
 schatter-proto = { path = "../proto" }
 anyhow = "1"
+# What rustls encrypts with already; web push (push.rs) needs the same.
+aws-lc-rs = { version = "1", default-features = false }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
@@ -39,8 +41,10 @@ sha2 = "0.11"
 serde_json = { version = "1", features = ["raw_value"] }
 str0m = { version = "0.25", default-features = false, features = ["rust-crypto"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "fs", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+webpki-roots = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

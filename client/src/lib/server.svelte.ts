@@ -319,6 +319,8 @@ export interface ConnHooks {
   onVoiceState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void;
   /** Someone asks for our attention. */
   onPoke(conn: ServerConn, poke: Poke): void;
+  /** The server does not take this browser's push subscription. */
+  onPushRefused(conn: ServerConn, message: string): void;
   /** Who sits at a table we asked to sit at; none: it is over for us. */
   onTable(conn: ServerConn, id: string, channel: string, users: string[]): void;
   /** What someone seated at a table of ours sent there. */
@@ -1778,6 +1780,10 @@ export class ServerConn {
         }
         if (msg.ref && this.tickets.has(msg.ref)) {
           this.tickets.get(msg.ref)!.fail(new Error(msg.message || msg.code));
+          break;
+        }
+        if (msg.ref === 'push_subscribe') {
+          this.hooks.onPushRefused(this, msg.message || msg.code);
           break;
         }
         if (msg.ref === 'case_open') {

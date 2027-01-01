@@ -80,6 +80,10 @@ async fn start(extra_args: &[&str]) -> TestServer {
 }
 
 async fn start_in(dir: std::path::PathBuf, extra_args: &[&str]) -> TestServer {
+    start_as(config_in(&dir, extra_args), dir).await.0
+}
+
+fn config_in(dir: &std::path::Path, extra_args: &[&str]) -> Config {
     let mut args = vec![
         "schatter".to_owned(),
         "--listen=127.0.0.1:0".to_owned(),
@@ -93,11 +97,20 @@ async fn start_in(dir: std::path::PathBuf, extra_args: &[&str]) -> TestServer {
         args.push("--guest-mode=off".to_owned());
     }
     args.extend(extra_args.iter().map(|s| (*s).to_owned()));
-    let server = Server::bind(Config::parse_from(args)).await.unwrap();
+    Config::parse_from(args)
+}
+
+/// The server, and what it runs on.
+async fn start_as(
+    cfg: Config,
+    dir: std::path::PathBuf,
+) -> (TestServer, std::sync::Arc<schatter_server::app::App>) {
+    let server = Server::bind(cfg).await.unwrap();
     let addr = server.addr;
     let claim = server.claim_token.clone().unwrap();
+    let app = server.app.clone();
     serving(server, dir.as_ref());
-    TestServer { addr, claim, dir }
+    (TestServer { addr, claim, dir }, app)
 }
 
 struct Client {
@@ -942,8 +955,13 @@ async fn server_with_args(
     names: &[&str],
 ) -> (TestServer, Client, Value, Vec<Client>) {
     let server = start(args).await;
+    let (owner, ready, others) = people_at(&server, names).await;
+    (server, owner, ready, others)
+}
+
+async fn people_at(server: &TestServer, names: &[&str]) -> (Client, Value, Vec<Client>) {
     let (mut owner, ready) = Client::connect(
-        &server,
+        server,
         new_key(),
         Join {
             name: "Olivia",
@@ -960,7 +978,7 @@ async fn server_with_args(
     let mut others = Vec::new();
     for name in names {
         let (client, verdict) = Client::connect(
-            &server,
+            server,
             new_key(),
             Join {
                 name,
@@ -972,7 +990,7 @@ async fn server_with_args(
         assert_eq!(verdict["t"], "ready");
         others.push(client);
     }
-    (server, owner, ready, others)
+    (owner, ready, others)
 }
 
 impl Client {
@@ -16835,4 +16853,560 @@ async fn sealed_ephemeral_messages_say_no_more_than_they_must() {
         assert_eq!(error["code"], "bad_request", "{meta}: {error}");
     }
     owner.expect_no("eph").await;
+}
+
+// Web push (feature `push`): notifications with no client open.
+
+use aws_lc_rs::{aead, agreement, hkdf, signature};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
+
+type Posted = (String, String, Vec<u8>);
+
+/// What stands in for the push services: answers over TLS as each of them,
+/// and hands on the head, the path and the body of what it is sent. A path
+/// that begins with a number is answered with it.
+struct PushService {
+    stand_in: schatter_server::push::StandIn,
+    posted: tokio::sync::mpsc::UnboundedReceiver<Posted>,
+}
+
+impl PushService {
+    async fn start() -> Self {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_rustls::rustls::{self, pki_types::PrivateKeyDer};
+        let names = ["fcm.googleapis.com", "web.push.apple.com"].map(str::to_owned);
+        let made = rcgen::generate_simple_self_signed(names).unwrap();
+        let cert = made.cert.der().clone();
+        let key = PrivateKeyDer::try_from(made.signing_key.serialize_der()).unwrap();
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let config = rustls::ServerConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tell, posted) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let mut tls = acceptor.accept(tcp).await.unwrap();
+                let mut got = Vec::new();
+                let end = loop {
+                    tls.read_buf(&mut got).await.unwrap();
+                    if let Some(at) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at;
+                    }
+                };
+                let head = String::from_utf8(got[..end].to_vec()).unwrap();
+                let header = |name: &str| value_of(&head, name);
+                let len: usize = header("Content-Length").parse().unwrap();
+                while got.len() < end + 4 + len {
+                    tls.read_buf(&mut got).await.unwrap();
+                }
+                let path = head.split(' ').nth(1).unwrap().to_owned();
+                let code = path[1..].split('/').next().unwrap().parse().unwrap_or(201);
+                // More than is ever read, and somewhere else to go.
+                let answer = format!(
+                    "HTTP/1.1 {code} So\r\nLocation: https://fcm.googleapis.com/moved\r\n\r\n{}",
+                    "x".repeat(100_000)
+                );
+                let _ = tell.send((head, path, got[end + 4..].to_vec()));
+                let _ = tls.write_all(answer.as_bytes()).await;
+            }
+        });
+        let stand_in = schatter_server::push::StandIn { addr, cert };
+        Self { stand_in, posted }
+    }
+
+    async fn next(&mut self) -> Posted {
+        let next = tokio::time::timeout(Duration::from_secs(8), self.posted.recv());
+        next.await.expect("nothing was pushed").unwrap()
+    }
+
+    async fn quiet(&mut self) {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(self.posted.try_recv().is_err(), "something was pushed");
+    }
+}
+
+fn value_of(head: &str, name: &str) -> String {
+    let line = head
+        .lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(": "));
+    line.unwrap_or_else(|| panic!("no {name}: {head}"))
+        .to_owned()
+}
+
+/// A browser's side of a subscription.
+struct Browser {
+    endpoint: String,
+    key: agreement::PrivateKey,
+    auth: [u8; 16],
+}
+
+impl Browser {
+    fn at(endpoint: &str) -> Self {
+        Self {
+            endpoint: endpoint.to_owned(),
+            key: agreement::PrivateKey::generate(&agreement::ECDH_P256).unwrap(),
+            auth: auth::random_bytes(),
+        }
+    }
+
+    fn public(&self) -> Vec<u8> {
+        self.key.compute_public_key().unwrap().as_ref().to_vec()
+    }
+
+    fn frame(&self) -> Value {
+        json!({
+            "t": "push_subscribe", "endpoint": self.endpoint,
+            "p256dh": B64URL.encode(self.public()), "auth": B64URL.encode(self.auth),
+        })
+    }
+
+    /// What was sent to it, opened as a browser does (RFC 8291).
+    fn open(&self, body: &[u8]) -> Value {
+        struct Len(usize);
+        impl hkdf::KeyType for Len {
+            fn len(&self) -> usize {
+                self.0
+            }
+        }
+        let derive = |salt: &[u8], secret: &[u8], info: &[&[u8]], len: usize| {
+            let mut out = vec![0; len];
+            let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, salt).extract(secret);
+            prk.expand(info, Len(len)).unwrap().fill(&mut out).unwrap();
+            out
+        };
+        let (salt, rest) = body.split_at(16);
+        assert_eq!(rest[4], 65);
+        let (theirs, sealed) = rest[5..].split_at(65);
+        let peer = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, theirs);
+        let info: [&[u8]; 3] = [b"WebPush: info\0", &self.public(), theirs];
+        let ikm = agreement::agree(&self.key, peer, (), |shared| {
+            Ok(derive(&self.auth, shared, &info, 32))
+        })
+        .unwrap();
+        let cek = derive(salt, &ikm, &[b"Content-Encoding: aes128gcm\0"], 16);
+        let nonce = derive(salt, &ikm, &[b"Content-Encoding: nonce\0"], 12);
+        let cek = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_128_GCM, &cek).unwrap());
+        let nonce = aead::Nonce::try_assume_unique_for_key(&nonce).unwrap();
+        let mut sealed = sealed.to_vec();
+        let plain = cek
+            .open_in_place(nonce, aead::Aad::empty(), &mut sealed)
+            .unwrap();
+        let end = plain.iter().rposition(|b| *b != 0).unwrap();
+        assert_eq!(plain[end], 2);
+        serde_json::from_slice(&plain[..end]).unwrap()
+    }
+}
+
+/// A server with `--web-push`, its stand-in, and the people on it.
+struct PushHouse {
+    server: TestServer,
+    app: std::sync::Arc<schatter_server::app::App>,
+    service: PushService,
+    owner: Client,
+    ready: Value,
+    others: Vec<Client>,
+}
+
+async fn push_house(args: &[&str], names: &[&str]) -> PushHouse {
+    let service = PushService::start().await;
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let mut cfg = config_in(&dir, &[&["--web-push"], args].concat());
+    cfg.push_stand_in = Some(service.stand_in.clone());
+    let (server, app) = start_as(cfg, dir).await;
+    let (owner, ready, others) = people_at(&server, names).await;
+    PushHouse {
+        server,
+        app,
+        service,
+        owner,
+        ready,
+        others,
+    }
+}
+
+impl PushHouse {
+    /// Takes in a subscription that is fine: nothing is said to it.
+    async fn subscribed(&self, who: &mut Client, browser: &Browser) {
+        who.send(browser.frame()).await;
+        assert!(!who.frames().await.iter().any(|f| f["t"] == "error"));
+        let subs = self.app.db.push_subs(&who.id).unwrap();
+        assert!(subs.iter().any(|s| s.endpoint == browser.endpoint));
+    }
+
+    async fn gone_offline(&mut self, who: &mut Client) {
+        who.ws.close(None).await.unwrap();
+        self.owner.went_offline(&who.id).await;
+    }
+
+    fn wanted(&self, channel: &str, message: &Value) -> Vec<String> {
+        let seq = message["m"]["seq"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{message}"));
+        let mut users: Vec<_> = self
+            .app
+            .push_wanted(channel, seq, None)
+            .unwrap()
+            .into_iter()
+            .collect();
+        users.sort();
+        users
+    }
+}
+
+/// A mention of someone with no client open reaches their browser through
+/// the push service, sealed, signed by this server, and with no word of who
+/// wrote or what. Nothing goes out while they have one open, and not one
+/// for each message.
+#[tokio::test]
+async fn a_mention_reaches_a_browser_with_no_client_open_and_says_only_where() {
+    let mut house = push_house(&[], &["Mia"]).await;
+    let general = channel_id(&house.ready, "text");
+    let key = house.ready["server"]["push"].as_str().unwrap().to_owned();
+    let features = house.ready["server"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("push")));
+    let mut mia = house.others.pop().unwrap();
+    let browser = Browser::at("https://fcm.googleapis.com/fcm/send/mia");
+    house.subscribed(&mut mia, &browser).await;
+    let at = json!({"at": [mia.id]});
+
+    house
+        .owner
+        .send_meta(&general, "pushpushpushpu01", "You there?", &at)
+        .await;
+    house.service.quiet().await;
+
+    house.gone_offline(&mut mia).await;
+    house
+        .owner
+        .say(&general, "pushpushpushpu02", "to nobody")
+        .await;
+    house.owner.recv_t("message").await;
+    house.service.quiet().await;
+
+    house
+        .owner
+        .send_meta(&general, "pushpushpushpu03", "Secret words", &at)
+        .await;
+    let (head, path, body) = house.service.next().await;
+    assert_eq!(browser.open(&body), json!({"channel_id": general}));
+    assert_eq!(path, "/fcm/send/mia");
+    assert!(head.starts_with("POST "));
+    for (name, value) in [
+        ("Host", "fcm.googleapis.com"),
+        ("Content-Encoding", "aes128gcm"),
+        ("TTL", "86400"),
+        ("Topic", "m"),
+    ] {
+        assert_eq!(value_of(&head, name), value);
+    }
+
+    // RFC 8292: a token for this push service, under the key the browser
+    // subscribed with.
+    let said = value_of(&head, "Authorization");
+    let (token, k) = said
+        .strip_prefix("vapid t=")
+        .unwrap()
+        .split_once(", k=")
+        .unwrap();
+    assert_eq!(k, key);
+    let (signed, sig) = token.rsplit_once('.').unwrap();
+    signature::UnparsedPublicKey::new(
+        &signature::ECDSA_P256_SHA256_FIXED,
+        B64URL.decode(k).unwrap(),
+    )
+    .verify(signed.as_bytes(), &B64URL.decode(sig).unwrap())
+    .unwrap();
+    let claims = B64URL.decode(signed.split_once('.').unwrap().1).unwrap();
+    let claims: Value = serde_json::from_slice(&claims).unwrap();
+    assert_eq!(claims["aud"], "https://fcm.googleapis.com");
+    let hours =
+        (claims["exp"].as_i64().unwrap() * 1000 - schatter_server::db::now_ms()) / 3_600_000;
+    assert!((1..24).contains(&hours), "{hours}");
+
+    // Another within the half minute waits, and is not sent once read.
+    house
+        .owner
+        .send_meta(&general, "pushpushpushpu04", "And?", &at)
+        .await;
+    house.service.quiet().await;
+}
+
+/// Whom a message is pushed to, as the database stands: whom an open client
+/// would notify.
+#[tokio::test]
+async fn a_push_follows_the_rules_of_a_notification() {
+    let mut house = push_house(&[], &["Mia", "Ben"]).await;
+    let general = channel_id(&house.ready, "text");
+    let mut ben = house.others.pop().unwrap();
+    let mut mia = house.others.pop().unwrap();
+    for (who, path) in [(&mut mia, "mia"), (&mut ben, "ben")] {
+        let browser = Browser::at(&format!("https://fcm.googleapis.com/201/{path}"));
+        house.subscribed(who, &browser).await;
+    }
+    let (mia_id, ben_id, owner_id) = (mia.id.clone(), ben.id.clone(), house.owner.id.clone());
+    house
+        .owner
+        .send(json!({"t": "dm_open", "user": mia_id}))
+        .await;
+    let dm = house.owner.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    house.gone_offline(&mut mia).await;
+    house.gone_offline(&mut ben).await;
+    let both = {
+        let mut both = vec![mia_id.clone(), ben_id.clone()];
+        both.sort();
+        both
+    };
+    let none: [String; 0] = [];
+
+    let plain = house
+        .owner
+        .send_meta(&general, "rulesrulesrule01", "hi", &json!({}))
+        .await;
+    let at = json!({"at": [mia_id]});
+    let named = house
+        .owner
+        .send_meta(&general, "rulesrulesrule02", "hi", &at)
+        .await;
+    let all = house
+        .owner
+        .send_meta(&general, "rulesrulesrule03", "hi", &json!({"all": true}))
+        .await;
+    let direct = house
+        .owner
+        .send_meta(&dm, "rulesrulesrule04", "hi", &json!({}))
+        .await;
+    assert_eq!(house.wanted(&general, &plain), none);
+    assert_eq!(house.wanted(&general, &named), [mia_id.clone()]);
+    assert_eq!(house.wanted(&general, &all), both);
+    assert_eq!(house.wanted(&dm, &direct), [mia_id.clone()]);
+
+    // The level of the channel before that of the server; a conversation
+    // has only its own.
+    let db = &house.app.db;
+    db.set_notify_pref(&mia_id, "server", Some("none")).unwrap();
+    db.set_notify_pref(&ben_id, "server", Some("all")).unwrap();
+    assert_eq!(house.wanted(&general, &plain), [ben_id.clone()]);
+    assert_eq!(house.wanted(&general, &named), [ben_id.clone()]);
+    assert_eq!(house.wanted(&dm, &direct), [mia_id.clone()]);
+    db.set_notify_pref(&mia_id, &general, Some("mentions"))
+        .unwrap();
+    db.set_notify_pref(&ben_id, &general, Some("none")).unwrap();
+    assert_eq!(house.wanted(&general, &all), [mia_id.clone()]);
+    db.set_notify_pref(&mia_id, &dm, Some("mentions")).unwrap();
+    assert_eq!(house.wanted(&dm, &direct), [mia_id.clone()]);
+    db.set_notify_pref(&mia_id, &dm, Some("none")).unwrap();
+    assert_eq!(house.wanted(&dm, &direct), none);
+    for (who, scope) in [(&mia_id, "server"), (&mia_id, &dm), (&ben_id, "server")] {
+        db.set_notify_pref(who, scope, None).unwrap();
+    }
+    db.set_notify_pref(&ben_id, &general, None).unwrap();
+
+    // Who blocked the author, and who has read it on another device.
+    db.set_block(&ben_id, &owner_id, true).unwrap();
+    assert_eq!(house.wanted(&general, &all), [mia_id.clone()]);
+    db.set_block(&ben_id, &owner_id, false).unwrap();
+    db.set_read(&ben_id, &general, i64::MAX).unwrap();
+    assert_eq!(house.wanted(&general, &all), [mia_id.clone()]);
+
+    // A message taken back, and a channel they may no longer see.
+    house.owner.delete(&general, "rulesrulesrule02").await;
+    house.owner.recv_t("deleted").await;
+    assert_eq!(house.wanted(&general, &named), none);
+    house.owner.acted(view(&general, json!(["r:mod"]))).await;
+    assert_eq!(house.wanted(&general, &all), none);
+    house.owner.acted(view(&general, Value::Null)).await;
+    assert_eq!(house.wanted(&general, &all), [mia_id.clone()]);
+
+    // Who is removed, or leaves, has no browser here any more.
+    house.owner.acted(json!({"k": "ban", "user": mia_id})).await;
+    assert_eq!(house.wanted(&general, &all), none);
+    assert!(db.push_subs(&mia_id).unwrap().is_empty());
+    let (mut ben, _) = again(&house.server, &ben.key, "Ben").await;
+    assert_eq!(db.push_subs(&ben_id).unwrap().len(), 1);
+    ben.act(json!({"k": "leave"})).await;
+    ben.closed_with().await;
+    assert!(db.push_subs(&ben_id).unwrap().is_empty());
+}
+
+/// In guest mode a channel that is not open to guests is none for them.
+#[tokio::test]
+async fn a_guest_is_pushed_only_what_guests_see() {
+    let mut house = push_house(&["--guest-mode=on"], &["Gus"]).await;
+    let (general, lobby) = (
+        id_named(&house.ready, "general"),
+        id_named(&house.ready, "Lobby"),
+    );
+    let mut gus = house.others.pop().unwrap();
+    let browser = Browser::at("https://web.push.apple.com/201/gus");
+    house.subscribed(&mut gus, &browser).await;
+    house.gone_offline(&mut gus).await;
+    let all = json!({"all": true});
+    let inside = house
+        .owner
+        .send_meta(&general, "guestpushguest01", "hi", &all)
+        .await;
+    let open = house
+        .owner
+        .send_meta(&lobby, "guestpushguest02", "hi", &all)
+        .await;
+    assert!(house.wanted(&general, &inside).is_empty());
+    assert_eq!(house.wanted(&lobby, &open), [gus.id.clone()]);
+    assert_eq!(
+        browser.open(&house.service.next().await.2),
+        json!({"channel_id": lobby})
+    );
+}
+
+/// An endpoint is a URL the server sends requests to: only those of the
+/// push services are taken, whole, and only with keys that are keys.
+#[tokio::test]
+async fn no_client_makes_the_server_send_requests_anywhere_else() {
+    let mut house = push_house(&[], &["Mia", "Ben"]).await;
+    let mut ben = house.others.pop().unwrap();
+    let mut mia = house.others.pop().unwrap();
+    let good = Browser::at("https://fcm.googleapis.com/201/mia");
+    let addr = house.server.addr;
+    for endpoint in [
+        String::new(),
+        "http://fcm.googleapis.com/x".to_owned(),
+        format!("https://{addr}/x"),
+        "https://169.254.169.254/latest/meta-data/".to_owned(),
+        "https://localhost/x".to_owned(),
+        "https://fcm.googleapis.com:22/x".to_owned(),
+        "https://fcm.googleapis.com@127.0.0.1/x".to_owned(),
+        "https://fcm.googleapis.com.evil.example/x".to_owned(),
+        "https://evil.example/.push.apple.com/x".to_owned(),
+        "https://fcm.googleapis.com/x\r\nX-Evil: 1".to_owned(),
+        format!("https://fcm.googleapis.com/{}", "a".repeat(5000)),
+    ] {
+        let mut frame = good.frame();
+        frame["endpoint"] = endpoint.clone().into();
+        let refusal = mia.refusal_of(frame).await;
+        assert_eq!(refusal["code"], "bad_request", "{endpoint}");
+        assert_eq!(refusal["ref"], "push_subscribe");
+    }
+    for (field, value) in [
+        ("p256dh", json!("")),
+        ("p256dh", json!(B64URL.encode([4; 65]))),
+        ("p256dh", json!("a".repeat(20_000))),
+        ("auth", json!("")),
+        ("auth", json!(B64URL.encode([1; 200]))),
+        ("auth", json!("not base64!")),
+        ("auth", Value::Null),
+        ("endpoint", json!(7)),
+    ] {
+        let mut frame = good.frame();
+        frame[field] = value.clone();
+        assert_eq!(mia.code_for(frame).await, "bad_request", "{field} {value}");
+    }
+    assert!(house.app.db.push_subs(&mia.id).unwrap().is_empty());
+
+    // What is someone else's is neither taken over nor taken away.
+    house.subscribed(&mut mia, &good).await;
+    let mut theirs = Browser::at(&good.endpoint).frame();
+    assert_eq!(ben.code_for(theirs.clone()).await, "bad_request");
+    theirs["t"] = "push_unsubscribe".into();
+    ben.send(theirs.clone()).await;
+    ben.frames().await;
+    let kept = house.app.db.push_subs(&mia.id).unwrap();
+    assert_eq!(B64URL.decode(&kept[0].p256dh).unwrap(), good.public());
+    mia.send(theirs).await;
+    mia.frames().await;
+    assert!(house.app.db.push_subs(&mia.id).unwrap().is_empty());
+
+    // Nobody keeps more than so many: the oldest go.
+    for n in 0..12 {
+        let browser = Browser::at(&format!("https://fcm.googleapis.com/201/{n}"));
+        ben.send(browser.frame()).await;
+    }
+    ben.frames().await;
+    let kept = house.app.db.push_subs(&ben.id).unwrap();
+    let mut kept: Vec<_> = kept
+        .iter()
+        .map(|s| s.endpoint.rsplit('/').next().unwrap())
+        .collect();
+    kept.sort_by_key(|n| n.parse::<u8>().unwrap());
+    assert_eq!(kept, ["4", "5", "6", "7", "8", "9", "10", "11"]);
+
+    // And not as often as they like.
+    for _ in 0..40 {
+        mia.send(good.frame()).await;
+    }
+    let refused = mia.recv_t("error").await;
+    assert_eq!(refused["code"], "rate_limited");
+}
+
+/// A browser that is there no more is forgotten, no redirect is followed,
+/// and what the answer goes on with is not read.
+#[tokio::test]
+async fn a_browser_that_is_gone_is_forgotten() {
+    let mut house = push_house(&[], &["Mia"]).await;
+    let general = channel_id(&house.ready, "text");
+    let mut mia = house.others.pop().unwrap();
+    let paths = ["404/a", "410/b", "307/c", "500/d", "201/e"];
+    for path in paths {
+        let browser = Browser::at(&format!("https://fcm.googleapis.com/{path}"));
+        house.subscribed(&mut mia, &browser).await;
+    }
+    house.gone_offline(&mut mia).await;
+    let at = json!({"at": [mia.id]});
+    house
+        .owner
+        .send_meta(&general, "gonegonegonego01", "hi", &at)
+        .await;
+    let mut posted = Vec::new();
+    for _ in paths {
+        posted.push(house.service.next().await.1);
+    }
+    posted.sort();
+    assert_eq!(posted, ["/201/e", "/307/c", "/404/a", "/410/b", "/500/d"]);
+    house.service.quiet().await;
+    let left = house.app.db.push_subs(&mia.id).unwrap();
+    let mut left: Vec<_> = left
+        .iter()
+        .map(|s| s.endpoint.rsplit('/').next().unwrap())
+        .collect();
+    left.sort_unstable();
+    assert_eq!(left, ["c", "d", "e"]);
+}
+
+/// Without `--web-push` there is nothing of it.
+#[tokio::test]
+async fn without_web_push_nothing_of_it_is_there() {
+    let (server, mut owner, ready, _) = server_with(&[]).await;
+    let features = ready["server"]["features"].as_array().unwrap();
+    assert!(!features.contains(&json!("push")));
+    assert_eq!(ready["server"].get("push"), None);
+    let browser = Browser::at("https://fcm.googleapis.com/201/a");
+    assert_eq!(owner.code_for(browser.frame()).await, "unsupported");
+    let off = json!({"t": "push_unsubscribe", "endpoint": browser.endpoint});
+    assert_eq!(owner.code_for(off).await, "unsupported");
+    for path in ["/sw.js", "/app.webmanifest", "/icon.png"] {
+        assert!(
+            http_get(&server, path).await.0.starts_with("http/1.1 404"),
+            "{path}"
+        );
+    }
+    let (_, page) = http_get(&server, "/").await;
+    assert!(!String::from_utf8(page).unwrap().contains("manifest"));
+    assert_eq!(server_meta(&server, "push_key"), None);
+}
+
+fn server_meta(server: &TestServer, key: &str) -> Option<String> {
+    use rusqlite::OptionalExtension as _;
+    let sql = "SELECT value FROM meta WHERE key = ?1";
+    database(server)
+        .query_row(sql, [key], |r| r.get(0))
+        .optional()
+        .unwrap()
 }

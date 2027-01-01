@@ -240,6 +240,12 @@ const de: Record<keyof typeof en, string> = {
   'settings.messages.reactions': 'Auch benachrichtigen, wenn jemand auf eine meiner Nachrichten reagiert',
   'settings.messages.countHint':
     'Welche Nachrichten zählen (alle, nur Erwähnungen, keine), wird pro Server und pro Kanal gewählt: im Menü des Servers unter Benachrichtigungen. Dieser Schalter gilt nur für dieses Gerät.',
+  'settings.messages.push': 'Mich über {server} auch benachrichtigen, wenn kein Schatter offen ist',
+  'settings.messages.pushHint':
+    'Gilt nur für {host}, woher diese Seite kommt: Für einen anderen Server schalte es unter dessen eigener Adresse ein. Es läuft über den Push-Dienst des Herstellers deines Browsers (Google, Mozilla, Apple oder Microsoft). Der erfährt, dass und wann diesem Browser etwas geschickt wurde, aber nicht was. Die Benachrichtigung sagt nur, dass es eine neue Nachricht gibt. Solange eines deiner Geräte verbunden ist, kommt keine.',
+  'settings.messages.pushUnable':
+    'Das kann dieser Browser hier nicht. Füge diese Seite auf einem iPhone oder iPad zuerst zum Home-Bildschirm hinzu und öffne sie von dort. Dort hat sie eigene Daten: Importiere deine Identität dort.',
+  'settings.messages.pushProblem': 'Das ließ sich nicht einrichten: {reason}',
   'settings.messages.blink': 'Symbol in der Taskleiste blinken lassen',
   'settings.messages.blinkJoin': 'Wenn jemand meinen Sprachkanal betritt',
   'settings.messages.blinkDm': 'Wenn eine Direktnachricht ankommt',
