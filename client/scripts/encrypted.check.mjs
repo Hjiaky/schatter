@@ -178,6 +178,43 @@ await check('a device that does not read begins anew and keeps what it could rea
   assert.ok(store.kept.get(`group/${v.channel}`).length < whole / 10);
   assert.ok(store.kept.get('device').length > 3);
 });
+await check('whom nobody said yes to stays so for a device that is renewed, damaged or gone', async () => {
+  const group = `group/${v.channel}`;
+  const stranger = person(7).pub;
+  const { store } = await caughtUp();
+  store.kept.delete('device');
+  await deskOn(store).desk.start();
+  // What is left of a channel then (`Channel::save`), with somebody among its strangers: their count is the 13th number.
+  const left = Buffer.from(store.kept.get(group));
+  assert.equal(left.readBigUInt64BE(96), 0n);
+  const num = (n) => Buffer.from(n.toString(16).padStart(16, '0'), 'hex');
+  const asked = Buffer.concat([left.subarray(0, 96), num(1), num(64), Buffer.from(stranger), left.subarray(104)]);
+  const ways = {
+    renewed: async (d) => {
+      const { desk } = deskOn(d);
+      await desk.start();
+      await desk.renew();
+      assert.ok(!d.kept.has('device'));
+    },
+    damaged: (d) => void d.kept.set('device', new Uint8Array([1, 2, 3])),
+    gone: (d) => void d.kept.delete('device'),
+  };
+  for (const [way, make] of Object.entries(ways)) {
+    const d = disk();
+    for (const [k, x] of store.kept) d.kept.set(k, x);
+    d.kept.set(group, new Uint8Array(asked));
+    await make(d);
+    await deskOn(d).desk.start();
+    assert.ok(Buffer.from(d.kept.get(group)).includes(stranger), way);
+    assert.ok(d.kept.get('device').length > 3, way);
+  }
+  // And where the entry itself is gone: then everybody is to be looked at.
+  const d = disk();
+  for (const [k, x] of store.kept) if (k !== group) d.kept.set(k, x);
+  d.kept.delete('device');
+  await deskOn(d).desk.start();
+  assert.ok(Buffer.from(d.kept.get(group)).readBigUInt64BE(96) > 0n);
+});
 await check('a channel the server never took is not missing, and one it hides is, by its name', async () => {
   const { desk, store, said } = await caughtUp();
   await desk.note(v.channel, 'plans');
@@ -740,6 +777,31 @@ try {
     lists([MALLORY.pub]);
     await assert.rejects(left);
     assert.equal(acts().length, 1);
+  });
+  await check('letting in and taking out sign from the newest list too, and from none that is short', async () => {
+    const c = await made();
+    const [waits, off, other] = ['e1', 'e2', 'e3'].map((x) => x.repeat(32));
+    const lists = (people) => c.ws.deliver({ t: 'acl', channel: c.id, lists: { view: people.map((p) => `u:${p}`) } });
+    const pressed = [];
+    c.conn.press = async (_, ask) => void pressed.push([ask.f, JSON.parse(ask.act.act).subjects]);
+    lists([ME.pub, waits, off]);
+    for (const [press, people, signed] of [
+      [() => c.conn.letIn(c.id, [other]), [ME.pub, waits], ['let_in', [ME.pub, waits, other]]],
+      [() => c.conn.letIn(c.id, [other]), [waits], null],
+      // Whoever is taken out may be off the list already.
+      [() => c.conn.takeOut(c.id, [ME.pub]), [waits], ['take_out', [waits]]],
+    ]) {
+      const done = press();
+      lists(people);
+      if (signed) await done;
+      else await assert.rejects(done);
+      assert.deepEqual(pressed.splice(0), signed ? [[signed[0], signed[1].map((u) => `u:${u}`)]] : []);
+    }
+    // One who is not in the channel, and a list somebody in it is missing from.
+    const done = c.conn.takeOut(c.id, [waits]);
+    lists([waits]);
+    await assert.rejects(done);
+    assert.ok(!sends(c.ws, 'act').some((f) => JSON.parse(f.act).k === 'acl_set'));
   });
   await check('forgotten is forgotten, on the disk too', async () => {
     const c = await made();

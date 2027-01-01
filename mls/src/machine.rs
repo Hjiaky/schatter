@@ -685,16 +685,31 @@ impl Machine {
             }
         }
         for (id, value) in keys {
-            if let Some(keys) = Keyring::read(&value) {
+            let Some(keys) = Keyring::read(&value) else {
+                continue;
+            };
+            // One epoch alone without the rest is a start that was cut short:
+            // nobody was to be looked at yet.
+            if channels.contains_key(&id) || keys.first() == keys.last() {
                 let c = channels.entry(id).or_default();
-                // Of a disk that lost the group and kept the keys. Asked here
-                // and never again: what a server shows is among them later.
                 if c.vouched.is_empty() {
-                    let last = keys.last_people().into_iter();
-                    c.vouched = last.map(str::to_owned).collect();
+                    let all = keys.last_people().into_iter();
+                    c.vouched = all.map(str::to_owned).collect();
                 }
                 c.keys = keys;
+                continue;
             }
+            // What was beside the keys is gone, and with it who was still to
+            // be looked at: then it is everybody.
+            let all = keys.last_people().into_iter().filter(|p| *p != user);
+            let strangers = all.map(str::to_owned).collect();
+            let left = Channel {
+                strangers,
+                vouched: [user.to_owned()].into(),
+                keys,
+                ..Channel::default()
+            };
+            channels.insert(id, left.inherited());
         }
         let fresh = mine.is_none();
         if fresh {
