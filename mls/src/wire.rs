@@ -104,6 +104,26 @@ pub struct Package {
     pub package: Bytes64,
 }
 
+/// One of one's own devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Own {
+    #[serde(flatten)]
+    pub device: Statement,
+    /// SHA-256 of the key package the server has of it.
+    pub package: String,
+}
+
+/// Where the group of a channel stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Head {
+    pub channel: String,
+    pub generation: u32,
+    pub epoch: u64,
+    /// A welcome for this device waits, and comes next.
+    #[serde(default)]
+    pub welcome: bool,
+}
+
 /// A signed action, as in an `act` frame: `act` is the JSON that was signed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Act {
@@ -137,6 +157,9 @@ pub struct Restart {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Request {
+    /// Which of its person's devices this connection is, once after `ready`.
+    /// Answered with [`Frame::MlsReady`].
+    MlsHello { key: String },
     /// States a device, or replaces its key package.
     MlsDevice {
         key: String,
@@ -149,7 +172,7 @@ pub enum Request {
     MlsDeviceDel { key: String, ts: i64, sig: String },
     /// The key packages of people who are to be let in, or to be taken
     /// along in a restart.
-    MlsPackages { users: Vec<String> },
+    MlsPackages { channel: String, users: Vec<String> },
     /// The public state, to join by oneself: answered one device at a time.
     MlsGroup { channel: String },
     /// The commits since `epoch`, which is the one the asker stands at.
@@ -170,12 +193,15 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         act: Option<Act>,
     },
-    /// A new group for the channel.
+    /// A new group for the channel. `act` makes the server's list of who may
+    /// read what the keeper's device has.
     MlsRestart {
         channel: String,
         generation: u32,
         state: State,
         sig: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        act: Option<Act>,
     },
     /// This device cannot take the commit `hash` made out of `epoch`.
     MlsBad {
@@ -190,22 +216,25 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Frame {
-    /// The group each encrypted channel has, in `ready` and when one comes:
-    /// where a client is behind or ahead it sees it here.
-    MlsState {
-        channel: String,
-        generation: u32,
-        epoch: u64,
+    /// The answer to [`Request::MlsHello`]: one's own devices, and where the
+    /// group of each encrypted channel stands that one may read.
+    MlsReady {
+        devices: Vec<Own>,
+        channels: Vec<Head>,
     },
+    /// The same of a channel that came, or that one may read from now on.
+    MlsState(Head),
     /// One of one's own devices, as it is now: to all of them.
     MlsDevice {
         #[serde(flatten)]
-        device: Statement,
+        device: Own,
         /// It was taken back.
         #[serde(default)]
         gone: bool,
     },
+    /// The key packages of those who were asked about, and have any.
     MlsPackages {
+        channel: String,
         packages: Vec<Package>,
     },
     /// The public state at `epoch`: it is this device's turn to join.
@@ -226,6 +255,7 @@ pub enum Frame {
         #[serde(default)]
         cut: bool,
         /// The group was begun anew since: how the next generation began.
+        /// With every answer about a generation that is over.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restart: Option<Restart>,
     },

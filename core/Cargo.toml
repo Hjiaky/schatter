@@ -9,6 +9,8 @@ repository.workspace = true
 
 [dependencies]
 schatter-proto = { path = "../proto" }
+# Encrypted channels, and the sealing they share with direct messages.
+schatter-mls = { path = "../mls" }
 ed25519-dalek = "3"
 futures-util = "0.3"
 getrandom = "0.4"

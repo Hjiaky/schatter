@@ -17,12 +17,11 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use ed25519_dalek::VerifyingKey;
 use hkdf::Hkdf;
+pub(crate) use schatter_mls::seal::whole;
+pub use schatter_mls::seal::{MAX_CHARS, sealed_file_len};
+use schatter_mls::seal::{NONCE, Sealer, answers, blank, inner, joined, meta_of, object};
 use schatter_proto as proto;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -87,21 +86,9 @@ impl Purpose {
     }
 }
 
-const NONCE: usize = 24;
-/// A file is filled up to a multiple of this before it is sealed.
-const FILE_STEP: usize = 16 * 1024;
-
-/// The bytes a file of `size` takes once it is sealed.
-pub fn sealed_file_len(size: u64) -> u64 {
-    let step = FILE_STEP as u64;
-    size.div_ceil(step)
-        .saturating_mul(step)
-        .saturating_add(proto::SEAL_LEN as u64)
-}
-
 /// What two people seal with: one key for each pair on each server.
 pub struct Conversation {
-    key: Zeroizing<[u8; 32]>,
+    key: Sealer,
     server: String,
     channel: String,
 }
@@ -146,7 +133,7 @@ impl Conversation {
             .expand(info.as_bytes(), key.as_mut_slice())
             .ok()?;
         Some(Self {
-            key,
+            key: Sealer::new(key),
             server: server.to_owned(),
             channel,
         })
@@ -157,48 +144,9 @@ impl Conversation {
         &self.channel
     }
 
-    fn put(
-        &self,
-        what: Purpose,
-        author: &str,
-        id: &str,
-        plain: &[u8],
-        nonce: [u8; NONCE],
-    ) -> Option<Vec<u8>> {
-        let aad = what.bound(&self.server, &self.channel, author, id);
-        let sealed = XChaCha20Poly1305::new(&Key::from(*self.key))
-            .encrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: plain,
-                    aad: aad.as_bytes(),
-                },
-            )
-            .ok()?;
-        let mut out = nonce.to_vec();
-        out.extend_from_slice(&sealed);
-        Some(out)
-    }
-
-    fn take(
-        &self,
-        what: Purpose,
-        author: &str,
-        id: &str,
-        sealed: &[u8],
-    ) -> Option<Zeroizing<Vec<u8>>> {
-        let (nonce, sealed) = sealed.split_first_chunk::<NONCE>()?;
-        let aad = what.bound(&self.server, &self.channel, author, id);
-        XChaCha20Poly1305::new(&Key::from(*self.key))
-            .decrypt(
-                &XNonce::from(*nonce),
-                Payload {
-                    msg: sealed,
-                    aad: aad.as_bytes(),
-                },
-            )
-            .ok()
-            .map(Zeroizing::new)
+    /// What a seal of the two is bound to.
+    fn bound(&self, what: Purpose, author: &str, id: &str) -> String {
+        what.bound(&self.server, &self.channel, author, id)
     }
 
     /// A text of `author`, one of the two, with the part of its `meta` that
@@ -214,23 +162,8 @@ impl Conversation {
         text: &str,
         nonce: [u8; NONCE],
     ) -> Option<String> {
-        if !proto::one_line(meta) {
-            return None;
-        }
-        if text.chars().count() > MAX_CHARS {
-            return None;
-        }
-        let len = meta.len().checked_add(1)?.checked_add(text.len())?;
-        let need = len.checked_add(2)?;
-        let size = *proto::SEALED_SIZES.iter().find(|size| need <= **size)?;
-        let mut plain = Zeroizing::new(Vec::with_capacity(size));
-        plain.extend_from_slice(&u16::try_from(len).ok()?.to_be_bytes());
-        plain.extend_from_slice(meta.as_bytes());
-        plain.push(b'\n');
-        plain.extend_from_slice(text.as_bytes());
-        plain.resize(size, 0);
-        self.put(what, author, id, &plain, nonce)
-            .map(|sealed| STANDARD.encode(sealed))
+        self.key
+            .seal_text(&self.bound(what, author, id), meta, text, nonce)
     }
 
     pub fn seal(
@@ -255,25 +188,7 @@ impl Conversation {
         id: &str,
         content: &str,
     ) -> Option<(String, String)> {
-        if content.len() > proto::MAX_SEALED_LEN {
-            return None;
-        }
-        let sealed = STANDARD.decode(content).ok()?;
-        if !proto::sealed_len_ok(sealed.len()) {
-            return None;
-        }
-        let plain = self.take(what, author, id, &sealed)?;
-        let (len, rest) = plain.split_first_chunk::<2>()?;
-        let (inside, padding) = rest.split_at_checked(usize::from(u16::from_be_bytes(*len)))?;
-        if padding.iter().any(|b| *b != 0) {
-            return None;
-        }
-        let (meta, text) = std::str::from_utf8(inside).ok()?.split_once('\n')?;
-        (proto::one_line(meta)
-            && meta.len() <= MAX_INNER_META
-            && !text.contains('\0')
-            && text.chars().count() <= MAX_CHARS)
-            .then(|| (meta.to_owned(), text.to_owned()))
+        self.key.open_text(&self.bound(what, author, id), content)
     }
 
     /// A file of an ephemeral message, as it goes out.
@@ -285,10 +200,8 @@ impl Conversation {
         data: &[u8],
         nonce: [u8; NONCE],
     ) -> Option<Vec<u8>> {
-        let mut plain = Vec::with_capacity(data.len().div_ceil(FILE_STEP) * FILE_STEP);
-        plain.extend_from_slice(data);
-        plain.resize(plain.capacity(), 0);
-        self.put(Purpose::File(at), author, id, &plain, nonce)
+        self.key
+            .seal_file(&self.bound(Purpose::File(at), author, id), data, nonce)
     }
 
     /// The file of `size` bytes inside.
@@ -300,51 +213,14 @@ impl Conversation {
         size: u64,
         sealed: &[u8],
     ) -> Option<Vec<u8>> {
-        if sealed_file_len(size) != sealed.len() as u64 {
-            return None;
-        }
-        let mut plain = self.take(Purpose::File(at), author, id, sealed)?;
-        let (_, padding) = plain.split_at_checked(usize::try_from(size).ok()?)?;
-        if padding.iter().any(|b| *b != 0) {
-            return None;
-        }
-        plain.truncate(usize::try_from(size).ok()?);
-        Some(std::mem::take(&mut *plain))
+        self.key
+            .open_file(&self.bound(Purpose::File(at), author, id), size, sealed)
     }
 }
 
-/// Characters of a text, as a server allows in the clear
-/// (`MAX_CONTENT_LEN` there): of a sealed one it cannot count them.
-pub const MAX_CHARS: usize = 4000;
-
-/// Whether `text` says nothing: white space alone, by what either client
-/// takes for it (U+FEFF is none in Rust, U+0085 none in JavaScript).
-fn blank(text: &str) -> bool {
-    text.chars().all(|c| c.is_whitespace() || c == '\u{feff}')
-}
-
-/// A whole number, however it is written: JavaScript does not tell `1.0`
-/// from `1`.
-pub(crate) fn whole(v: &Value) -> Option<u64> {
-    const MOST: f64 = 9_007_199_254_740_991.0;
-    v.as_u64().or_else(|| {
-        let f = v.as_f64()?;
-        (f.fract() == 0.0 && (0.0..=MOST).contains(&f)).then_some(f as u64)
-    })
-}
-
-/// Bytes of the `meta` inside, as a server allows outside.
-const MAX_INNER_META: usize = 4096;
 /// What of a message's `meta` is content and goes inside: the commands of a
 /// bot, the invitation to a game.
 const INNER: [&str; 2] = ["cmds", "game"];
-
-fn object(meta: &str) -> Option<Map<String, Value>> {
-    match serde_json::from_str(meta) {
-        Ok(Value::Object(map)) => Some(map),
-        _ => None,
-    }
-}
 
 /// Whether what carries this `meta` came sealed, in whatever form. One that
 /// does not read and has `enc` in it somewhere counts as sealed too: what it
@@ -380,17 +256,6 @@ fn unescaped(text: &str) -> String {
     out
 }
 
-/// The `re` of a `meta`, for one that is not to be opened.
-fn answers(map: &Map<String, Value>) -> Option<(String, Value)> {
-    map.get("re")
-        .filter(|re| re.is_string())
-        .map(|re| ("re".to_owned(), re.clone()))
-}
-
-fn meta_of(map: Map<String, Value>) -> Option<String> {
-    (!map.is_empty()).then(|| Value::Object(map).to_string())
-}
-
 /// A `meta` in two: what the server sees of it, and what goes inside. Whom
 /// it mentions is left out: a conversation has one other person.
 fn split(meta: Option<&str>) -> Result<(String, String)> {
@@ -403,14 +268,7 @@ fn split(meta: Option<&str>) -> Result<(String, String)> {
     }
     let mut outer: Map<String, Value> = answers(&map).into_iter().collect();
     outer.insert("enc".into(), proto::DM_ENC.into());
-    let inner: Map<String, Value> = INNER
-        .iter()
-        .filter_map(|key| map.remove_entry(*key))
-        .collect();
-    Ok((
-        Value::Object(outer).to_string(),
-        meta_of(inner).unwrap_or_default(),
-    ))
+    Ok((Value::Object(outer).to_string(), inner(&mut map, &INNER)))
 }
 
 /// The two put together again, as a message that was never sealed has them.
@@ -419,17 +277,7 @@ fn join(outer: Option<&str>, inner: &str) -> Option<Option<String>> {
     if outer.get("enc").and_then(whole) != Some(proto::DM_ENC.into()) {
         return None;
     }
-    let mut map: Map<String, Value> = if inner.is_empty() {
-        Map::new()
-    } else {
-        let mut inner = object(inner)?;
-        INNER
-            .iter()
-            .filter_map(|key| inner.remove_entry(*key))
-            .collect()
-    };
-    map.extend(answers(&outer));
-    Some(meta_of(map))
+    joined(&outer, inner, &INNER)
 }
 
 // ------------------------------------------------------------------ files

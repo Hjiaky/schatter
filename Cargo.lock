@@ -3158,6 +3158,7 @@ dependencies = [
  "opus",
  "rustls",
  "rustls-native-certs",
+ "schatter-mls",
  "schatter-proto",
  "schatter-server",
  "serde",

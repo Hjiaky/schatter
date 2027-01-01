@@ -187,16 +187,18 @@ impl Member {
     /// would refuse is not sent.
     pub fn commit(&mut self, device: &Device, wish: Wish) -> Result<Made> {
         let crypto = self.provider.crypto.clone();
-        self.commit_by(&*crypto, device, wish)
+        self.commit_by(&*crypto, device, wish, true)
     }
 
-    /// As [`Member::commit`], with the cryptography of somebody else: a test
-    /// has one that lies.
+    /// As [`Member::commit`], with the cryptography of somebody else, and
+    /// `lawful` or not: a test has one that lies, and one that breaks the
+    /// rules.
     pub fn commit_by(
         &mut self,
         crypto: &impl OpenMlsCrypto,
         device: &Device,
         wish: Wish,
+        lawful: bool,
     ) -> Result<Made> {
         // Alone, additions go without fresh keys: a commit that adds 32
         // would otherwise be half as large again (§9, "Bounds").
@@ -233,7 +235,11 @@ impl Member {
             staged,
         );
         let (commit, welcome, info) = bundle.into_messages();
-        let made = allowed.map_err(Error::Refused).and_then(|_| {
+        let allowed = allowed.map(|_| ()).or_else(|why| match lawful {
+            true => Err(Error::Refused(why)),
+            false => Ok(()),
+        });
+        let made = allowed.and_then(|()| {
             Ok(Made {
                 commit: pack(&commit)?,
                 info: pack(&info.ok_or(Error::Library)?)?,
@@ -468,10 +474,6 @@ impl Member {
             provider,
         })
     }
-
-    pub fn has_pending(&self) -> bool {
-        self.group.pending_commit().is_some()
-    }
 }
 
 /// 30 digits in six groups of five, each from five bytes.
@@ -551,6 +553,13 @@ impl Outside {
 
     pub fn epoch(&self) -> u64 {
         self.group.group_context().epoch().as_u64()
+    }
+
+    /// Whether `other` is the same group at the same epoch: everything that
+    /// ever happened to it goes into what is compared.
+    pub fn same(&self, other: &Self) -> bool {
+        self.group.group_context() == other.group.group_context()
+            && self.group.confirmation_tag() == other.group.confirmation_tag()
     }
 
     pub fn roster(&self) -> Option<Roster> {

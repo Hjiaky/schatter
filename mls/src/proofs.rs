@@ -4,17 +4,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ed25519_dalek::{Signer, SigningKey};
-use openmls::prelude::OpenMlsCrypto;
-use openmls::prelude::tls_codec::SecretVLBytes;
-use openmls_traits::types::{
-    AeadType, Ciphersuite, CryptoError, ExporterSecret, HashType, HpkeCiphertext, HpkeConfig,
-    HpkeKeyPair, SignatureScheme,
-};
 use schatter_proto as proto;
 
 use crate::device::{Device, check_package};
 use crate::group::{Fault, Founding, Made, Member, Outside, Place, Wish, With};
 use crate::store::{Provider, Shelf};
+use crate::testing::Liar;
 use crate::wire::{Restart, State, unpack};
 use crate::{Error, Refused, RustCrypto};
 
@@ -47,119 +42,6 @@ fn dev(crypto: &Arc<RustCrypto>, person: u8) -> Dev {
         device,
         shelf: p.shelf,
         package,
-    }
-}
-
-/// A liar: what it seals to whoever `victim` picks does not open.
-struct Liar<'a, F: Fn(&[u8]) -> bool + Send + Sync>(&'a RustCrypto, F);
-impl<F: Fn(&[u8]) -> bool + Send + Sync> OpenMlsCrypto for Liar<'_, F> {
-    fn supports(&self, c: Ciphersuite) -> Result<(), CryptoError> {
-        self.0.supports(c)
-    }
-    fn supported_ciphersuites(&self) -> Vec<Ciphersuite> {
-        self.0.supported_ciphersuites()
-    }
-    fn hkdf_extract(&self, h: HashType, s: &[u8], i: &[u8]) -> Result<SecretVLBytes, CryptoError> {
-        self.0.hkdf_extract(h, s, i)
-    }
-    fn hmac(&self, h: HashType, k: &[u8], m: &[u8]) -> Result<SecretVLBytes, CryptoError> {
-        self.0.hmac(h, k, m)
-    }
-    fn hkdf_expand(
-        &self,
-        h: HashType,
-        p: &[u8],
-        i: &[u8],
-        l: usize,
-    ) -> Result<SecretVLBytes, CryptoError> {
-        self.0.hkdf_expand(h, p, i, l)
-    }
-    fn hash(&self, h: HashType, d: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        self.0.hash(h, d)
-    }
-    fn aead_encrypt(
-        &self,
-        a: AeadType,
-        k: &[u8],
-        d: &[u8],
-        n: &[u8],
-        x: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
-        self.0.aead_encrypt(a, k, d, n, x)
-    }
-    fn aead_decrypt(
-        &self,
-        a: AeadType,
-        k: &[u8],
-        d: &[u8],
-        n: &[u8],
-        x: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
-        self.0.aead_decrypt(a, k, d, n, x)
-    }
-    fn signature_key_gen(&self, a: SignatureScheme) -> Result<(Vec<u8>, Vec<u8>), CryptoError> {
-        self.0.signature_key_gen(a)
-    }
-    fn verify_signature(
-        &self,
-        a: SignatureScheme,
-        d: &[u8],
-        p: &[u8],
-        s: &[u8],
-    ) -> Result<(), CryptoError> {
-        self.0.verify_signature(a, d, p, s)
-    }
-    fn sign(&self, a: SignatureScheme, d: &[u8], k: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        self.0.sign(a, d, k)
-    }
-    fn hpke_seal(
-        &self,
-        c: HpkeConfig,
-        pk: &[u8],
-        i: &[u8],
-        a: &[u8],
-        p: &[u8],
-    ) -> Result<HpkeCiphertext, CryptoError> {
-        let p = if (self.1)(pk) {
-            vec![7; p.len()]
-        } else {
-            p.to_vec()
-        };
-        self.0.hpke_seal(c, pk, i, a, &p)
-    }
-    fn hpke_open(
-        &self,
-        c: HpkeConfig,
-        i: &HpkeCiphertext,
-        s: &[u8],
-        n: &[u8],
-        a: &[u8],
-    ) -> Result<Vec<u8>, CryptoError> {
-        self.0.hpke_open(c, i, s, n, a)
-    }
-    fn hpke_setup_sender_and_export(
-        &self,
-        c: HpkeConfig,
-        p: &[u8],
-        i: &[u8],
-        e: &[u8],
-        l: usize,
-    ) -> Result<(Vec<u8>, ExporterSecret), CryptoError> {
-        self.0.hpke_setup_sender_and_export(c, p, i, e, l)
-    }
-    fn hpke_setup_receiver_and_export(
-        &self,
-        c: HpkeConfig,
-        e: &[u8],
-        s: &[u8],
-        i: &[u8],
-        x: &[u8],
-        l: usize,
-    ) -> Result<ExporterSecret, CryptoError> {
-        self.0.hpke_setup_receiver_and_export(c, e, s, i, x, l)
-    }
-    fn derive_hpke_keypair(&self, c: HpkeConfig, i: &[u8]) -> Result<HpkeKeyPair, CryptoError> {
-        self.0.derive_hpke_keypair(c, i)
     }
 }
 
@@ -301,7 +183,7 @@ fn a_commit_that_is_good_for_some() {
                 == &pk[..8]
         });
         let bad = members[5]
-            .commit_by(&liar, &devs[5].device, Wish::default())
+            .commit_by(&liar, &devs[5].device, Wish::default(), true)
             .unwrap();
         srv.take(&bad).expect("a server cannot see it");
         members[5].confirm().unwrap();
@@ -360,7 +242,8 @@ fn a_commit_that_is_good_for_some() {
 #[test]
 fn a_hundred_and_ninety_nine_join_again() {
     let crypto = Arc::new(RustCrypto::default());
-    let n = 200;
+    // As many as there can be, where the build is fast enough for it.
+    let n = if cfg!(debug_assertions) { 66 } else { 200 };
     let t = Instant::now();
     // Following every change with every one of 200 is 40 000 commits: some
     // stand for all once they are in.
@@ -402,6 +285,7 @@ fn a_hundred_and_ninety_nine_join_again() {
             &Liar(&crypto, |_: &[u8]| true),
             &devs[0].device,
             Wish::default(),
+            true,
         )
         .unwrap();
     println!("bad commit {} bytes", bad.commit.len());

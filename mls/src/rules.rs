@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use openmls::group::{PublicGroup, StagedCommit};
 use openmls::prelude::{
-    Extension, Extensions, GroupContext, LeafNode, LeafNodeIndex, Proposal, ProposalOrRefType,
-    Sender, UnknownExtension,
+    Extension, ExtensionType, Extensions, GroupContext, LeafNode, LeafNodeIndex, Proposal,
+    ProposalOrRefType, RequiredCapabilitiesExtension, Sender, UnknownExtension,
 };
 use openmls::treesync::LeafNodeSource;
 use schatter_proto as proto;
@@ -125,27 +125,43 @@ impl Roster {
     }
 }
 
-/// The keepers' extension: their ids one after the other, 32 bytes each, in
-/// order and each once, so that there is one way to write a list.
+/// The one thing every member has to know of beyond MLS itself. The library
+/// lets an extension be changed only where the group asks for it like this.
+fn required() -> Extension {
+    Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(
+        &[ExtensionType::Unknown(KEEPERS)],
+        &[],
+        &[],
+    ))
+}
+
+/// What stands in a group's context: that everybody knows the keepers'
+/// extension, and that extension. In it their ids one after the other, 32
+/// bytes each, in order and each once, so that there is one way to write a
+/// list.
 pub(crate) fn keepers_extension(keepers: &BTreeSet<String>) -> Option<Extensions<GroupContext>> {
     let mut list = Vec::with_capacity(keepers.len() * 32);
     for id in keepers {
         list.extend_from_slice(&hex::decode(id).ok()?);
     }
-    Extensions::single(Extension::Unknown(KEEPERS, UnknownExtension(list))).ok()
+    let list = Extension::Unknown(KEEPERS, UnknownExtension(list));
+    Extensions::from_vec(vec![required(), list]).ok()
 }
 
 /// The keepers in a group's extensions; `None` if there is anything else.
 fn keepers(extensions: &Extensions<GroupContext>) -> Option<BTreeSet<String>> {
     let mut all = extensions.iter();
-    let (Some(Extension::Unknown(KEEPERS, UnknownExtension(list))), None) =
-        (all.next(), all.next())
+    let (Some(first), Some(Extension::Unknown(KEEPERS, UnknownExtension(list))), None) =
+        (all.next(), all.next(), all.next())
     else {
         return None;
     };
     let (ids, rest) = list.as_chunks::<32>();
-    (rest.is_empty() && ids.len() <= MAX_PEOPLE && ids.is_sorted_by(|a, b| a < b))
-        .then(|| ids.iter().map(hex::encode).collect())
+    (*first == required()
+        && rest.is_empty()
+        && ids.len() <= MAX_PEOPLE
+        && ids.is_sorted_by(|a, b| a < b))
+    .then(|| ids.iter().map(hex::encode).collect())
 }
 
 /// Looks over a whole group, as one does who joins it: every device vouched
