@@ -321,7 +321,7 @@ async fn what_the_server_does_not_take_is_said() {
         "{said}"
     );
     let small = write(dir.path(), "small", b"small");
-    let said = why(&mut olivia, &"0".repeat(32), "e", &small).await;
+    let said = why(&mut olivia, &"0".repeat(24), "e", &small).await;
     assert_eq!(said["t"], "failed");
     assert!(!said["why"].as_str().unwrap().is_empty());
     // And after all that one goes through.
