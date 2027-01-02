@@ -277,7 +277,7 @@ export class Desk {
     return this.#after(async () => {
       const status = this.#held.get(channel)?.status;
       if (status?.is !== 'unproven' || !status.strangers.every((id) => shown.includes(id))) throw new Error('somebody else is new');
-      await this.#now({ f: 'accept', channel });
+      await this.#now({ f: 'accept', channel, shown });
     });
   }
 

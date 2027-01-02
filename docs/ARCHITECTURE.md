@@ -5101,10 +5101,9 @@ numbers:
     [Encrypted channels](#encrypted-channels-a-trial)), as somebody who did not write them
     left them. The tests named here are in `mls/tests/hostile.rs` and `mls/src/crafted.rs`; those of what
     is not mended are marked as ignored.
-    - **What passes by outlives its epoch on a device that was let in.** The private half of the key package
-      is kept for 30 days after it was used. Who takes the device in that time, and has what the server
-      passed on, opens the welcome again, and with it the ephemeral messages since
-      (`what_passed_by_is_gone`).
+    - **What passes by outlives its epoch for a few days on a device that was let in.** The private half of
+      the key package is kept until the server says that no welcome waits, and for 7 days at most. Who takes
+      the device in that time, and has what the server passed on, opens the ephemeral messages since.
     - **A keeper can empty the log in minutes.** What a keeper commits is held to the budget for commits
       alone: letting people in and out is theirs. Whoever is offline then misses what was written
       meanwhile. Anybody else needs days for it, by number and by bytes, also with
@@ -5116,6 +5115,15 @@ numbers:
       (`Why::Full`). One member with a commit every ten minutes needs 138 days; with the server's help, hours.
     - **In the browser a yes names nobody.** The web client says yes to whoever is new by then, who need not
       be whom the person was shown. The core names them.
+    - **A removal counts again when it is shown again.** A server can play a signed removal once more after
+      the person was let in again, and a device takes them out for it. Left so: a server can have people taken
+      out by its word alone, and can stop serving them. It only ever takes access away, everybody sees it, and
+      a keeper lets the person in again with a press. To ask for a signature for persons would keep in whom a
+      server rightly removed.
+    - **A name the server adds to a list is signed along.** A keeper's list of who may see a channel is made out
+      of the server's last one, and may hold somebody the server put there. The signature then says that the
+      keeper sent this list, and not that they let everybody on it in: into the group, and so to the keys, only
+      a commit of a keeper's device brings anybody.
     - A device that joined a group the server made up stays at its number. Where that is far ahead, it follows
       the real one only after a restart.
 
