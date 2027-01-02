@@ -134,6 +134,8 @@ pub(crate) enum Out {
     Full,
     /// It was taken back from another one.
     Removed,
+    /// It is in use a second time, from a backup or a copy.
+    Copied,
 }
 
 /// What is known of the encrypted channels of a server.
@@ -423,6 +425,7 @@ impl Worker {
                     "enc_not_now" => "encrypted.busy",
                     "enc_late" => "encrypted.noKeyCame",
                     "no_device" => "encrypted.ownGone",
+                    "device_copied" => "encrypted.copied",
                     "enc_closed" if pressed => "encrypted.busy",
                     "enc_closed" | "enc_invalid" => "encrypted.notNow",
                     _ => "",
@@ -434,6 +437,7 @@ impl Worker {
                     enc.out = match code.as_str() {
                         "full" => Some(Out::Full),
                         "no_device" => Some(Out::Removed),
+                        "device_copied" => Some(Out::Copied),
                         _ => enc.out,
                     };
                     enc.dirty = true;

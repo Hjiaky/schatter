@@ -56,12 +56,10 @@ internal fun DevicesSection(server: Server, several: Boolean) {
     Section(t("encrypted.own") + if (several) " · ${server.name}" else "") {
         Hint(t("encrypted.ownWhy", "count" to MAX_OWN))
         server.enc.trouble?.let { Wrong(troubleText(it)) }
-        when (server.enc.out) {
-            "full" -> Wrong(t("encrypted.ownFull", "count" to MAX_OWN))
-            "removed" -> {
-                Wrong(t("encrypted.ownGone"))
-                Button(t("encrypted.ownAgain"), { app.core.encrypted.renew(server.address) })
-            }
+        if (server.enc.out == "full") Wrong(t("encrypted.ownFull", "count" to MAX_OWN))
+        server.enc.gone?.let {
+            Wrong(t(it))
+            Button(t("encrypted.ownAgain"), { app.core.encrypted.renew(server.address) })
         }
         for (d in server.enc.devices.sortedWith(compareBy({ !it.here }, { -it.ts }))) Row(
             Modifier.fillMaxWidth(), Arrangement.spacedBy(S3), Alignment.CenterVertically,

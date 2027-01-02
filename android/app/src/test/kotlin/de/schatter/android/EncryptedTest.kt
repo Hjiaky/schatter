@@ -380,10 +380,18 @@ class EncryptedTest {
         compose.runOnIdle { app.nav.drawer = Nav.Drawer.NAV }
         compose.waitForIdle()
         compose.onAllNodesWithTag("encrypted-removed").assertCountEquals(1)
+        // In use a second time it says that, and not that somebody removed it.
+        tell(Harboured.state(Harboured.known(Harboured.channel(), devices = "", out = "copied"), row = false))
+        assertTrue(there(t("encrypted.copied")))
+        assertFalse(there(t("encrypted.ownGone")))
+        compose.onAllNodesWithTag("encrypted-removed").assertCountEquals(1)
+        tell(Harboured.state(Harboured.known(Harboured.channel(), out = "copied")))
+        compose.runOnIdle { app.nav.drawer = Nav.Drawer.NONE }
+        noField()
+        assertTrue(there(t("encrypted.copied")))
         // Used again, the word goes.
         tell(Harboured.state(Harboured.known(Harboured.channel())))
         compose.onAllNodesWithTag("encrypted-removed").assertCountEquals(0)
-        compose.runOnIdle { app.nav.drawer = Nav.Drawer.NONE }
         field()
     }
 

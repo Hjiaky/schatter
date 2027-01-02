@@ -140,8 +140,8 @@ private fun Channels(server: Server) {
             }
         }
         // The server lists such a phone no encrypted channels: without a word they would just not be there.
-        if (server.enc.out == "removed") item("removed") {
-            Notice(t("encrypted.ownGone"), t("encrypted.own"), "encrypted-removed") { app.nav.to(Place.Settings("profile")) }
+        server.enc.gone?.let { why ->
+            item("removed") { Notice(t(why), t("encrypted.own"), "encrypted-removed") { app.nav.to(Place.Settings("profile")) } }
         }
         for (gone in server.enc.channels.filter { it.missing }) item("missing ${gone.channel}") {
             Notice(t("encrypted.missing", "name" to gone.name.ifEmpty { gone.channel.take(8) }), t("encrypted.missingForget"), "encrypted-missing") { askForget(app, server, gone) }
