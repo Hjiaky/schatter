@@ -1001,6 +1001,7 @@ impl Worker {
             Err(e) if wanted => {
                 let why = match e {
                     Error::Network(_) | Error::Timeout(_) => "voice.err.connectFailed",
+                    Error::Unsealed => "android.encrypted.noCalls",
                     _ => "voice.err.setup",
                 };
                 log::warn!("voice could not be joined: {e}");

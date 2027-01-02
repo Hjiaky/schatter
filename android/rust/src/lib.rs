@@ -18,6 +18,7 @@
 
 mod bounds;
 pub mod chat;
+pub mod encrypted;
 pub mod engine;
 pub mod ephemeral;
 mod jni;

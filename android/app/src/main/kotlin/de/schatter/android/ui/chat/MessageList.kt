@@ -46,8 +46,11 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -56,13 +59,17 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import de.schatter.android.core.ChannelKind
+import de.schatter.android.core.Line
 import de.schatter.android.core.Log
 import de.schatter.android.core.Server
 import de.schatter.android.core.Spot
 import de.schatter.android.core.Unsent
+import de.schatter.android.core.isEncrypted
 import de.schatter.android.core.text
+import de.schatter.android.ui.Place
 import de.schatter.android.ui.Words
 import de.schatter.android.ui.app
+import de.schatter.android.ui.lineText
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.Icon
 import de.schatter.android.ui.parts.Kind
@@ -155,7 +162,7 @@ private fun Messages(server: Server, channel: String, log: Log, modifier: Modifi
             if (mine(word)) before.down = true
         }
         val to = goal?.takeIf { mine(it) && high > 0 }
-        val at = if (to == null) -1 else rows.indexOfFirst { it.unsent == null && it.message.id == to.id }
+        val at = if (to == null) -1 else rows.indexOfFirst { it.unsent == null && it.holds(to.id) }
         val stand = when {
             to != null && at >= 0 -> {
                 chat.jumped(to)
@@ -209,6 +216,7 @@ private fun Messages(server: Server, channel: String, log: Log, modifier: Modifi
         }
     }
 
+    val encrypted = isEncrypted(channel)
     val label = room?.let { if (it.kind == ChannelKind.VOICE) it.name else "#${it.name}" } ?: dm?.let { server.nameOf(it.peer) } ?: ""
     val today = LocalDate.now()
     Box(modifier.fillMaxWidth().onSizeChanged { height = it.height }) {
@@ -220,9 +228,11 @@ private fun Messages(server: Server, channel: String, log: Log, modifier: Modifi
             items(rows.size, { rows[it].key }, { if (rows[it].unsent == null) "message" else "unsent" }) { at ->
                 val row = rows[at]
                 Column(Modifier.fillMaxWidth()) {
+                    Happened(server, row.lines)
                     if (row.day != null) Edge(dayName(row.day, today), Modifier.padding(top = S5, bottom = S2))
                     if (row.line) UnreadLine()
                     if (row.unsent != null) Waiting(server, row, row.unsent)
+                    else if (row.closed.isNotEmpty()) Edge(tn("encrypted.before", row.closed.size), Modifier.padding(vertical = S2).testTag("closed-before"))
                     else {
                         val light by animateColorAsState(if (lit == row.message.id) look.accentSoft else Color.Transparent, tween(if (calm) 0 else DUR), label = "lit")
                         Box(Modifier.background(light)) {
@@ -233,11 +243,13 @@ private fun Messages(server: Server, channel: String, log: Log, modifier: Modifi
                             )
                         }
                     }
+                    Happened(server, row.after)
                 }
             }
             item("edge", "edge") {
                 when {
                     !log.loaded -> {}
+                    encrypted && !log.moreBefore -> Begins(server, channel, log.lines.takeIf { rows.isEmpty() }.orEmpty())
                     log.moreBefore -> Box(Modifier.fillMaxWidth().padding(vertical = S5), Alignment.Center) { Breath() }
                     else -> Edge(
                         when {
@@ -285,6 +297,24 @@ private fun Paging(list: LazyListState, rows: List<Row>, log: Log, older: () -> 
             if (bottom && log.moreAfter) newer()
         }
     }
+}
+
+/** What happened in an encrypted channel, made by this phone: no message of anybody, and none of the server's. */
+@Composable
+private fun Happened(server: Server, lines: List<Line>) {
+    for (line in lines) lineText(server, line)?.let { Edge(it, Modifier.padding(vertical = S2)) }
+}
+
+/** The beginning of an encrypted channel, as far as this phone can read it. */
+@Composable
+private fun Begins(server: Server, channel: String, lines: List<Line>) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(S2), Alignment.CenterHorizontally) {
+    val nav = app.nav
+    Edge(t("encrypted.begin"), Modifier.padding(top = S5))
+    Edge(t("encrypted.trialWhy"), Modifier)
+    val known = server.encrypted(channel)
+    if (known?.keeper == true && known.readers.size == 1) Button(t("encrypted.letPeopleIn"), { nav.to(Place.Readers(server.address, channel)) })
+    Happened(server, lines)
+    Box(Modifier.height(S2))
 }
 
 /** What is said at the edges of a conversation, and between its days. */
@@ -347,6 +377,9 @@ private fun Waiting(server: Server, row: Row, m: Unsent) {
     Box(Modifier.alpha(if (m.failed == null) 0.55f else 1f).clearAndSetSemantics { contentDescription = words }) {
         CompositionLocalProvider(LocalViewConfiguration provides remember(config) { NoLongPress(config) }) { MessageRow(server, row.message, row.first) }
     }
+    // The core has it, and sends it once the channel has its key.
+    if (m.failed == null && isEncrypted(m.channel) && server.encrypted(m.channel)?.access?.open != true)
+        Say(t("encrypted.sendWait"), Modifier.padding(start = S4 + 36.dp + S3, end = S4).semantics { liveRegion = LiveRegionMode.Polite }, Small, look.text3)
     if (m.failed != null) Column(Modifier.fillMaxWidth().padding(start = S4 + 36.dp + S3, end = S4)) {
         Row(Modifier.padding(top = S1), Arrangement.spacedBy(S2), Alignment.CenterVertically) {
             Icon("warning", size = 14.dp, color = look.danger)

@@ -8,7 +8,9 @@ import de.schatter.android.core.Seal
 import de.schatter.android.core.Server
 import de.schatter.android.core.WireJson
 import de.schatter.android.core.flag
+import de.schatter.android.core.isEncrypted
 import de.schatter.android.core.text
+import de.schatter.android.ui.shutText
 import de.schatter.android.ui.t
 import de.schatter.android.ui.tn
 import kotlinx.serialization.json.JsonArray
@@ -30,7 +32,9 @@ fun Server.notifyLevel(channel: String): String =
 
 /** Whether something can be written, and so read, in a channel that is here. */
 fun Server.hasChat(channel: String): Boolean =
-    dm(channel) != null || channel(channel)?.let { it.kind != ChannelKind.VOICE || has("voice_text") } == true
+    dm(channel) != null || channel(channel)?.let { it.kind != ChannelKind.VOICE || has("voice_text") } == true &&
+        // An encrypted one is also listed to admins who are not in it.
+        (!isEncrypted(channel) || can("view", channel))
 
 /** What came with a message, as its author signed it; empty if it is not what it should be. */
 private fun meta(m: Message): JsonObject = try {
@@ -105,7 +109,7 @@ fun plainText(blocks: List<Node>, nameOf: (String) -> String): String {
 
 /** What a message says, or the files it carries. */
 fun Server.wordsOf(m: Message, max: Int): String {
-    if (m.seal == Seal.SHUT) return t("chat.sealed.shut")
+    if (m.seal == Seal.SHUT) return shutText(m.shut)
     if (m.content.isNotEmpty()) return clean(plainText(m.blocks, ::nameOf), max)
     val files = (meta(m)["files"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.text("n") }
     return when (files.size) {

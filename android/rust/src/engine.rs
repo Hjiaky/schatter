@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::pure::canonical;
-use crate::{bounds, chat, ephemeral, marks, media, retry, sounds, upload, voice};
+use crate::{bounds, chat, encrypted, ephemeral, marks, media, retry, sounds, upload, voice};
 
 /// The most servers there can be, as in the native client.
 pub const MAX_SERVERS: usize = 64;
@@ -67,6 +67,11 @@ pub struct Config {
     /// more ([`Pins`]). Without it that is known until the app ends.
     #[serde(default)]
     pub keep: Option<String>,
+    /// This phone as a device in encrypted channels, and where it keeps
+    /// what that takes: made with the key, which is in no text. Without it
+    /// there are none.
+    #[serde(skip)]
+    pub devices: Option<encrypted::Kept>,
     /// How long a server is waited for; a test waits less.
     #[serde(skip)]
     pub timeouts: Timeouts,
@@ -113,6 +118,7 @@ pub enum Cmd {
     Sounds(sounds::Cmd),
     Upload(upload::Cmd),
     Ephemeral(ephemeral::Cmd),
+    Encrypted(encrypted::Cmd),
 }
 
 #[derive(Debug, Deserialize)]
@@ -185,6 +191,7 @@ pub enum Update {
     Sounds(sounds::Update),
     Upload(upload::Update),
     Ephemeral(ephemeral::Update),
+    Encrypted(encrypted::Update),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -284,6 +291,8 @@ pub struct View {
     pub former: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice: Option<Vec<VoiceState>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encrypted: Option<encrypted::View>,
 }
 
 /// An update written out, and the room it takes until Kotlin has it.
@@ -423,7 +432,7 @@ pub(crate) enum Net {
 pub(crate) struct Conn {
     /// Whose id goes there; empty for the first identity.
     who: String,
-    pin: Option<String>,
+    pub(crate) pin: Option<String>,
     invite: Option<String>,
     claim: Option<String>,
     pub(crate) handle: Option<Handle>,
@@ -431,7 +440,7 @@ pub(crate) struct Conn {
     task: Option<JoinHandle<()>>,
     /// Tells the events of this connection from those of one before it.
     generation: u64,
-    retry_at: Option<Instant>,
+    pub(crate) retry_at: Option<Instant>,
     up_at: Option<Instant>,
     failures: u32,
     /// The server had this one removed, and said why: it is not gone to
@@ -448,6 +457,7 @@ pub(crate) struct Conn {
     pub(crate) chat: chat::Conn,
     marks: marks::Marks,
     pub(crate) eph: ephemeral::Conn,
+    pub(crate) enc: encrypted::Conn,
 }
 
 impl Conn {
@@ -472,6 +482,7 @@ impl Conn {
             chat: chat::Conn::default(),
             marks: marks::Marks::default(),
             eph: ephemeral::Conn::default(),
+            enc: encrypted::Conn::default(),
         }
     }
 
@@ -486,6 +497,7 @@ impl Conn {
         self.eph.broke_off();
         self.generation += 1;
         self.chat.down();
+        self.enc.down();
     }
 }
 
@@ -496,9 +508,11 @@ impl Drop for Conn {
 }
 
 pub(crate) struct Worker {
-    identities: Vec<Identity>,
+    pub(crate) identities: Vec<Identity>,
     timeouts: Timeouts,
     pins: Pins,
+    /// One for all servers and for as long as the app runs.
+    pub(crate) devices: Option<encrypted::Kept>,
     pub(crate) conns: BTreeMap<String, Conn>,
     kept: Vec<Kept>,
     pub(crate) out: Out,
@@ -522,6 +536,7 @@ impl Worker {
             identities: identities(config.identities),
             timeouts: config.timeouts,
             pins: kept_pins(config.keep.as_deref()),
+            devices: config.devices,
             conns: BTreeMap::new(),
             kept: config.servers,
             sounds: sounds::Sounds::new(out.clone(), sound.clone()),
@@ -603,6 +618,7 @@ impl Worker {
             Cmd::Sounds(cmd) => self.sounds_command(cmd).await,
             Cmd::Upload(cmd) => self.upload_command(cmd).await,
             Cmd::Ephemeral(cmd) => self.eph_command(cmd).await,
+            Cmd::Encrypted(cmd) => self.encrypted_command(cmd).await,
         }
     }
 
@@ -642,6 +658,8 @@ impl Worker {
                 self.connect(&address).await;
             }
             ServerCmd::Remove { server } => {
+                // What was read in encrypted channels there stays: one may add
+                // the server again. Leaving it takes that along (the core).
                 if self.conns.remove(&server).is_some() {
                     self.uploads.forget(&server);
                     self.voice_server_gone(&server).await;
@@ -694,9 +712,13 @@ impl Worker {
             ServerCmd::Ask { server, request } => {
                 if let Some(handle) = self.handle(&server) {
                     // A press on "Message" that asks for nothing says why.
-                    if at_once(handle.request(request)) == Err(Error::ManyTalks) {
-                        self.out.tell(said(&server, "sidebar.dm.full")).await;
-                    }
+                    // So does what may not go into an encrypted channel.
+                    let why = match at_once(handle.request(request)) {
+                        Err(Error::ManyTalks) => "sidebar.dm.full",
+                        Err(Error::Unsealed) => "encrypted.stopped",
+                        _ => return,
+                    };
+                    self.out.tell(said(&server, why)).await;
                 }
             }
             ServerCmd::Act { server, id, action } => {
@@ -777,7 +799,7 @@ impl Worker {
             .await;
     }
 
-    async fn connect(&mut self, server: &str) {
+    pub(crate) async fn connect(&mut self, server: &str) {
         self.voice_down(server).await;
         let Some(conn) = self.conns.get_mut(server) else {
             return;
@@ -791,6 +813,7 @@ impl Worker {
         options.expect_server = conn.pin.clone();
         options.timeouts = self.timeouts;
         options.pins = self.pins.clone();
+        options.devices = self.devices.as_ref().map(|d| d.devices.clone());
         let generation = conn.generation;
         // Without an identity there is nobody to go: the first one made
         // starts it (`ServerCmd::Identities`).
@@ -803,7 +826,16 @@ impl Worker {
         };
         let tx = self.net_tx.clone();
         let key = server.to_owned();
+        let renew = self.conns.get_mut(server).and_then(|c| {
+            std::mem::take(&mut c.enc.renew).then_some(())?;
+            let kept = self.devices.as_ref()?;
+            Some((kept.devices.clone(), c.pin.clone()?))
+        });
         let task = tokio::spawn(async move {
+            if let Some((devices, pin)) = renew {
+                // What goes wrong here the session meets too, and says it.
+                let _ = devices.renew(&pin, identity.id()).await;
+            }
             match Session::connect(&identity, &options).await {
                 Err(e) => {
                     let _ = tx.send((key, generation, Net::Up(Box::new(Err(e))))).await;
@@ -871,6 +903,7 @@ impl Worker {
             tell_server(conn.handle.clone(), &conn.telling, told);
         }
         conn.dirty.all = true;
+        self.encrypted_up(&server);
         self.tell_changes(&server).await;
         self.status(&server, Status::Ready, None, None).await;
         self.media_up(&server);
@@ -1005,6 +1038,7 @@ impl Worker {
                 return;
             }
         };
+        self.encrypted_frame(&server, &mut frame);
         // What the call or an upload takes is its own, and what is ephemeral too.
         if self.voice.signal(&server, &frame)
             || self.uploads.answer(&server, &frame)
@@ -1063,7 +1097,7 @@ impl Worker {
                 told.into_iter().collect(),
             );
         }
-        if conn.dirty.any() {
+        if conn.dirty.any() || conn.enc.dirty {
             self.flush_soon();
         }
         self.chat_frame(&server, &frame, changed, live).await;
@@ -1080,7 +1114,7 @@ impl Worker {
                 | Frame::Table { .. }
                 | Frame::TableData { .. }
                 | Frame::Unknown
-        );
+        ) || encrypted::inside(&frame);
         if !told {
             bounds::frame(&mut frame);
             self.out
@@ -1104,7 +1138,7 @@ impl Worker {
         let servers: BTreeSet<String> = self
             .conns
             .iter()
-            .filter(|(_, c)| c.dirty.any() || c.chat.dirty() || c.eph.dirty())
+            .filter(|(_, c)| c.dirty.any() || c.enc.dirty || c.chat.dirty() || c.eph.dirty())
             .map(|(k, _)| k.clone())
             .collect();
         for server in servers {
@@ -1130,10 +1164,14 @@ impl Worker {
             return;
         };
         let dirty = std::mem::take(&mut conn.dirty);
-        let Some(state) = conn.state.as_ref().filter(|_| dirty.any()) else {
+        let encrypted = std::mem::take(&mut conn.enc.dirty) || dirty.all;
+        let changed = dirty.any() || encrypted;
+        let Some(state) = conn.state.as_ref().filter(|_| changed) else {
             return;
         };
-        let state = Box::new(bounds::view(state, dirty, &conn.marks.dms));
+        let mut view = bounds::view(state, dirty, &conn.marks.dms);
+        view.encrypted = encrypted.then(|| conn.enc.view(state));
+        let state = Box::new(view);
         self.out
             .tell(Update::Server(ServerUpdate::State {
                 server: server.to_owned(),
@@ -1178,7 +1216,7 @@ pub(crate) fn refusal(server: &str, reference: Option<String>, e: &Error) -> Upd
         server: server.to_owned(),
         frame: Box::new(Frame::Error {
             code: "local".into(),
-            message: e.to_string(),
+            message: encrypted::why(e),
             reference,
             call: None,
         }),

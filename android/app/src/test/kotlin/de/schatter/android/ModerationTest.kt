@@ -52,7 +52,7 @@ import kotlin.concurrent.thread
 
 /** A server with moderation in it, that answers what a page of it asks. */
 internal object Crew {
-    const val ROPES = "0000000000000000000000000000000a"
+    const val ROPES = "00000000000000000000000a"
     val nico = "1".repeat(64)
     val ada = "2".repeat(64)
     val spam = "3".repeat(64)

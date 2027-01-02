@@ -1001,3 +1001,56 @@ fn twins_do_not_end_each_other() {
         }
     }
 }
+
+/// A first joining whose answer brings several epochs at once, and the
+/// program ends with the keys written and the rest not: nothing says any
+/// more whom its person knows, and so everybody is to be looked at.
+#[test]
+fn keys_ahead_of_everything_else() {
+    let mut w = World::with(&[1, 2]);
+    let c = w.channel.clone();
+    let new = w.device(2);
+    // Up to its own joining, which the server takes.
+    while let Some(frame) = w.server.next(new) {
+        let out = w.devs[new].machine.take(frame, w.now);
+        let joins = |r: &Request| matches!(r, Request::MlsCommit { .. });
+        let done = out.send.iter().any(joins);
+        w.done(new, out);
+        if done {
+            break;
+        }
+    }
+    w.offline(new);
+    w.settle();
+    for keepers in [vec![user(1), user(2)], vec![user(1)]] {
+        let machine = &mut w.devs[0].machine;
+        let out = machine.name_keepers(&c, &keepers, w.now).unwrap();
+        w.done(0, out);
+        w.settle();
+    }
+    w.server.connect(new, &user(2));
+    w.devs[new].online = true;
+    let out = w.devs[new].machine.connected(w.now);
+    w.done(new, out);
+    let mut cut = false;
+    while let Some(frame) = w.server.next(new) {
+        let mut out = w.devs[new].machine.take(frame, w.now);
+        let keys = out.store.iter().position(|p| p.key == format!("keys/{c}"));
+        if let Some(at) = keys {
+            out.store.truncate(at + 1);
+            out.send.clear();
+            cut = true;
+        }
+        w.done(new, out);
+        if cut {
+            break;
+        }
+    }
+    assert!(cut && w.devs[new].store.contains_key(&format!("group/{c}")));
+    w.crash(new);
+    w.online(new);
+    w.settle();
+    w.rest();
+    let strangers = vec![user(1)];
+    assert_eq!(w.status(new), Some(Status::Unproven { strangers }));
+}

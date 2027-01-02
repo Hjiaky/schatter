@@ -20,6 +20,7 @@ import de.schatter.android.core.Channel
 import de.schatter.android.core.ChannelKind
 import de.schatter.android.core.Role
 import de.schatter.android.core.Server
+import de.schatter.android.core.isEncrypted
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.MenuItem
@@ -51,7 +52,7 @@ internal fun copy(app: AppState, text: String) {
 }
 
 /** Channels whose files one may manage: those written in. */
-internal fun managesFiles(s: Server, c: Channel) = s.has("files") && c.kind != ChannelKind.DM && s.hasChat(c) && s.can("manage_messages", c.id)
+internal fun managesFiles(s: Server, c: Channel) = s.has("files") && c.kind != ChannelKind.DM && !isEncrypted(c.id) && s.hasChat(c) && s.can("manage_messages", c.id)
 
 private fun canInvite(s: Server): Boolean {
     val me = s.me ?: return false
