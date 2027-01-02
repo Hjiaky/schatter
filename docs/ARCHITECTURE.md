@@ -2091,7 +2091,8 @@ It holds the server to what the server holds clients to:
     notices by a change its own key made elsewhere (`Event::Copied`). Then the session renews the device as above
     and ends, and the program connects again as after any lost connection. By itself it does so once in 24 hours
     for a server, noted in `more`, since a server that lies can bring it about. Within that time it answers
-    `no_device` and waits for its person, also after the program was started again.
+    `device_copied` (`ref` `mls_device`) at every connection, refuses what is written with the same code, and waits
+    for its person. Nobody took it back, so it is not `no_device`.
   - **A list is signed** (letting in, taking out, leaving) as the server gives it at the press (`acl_get`), but
     for what the press is about, and not at all where it lacks somebody who is in the group.
 - **State.** What a client knows about a server, built from `ready` and
