@@ -15,6 +15,13 @@ pub enum Error {
     ServerProof,
     /// The server at this address is not the one that was there before.
     ServerChanged { expected: String, found: String },
+    /// No authority vouches for this server's certificate and the key `found`
+    /// does, which nobody has confirmed yet. Connecting with that key as
+    /// [`crate::Options::expect_server`] is the person's word for it.
+    NewServer { found: String },
+    /// This server was connected to on its key's word for its certificate,
+    /// and there is no such word for the one that is shown now.
+    NotVouched,
     /// The server speaks a protocol version this client does not.
     Version(u32),
     /// The server said no, in its own words (`code` is stable, `message`
@@ -52,6 +59,13 @@ impl fmt::Display for Error {
                 f,
                 "this is not the server that was here before (expected {expected}, found {found})"
             ),
+            Error::NewServer { found } => write!(
+                f,
+                "no authority vouches for this server, only its own key, {found}"
+            ),
+            Error::NotVouched => {
+                write!(f, "the server's key no longer vouches for its certificate")
+            }
             Error::Version(v) => write!(f, "the server speaks protocol version {v}"),
             Error::Refused { code, message } => write!(f, "refused ({code}): {message}"),
             Error::Protocol(why) => write!(f, "the server broke the protocol: {why}"),

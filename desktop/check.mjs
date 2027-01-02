@@ -3,7 +3,7 @@
 // `node check.mjs --packaged` checks the packaged app instead (after `npx electron-builder
 // --linux dir`, in dist/linux-unpacked): its fuses, and that it takes no switch that would run
 // someone else's code as the app (review R18-2).
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -19,14 +19,19 @@ if (process.argv.includes('--packaged')) {
 const rs = readFileSync(new URL('../server/src/web.rs', import.meta.url), 'utf8');
 const csp = rs.match(/const CSP: &str = "((?:[^"\\]|\\.|\\\n)*)"/)[1].replace(/\\\n\s*/g, '');
 
-const names = ['origin', 'bridge', 'keyring', 'ipc-sender', 'permission', 'booted', 'gpu-encoding', 'fullscreen', 'sources', 'share-title', 'share-audio', 'navigation', 'screen-window', 'camera', 'notify-kept', 'csp', 'single', 'tray', 'words', 'keys', 'keys-refused', 'key-event', 'keys-rule', 'talk', 'notify', 'flash', 'trim', 'update', 'close'];
+// Two certificates no authority vouches for, for the check `vouch`: Node makes none itself.
+const certs = mkdtempSync(join(tmpdir(), 'schatter-certs-'));
+for (const n of [1, 2, 'names'])
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', join(certs, `${n}-key.pem`), '-out', join(certs, `${n}-cert.pem`), '-days', '30', '-subj', '/CN=schatter', '-addext', 'subjectAltName=DNS:evil.test,DNS:victim.test'], { stdio: 'ignore' });
+
+const names = ['origin', 'bridge', 'keyring', 'ipc-sender', 'permission', 'booted', 'gpu-encoding', 'fullscreen', 'sources', 'share-title', 'share-audio', 'navigation', 'screen-window', 'camera', 'notify-kept', 'csp', 'single', 'tray', 'words', 'keys', 'keys-refused', 'key-event', 'keys-rule', 'talk', 'notify', 'flash', 'trim', 'vouch', 'vouch-names', 'update', 'close'];
 // The window needs a display: CI gives it one with xvfb-run, locally it opens briefly.
 // (Not --ozone-platform=headless: GTK ends the app there for want of a display.)
 // --no-sandbox: ubuntu-latest forbids the unprivileged user namespaces Electron's sandbox needs.
-const args = ['.', '--auto', ...(process.env.CI ? ['--no-sandbox'] : [])];
+const args = ['.', '--auto', '--no-proxy-server', '--host-resolver-rules=MAP *.test 127.0.0.1', ...(process.env.CI ? ['--no-sandbox'] : [])];
 const child = spawn('node_modules/.bin/electron', args, {
   cwd: import.meta.dirname,
-  env: { ...process.env, SCHATTER_CSP: csp },
+  env: { ...process.env, SCHATTER_CSP: csp, SCHATTER_CERTS: certs },
 });
 let out = '';
 child.stdout.on('data', (d) => (out += d));
@@ -34,6 +39,7 @@ child.stderr.on('data', (d) => (out += d));
 const kill = setTimeout(() => child.kill(), 60_000);
 child.on('close', (code) => {
   clearTimeout(kill);
+  rmSync(certs, { recursive: true, force: true });
   const lines = out.split('\n').filter((l) => l.startsWith('CHECK '));
   console.log(lines.join('\n'));
   const bad = names.filter((n) => !lines.includes(`CHECK ${n} ok`));

@@ -91,7 +91,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         Words.load(context.assets)
         Words.use(store.settings.value.language)
         nav.server = store.current?.takeIf { c -> kept.any { it.address == c } } ?: kept.firstOrNull()?.address
-        core.onPin = { address, id -> scope.launch { keep(address) { it.copy(pin = id) } } }
+        core.onPin = { address, id, byKey -> scope.launch { keep(address) { it.copy(pin = id, byKey = byKey) } } }
         tones.watch()
         broken = core.start(_identities.value, kept, context.cacheDir.resolve("core").path, context.filesDir.path)
         // What of the microphone is sent: once now, for the next call, and whenever it is changed.
@@ -201,8 +201,14 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
 
     /** The person takes the key a server has now for the one it had. */
     fun trust(address: String) {
-        keep(address) { it.copy(pin = null) }
+        keep(address) { it.copy(pin = null, byKey = false) }
         core.retry(address, trust = true)
+    }
+
+    /** The person says that a server moved to where its key vouches for nothing. It is still held to the key it had. */
+    fun dropKey(address: String) {
+        keep(address) { it.copy(byKey = false) }
+        core.retry(address, dropKey = true)
     }
 
     fun show(address: String) {

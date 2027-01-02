@@ -13,6 +13,11 @@ export default {
   'core.conn.serverProof': 'The server could not prove its identity. Not connecting.',
   'core.conn.identityChanged':
     'The identity of this server has changed since you last connected. This happens when a server is reinstalled, but it can also mean someone is impersonating it.',
+  'core.conn.newServer':
+    'No certificate authority vouches for {name}, only its own key does. Whether that is the right key, only you can find out: ask whoever runs the server for its id and compare. If it is another one, someone is in between.',
+  'core.conn.newServerId': 'Server id: {id}',
+  'core.conn.notVouched':
+    'So far this server vouched for its certificate with its own key, and now it does not. Either it moved behind a proxy, or someone is in between and would read along. Ask whoever runs the server before you connect.',
   'core.conn.identityMismatch':
     'This server proved to be one server and then called itself another. No honest server does that, so the connection was ended.',
   'core.conn.notConnected': 'Not connected to the server.',

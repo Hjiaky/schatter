@@ -746,6 +746,72 @@ try {
     c.conn.dispose();
   });
 
+  // --- a server no authority vouches for, in the desktop app -------------------------------------
+  await check('nothing is opened to a server before the app has looked at its certificate', async () => {
+    const base = 'https://192.0.2.7:4747';
+    const asked = [];
+    let found = { state: 'new', id: SERVER.pub };
+    let took = false;
+    globalThis.window = { schatterDesktop: { lookAt: async (...a) => (asked.push(a), found), tookKey: async () => took } };
+    const count = sockets.length;
+    const conn = new ServerConn(base, new Proxy({ identity: () => ME, stripLocation: () => false }, { get: (t, k) => t[k] ?? (() => undefined) }));
+    const kept = (key) => JSON.parse(store.get(key) ?? '{}')[base];
+    const said = async (state) => {
+      found = state;
+      conn.reconnect();
+      await settle();
+      assert.equal(sockets.length, count, JSON.stringify(state));
+      return [conn.status, conn.errorCode];
+    };
+    try {
+      assert.deepEqual(await said(found), ['error', 'new_server']);
+      assert.equal(conn.newId, SERVER.pub);
+      assert.deepEqual(asked.at(-1), [base, null, false, false]);
+      assert.equal(kept('schatter.pins'), undefined);
+      // The person's word: pinned to that key, and only its word counts.
+      found = { state: 'away' };
+      conn.takeKey();
+      await settle();
+      assert.deepEqual(asked.at(-1), [base, SERVER.pub, true, false]);
+      assert.equal(conn.status, 'offline');
+      assert.deepEqual(await said({ state: 'none' }), ['error', 'not_vouched']);
+      // It moved, says the person: an authority will do, but for no other server than this one.
+      found = { state: 'away' };
+      conn.dropKey();
+      await settle();
+      assert.deepEqual(asked.at(-1), [base, SERVER.pub, false, false]);
+      assert.equal(kept('schatter.pins'), SERVER.pub);
+      assert.equal(kept('schatter.by-key'), undefined);
+      assert.deepEqual(await said({ state: 'changed' }), ['error', 'identity_changed']);
+      // Taken anew, as a server that an authority vouches for.
+      found = { state: 'go' };
+      conn.trustNewIdentity();
+      await settle();
+      assert.deepEqual(asked.at(-1), [base, null, false, false]);
+      assert.equal(kept('schatter.by-key'), undefined);
+      await letIn(conn, {});
+      assert.equal(conn.status, 'ready');
+      assert.equal(kept('schatter.by-key'), undefined);
+      // Later its key's word let it in: kept, once it has logged in.
+      took = true;
+      await letIn(conn, {});
+      assert.equal(kept('schatter.by-key'), true);
+      conn.forgetStorage();
+      assert.equal(kept('schatter.by-key'), undefined);
+      // An answer for an attempt that was given up opens nothing.
+      let late;
+      globalThis.window.schatterDesktop.lookAt = () => new Promise((r) => (late = r));
+      const before = sockets.length;
+      conn.reconnect();
+      conn.dispose();
+      late({ state: 'go' });
+      await settle();
+      assert.equal(sockets.length, before);
+    } finally {
+      delete globalThis.window;
+    }
+  });
+
   // --- R17-5: names held to the server's own rules -----------------------------------------------
   await check('R17-5 a name the server would refuse is shown as the id', async () => {
     const c = await connect({

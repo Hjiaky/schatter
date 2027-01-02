@@ -162,10 +162,15 @@ Linux you can grant just that with
 
 Other ways to get HTTPS:
 
-- `--tls-self-signed` generates a certificate on first start. Browsers show a
-  warning once. Good for a LAN or for trying things out.
+- `--tls-self-signed` generates a certificate on first start, and needs neither
+  a domain nor an authority. The apps (native, Android, desktop) take it
+  because the server's own key vouches for it, by whatever name or address the
+  server is reached: on the first visit they show the server's id, to be
+  compared with the `server id` in the server's log, and from then on accept no
+  other. Browsers cannot check that and show a warning.
 - `--tls-cert chain.pem --tls-key key.pem` uses your own certificate, for
-  example from a private certificate authority.
+  example from a private certificate authority. One that the visitor's computer
+  does not trust is treated like a self-signed one.
 - A reverse proxy in front of plain HTTP still works: start the server with
   `--public-url https://chat.example.org` and proxy to port 4747. Voice does
   not go through the proxy; it uses the UDP port directly.
@@ -181,7 +186,7 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--domain` | `SCHATTER_DOMAIN` | | Domain name, or several with commas between them; turns on HTTPS with an automatic certificate. People can log in through each |
 | `--acme-email` | `SCHATTER_ACME_EMAIL` | | Contact address given to the certificate authority |
 | `--acme-staging` | `SCHATTER_ACME_STAGING` | off | Use Let's Encrypt's test environment |
-| `--tls-self-signed` | `SCHATTER_TLS_SELF_SIGNED` | off | HTTPS with a generated self-signed certificate |
+| `--tls-self-signed` | `SCHATTER_TLS_SELF_SIGNED` | off | HTTPS with a generated certificate that the server's own key vouches for (the apps take it, browsers warn) |
 | `--tls-cert`, `--tls-key` | `SCHATTER_TLS_CERT`, `SCHATTER_TLS_KEY` | | HTTPS with your own certificate (PEM) |
 | `--data-dir` | `SCHATTER_DATA` | `data` | Where the database and certificates live |
 | `--name` | `SCHATTER_NAME` | `Schatter` | Server name on first start |

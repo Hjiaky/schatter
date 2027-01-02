@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "start": "electron .",
-    "check": "node talk.check.mjs && node keyring.check.mjs && node check.mjs",
+    "check": "node talk.check.mjs && node keyring.check.mjs && node vouch.check.mjs && node check.mjs",
     "dist": "node build.mjs"
   },
   "devDependencies": {
@@ -21,6 +21,7 @@
       "main.js",
       "preload.js",
       "update.js",
+      "vouch.js",
       "talk.js",
       "dbus.js",
       "keyring.js",

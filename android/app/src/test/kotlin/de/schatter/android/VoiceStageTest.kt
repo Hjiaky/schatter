@@ -119,7 +119,7 @@ class VoiceStageTest {
     private fun tell(vararg updates: String) {
         for (u in updates) door.tell(u)
         var done = false
-        app.core.onPin = { _, _ -> done = true }
+        app.core.onPin = { _, _, _ -> done = true }
         door.tell(Water.online())
         compose.waitUntil(5000) { done }
         compose.waitForIdle()

@@ -20,6 +20,9 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   onTalk: (fn) => {
     ipcRenderer.on('talk', (_e, t) => fn(t));
   },
+  // What a server's own key says of its certificate, which a page cannot see (vouch.js).
+  lookAt: (base, id, byKey, look) => ipcRenderer.invoke('server-look', base, id, byKey, look),
+  tookKey: (base) => ipcRenderer.invoke('server-took-key', base),
   // The identity's key, sealed with the system's keyring.
   seal: (secret, ask) => ipcRenderer.invoke('keyring-seal', secret, ask === true).catch(() => ({ why: 'none' })),
   unseal: (sealed, how) => ipcRenderer.invoke('keyring-unseal', sealed, how).catch(() => ({ why: 'none' })),

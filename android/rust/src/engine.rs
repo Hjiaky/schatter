@@ -97,6 +97,10 @@ pub struct Kept {
     /// The key it had: another one at this address is not let in.
     #[serde(default)]
     pub pin: Option<String>,
+    /// Only that key's word for its certificate counts
+    /// (`schatter_core::Options::by_key`).
+    #[serde(default)]
+    pub by_key: bool,
     /// Whose id goes there.
     #[serde(default)]
     pub who: Option<String>,
@@ -132,10 +136,19 @@ pub enum ServerCmd {
         server: String,
     },
     /// Tries again now. `trust`: the person takes the key the server has.
+    /// `id`: they say that this is the key of a server no authority vouches
+    /// for (`core.conn.newServer`).
     Retry {
         server: String,
         #[serde(default)]
         trust: bool,
+        #[serde(default)]
+        id: Option<String>,
+        /// They say that the server moved to where its key vouches for
+        /// nothing (`core.conn.notVouched`): an authority's word is enough
+        /// again, and the key it has to have stays.
+        #[serde(default)]
+        drop_key: bool,
     },
     /// The network is back, or the app is: whatever waits tries now.
     Wake,
@@ -216,7 +229,8 @@ pub enum ServerUpdate {
         detail: Option<String>,
         /// Which attempt comes next.
         tries: u32,
-        /// It answered with another key than before.
+        /// It answered with another key than before, or the one that
+        /// vouched for its certificate does no more.
         changed: bool,
     },
     /// Logged in: keep the key with the address. Also what comes with a
@@ -226,6 +240,8 @@ pub enum ServerUpdate {
         server: String,
         /// The server's key.
         id: String,
+        /// Its word let it in: kept beside it ([`Kept::by_key`]).
+        by_key: bool,
         who: String,
         prefs: BTreeMap<String, String>,
         blocked: Vec<String>,
@@ -424,6 +440,7 @@ pub(crate) struct Conn {
     /// Whose id goes there; empty for the first identity.
     who: String,
     pin: Option<String>,
+    by_key: bool,
     invite: Option<String>,
     claim: Option<String>,
     pub(crate) handle: Option<Handle>,
@@ -455,6 +472,7 @@ impl Conn {
         Self {
             who: kept.who.unwrap_or_default(),
             pin: kept.pin,
+            by_key: kept.by_key,
             invite: None,
             claim: None,
             handle: None,
@@ -626,6 +644,7 @@ impl Worker {
                     Conn::new(Kept {
                         address: address.clone(),
                         pin: None,
+                        by_key: false,
                         who: None,
                     })
                 });
@@ -653,10 +672,23 @@ impl Worker {
                     .tell(Update::Server(ServerUpdate::Removed { server }))
                     .await;
             }
-            ServerCmd::Retry { server, trust } => {
+            ServerCmd::Retry {
+                server,
+                trust,
+                id,
+                drop_key,
+            } => {
                 if let Some(conn) = self.conns.get_mut(&server) {
                     if trust {
                         conn.pin = None;
+                        conn.by_key = false;
+                    }
+                    if drop_key {
+                        conn.by_key = false;
+                    }
+                    if id.is_some() {
+                        conn.pin = id;
+                        conn.by_key = true;
                     }
                     conn.failures = 0;
                     self.connect(&server).await;
@@ -772,7 +804,10 @@ impl Worker {
                 why,
                 detail,
                 tries,
-                changed: why == Some("core.conn.identityChanged"),
+                changed: matches!(
+                    why,
+                    Some("core.conn.identityChanged" | "core.conn.notVouched")
+                ),
             }))
             .await;
     }
@@ -789,6 +824,7 @@ impl Worker {
         options.invite = conn.invite.clone();
         options.claim = conn.claim.clone();
         options.expect_server = conn.pin.clone();
+        options.by_key = conn.by_key;
         options.timeouts = self.timeouts;
         options.pins = self.pins.clone();
         let generation = conn.generation;
@@ -825,6 +861,8 @@ impl Worker {
             return;
         };
         conn.pin = Some(session.server_id().to_owned());
+        conn.by_key = session.by_key();
+        let by_key = conn.by_key;
         conn.invite = None;
         conn.claim = None;
         conn.up_at = Some(Instant::now());
@@ -849,7 +887,7 @@ impl Worker {
             }
         }));
         self.voice_elsewhere(&server, &ready).await;
-        self.out.tell(online(&server, &ready)).await;
+        self.out.tell(online(&server, &ready, by_key)).await;
         let Some(conn) = self.conns.get_mut(&server) else {
             return;
         };
@@ -893,6 +931,14 @@ impl Worker {
         let Some(conn) = self.conns.get_mut(server) else {
             return;
         };
+        // Nothing was said to it yet: what was brought along is kept for
+        // when the person has answered whether this is its key.
+        if let Error::NewServer { found } = e {
+            self.voice_server_gone(server).await;
+            let why = Some("core.conn.newServer");
+            self.status(server, Status::Failed, why, Some(found)).await;
+            return;
+        }
         conn.claim = None;
         let invited = conn.invite.take().is_some();
         let (status, why) = match &e {
@@ -905,6 +951,7 @@ impl Worker {
                 },
             ),
             Error::ServerChanged { .. } => (Status::Failed, "core.conn.identityChanged"),
+            Error::NotVouched => (Status::Failed, "core.conn.notVouched"),
             Error::ServerProof => (Status::Failed, "core.conn.serverProof"),
             Error::Version(_) => (Status::Failed, "core.conn.protocolVersion"),
             Error::Address(_) => (Status::Failed, no_address(server)),
@@ -1013,7 +1060,8 @@ impl Worker {
             return;
         }
         if let Frame::Ready(ready) = &frame {
-            self.out.tell(online(&server, ready)).await;
+            let by_key = self.conns.get(&server).is_some_and(|c| c.by_key);
+            self.out.tell(online(&server, ready, by_key)).await;
         }
         let live = self.chat_before(&server, &frame);
         let Some(conn) = self.conns.get_mut(&server) else {
@@ -1199,11 +1247,12 @@ fn said(server: &str, key: &str) -> Update {
     })
 }
 
-fn online(server: &str, ready: &Ready) -> Update {
+fn online(server: &str, ready: &Ready, by_key: bool) -> Update {
     let login = bounds::login(ready);
     Update::Server(ServerUpdate::Online {
         server: server.to_owned(),
         id: ready.server.id.clone(),
+        by_key,
         who: ready.me.id.clone(),
         prefs: login.prefs,
         blocked: login.blocked,

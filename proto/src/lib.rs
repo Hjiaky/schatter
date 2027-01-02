@@ -20,6 +20,13 @@ pub fn server_proof_payload(client_nonce: &str, server_nonce: &str) -> String {
     format!("schatter-server-v1\n{client_nonce}\n{server_nonce}")
 }
 
+/// The server vouches, over a number the client made up, for the certificate
+/// it shows (`certificate`: SHA-256 of its DER, hex). Whoever sees another
+/// certificate is not talking to the server itself.
+pub fn tls_payload(client_nonce: &str, certificate: &str) -> String {
+    format!("schatter-tls-v1\n{client_nonce}\n{certificate}")
+}
+
 pub fn auth_payload(server_id: &str, host: &str, server_nonce: &str) -> String {
     format!("schatter-auth-v1\n{server_id}\n{host}\n{server_nonce}")
 }

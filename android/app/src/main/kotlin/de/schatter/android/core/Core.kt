@@ -91,7 +91,7 @@ class Core(private val door: Door = NativeDoor) {
     val mediaNews: SharedFlow<JsonObject> = _mediaNews.asSharedFlow()
 
     /** Told when a server is let in: its address, its key and its name, to be kept. */
-    var onPin: (address: String, id: String) -> Unit = { _, _ -> }
+    var onPin: (address: String, id: String, byKey: Boolean) -> Unit = { _, _, _ -> }
 
     val chat = Chat(this)
     val voice = Voice(this)
@@ -113,7 +113,7 @@ class Core(private val door: Door = NativeDoor) {
                 putJsonArray("identities") { identities.forEach { add(own(it)) } }
                 putJsonArray("servers") {
                     servers.forEach { s ->
-                        add(buildJsonObject { put("address", s.address); put("pin", s.pin); put("who", s.who) })
+                        add(buildJsonObject { put("address", s.address); put("pin", s.pin); put("by_key", s.byKey); put("who", s.who) })
                     }
                 }
                 put("cache", cache)
@@ -183,7 +183,7 @@ class Core(private val door: Door = NativeDoor) {
                 }
                 if (server != null) _onlines.tryEmit(server)
                 val id = u.text("id")
-                if (server != null && id != null) onPin(server, id)
+                if (server != null && id != null) onPin(server, id, u.flag("by_key"))
             }
             "server.state" -> change(server) {
                 it.copy(
@@ -372,7 +372,9 @@ class Core(private val door: Door = NativeDoor) {
     fun remove(address: String) = send("server", "remove") { put("server", address) }
 
     /** Tries again now; [trust]: the person takes the key the server has. */
-    fun retry(address: String, trust: Boolean = false) = send("server", "retry") { put("server", address); put("trust", trust) }
+    /** [id]: the person says that this is the key of a server no authority vouches for. */
+    fun retry(address: String, trust: Boolean = false, id: String? = null, dropKey: Boolean = false) =
+        send("server", "retry") { put("server", address); put("trust", trust); put("id", id); put("drop_key", dropKey) }
 
     /** The network or the app is back: whatever waits tries now. */
     fun wake() = send("server", "wake")
@@ -460,7 +462,8 @@ data class Link(val address: String, val invite: String?, val claim: String?)
 
 /** A server as it is kept on the phone. */
 @kotlinx.serialization.Serializable
-data class Kept(val address: String, val name: String = "", val pin: String? = null, val who: String? = null)
+/** [byKey]: the server's own key vouched for its certificate, and only that counts from then on. */
+data class Kept(val address: String, val name: String = "", val pin: String? = null, val who: String? = null, val byKey: Boolean = false)
 
 /** A message in a channel: one to go to, or one just said. */
 class Spot(val server: String, val channel: String, val id: String)

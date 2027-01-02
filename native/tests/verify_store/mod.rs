@@ -205,11 +205,13 @@ fn r12_1_store_saves_what_it_cannot_read_back() {
         address: "https://a.example.org".into(),
         server_id: "a".repeat(64),
         name: "A".into(),
+        by_key: false,
     };
     let b = Saved {
         address: "https://b.example.org".into(),
         server_id: "b".repeat(64),
         name: "B".repeat(1 << 20),
+        by_key: false,
     };
     store.save_server(&a).unwrap();
     let saved = store.save_server(&b);
@@ -445,6 +447,7 @@ fn r12_4_two_threads_lose_neither_pins_nor_the_file() {
             address: format!("https://s{i}.example.org"),
             server_id: format!("{i:064}"),
             name: format!("S{i}"),
+            by_key: false,
         };
         if let Err(e) = store.save_server(&saved) {
             errors.push(e);
@@ -496,6 +499,7 @@ fn r12_4_a_shared_temporary_file_can_tear_server_json() {
                 let mut errors = Vec::new();
                 for i in 0..300 {
                     let saved = Saved {
+                        by_key: false,
                         address: format!("https://{}.org", if long { "long" } else { "s" }),
                         server_id: format!("{i:064}"),
                         name: if long {

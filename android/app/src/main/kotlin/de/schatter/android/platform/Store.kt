@@ -72,7 +72,7 @@ class KeystoreSeal : Seal {
 
 /**
  * What the app keeps on the phone, under the names it has had since 0.1, so that an update finds
- * the identity, the servers and their keys: `identity.sealed`, `identity.name`, `servers`, `pins`.
+ * the identity, the servers and their keys: `identity.sealed`, `identity.name`, `servers`, `pins`, `by_key`.
  *
  * Each change is one write, and Android keeps the file from before until a write is whole: one that
  * is cut off leaves what was there. What is there and cannot be read is kept aside as it is.
@@ -190,6 +190,7 @@ class Store(private val context: Context, private val seal: Seal = KeystoreSeal(
     fun servers(canonical: (String) -> String? = { it }): List<Kept> {
         val pins = map("pins")
         val who = map("who")
+        val byKey = map("by_key")
         val text = prefs.getString("servers", null) ?: return emptyList()
         val list = try {
             WireJson.parseToJsonElement(text) as JsonArray
@@ -200,7 +201,7 @@ class Store(private val context: Context, private val seal: Seal = KeystoreSeal(
         val bases = list.mapNotNull { it as? JsonObject }.mapNotNull { o -> o.text("base")?.let { it to (o.text("name") ?: "") } }
         if (bases.size < list.size) aside("servers")
         val moved = bases.map { it.first }.associateWith { canonical(it) ?: it }.filter { (from, to) -> from != to }
-        val all = bases.map { (base, name) -> Kept(moved[base] ?: base, name, pins[base], who[base]) }
+        val all = bases.map { (base, name) -> Kept(moved[base] ?: base, name, pins[base], who[base], base in byKey) }
             // Twice under one address: the one whose key is known.
             .sortedBy { it.pin == null }.distinctBy(Kept::address)
             .sortedBy { kept -> bases.indexOfFirst { (moved[it.first] ?: it.first) == kept.address } }
@@ -228,6 +229,7 @@ class Store(private val context: Context, private val seal: Seal = KeystoreSeal(
         val list = JsonArray(all.map { s -> WireJson.parseToJsonElement(WireJson.encodeToString(mapOf("base" to s.address, "name" to s.name))) })
         fun of(value: (Kept) -> String?) = WireJson.encodeToString(all.mapNotNull { s -> value(s)?.let { s.address to it } }.toMap())
         return prefs.edit().putString("servers", list.toString()).putString("pins", of(Kept::pin)).putString("who", of(Kept::who))
+            .putString("by_key", of { s -> "1".takeIf { s.byKey } })
     }
 
     @Synchronized
