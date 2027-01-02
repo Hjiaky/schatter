@@ -223,13 +223,64 @@ class StoreTest {
             val xml = text.replace("\"", "&quot;")
             file.writeText(
                 """<map><string name="identity.sealed">$xml</string><string name="identities">$xml</string><string name="servers">$xml</string>
-                <string name="pins">$xml</string><string name="who">$xml</string><string name="settings">$xml</string></map>""",
+                <string name="pins">$xml</string><string name="who">$xml</string><string name="settings">$xml</string><string name="contacts">$xml</string></map>""",
             )
             val store = Store(fresh(), KeystoreSeal())
             assertEquals(emptyList<Own>(), store.own())
             assertTrue(store.unreadable)
             assertEquals(emptyList<Kept>(), store.servers())
             assertEquals("system", store.settings.value.theme)
+            assertEquals(emptyMap<String, String>(), store.contacts.value)
         }
+    }
+
+    @Test
+    fun contactsAreKeptByKeyCleanedAndHaveAnEnd() {
+        val (ada, eve) = listOf("ab".repeat(32), "cd".repeat(32))
+        file.writeText(
+            "<map><string name=\"settings\">{&quot;theme&quot;:&quot;plum&quot;}</string><string name=\"contacts\">" +
+                "{&quot;x&quot;:&quot;Ada&quot;,&quot;$ada&quot;:&quot;${"x".repeat(40)}&quot;,&quot;$eve&quot;:&quot;E\u202Eve&quot;}</string></map>",
+        )
+        val store = Store(fresh(), KeystoreSeal())
+        assertEquals(mapOf(ada to "x".repeat(32), eve to ""), store.contacts.value)
+        assertEquals("plum", store.settings.value.theme)
+        assertTrue(store.contact(eve, " Eve "))
+        assertTrue(store.contact(ada, null))
+        assertEquals(mapOf(eve to "Eve"), store.contacts.value)
+        assertEquals(mapOf(eve to "Eve"), Store(base, KeystoreSeal()).contacts.value)
+        for (n in 1 until Store.MAX_CONTACTS) assertTrue(store.contact(n.toString(16).padStart(64, '0'), "x"))
+        assertFalse("there is an end", store.contact(ada, "Ada"))
+        assertTrue("whom it has can be saved anew", store.contact(eve, "Eva"))
+        assertEquals(Store.MAX_CONTACTS, store.contacts.value.size)
+    }
+
+    @Test
+    fun whatStandsInForANameIsNotSavedAsOne() {
+        val eve = "cd".repeat(32)
+        val store = Store(fresh(), KeystoreSeal())
+        for (stand in listOf("cdcdcdcd", "cdcdcdcd…")) {
+            assertTrue(store.contact(eve, stand))
+            assertEquals(mapOf(eve to ""), store.contacts.value)
+        }
+    }
+
+    @Test
+    fun aContactThatCannotBeWrittenIsNotSaidToBe() {
+        val (ada, eve) = listOf("ab".repeat(32), "cd".repeat(32))
+        val store = Store(fresh(), KeystoreSeal())
+        assertTrue(store.contact(ada, "Ada"))
+        // A file where the folder was: nothing can be written there.
+        val folder = file.parentFile!!
+        val away = File(folder.path + ".away")
+        assertTrue(folder.renameTo(away))
+        assertTrue(folder.createNewFile())
+        assertFalse(store.contact(ada, null))
+        assertFalse(store.contact(eve, "Eve"))
+        assertEquals(mapOf(ada to "Ada"), store.contacts.value)
+        assertTrue(folder.delete() && away.renameTo(folder))
+        // Nor does a later write bring what was refused.
+        store.set { it.copy(faces = false) }
+        assertTrue(store.contact(ada, "Ada"))
+        assertEquals(mapOf(ada to "Ada"), Store(fresh(), KeystoreSeal()).contacts.value)
     }
 }

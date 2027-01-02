@@ -324,7 +324,7 @@
         {/snippet}
       </UserCard>
 
-      <UserCard id="c3" name="Mei" key="04be7d15…" seed="5ad1f00c" tier="purple" heat={0.8} status="Online for 2 hours">
+      <UserCard id="c3" name="Mei" contact savedAs="Mei-Lin" key="04be7d15…" seed="5ad1f00c" tier="purple" heat={0.8} status="Online for 2 hours">
         {#snippet actions()}
           <button class="btn primary">Message</button>
           <button class="btn">Poke</button>

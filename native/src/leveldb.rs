@@ -653,7 +653,7 @@ fn crc32c_update(mut crc: u32, data: &[u8]) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn mask(crc: u32) -> u32 {
@@ -757,6 +757,12 @@ mod tests {
         dir
     }
 
+    /// A folder with a database of one entry.
+    pub(crate) fn database_of(name: &str, key: &[u8], value: &[u8]) -> std::path::PathBuf {
+        let data = sealed(&block_of(&[(&table_key(key, 1), value)]), 0);
+        database(name, &table(&data, &[handle(0, data.len() - 5)]))
+    }
+
     /// Snappy for `head`, then `zeros` zeros: copies of 64 bytes, three
     /// bytes each.
     fn packed_zeros(head: &[u8], zeros: usize) -> Vec<u8> {
@@ -789,8 +795,7 @@ mod tests {
 
     #[test]
     fn a_table_read_as_it_was_written() {
-        let data = sealed(&block_of(&[(&table_key(b"k", 1), b"v")]), 0);
-        let dir = database("plain", &table(&data, &[handle(0, data.len() - 5)]));
+        let dir = database_of("plain", b"k", b"v");
         let read = read(&dir, &[], Limits::default()).unwrap();
         assert_eq!(read.get(&b"k"[..]).map(Vec::as_slice), Some(&b"v"[..]));
         let packed = packed_entry(1000);

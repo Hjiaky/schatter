@@ -1260,6 +1260,8 @@ pub struct Client {
     /// told what the network says.
     app: AppHandle<Client>,
     prefs: Prefs,
+    /// Whom this person saved as a contact (`Store::contacts`).
+    contacts: std::collections::BTreeMap<String, String>,
     look: Look,
     /// The colours in use, and whether the system is dark (as the window
     /// last drew).
@@ -1701,6 +1703,10 @@ impl Client {
             player_seen: players.changes(),
             players,
             stage,
+            contacts: store.contacts().unwrap_or_else(|why| {
+                log::warn!("{why}");
+                Default::default()
+            }),
             store,
             trace,
             app,

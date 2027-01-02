@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +53,7 @@ import de.schatter.android.core.Role
 import de.schatter.android.core.Server
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
+import de.schatter.android.ui.contactName
 import de.schatter.android.ui.fingerprint
 import de.schatter.android.ui.parts.Avatar
 import de.schatter.android.ui.parts.Button
@@ -79,6 +81,7 @@ import kotlin.math.roundToInt
 
 private val BAND = 104.dp
 private val FACE = 72.dp
+private val CHECK = 20.dp
 /** How often the details are asked for anew while they are open, as in the web client. */
 private const val ASK_EVERY = 4000L
 
@@ -124,6 +127,7 @@ fun BoxScope.PersonSheet(server: String, user: String) {
                 }
                 KeyItem(user)
                 if (rights.groups) Groups(s, user)
+                if (!rights.self) ContactItem(user, name)
                 if (rights.block) {
                     val blocked = user in s.blocked
                     MenuItem(t(if (blocked) "people.unblock" else "people.block"), {
@@ -136,6 +140,18 @@ fun BoxScope.PersonSheet(server: String, user: String) {
             }
         }
     }
+}
+
+/** Saves someone as a contact, or lets go of them: on this phone and for its owner alone, so nothing is sent. */
+@Composable
+internal fun ContactItem(user: String, name: String, then: () -> Unit = {}) {
+    val app = app
+    val contacts by app.store.contacts.collectAsStateWithLifecycle()
+    val saved = user in contacts
+    MenuItem(t(if (saved) "people.removeContact" else "people.saveContact"), {
+        then()
+        if (!app.store.contact(user, if (saved) null else name)) app.nav.remark = if (saved) "people.contactNotRemoved" else "people.contactNotKept"
+    }, if (saved) "x" else "check")
 }
 
 /** Does what a moderator does and closes the card; what the server says against it is shown as a remark. */
@@ -153,6 +169,7 @@ private fun Card(server: Server, user: String, name: String, rights: Rights, see
     val member = server.members[user]
     val call by app.core.call.collectAsStateWithLifecycle()
     val talking by app.core.speaking.collectAsStateWithLifecycle()
+    val contacts by app.store.contacts.collectAsStateWithLifecycle()
     val voice = server.voice[user]
     // In the call they are in: how loud they are is ours to set, and we know when they speak.
     val together = call.on && call.server == server.address && voice?.channel != null && voice.channel == call.channel
@@ -166,7 +183,14 @@ private fun Card(server: Server, user: String, name: String, rights: Rights, see
                 Avatar(server, user, FACE, speaking = speaking, dim = member != null && !member.online)
             }
             Column(Modifier.weight(1f).padding(top = FACE / 2 + S2)) {
-                Say(if (rights.self) t("people.nameYou", "name" to name) else name, Modifier.semantics { heading() }, Large, lines = 2)
+                // The check has a place at the edge that is kept free without one too: no name
+                // reaches it, so what stands there is the app's word and not the name's.
+                Row(horizontalArrangement = Arrangement.spacedBy(S2), verticalAlignment = Alignment.CenterVertically) {
+                    Say(if (rights.self) t("people.nameYou", "name" to name) else name, Modifier.weight(1f).semantics { heading() }, Large, lines = 2)
+                    if (!rights.self) Box(Modifier.size(CHECK)) { if (user in contacts) ContactCheck() }
+                }
+                val savedAs = contacts[user].orEmpty()
+                if (!rights.self && savedAs.isNotEmpty() && savedAs != contactName(name)) Say(t("people.contactAs", "name" to savedAs), style = Small, color = look.text3, lines = 2)
                 Say(fingerprint(user), style = Mono, color = look.text3, lines = 1)
             }
         }
@@ -197,6 +221,12 @@ private fun Card(server: Server, user: String, name: String, rights: Rights, see
         }
     }
 }
+
+/** One's own mark for a contact. */
+@Composable
+private fun ContactCheck() = Box(
+    Modifier.size(CHECK).background(look.accent, CircleShape).semantics { contentDescription = t("people.contact") }, Alignment.Center,
+) { Icon("check", size = 14.dp, color = look.onAccent) }
 
 /** What they are here: a role, a group. Not to be pressed. */
 @Composable

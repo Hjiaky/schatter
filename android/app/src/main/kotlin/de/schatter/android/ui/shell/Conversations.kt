@@ -57,6 +57,7 @@ import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.Sheet
 import de.schatter.android.ui.parts.Toggle
 import de.schatter.android.ui.parts.press
+import de.schatter.android.ui.people.ContactItem
 import de.schatter.android.ui.people.sharedNames
 import de.schatter.android.ui.people.shortId
 import de.schatter.android.ui.t
@@ -184,6 +185,7 @@ fun BoxScope.DmMenuSheet(server: String, channel: String) {
             if (dm.putAway) t("sidebar.dm.unarchiveShort") else t("sidebar.dm.archiveShort"),
             does { app.core.putAway(server, dm, !dm.putAway) }, if (dm.putAway) "unarchive" else "archive", enabled = s.ready,
         )
+        ContactItem(dm.peer, name, nav::down)
         val blocked = dm.peer in s.blocked
         MenuItem(
             if (blocked) t("people.unblock") else t("people.block"),

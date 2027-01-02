@@ -41,6 +41,12 @@ fun nameProblem(name: String, most: Int): String? {
     }
 }
 
+/** A name as a contact keeps it and is compared by: as a server would take it, or none; of a longer one its beginning. */
+fun contactName(name: String): String {
+    val cut = name.codePoints().limit(NAME_MOST.toLong()).toArray().dropWhile(GAPS::has).dropLastWhile(GAPS::has)
+    return if (cut.any(HIDDEN::has)) "" else buildString { cut.forEach(::appendCodePoint) }
+}
+
 /** [nameProblem] in words. */
 fun nameError(name: String, most: Int): String? = nameProblem(name, most)?.let { t(it, "max" to most) }
 

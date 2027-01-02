@@ -9,6 +9,7 @@ import de.schatter.android.core.Kept
 import de.schatter.android.core.Own
 import de.schatter.android.core.WireJson
 import de.schatter.android.core.text
+import de.schatter.android.ui.contactName
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -257,7 +258,37 @@ class Store(private val context: Context, private val seal: Seal = KeystoreSeal(
         prefs.edit().putString("settings", WireJson.encodeToString(_settings.value)).apply()
     }
 
-    private companion object {
-        const val FILE = "schatter"
+    // ---------------------------------------------------------------- contacts
+
+    private val _contacts = MutableStateFlow(
+        map("contacts").filterKeys(KEY::matches).entries.take(MAX_CONTACTS).associate { (id, name) -> id to contactName(name) },
+    )
+    /** Whom the person saved as a contact, for themselves alone: by key, with the name they had then. No server is told. */
+    val contacts: StateFlow<Map<String, String>> = _contacts.asStateFlow()
+
+    /**
+     * Saves [user] under [name], or with null lets go of them. False, and nothing changed, where
+     * there are as many as are kept or the phone could not write it.
+     */
+    @Synchronized
+    fun contact(user: String, name: String?): Boolean {
+        // Where the server has no name for them, the start of their key stands in for it: that is none.
+        val all = if (name == null) _contacts.value - user
+            else _contacts.value + (user to if (name.removeSuffix("…") == user.take(8)) "" else contactName(name))
+        if (all.size > MAX_CONTACTS) return false
+        val before = prefs.getString("contacts", null)
+        if (!prefs.edit().putString("contacts", WireJson.encodeToString(all)).commit()) {
+            // Android has it in memory all the same, and would write it with the next change.
+            prefs.edit().putString("contacts", before).apply()
+            return false
+        }
+        _contacts.value = all
+        return true
+    }
+
+    companion object {
+        const val MAX_CONTACTS = 500
+        private val KEY = Regex("[0-9a-f]{64}")
+        private const val FILE = "schatter"
     }
 }

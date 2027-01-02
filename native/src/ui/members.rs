@@ -537,6 +537,9 @@ impl Client {
                 }
             }
         };
+        let saved_as = (!mine)
+            .then(|| crate::store::saved_as(&self.contacts, user, &state.name_of(user)))
+            .flatten();
         let in_voice = state.voice.get(user).and_then(|v| {
             let channel = v.channel.as_deref()?;
             Some((v.clone(), state.channel(channel).map(|c| cut(&c.name, 32))))
@@ -610,7 +613,7 @@ impl Client {
             .grow(1.0)
             .gap(2.0)
             .mt(32.0 + S1)
-            .child(
+            .child(name_line(
                 // To be copied, as on the web (`.selectable`).
                 parts::selection_with_menu(
                     text(if mine {
@@ -624,7 +627,16 @@ impl Client {
                     "card-name",
                     th,
                 ),
-            )
+                (!mine).then(|| self.contacts.contains_key(user)),
+                th,
+            ))
+            .children(saved_as.map(|saved| {
+                let said = tp("people.contactAs", &[("name", saved)]);
+                small(said.clone(), th.text_3)
+                    .key("card-saved-as")
+                    .truncate()
+                    .help_when_truncated(said)
+            }))
             .child(
                 row()
                     .center_y()
@@ -918,6 +930,38 @@ impl Client {
         });
     }
 
+    /// Saves someone as a contact, or lets go of them: on this device and
+    /// for this person alone, so nothing is sent.
+    fn toggle_contact(&mut self, key: &str, user: &str) {
+        self.menu = None;
+        let Some(state) = self.server(key).and_then(|s| s.state.as_ref()) else {
+            return;
+        };
+        let name = crate::names::to_save(user, &state.name_of(user));
+        let saving = !self.contacts.contains_key(user);
+        // Read anew: a list that did not read is not written over.
+        let changed = self.store.contacts().and_then(|mut all| {
+            if saving {
+                all.insert(user.to_owned(), name);
+            } else {
+                all.remove(user);
+            }
+            self.store.save_contacts(&all).map(|()| all)
+        });
+        match changed {
+            Ok(all) => self.contacts = all,
+            Err(why) => {
+                log::warn!("{why}");
+                self.say_notice(t(if saving {
+                    "people.contactNotKept"
+                } else {
+                    "people.contactNotRemoved"
+                }));
+            }
+        }
+        self.trace(|| format!("contacts {}", self.contacts.len()));
+    }
+
     /// Someone's menu (the web's person menu): their card, their key, how
     /// they are connected, and what one may do about them.
     pub(super) fn person_menu(&self, key: &str, user: &str, from_card: bool) -> Vec<El> {
@@ -969,11 +1013,25 @@ impl Client {
                 }),
             );
         }
+        let mine = user == me.id;
+        let contact = {
+            let (k, u2) = (k.clone(), u.clone());
+            item(
+                "card-contact",
+                if self.contacts.contains_key(user) {
+                    t("people.removeContact")
+                } else {
+                    t("people.saveContact")
+                },
+                false,
+            )
+            .on_press(move |this: &mut Client| this.toggle_contact(&k, &u2))
+        };
         // Of someone who is no longer a member there is nothing more to do.
         let Some(m) = m else {
+            out.extend((!mine).then_some(contact));
             return out;
         };
-        let mine = m.id == me.id;
         let groups = state.groups.clone();
         let has = |f: &str| s.has(f);
         let (dm, presence_on, moderation, acl) =
@@ -1099,6 +1157,7 @@ impl Client {
             }
             out.push(well);
         }
+        out.extend((!mine).then_some(contact));
         // Their conversation with us, where there is one: quiet, or heard
         // again. What comes in is still counted.
         let talk = state.dms.iter().find(|d| d.peer == user);
@@ -1596,6 +1655,34 @@ fn fact_table_with(facts: Vec<(String, String, Option<String>)>, th: &Theme) -> 
         }))
 }
 
+/// The name on a card and, for a contact, the check beside it (`contact`:
+/// `None` on one's own card). The check has a place at the card's edge that
+/// is kept free without one too: no name reaches it, so what stands there
+/// is the program's word and not the name's.
+fn name_line(name: El, contact: Option<bool>, th: &Theme) -> El {
+    let place = contact.map(|on| {
+        let place = el().key("card-contact-place").size(H_COUNT, H_COUNT);
+        if !on {
+            return place;
+        }
+        place
+            .key("card-contact")
+            .center()
+            .radius(H_COUNT / 2.0)
+            .fill(th.accent)
+            .role("image")
+            .child(super::icons::icon("check", 12.0, th.on_accent))
+            .named(t("people.contact"))
+    });
+    row()
+        .w_full()
+        .min_w(0.0)
+        .center_y()
+        .gap(S2)
+        .child(row().grow(1.0).min_w(0.0).child(name))
+        .children(place)
+}
+
 /// The card's buttons, in equal columns (the web's `flex: 1 1 0`).
 fn shared_columns(shared: Vec<El>) -> El {
     el().key("card-shared")
@@ -1660,6 +1747,36 @@ mod tests {
     }
 
     use super::*;
+
+    /// The check is beside the name and only on a contact's card, and its
+    /// place is out of reach of every name, also where there is no check.
+    #[test]
+    fn no_name_reaches_the_place_of_the_contacts_check() {
+        fn view(on: &Option<bool>, _: &mut rune::Cx<Option<bool>>) -> El {
+            let th = Theme::new(&super::super::theme::Look::default(), false);
+            let name = text("✅".repeat(32)).key("name").truncate();
+            col().child(el().w(190.0).child(name_line(name, *on, &th)))
+        }
+        let starts: [fn() -> Option<bool>; 3] = [|| None, || Some(false), || Some(true)];
+        for start in starts {
+            let spec = rune::AppSpec::new("name", (600.0, 300.0), start, view);
+            let mut rt =
+                rune::App::new(spec).headless_runtime((600.0, 300.0), rune::Env::default());
+            rt.frame(0.0);
+            let name = rt.presented("name").unwrap().0;
+            let check = rt.presented("card-contact").map(|p| p.0);
+            assert_eq!(check.is_some(), start() == Some(true));
+            let room = if start().is_some() {
+                190.0 - H_COUNT - S2
+            } else {
+                190.0
+            };
+            assert!(name[0] + name[2] <= room, "{:?}: {name:?}", start());
+            if let Some(check) = check {
+                assert_eq!(check[0], 190.0 - H_COUNT);
+            }
+        }
+    }
 
     fn member(i: usize, online: bool) -> Member {
         Member {

@@ -42,6 +42,16 @@ the server and gets the same changes as soon as the server is updated.
 - In a narrow window of the Rust client the filters no longer cover the
   title of the collection, and the keyboard shows which item it is on.
 
+**People**
+- You can save someone as a contact, in their menu (right click, or the three
+  dots on their card). Their card then has a check beside the name, on every
+  server you meet them on, and says so when they have another name than when
+  you saved them. Only you see it: it stays on this device and no server is
+  told. It goes by the person's key, so another member who takes their name or
+  picture does not get it. It does not prove that they are there: who is a
+  member and who is online is what the server says. In the browser, the app,
+  the Rust client and on Android.
+
 **Watching on a slow connection**
 - Screens and cameras are sent in more than one size, and you get the one
   your window has use for. If your connection cannot keep up, your picture

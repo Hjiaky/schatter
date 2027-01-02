@@ -444,6 +444,12 @@ keyboard, and they open the same card. There is one card and one menu in the who
   unreadable. Its colours are data (§7.6).
 - **The avatar rides the picture's lower edge** (L6, `.rides`), then the name in `--fs-l`, the
   short identity key in `--mono`, the role, and a swatch per group.
+- **A contact has a check** beside the name: a disc in the accent, the same in every theme's own
+  colours, which says on hover and to a screen reader that it is one's own mark ("Saved by you as
+  a contact"). It stands at the card's edge, in a place that is **kept free on the card of
+  everyone else**, so no name reaches it; a check inside a name stands before that place, in the
+  colour of the name. The picture ends above it, and a group's name (Android) stands below. Is the
+  person called something else than when they were saved, the card says "Saved as …" under the name.
 - **One status line**, the first of these that holds: in a voice channel and which one, with
   "sharing a screen" or "speaking" (who speaks is known only to someone in the same call);
   no longer a member; not connected; idle for how long; online. A line about now is in `--live`.
@@ -456,8 +462,8 @@ keyboard, and they open the same card. There is one card and one menu in the who
 "Copy identity key", "Connection details" (the facts open inside the menu, in a well on
 `--surface-rail` that ends where they end; its chevron turns; each fact is one line, with a
 name in fewer letters where the whole would not fit and the whole in its `title` and to a
-screen reader; what goes up and what comes down share a line, ↑ and ↓), "Block", and for
-those who may: admin and moderator, groups, and the moderation actions, the ones that cannot be
+screen reader; what goes up and what comes down share a line, ↑ and ↓), "Save contact" or "Remove
+contact" (not on oneself; the card, where it is open, stays), "Block", and for those who may: admin and moderator, groups, and the moderation actions, the ones that cannot be
 undone last and in `--danger`. Nothing is offered that the server would refuse; whether it does
 refuse is the server's business alone.
 

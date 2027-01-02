@@ -81,6 +81,12 @@ class PeopleScreens {
 
     @Test fun cardMember() = card("card-as-member", Water.mei, updates = listOf(Crowd.state("regular")))
     @Test fun cardGuest() = card("card-as-guest", Water.mei, "dawn", updates = listOf(Crowd.state("member")))
+    private fun contact(name: String, theme: String, language: String, savedAs: String) = shot(name, theme, language) {
+        it.store.contact(Water.mei, savedAs)
+        it.nav.up(Place.Person(Water.URL, Water.mei))
+    }
+    @Test fun cardContact() = contact("card-contact", "moss-dark", "en", "Mei")
+    @Test fun cardContactRenamed() = contact("card-contact-renamed-de", "moss-light", "de", "Mei-Lin")
     @Test fun cardOwn() = card("card-own", Water.gus, "tide")
     @Test fun cardBot() = card("card-bot", Water.tide, "moss-light", updates = listOf(Crowd.state("regular")))
     @Test fun cardGone() = card("card-gone", Crowd.key(0x9999), "contrast-dark")

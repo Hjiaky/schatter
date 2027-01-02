@@ -3031,7 +3031,7 @@ draw the pictures out of cases as Chromium does
   for another place, and nowhere with `$SCHATTER_NATIVE_DIR` alone) and
   takes it over: the identity, the servers in their order with the keys
   each had on the first visit and the one looked at last, the settings
-  that mean the same here, one's picture, and the conversations put away
+  that mean the same here and the contacts, one's picture, and the conversations put away
   in the page before servers kept the archive, which are put away once
   with `dm_archive` on the first `ready` of their server that offers it,
   what is unread left out (`migrate.rs`, `archived.json`). The desktop
@@ -3100,7 +3100,7 @@ draw the pictures out of cases as Chromium does
   file cannot be read, no server is taken on trust and the person is told
   why; one torn by two writers or written too large by an older version
   is mended with its keys; which identity goes to each server of the rail
-  (`who`, a key and nothing else, else the first); `settings.json`, held to its ranges when read;
+  (`who`, a key and nothing else, else the first); `settings.json`, held to its ranges when read; `contacts.json`, apart from them so that a version that does not know it leaves it whole;
   `voice.json`; `inbox.json` (written at most once a second, when it
   changed, and read up to 8 MB); `sealed-dms`, whom nothing is written to in
   the clear any more, by server and for all identities, which stays when a server is
@@ -3475,6 +3475,18 @@ The web client holds a server to what the Rust core does (see
   off the list. Whose a conversation is stays known for as long as the page is
   open. As in the core one answer decides what goes out, what the head says
   and what is taken for a channel (`peerOf`), and in doubt nothing goes out.
+- Whom someone saved as a contact is theirs alone: kept on the device
+  (`schatter.contacts` in the browser's storage, the native client's
+  `contacts.json`, `contacts` in Android's preferences), sent to no server
+  and set by none. It goes by the key, so it holds on every server, and a
+  member with another key does not get it by taking the name or picture. It
+  says "this is the key you saved" and no more: a server can list that key
+  without the person being there (Known gaps 44). The name of that time is
+  kept by the rule for names, 32 characters at most, and shown where it is
+  another now; where the server had none, none is kept. 500 people are kept,
+  and what does not read is left out. Like the volumes of people it belongs
+  to the device: another identity, or a server taken off the list, leaves it.
+  Who gets at the disk can read it.
 - A server that lets the client in and drops it within 30 s is tried
   again with growing waits, and given up on after 8 rounds, like one that
   cannot be reached.
@@ -4816,6 +4828,15 @@ numbers:
       more than that ends a call whose connection breaks in the two minutes
       after it; one that is set back while the connection is away begins them
       anew.
+44. The check of a contact (see
+    [The web client trusts no server](#the-web-client-trusts-no-server)) is
+    about a key and not about who is there. Who is a member, what they are
+    called and whether they are online is the server's word: a server that
+    knows a contact's public key, which is no secret, can list it with their
+    name, and their card shows the check and "Online" though they were never
+    there. It cannot sign for them, so no message, poke or key for encrypted
+    messages that it makes up passes as theirs; a real poke it can pass on
+    again (20).
 
 ## Encryption
 

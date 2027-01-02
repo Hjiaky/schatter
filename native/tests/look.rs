@@ -2461,11 +2461,77 @@ async fn the_cards() {
         .await;
     tokio::time::sleep(Duration::from_millis(400)).await;
     screenshot("cards-3c-copied");
+    // Whether the check is on the card: its disc is light where the card
+    // is dark.
+    let shot = scratch.join("check.png");
+    let checked = || {
+        let done = Command::new("import")
+            .args(["-window", "root", "-crop", "18x18+1238+225", "+repage"])
+            .arg(&shot)
+            .status()
+            .unwrap();
+        assert!(done.success());
+        let seen = image::open(&shot).unwrap().to_rgb8();
+        seen.pixels().filter(|p| p.0[1] > 120).count() > 120
+    };
+    assert!(!checked(), "no contact yet");
     let copied = Command::new("xclip")
         .args(["-selection", "clipboard", "-o"])
         .output()
         .expect("xclip is installed");
     assert_eq!(String::from_utf8(copied.stdout).unwrap(), olivia.id());
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Saved as a contact, by the fourth entry of her menu: kept here by her
+    // key, with the name of now, and her card has the check.
+    xdotool(&["mousemove", "1350", "141", "click", "3"]);
+    app.expect("Olivia's menu", |l| l == "TRACE person menu Olivia")
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    xdotool(&["key", "Home", "Down", "Down", "Down"]);
+    screenshot("cards-3d-contact-menu");
+    xdotool(&["key", "Return"]);
+    app.expect("a contact", |l| l == "TRACE contacts 1").await;
+    let kept: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(app_dir.join("contacts.json")).unwrap()).unwrap();
+    assert_eq!(kept, serde_json::json!({ (olivia.id()): "Olivia" }));
+    click(1350, 141);
+    app.expect("the contact's card", |l| l == "TRACE card Olivia")
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("cards-3e-contact");
+    assert!(checked(), "a contact's card has the check");
+    // She takes another name: a line under it says what she was saved as,
+    // and the key, with its button, stands a line lower.
+    session
+        .request(Request::SetName {
+            name: "Livia".into(),
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    screenshot("cards-3f-renamed");
+    assert!(checked(), "the check goes by the key and not by the name");
+    click(1229, 280);
+    app.expect("the key copied, a line lower", |l| l == "TRACE copied key")
+        .await;
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The same entry lets go of her.
+    xdotool(&["mousemove", "1350", "141", "click", "3"]);
+    app.expect("Livia's menu", |l| l == "TRACE person menu Livia")
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    xdotool(&["key", "Home", "Down", "Down", "Down", "Return"]);
+    app.expect("no contact", |l| l == "TRACE contacts 0").await;
+    assert_eq!(
+        std::fs::read_to_string(app_dir.join("contacts.json")).unwrap(),
+        "{}"
+    );
+    click(1350, 141);
+    app.expect("the card", |l| l == "TRACE card Livia").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(!checked(), "let go of, she has no check");
     xdotool(&["key", "Escape"]);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
@@ -2867,14 +2933,14 @@ async fn an_invite_ended_a_file_for_an_hour_and_a_quiet_conversation() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("hour-6-menu");
     // Quiet: what they write is counted, and nothing else is told of it.
-    click(350, 293);
+    click(350, 329);
     app.expect("the conversation quiet", |l| l == "TRACE notify none")
         .await;
     xdotool(&["mousemove", "260", "157"]);
     xdotool(&["click", "3"]);
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("hour-7-quiet");
-    click(350, 293);
+    click(350, 329);
     app.expect("the conversation heard again", |l| {
         l == "TRACE notify default"
     })
@@ -2885,7 +2951,7 @@ async fn an_invite_ended_a_file_for_an_hour_and_a_quiet_conversation() {
     xdotool(&["mousemove", "260", "157"]);
     xdotool(&["click", "3"]);
     tokio::time::sleep(Duration::from_millis(800)).await;
-    click(320, 365);
+    click(320, 401);
     wait(&mut kajo, "being an admin", |f| match f {
         Frame::Member { member } if member.name == "Kajo" && member.role == Role::Admin => Some(()),
         _ => None,

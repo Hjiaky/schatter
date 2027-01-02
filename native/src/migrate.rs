@@ -13,7 +13,7 @@
 //!
 //! Taken: the identity, the servers (in their order, with the keys they
 //! had on the first visit, and the one looked at last), the settings that
-//! mean the same here, one's picture, and one's own sounds of the
+//! mean the same here, the contacts, one's picture, and one's own sounds of the
 //! soundboard, which are in IndexedDB (a format of Chromium's own, with
 //! values serialized by V8: `idb.rs`). Not taken: what only a page keeps
 //! (drafts, what was read, the inbox). Nothing of the desktop app's is changed or
@@ -79,6 +79,8 @@ pub struct Found {
     pub pins: Vec<(String, String)>,
     pub active: Option<String>,
     pub settings: Option<Value>,
+    /// Whom they saved as a contact, by key.
+    pub contacts: std::collections::BTreeMap<String, String>,
     pub avatar: Option<Vec<u8>>,
     /// Conversations put away in the desktop app before the server kept
     /// the archive (`schatter.archived.<server>`): by the server's key or
@@ -216,6 +218,9 @@ pub fn find(dir: &Path) -> Result<Found, String> {
     found.settings = value("schatter.settings")
         .and_then(Result::ok)
         .filter(Value::is_object);
+    if let Some(Ok(contacts)) = value("schatter.contacts") {
+        found.contacts = crate::store::contacts_of(&contacts);
+    }
     if let Some(Ok(Value::String(url))) = value("schatter.avatar") {
         found.avatar = picture(&url);
     }
@@ -315,6 +320,12 @@ pub fn take_over(store: &Store, found: &Found, from: &Path) -> Report {
         if store.save_prefs(&prefs).is_ok() && store.save_gate(gate).is_ok() {
             taken.push(Taken::Settings);
         }
+    }
+    if !found.contacts.is_empty()
+        && store.contacts().is_ok_and(|here| here.is_empty())
+        && let Err(why) = store.save_contacts(&found.contacts)
+    {
+        log::warn!("the contacts were not taken over: {why}");
     }
     // The conversations put away there wait for their server's first
     // `ready`, and are put away once (`Store::take_old_archive`).
@@ -728,6 +739,37 @@ mod tests {
         let mut value = vec![1];
         value.extend_from_slice(json.as_bytes());
         (key, value)
+    }
+
+    // As the page keeps them, through Chromium's own file to the one here.
+    #[test]
+    fn contacts_are_taken_over_into_their_own_file() {
+        let ada = "ef".repeat(32);
+        let (key, value) = page_value(
+            "schatter.contacts",
+            &format!(r#"{{"short":"Eve","{ada}":"Ada"}}"#),
+        );
+        let from = scratch("contacts-from");
+        std::fs::create_dir_all(from.join("Local Storage")).unwrap();
+        std::fs::rename(
+            crate::leveldb::tests::database_of("contacts", &key, &value),
+            from.join("Local Storage/leveldb"),
+        )
+        .unwrap();
+        let here = scratch("contacts-here");
+        let store = Store::at(&here).unwrap();
+        let found = find(&from).unwrap();
+        take_over(&store, &found, &from);
+        let taken = [(ada, "Ada".to_owned())].into();
+        assert_eq!(store.contacts().unwrap(), taken);
+        assert!(here.join("contacts.json").is_file());
+        // Who is kept here already stays.
+        let own = [("ab".repeat(32), "Bea".to_owned())].into();
+        store.save_contacts(&own).unwrap();
+        take_over(&store, &found, &from);
+        assert_eq!(store.contacts().unwrap(), own);
+        let _ = std::fs::remove_dir_all(&here);
+        let _ = std::fs::remove_dir_all(&from);
     }
 
     // The lists of conversations a browser put away (`moveArchive`): by
