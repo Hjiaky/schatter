@@ -37,5 +37,6 @@ device was open with the puppet in it, and a text that was sealed and opened for
 `mls/tests/hostile.rs`.
 
 What was run in January 2027: commits, states and welcomes 13 minutes each, disks 20, key packages 5,
-messages 15; sequences until each finding, and after the last one three times 40 minutes side by side, 180 000
-of them, without another. No panic, nothing that hung, no more than 730 MB with what the fuzzer itself takes.
+messages 15; sequences until each finding, and after the last one for eight hours, three side by side: five
+million of them, without another. No panic, nothing that hung. Before the long run the faults that had been
+found were put back in, to see that the target still ends in them.
