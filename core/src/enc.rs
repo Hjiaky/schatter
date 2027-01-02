@@ -64,6 +64,12 @@ const UNSENT_PATIENCE: i64 = 120_000;
 const PRESS_PATIENCE: i64 = 120_000;
 /// How long a page that was asked for to count is waited for (ms).
 const COUNT_PATIENCE: i64 = 10_000;
+/// Why a device is not to be used any more, as an error says it.
+const TAKEN_BACK: (&str, &str) = ("no_device", "This device was taken back.");
+const COPIED: (&str, &str) = (
+    "device_copied",
+    "Another program uses a copy of this device.",
+);
 /// How often a device begins anew by itself because another program has a copy
 /// of it (ms): a server that lies can bring that about.
 const RENEW_AGAIN: i64 = 24 * 60 * 60 * 1000;
@@ -390,7 +396,7 @@ pub(crate) struct Enc {
     presses: HashMap<String, Press>,
     /// This device was taken back from another one: nothing more is written
     /// with it.
-    taken_back: bool,
+    taken_back: Option<(&'static str, &'static str)>,
     /// Another program has a copy of this device, and this one gives way.
     copied: bool,
     /// The session ends: the device began anew, which takes a new connection.
@@ -443,7 +449,7 @@ impl Enc {
             acts: HashMap::new(),
             asking: HashMap::new(),
             presses: HashMap::new(),
-            taken_back: false,
+            taken_back: None,
             copied: false,
             over: false,
             queue: Vec::new(),
@@ -502,7 +508,7 @@ impl Enc {
             for (channel, line) in lines.unwrap_or_default() {
                 self.news(News::Line { channel, line });
             }
-            return self.take_back();
+            return self.take_back(COPIED);
         }
         let served = self.served;
         self.step(move |machine, now| {
@@ -528,12 +534,14 @@ impl Enc {
         }
     }
 
-    /// This device is no longer one of its person's. What is written from
-    /// here on is refused, and so is what waited.
-    fn take_back(&mut self) {
-        self.taken_back = true;
-        self.refuse("mls_device", "no_device", "This device was taken back.");
-        self.refuse_all("no_device", "This device was taken back.");
+    /// This device is not to be used any more: its person took it back, or it
+    /// was copied. What is written from here on is refused, and so is what
+    /// waited.
+    fn take_back(&mut self, why: (&'static str, &'static str)) {
+        let (code, message) = why;
+        self.taken_back = Some(why);
+        self.refuse("mls_device", code, message);
+        self.refuse_all(code, message);
     }
 
     /// Two programs cannot be one device. This one begins anew by itself, once
@@ -559,7 +567,7 @@ impl Enc {
             self.slot = None;
             self.over = true;
         } else {
-            self.take_back();
+            self.take_back(COPIED);
         }
     }
 
@@ -1189,7 +1197,7 @@ impl Enc {
             Mls::MlsDevice { device, gone } => {
                 let here = self.own.iter().find(|d| d.here);
                 if *gone && here.is_some_and(|d| d.key == device.device.key) {
-                    self.take_back();
+                    self.take_back(TAKEN_BACK);
                 }
             }
         }
@@ -1408,7 +1416,7 @@ impl Enc {
             return Some(frame);
         }
         if id == "mls_device" && code == "no_device" {
-            self.take_back();
+            self.take_back(TAKEN_BACK);
             return None;
         }
         // Of what goes on between the groups and the server a person hears
@@ -1766,11 +1774,11 @@ impl Enc {
             Wish::Create { act, .. } | Wish::Restart { act, .. } => Some(act),
             _ => None,
         };
-        if self.taken_back
+        if let Some((code, message)) = self.taken_back
             && let Some(id) = id.map(String::as_str).or(wish.pressed().map(|p| p.0))
         {
             let id = id.to_owned();
-            return self.refuse(&id, "no_device", "This device was taken back.");
+            return self.refuse(&id, code, message);
         }
         if let Some((act, channel)) = wish.pressed() {
             let told = self.told.get(channel).map(|c| &c.access);

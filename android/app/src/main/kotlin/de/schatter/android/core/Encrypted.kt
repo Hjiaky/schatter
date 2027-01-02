@@ -88,9 +88,17 @@ data class EncState(
     val new: List<String> = emptyList(),
     /** Why there are none on this phone: `locked`, `in_use` or `storage`. */
     val trouble: String? = null,
-    /** The server does not take this phone as a device: `full` or `removed`. */
+    /** This phone is not taken as a device: `full`, `removed` from another one, or `copied`, in use a second time. */
     val out: String? = null,
-)
+) {
+    /** Why this phone is none of its person's devices any more, until it is used again: a key of the words. */
+    val gone: String?
+        get() = when (out) {
+            "removed" -> "encrypted.ownGone"
+            "copied" -> "encrypted.copied"
+            else -> null
+        }
+}
 
 /** Something that happened in a channel, made by this phone out of the channel itself. It stands after the message [after]. */
 @Serializable

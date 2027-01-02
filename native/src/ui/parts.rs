@@ -460,10 +460,15 @@ pub fn menu_item_off(
 
 /// `.count`: unread mentions.
 pub fn count(n: u32, th: &Theme) -> El {
-    let label = if n > 99 {
-        "99+".to_owned()
-    } else {
-        n.to_string()
+    count_of(n, false, th)
+}
+
+/// [`count`]; `more`: at least so many.
+fn count_of(n: u32, more: bool, th: &Theme) -> El {
+    let label = match (n, more) {
+        (100.., _) => "99+".to_owned(),
+        (n, true) => format!("{n}+"),
+        (n, false) => n.to_string(),
     };
     row()
         .min_w(H_COUNT)
@@ -483,7 +488,12 @@ pub fn count(n: u32, th: &Theme) -> El {
 /// `.count` of mentions, named for a screen reader as the web's
 /// (`aria-label` of "N mentions").
 pub fn mentions(n: u32, th: &Theme) -> El {
-    count(n, th).label(super::i18n::tn("sidebar.mentions", i64::from(n), &[]))
+    mentions_of(n, false, th)
+}
+
+/// [`mentions`]; `more`: at least so many.
+pub fn mentions_of(n: u32, more: bool, th: &Theme) -> El {
+    count_of(n, more, th).label(super::i18n::tn("sidebar.mentions", i64::from(n), &[]))
 }
 
 /// `.dot`: something new, without a number ("Unread", as the web says

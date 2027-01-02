@@ -2091,7 +2091,8 @@ It holds the server to what the server holds clients to:
     notices by a change its own key made elsewhere (`Event::Copied`). Then the session renews the device as above
     and ends, and the program connects again as after any lost connection. By itself it does so once in 24 hours
     for a server, noted in `more`, since a server that lies can bring it about. Within that time it answers
-    `no_device` and waits for its person, also after the program was started again.
+    `device_copied` (`ref` `mls_device`) at every connection, refuses what is written with the same code, and waits
+    for its person. Nobody took it back, so it is not `no_device`.
   - **A list is signed** (letting in, taking out, leaving) as the server gives it at the press (`acl_get`), but
     for what the press is about, and not at all where it lacks somebody who is in the group.
 - **State.** What a client knows about a server, built from `ready` and
@@ -3453,6 +3454,26 @@ It holds to the rules of the core, with these ends of its own:
   128 MB of whole files and 200 messages a server in the window; a file
   that does not fit is said not to have arrived.
 - **Games:** one at a time, at one table on one server at most.
+- **Encrypted channels** (`src/ui/encrypted.rs`; the groups and their keys are the core's, see "The Rust
+  core"). The program has one `Devices` in `channels/`, sealed with a key that is the secret of an identity
+  that is nobody's (`channels/identity.json`, `Store::channels_key`): so it is sealed with the keyring and
+  laid open with one's own, and neither can lose what could be read. The list behind the bell and what is
+  remembered of one's own messages are written down without the words of such a channel.
+  - **Nothing takes the place of an encrypted channel that went.** Whatever a server says, it stays the
+    one that is open (`Server::settle_selected`), says that it is gone (`Server::left`) and has no line to
+    write in, until the person picks another. The keys go nowhere with that line (`Client::line_went`),
+    also where only the connection went: the window would hand them on to what follows it, and the Return
+    of whoever types on would press that, a message's button or another channel's row. They come back with
+    the line, in the same channel. `tests/encrypted.rs` types through a deletion, a removal and a server
+    that is set back.
+  - There is a line only where `Server::standing` says that what is written can go out; `submit` looks once
+    more. History is asked for once the server has listed the channel on this connection.
+  - **A keyring that is late or locked** costs nothing: the key is asked for when the connections begin,
+    and where it is not given the core touches nothing (`Trouble::Locked`).
+  - **Bounds:** 10 devices of one's own to be told of a server, 32 edits under
+    way, 50 people offered to be let in at once. OpenMLS starts `rayon`'s threads, one for each processor,
+    with the first commit, and a step that changes a group runs on one of tokio's blocking threads; none
+    of it on the window's.
 
 ## The Android app
 
@@ -3681,8 +3702,8 @@ The web client holds a server to what the Rust core does (see
   - Where something else works with a copy of this device's state (a browser
     profile that was copied or restored; `Event::Copied`), this one becomes a
     new device and connects again by itself, once in 24 hours for each server,
-    which is kept with the state. A second time it stops and shows what a
-    device that was removed does, until its person presses the button, also
+    which is kept with the state. A second time it stops and says so
+    (`encrypted.copied`), until its person presses the button, also
     after a reload: a server that lies can bring the event about.
   - The yes to who is new goes with the names that were on the screen, and is
     held against those who are new then (`Desk.accept`). If there is somebody
@@ -5141,6 +5162,11 @@ numbers:
       a commit of a keeper's device brings anybody.
     - A device that joined a group the server made up stays at its number. Where that is far ahead, it follows
       the real one only after a restart.
+46. Encrypted channels in the native client:
+    - What is kept of them stays on the disk when a server is taken off the list, since the history has to be
+      there when one comes back. Only leaving the server deletes it, or forgetting the identity, which takes it
+      on every server.
+    - It has not run with an encrypted channel on Windows.
 
 ## Encryption
 

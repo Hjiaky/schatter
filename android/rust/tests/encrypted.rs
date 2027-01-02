@@ -624,3 +624,94 @@ async fn forgetting_one_identity_leaves_the_one_that_did_not_open() {
     }
     assert!(of("51", &shut).join("device").exists());
 }
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let to = to.join(entry.file_name());
+        match entry.path().is_dir() {
+            true => copy(&entry.path(), &to),
+            false => drop(std::fs::copy(entry.path(), to).unwrap()),
+        }
+    }
+}
+
+/// What this phone keeps was copied, and both are at work. The first time the
+/// app comes back by itself as a new device. A second time within a day it says
+/// that it is none any more, also when it is started again, until its person
+/// has it used again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copied_phone_begins_anew_once_and_then_says_so() {
+    let server = trial().await;
+    let url = &server.url.clone();
+    let dirs = tempfile::tempdir().unwrap();
+    let at = |name: &str| dirs.path().join(name);
+    let (mut olivia, mut mo, c) = two(&server, &at("olivia"), &at("mo")).await;
+    let secret = olivia.secret.clone();
+    say(&olivia, url, &c, "old", "written before");
+    came(&mut mo, "old").await;
+    let go = |dir: &Path| {
+        let app = phone("Olivia", Some(&secret), dir, KEY);
+        app.send(json!({ "area": "server", "t": "add", "address": url }));
+        app
+    };
+    for (round, both) in [(0, true), (1, false)] {
+        let key = device(&mut olivia).await;
+        drop(olivia);
+        // (The engine that was dropped may still be at it for a moment.)
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let other = at(&format!("copy{round}"));
+        copy(&at("olivia"), &other);
+        olivia = go(&at("olivia"));
+        let mut twin = go(&other);
+        stands(&mut olivia, &c, "her in it", open).await;
+        stands(&mut twin, &c, "the copy in it", open).await;
+        let keepers = if both {
+            json!([olivia.id, mo.id])
+        } else {
+            json!([olivia.id])
+        };
+        let cmd = json!({ "t": "keepers", "channel": c, "users": keepers });
+        assert!(press(&mut twin, url, "change", cmd).await.is_null());
+        if round == 0 {
+            olivia
+                .wait("that it is away", |u| {
+                    u["t"] == "status" && u["status"] == "offline"
+                })
+                .await;
+        } else {
+            known(&mut olivia, "that it is none", |u| u["out"] == "copied").await;
+            drop(olivia);
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            olivia = go(&at("olivia"));
+            known(&mut olivia, "that it still is none", |u| {
+                u["out"] == "copied"
+            })
+            .await;
+            say(&olivia, url, &c, "no", "a secret");
+            let no = olivia
+                .wait("why not", |u| u["frame"]["ref"] == id("no"))
+                .await;
+            assert_eq!(no["frame"]["message"], "encrypted.copied");
+            olivia.send(json!({ "area": "encrypted", "t": "renew", "server": url }));
+        }
+        known(&mut olivia, "a new device", |u| {
+            let here = &u["devices"][0]["key"];
+            u["out"].is_null() && here.is_string() && here != key.as_str()
+        })
+        .await;
+        stands(&mut olivia, &c, "her in it again", open).await;
+        let word = format!("here{round}");
+        say(&olivia, url, &c, &word, "here again");
+        assert_eq!(came(&mut mo, &word).await["content"], "here again");
+        olivia.send(json!({ "area": "chat", "t": "open", "server": url, "channel": c }));
+        olivia
+            .wait("what was written before", |u| {
+                u["t"] == "log"
+                    && u["messages"]
+                        .as_array()
+                        .is_some_and(|all| all.iter().any(|m| m["content"] == "written before"))
+            })
+            .await;
+    }
+}

@@ -101,7 +101,7 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   or in the server's data directory; `SEALED_SHOTS=DIR` keeps pictures); `node e2e/hostile-encrypted.mjs` (5 steps: an encrypted
   channel with a lying layer before one browser: what was not sealed, a channel that is said to be
   another thing, changes that are none, and a log that is lost again and again while somebody new is
-  there); `node e2e/encrypted.mjs` (18 steps: an
+  there); `node e2e/encrypted.mjs` (19 steps: an
   encrypted channel, with four people on six devices: made and let into with the keyboard alone,
   who comes sees nothing from before and who goes nothing from after, a second device, two windows
   of one browser of which the one that led is closed, a page loaded again in the middle of a change,
@@ -824,7 +824,9 @@ participant: text, voice, mute, the microphone test, watching and sharing a scre
 sound's volume, a server restart, a second start; then `tests/look.rs`: formatting, replies,
 mentions, reactions, editing, settings, a second server, the file browser and the soundboard;
 `tests/bots.rs`: a member marked as a bot from its menu, its commands pressed and typed, and what
-arrives at the bot; `tests/sealed.rs`: a conversation on a server from before direct messages were
+arrives at the bot; `tests/encrypted.rs`: encrypted channels, with the program as one person and the core as
+the others, on a server that is set back, loses what happened, deletes the open channel or takes the
+person out while they type (nothing opens, and nothing of it is in another channel); `tests/sealed.rs`: a conversation on a server from before direct messages were
 encrypted and on that server made newer, what goes out of the program read at the other end and
 looked for in the server's directory, ephemeral with a file, an answer to somebody new after the
 connection was lost, and the history after a new start, in German, light and narrow; `tests/camera.rs`: a drawn camera looked at, turned on, seen as a still and

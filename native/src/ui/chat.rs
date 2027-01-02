@@ -14,7 +14,7 @@ use rune::{
     text_input,
 };
 use schatter_core::Seal;
-use schatter_core::wire::{ChannelKind, Message, Request};
+use schatter_core::wire::{ChannelKind, Message, Request, Shut};
 use serde_json::{Value, json};
 
 use super::i18n::{t, tn, tp};
@@ -37,6 +37,23 @@ pub enum Row {
     },
     /// Where the channel begins, or what a conversation between two is.
     Edge(String),
+    /// Where an encrypted channel begins for this device; `alone`: its
+    /// keeper is the only one in it.
+    Begin {
+        alone: bool,
+    },
+    /// What happened in an encrypted channel: who came, who went. Made here,
+    /// and no message of anybody.
+    Happened {
+        key: String,
+        words: String,
+    },
+    /// So many messages from before this device had the channel's keys, the
+    /// first of them `id`.
+    Closed {
+        id: String,
+        n: usize,
+    },
     Day(String),
     Msg(Rc<MsgRow>),
     /// An ephemeral message, among the others where it came.
@@ -53,6 +70,15 @@ impl PartialEq for Row {
         match (self, other) {
             (Row::Older { before: a }, Row::Older { before: b }) => a == b,
             (Row::Edge(a), Row::Edge(b)) | (Row::Day(a), Row::Day(b)) => a == b,
+            (
+                Row::Happened { key, words },
+                Row::Happened {
+                    key: key2,
+                    words: words2,
+                },
+            ) => (key, words) == (key2, words2),
+            (Row::Begin { alone: a }, Row::Begin { alone: b }) => a == b,
+            (Row::Closed { id, n }, Row::Closed { id: id2, n: n2 }) => (id, n) == (id2, n2),
             (Row::Msg(a), Row::Msg(b)) => a.sig == b.sig,
             (Row::Eph(a), Row::Eph(b)) => a.sig == b.sig,
             (Row::Newer { after: a }, Row::Newer { after: b }) => a == b,
@@ -113,8 +139,12 @@ pub struct MsgRow {
     pub verified: bool,
     /// It came in the clear, into a conversation that is sealed.
     pub clear: bool,
-    /// It came sealed and does not open here: there are no words of it.
-    pub shut: bool,
+    /// It came sealed and does not open here: what is said in its place.
+    pub shut: Option<String>,
+    /// Why that is said already, in an encrypted channel.
+    pub shut_why: bool,
+    /// It goes out once its encrypted channel has a key to seal it with.
+    pub waits: bool,
     pub edited: Option<String>,
     pub pending: bool,
     pub failed: Option<String>,
@@ -655,6 +685,11 @@ fn kept_rows(rows: &[Row], messages: &[Message]) -> Option<(usize, usize)> {
             }
             Row::Msg(_) => of += 1,
             Row::Eph(_) | Row::Newer { .. } => return None,
+            // Several messages in one row: it has no place to begin inside it.
+            Row::Closed { id, .. } if from.is_none() && id == first => return None,
+            Row::Closed { n, .. } if from.is_some() => of += n,
+            Row::Closed { .. } => {}
+            Row::Begin { .. } | Row::Happened { .. } => {}
             Row::Older { .. } | Row::Edge(_) | Row::Day(_) => {}
         }
     }
@@ -668,6 +703,23 @@ fn kept_rows(rows: &[Row], messages: &[Message]) -> Option<(usize, usize)> {
     (same && of < messages.len()).then_some((from?, of))
 }
 
+/// Whether the messages of an encrypted channel after the first `of` leave
+/// every line where it stands ([`Row::Happened`]): each is read and no older
+/// than the one before it, by its key and by its time. What else moves a line,
+/// or opens a message, comes with news of its own, and then all rows are made.
+/// That costs 7 to 8 ms for 2000 messages and 200 lines, this way 0.5 ms
+/// (`a_message_that_comes_costs_this_much`).
+fn keep_lines(messages: &[Message], of: usize) -> bool {
+    let read = |m: &Message| m.verified && m.seal == Seal::Open && m.epoch.is_some();
+    let Some(new) = of.checked_sub(1).and_then(|at| messages.get(at..)) else {
+        return false;
+    };
+    new.iter().all(read)
+        && new
+            .windows(2)
+            .all(|m| m[0].epoch <= m[1].epoch && m[0].at <= m[1].at)
+}
+
 /// Stands for the keys of `rows` (`Client::row_key`): the same number, the
 /// same keys. A key is made of the kind of row and its message, which a
 /// row's `sig` covers; a day's is its place or the message after it.
@@ -675,7 +727,11 @@ fn rows_version(rows: &[Row]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for row in rows {
+        let of = |key: &str| text_sig(key);
         match row {
+            Row::Begin { .. } => (1u8, 0),
+            Row::Happened { key, .. } => (6, of(key)),
+            Row::Closed { id, .. } => (7, of(id)),
             Row::Older { .. } => (0u8, 0),
             Row::Edge(_) => (1, 0),
             Row::Day(_) => (2, 0),
@@ -751,6 +807,11 @@ impl Client {
             return;
         }
         self.stash_draft(tx);
+        if let Some(key) = self.active.clone()
+            && let Some(s) = self.server_mut(&key)
+        {
+            s.enc.picked();
+        }
         self.select(channel, tx);
         self.load_draft(tx);
         self.composer.focused = true;
@@ -774,6 +835,26 @@ impl Client {
             .and_then(|st| st.log(&channel))
             .is_some_and(|log| log.loaded);
         let switched = s.selected.as_ref() != Some(&channel);
+        // Of an encrypted one the history comes once the device is in it, and
+        // is asked for again by whatever says so (`enc_looked_at`): once at
+        // a time.
+        let mut ask = !loaded && s.readable(&channel);
+        if schatter_proto::is_enc_channel(&channel) {
+            let name = s.state.as_ref().and_then(|st| st.channel(&channel));
+            match name.map(|c| c.name.clone()) {
+                Some(name) => s.enc.open_name = name,
+                None if switched => s.enc.open_name.clear(),
+                None => {}
+            }
+            let first = format!("first:{channel}:");
+            let asked = |(p, since): &(String, Instant)| {
+                *p == first && since.elapsed() < Duration::from_secs(5)
+            };
+            ask &= !s.paging.as_ref().is_some_and(asked);
+            if ask {
+                s.paging = Some((first, Instant::now()));
+            }
+        }
         s.selected = Some(channel.clone());
         // The direct messages follow the conversation in view; a channel
         // of the server's own is the one to come back to from there.
@@ -786,7 +867,7 @@ impl Client {
         if switched {
             self.trace(|| format!("channel {channel}"));
         }
-        if !loaded {
+        if ask {
             self.send(Cmd::Request {
                 server: key.clone(),
                 request: Request::History {
@@ -1053,6 +1134,7 @@ impl Client {
         };
         s.eph_unseen.remove(&channel);
         s.dm_mentions.remove(&channel);
+        s.enc.was_read(&channel);
         let has_read = s.has("read");
         let Some(state) = &mut s.state else { return };
         let mut send = false;
@@ -1173,7 +1255,9 @@ impl Client {
                         Row::Msg(m) => format!("message {} head={}", m.id, m.head),
                         Row::Day(day) => format!("day {day}"),
                         Row::Older { before } => format!("older {before}"),
-                        Row::Edge(_) => "edge".to_owned(),
+                        Row::Edge(_) | Row::Begin { .. } => "edge".to_owned(),
+                        Row::Happened { words, .. } => format!("happened {words}"),
+                        Row::Closed { n, .. } => format!("closed {n}"),
                         Row::Eph(_) => "ephemeral".to_owned(),
                         Row::Newer { after } => format!("newer {after}"),
                     };
@@ -1218,9 +1302,13 @@ impl Client {
         let c = state.channel(&channel);
         let my_role = state.me.role;
         let acl = s.has("acl");
-        let can_write = !s.timed_out() && (dm || c.is_some_and(|c| c.can("send")));
-        let can_react =
-            s.has("react") && !s.timed_out() && (dm || c.is_some_and(|c| c.can("react")));
+        let can_write = s.writes_in(&channel);
+        let encrypted = schatter_proto::is_enc_channel(&channel);
+        let stands = s.standing(&channel);
+        let can_react = s.has("react")
+            && !s.timed_out()
+            && (dm || c.is_some_and(|c| c.can("react")))
+            && stands.as_ref().is_none_or(|s| s.writes);
         let can_reply = can_write && s.has("reply");
         let can_edit = can_write && s.has("edit");
         let manage = c.is_some_and(|c| c.can("manage_messages"));
@@ -1237,6 +1325,7 @@ impl Client {
         let kept = appended
             .then(|| kept_rows(&self.rows, &log.messages))
             .flatten()
+            .filter(|(_, of)| !encrypted || keep_lines(&log.messages, *of))
             .filter(|_| {
                 // What came in the clear is marked from the moment the
                 // conversation is sealed.
@@ -1246,7 +1335,37 @@ impl Client {
                     && !s.ephemeral.iter().any(|e| e.channel == channel)
             });
         self.more.rows_sealed.set(sealed);
-        if log.more_before
+        // What happened in it, each line before the message it came before.
+        // (Where rows stay, so do the lines: see below for those at the top.)
+        let happened = match &stands {
+            Some(s) if kept.is_none() && s.is != super::encrypted::Is::Closed => {
+                state.lines(&channel)
+            }
+            _ => Vec::new(),
+        };
+        let mut happened = happened
+            .into_iter()
+            .map(|l| {
+                let words = super::encrypted::line_text(state, &l.what);
+                let key = format!("{}-{:?}-{}", l.at, l.epoch, text_sig(&words));
+                (l.after, Row::Happened { key, words })
+            })
+            .peekable();
+        let mut closed: Option<(String, usize)> = None;
+        // Something of an encrypted channel stands between a message and the one
+        // before it: then it begins a group.
+        let mut parted = false;
+        if encrypted && !state.older(&channel) {
+            let closed = stands
+                .as_ref()
+                .is_some_and(|s| s.is == super::encrypted::Is::Closed);
+            if log.loaded && !closed {
+                let e = state.encrypted(&channel);
+                rows.push(Row::Begin {
+                    alone: e.is_some_and(|e| e.keeper && e.readers.len() == 1),
+                });
+            }
+        } else if log.more_before
             && let Some(oldest) = log.messages.first()
         {
             rows.push(Row::Older { before: oldest.seq });
@@ -1269,6 +1388,12 @@ impl Client {
                     &[("name", &c.map(|c| cut(&c.name, 64)).unwrap_or_default())],
                 )
             }));
+        }
+        // Those before the first message there is: gone with it where older ones
+        // are missing, as of any other message that is not there.
+        if let Some((from, _)) = kept.filter(|_| !log.more_before) {
+            let top = self.rows[..from].iter();
+            rows.extend(top.filter(|r| matches!(r, Row::Happened { .. })).cloned());
         }
         // Who the shown messages are from and mention, by name.
         let rank = |user: &str| state.members.get(user).map(|m| m.role);
@@ -1294,7 +1419,7 @@ impl Client {
             .map(|(_, m)| (Cow::Borrowed(m), None))
             .chain(pending.iter().map(|p| {
                 (
-                    Cow::Owned(pending_message(p, &channel, &me, sealed)),
+                    Cow::Owned(pending_message(p, &channel, &me, sealed || encrypted)),
                     Some(p),
                 )
             }))
@@ -1324,6 +1449,22 @@ impl Client {
                     .and_then(|at| log.messages.get(at))
                     .map(|m| (m.author.as_str(), m.at, time::day_key(m.at)));
             }
+            if m.shut == Some(Shut::NoKey) {
+                // One line stands for all of them in a row.
+                if let Some((_, n)) = &mut closed {
+                    *n += 1;
+                    continue;
+                }
+                closed = Some((m.id.clone(), 1));
+            } else if let Some((id, n)) = closed.take() {
+                built.push(Row::Closed { id, n });
+            }
+            while happened.peek().is_some_and(|(after, _)| *after < m.seq) {
+                if let Some((_, line)) = happened.next() {
+                    built.push(line);
+                    parted = true;
+                }
+            }
             // Ephemeral messages stand where they came, by the server's clock.
             while pend.is_none() && ephs.peek().is_some_and(|(at, _)| *at <= m.at) {
                 if let Some((_, e)) = ephs.next() {
@@ -1336,13 +1477,19 @@ impl Client {
                 built.push(Row::Day(time::day(m.at)));
                 last = None;
             }
+            if closed.is_some() {
+                last = Some((&m.author, m.at, day));
+                parted = true;
+                continue;
+            }
             let meta: Value = m
                 .meta
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or(Value::Null);
             let replies = meta.get("re").and_then(Value::as_str).is_some();
-            let head = starts_group(last.map(|(a, at, _)| (a, at)), &m.author, m.at, replies);
+            let head = std::mem::take(&mut parted)
+                || starts_group(last.map(|(a, at, _)| (a, at)), &m.author, m.at, replies);
             last = Some((&m.author, m.at, day));
             if !state.members.contains_key(&m.author) && !s.asked_names.contains(&m.author) {
                 unknown.push(m.author.clone());
@@ -1374,7 +1521,7 @@ impl Client {
                     Some(Some(o)) if o.seal == Seal::Shut => format!(
                         "{}: {}",
                         cut(&state.name_of(&o.author), 64),
-                        t("chat.sealed.shut")
+                        super::encrypted::shut_text(o.shut)
                     ),
                     Some(Some(o)) => {
                         let blocks = self
@@ -1443,7 +1590,16 @@ impl Client {
                 text: text_sig(&shown),
                 verified: m.verified || pend.is_some(),
                 clear: sealed && m.seal == Seal::Plain,
-                shut: m.seal == Seal::Shut,
+                shut: (m.seal == Seal::Shut).then(|| super::encrypted::shut_text(m.shut)),
+                shut_why: m.shut.is_some(),
+                waits: pend.is_some_and(|p| {
+                    encrypted
+                        && p.failed.is_none()
+                        && (stands
+                            .as_ref()
+                            .is_none_or(|s| s.is != super::encrypted::Is::Open)
+                            || p.at.elapsed() > super::SEND_WITHIN)
+                }),
                 edited: m
                     .edit
                     .as_ref()
@@ -1503,6 +1659,10 @@ impl Client {
             };
             built.push(Row::Msg(Rc::new(row)));
         }
+        if let Some((id, n)) = closed {
+            built.push(Row::Closed { id, n });
+        }
+        built.extend(happened.map(|(_, line)| line));
         built.extend(ephs.map(|(_, e)| Row::Eph(Rc::new(e))));
         // The mark of a message jumped to fades from when its row is first
         // there, however long the server took to send it.
@@ -1628,10 +1788,20 @@ impl Client {
         let Some((key, channel)) = self.rows_for.clone() else {
             return false;
         };
+        // An encrypted channel that went or closed since the line was drawn:
+        // what stands in it stays there.
+        if schatter_proto::is_enc_channel(&channel)
+            && !self.server(&key).is_some_and(|s| s.writes_in(&channel))
+        {
+            return false;
+        }
         if let Some(id) = self.editing.clone() {
             let text = self.resolve_mentions(text.trim());
             if text.is_empty() {
                 return false;
+            }
+            if let Some(s) = self.server_mut(&key) {
+                s.enc.editing(&channel, &id, &text);
             }
             let meta = self
                 .server(&key)
@@ -1891,7 +2061,14 @@ impl Client {
             .collect();
         // As the web client decides it: where the server has access lists
         // the channel's own `mention_everyone`, else whoever moderates.
-        let everyone = if s.has("acl") {
+        let encrypted = s
+            .selected
+            .as_deref()
+            .filter(|c| schatter_proto::is_enc_channel(c));
+        let everyone = if let Some(channel) = encrypted {
+            // There the server cannot check it: each client does.
+            s.calls_all(channel)
+        } else if s.has("acl") {
             s.selected
                 .as_ref()
                 .and_then(|c| state.channel(c))
@@ -2218,7 +2395,10 @@ impl Client {
                 state.clear_log(channel);
             }
         }
-        if !in_log {
+        // Of an encrypted channel that is gone, or not listed yet, nothing is
+        // asked: what is open then says how it stands.
+        let readable = self.server(key).is_some_and(|s| s.readable(channel));
+        if !in_log && readable {
             if let Some(s) = self.server_mut(key) {
                 s.jumping = Some((channel.to_owned(), id.to_owned()));
             }
@@ -2251,6 +2431,9 @@ impl Client {
             && let Some(state) = &mut s.state
         {
             state.clear_log(channel);
+        }
+        if !self.server(key).is_some_and(|s| s.readable(channel)) {
+            return self.select(channel.to_owned(), tx);
         }
         self.send(Cmd::Request {
             server: key.to_owned(),
@@ -2487,8 +2670,10 @@ impl Client {
         };
         let dm = s.dm_peer(channel).is_some();
         let c = state.channel(channel);
-        let can_send = !s.timed_out() && (dm || c.is_some_and(|c| c.can("send")));
-        if self.eph {
+        let can_send = s.writes_in(channel);
+        if schatter_proto::is_enc_channel(channel) {
+            false
+        } else if self.eph {
             state.server.limits.eph_files > 0
                 && !state.is_guest()
                 && (dm || c.is_some_and(|c| c.can("attach")))
@@ -2505,6 +2690,11 @@ impl Client {
     /// picture alone, are attached, as on the web (`onPaste`); anything
     /// else is the field's to take as text.
     fn pasted(&mut self, content: &rune::ClipboardContent, tx: &mut Tx) -> bool {
+        let image = content.text().is_empty() && content.image().is_some();
+        if self.in_encrypted() && (image || !content.files().is_empty()) {
+            self.say_notice(t("encrypted.noFiles"));
+            return true;
+        }
         if !self.may_attach() {
             return false;
         }
@@ -2539,6 +2729,13 @@ impl Client {
         true
     }
 
+    /// Whether the channel on screen is an encrypted one, which takes no files
+    /// yet.
+    fn in_encrypted(&self) -> bool {
+        let shown = self.rows_for.as_ref();
+        shown.is_some_and(|(_, c)| schatter_proto::is_enc_channel(c))
+    }
+
     fn pick_files(&mut self, tx: &mut Tx) {
         tx.open_files(
             rune::FileDialogOptions::default(),
@@ -2561,7 +2758,9 @@ impl Client {
         // a game that is on.
         let guest = self.server(&key).is_some_and(|s| s.is_guest());
         let playing = self.play.is_some() || self.waiting.is_some();
-        let games = (!guest || playing).then(|| self.games_button(&key, cx));
+        // Nor is there one in an encrypted channel yet.
+        let encrypted = self.in_encrypted();
+        let games = (!guest && !encrypted || playing).then(|| self.games_button(&key, cx));
         let Some(s) = self.server(&key) else {
             return el();
         };
@@ -2575,7 +2774,7 @@ impl Client {
             (None, Some(c)) => (cut(&c.name, 64), cut(&c.topic, 200)),
             _ => (String::new(), String::new()),
         };
-        let can_send = !s.timed_out() && (dm_peer.is_some() || c.is_some_and(|c| c.can("send")));
+        let can_send = s.writes_in(&channel);
         let can_attach = self.may_attach();
         let timed_out = state.me.muted_until.filter(|_| s.timed_out());
         let voice = c.is_some_and(|c| c.kind == ChannelKind::Voice);
@@ -2604,6 +2803,8 @@ impl Client {
                     .child(if voice {
                         // `.voice-glyph`: the speaker, where "#" stands.
                         icon("speaker", 16.0, th.text_3).mr(S1)
+                    } else if encrypted {
+                        super::encrypted::lock(16.0, th).mr(S1)
                     } else {
                         text(if dm_peer.is_some() { "@" } else { "#" })
                             .font(weight(TEXT_M, MEDIUM))
@@ -2670,6 +2871,30 @@ impl Client {
                     .child(icon(name, 16.0, colour))
                     .child(parts::small(label, colour).nowrap())
                     .on_press_tx(move |s: &mut Client, tx| s.card_from_chat(&peer, tx))
+            }))
+            // What is written here is sealed, and the way to who can read it.
+            .children(encrypted.then(|| {
+                let (k, c) = (key.clone(), channel.clone());
+                row()
+                    .key("chat-enc-seal")
+                    .center_y()
+                    .gap(S1)
+                    .px(S2)
+                    .py(S1)
+                    .radius(RADIUS_XS)
+                    .hover_fill(th.fill_hover)
+                    .cursor(Cursor::Pointer)
+                    .has_popup(rune::HasPopup::Dialog)
+                    .reachable()
+                    .named(format!(
+                        "{}. {}",
+                        t("chat.sealed.on"),
+                        t("encrypted.readers")
+                    ))
+                    .help(t("encrypted.readers"))
+                    .child(icon("lock", 16.0, th.accent))
+                    .child(parts::small(t("chat.sealed.on"), th.accent).nowrap())
+                    .on_press_tx(move |s: &mut Client, tx| s.open_readers(&k, &c, tx))
             }))
             .child(self.inbox_button(cx))
             // No games in a voice channel, as on the web.
@@ -2771,6 +2996,8 @@ impl Client {
             .on_drop_files(move |s: &mut Client, paths: &[std::path::PathBuf], tx| {
                 if can_attach {
                     s.attach(paths.to_vec(), tx);
+                } else if encrypted && !s.keep_identities_back(paths.to_vec(), tx).is_empty() {
+                    s.say_notice(t("encrypted.noFiles"));
                 }
             })
             .child(header)
@@ -2792,7 +3019,9 @@ impl Client {
     fn row_key(&self, i: usize) -> String {
         match self.rows.get(i) {
             Some(Row::Older { .. }) => "chat-older".into(),
-            Some(Row::Edge(_)) => "chat-edge".into(),
+            Some(Row::Edge(_) | Row::Begin { .. }) => "chat-edge".into(),
+            Some(Row::Happened { key, .. }) => format!("chat-happened-{key}"),
+            Some(Row::Closed { id, .. }) => format!("chat-closed-{id}"),
             // A day can stand in the list twice (around an ephemeral
             // message): it is told by the message it stands above.
             Some(Row::Day(_)) => match self.rows.get(i + 1) {
@@ -2821,6 +3050,24 @@ impl Client {
                 .child(quiet(t("chat.loading"))),
             Some(Row::Edge(label)) => row().w_full().px(S5).pt(S5).pb(S4).justify_center().child(
                 quiet(label.clone())
+                    .wrap()
+                    .shrink()
+                    .align(rune::Align::Center),
+            ),
+            Some(Row::Begin { .. }) => match &self.rows_for {
+                Some((key, channel)) => self.begin_view(key, channel),
+                None => el(),
+            },
+            Some(Row::Happened { words, .. }) => {
+                row().w_full().px(S5).py(S2).justify_center().child(
+                    quiet(words.clone())
+                        .wrap()
+                        .shrink()
+                        .align(rune::Align::Center),
+                )
+            }
+            Some(Row::Closed { n, .. }) => row().w_full().px(S5).py(S2).justify_center().child(
+                quiet(tn("encrypted.before", *n as i64, &[]))
                     .wrap()
                     .shrink()
                     .align(rune::Align::Center),
@@ -3059,8 +3306,16 @@ impl Client {
                 th,
             ));
         }
+        let stands = self.server(key).and_then(|s| s.standing(channel));
+        footer = footer.children(
+            stands
+                .as_ref()
+                .and_then(|stands| self.standing_view(key, channel, stands)),
+        );
         if !can_send {
-            return footer.child(parts::hint(t("chat.readOnly"), th));
+            // Why an encrypted one cannot be written in was just said.
+            let said = stands.as_ref().is_some_and(|s| !s.writes);
+            return footer.children((!said).then(|| parts::hint(t("chat.readOnly"), th)));
         }
         // "Message #general", as the web client says it.
         let placeholder = if self.eph {
@@ -3080,7 +3335,9 @@ impl Client {
                 .map_or_else(String::new, |(_, k)| t(k));
             Some(
                 mode_bar(
-                    t(if seals == Some(true) {
+                    t(if stands.is_some() {
+                        "encrypted.eph"
+                    } else if seals == Some(true) {
                         "chat.eph.modeSealed"
                     } else if dm {
                         "chat.eph.modeDm"
@@ -3538,7 +3795,8 @@ impl MsgRow {
         // them, where writing them all out for every row took longer than
         // everything else about it.
         self.text.hash(&mut h);
-        (self.verified, self.clear, self.shut).hash(&mut h);
+        (self.verified, self.clear, self.waits).hash(&mut h);
+        self.shut.hash(&mut h);
         self.edited.hash(&mut h);
         self.pending.hash(&mut h);
         self.failed.hash(&mut h);
@@ -3643,7 +3901,9 @@ impl Client {
             text: text_sig(&shown),
             verified: true,
             clear: state.seals(&e.channel) == Some(true) && e.seal == Seal::Plain,
-            shut: e.seal == Seal::Shut,
+            shut: (e.seal == Seal::Shut).then(|| t("chat.sealed.shut")),
+            shut_why: schatter_proto::is_enc_channel(&e.channel),
+            waits: false,
             edited: None,
             pending: false,
             failed: None,
@@ -3822,6 +4082,7 @@ impl Client {
             s.ephemeral.remove(0);
         }
         let seal = match s.state.as_ref().and_then(|st| st.seals(channel)) {
+            _ if schatter_proto::is_enc_channel(channel) => Seal::Open,
             Some(true) => Seal::Open,
             _ => Seal::Plain,
         };
@@ -4017,8 +4278,8 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
         );
     }
     let mut body = col().grow(1.0).min_w(0.0).child(head);
-    if e.m.shut {
-        body = body.child(shut_line(&id, th.text_3));
+    if let Some(words) = &e.m.shut {
+        body = body.child(shut_line(&e.m, words, th.text_3));
     } else if !e.m.blocks.is_empty() {
         body = body.child(super::rich::blocks(&e.m, th));
     }
@@ -4370,14 +4631,17 @@ pub fn size_gb(n: u64) -> String {
 
 /// What stands in the place of a message that does not open here: never
 /// what came instead of its text.
-fn shut_line(id: &str, colour: Color) -> El {
-    row()
-        .key(format!("chat-shut-{id}"))
+fn shut_line(m: &MsgRow, words: &str, colour: Color) -> El {
+    let line = row()
+        .key(format!("chat-shut-{}", m.id))
         .center_y()
         .gap(S1)
-        .help(t("chat.sealed.shutWhy"))
         .child(icon("lock", 14.0, colour))
-        .child(parts::small(t("chat.sealed.shut"), colour).wrap().shrink())
+        .child(parts::small(words.to_owned(), colour).wrap().shrink());
+    match m.shut_why {
+        true => line,
+        false => line.help(t("chat.sealed.shutWhy")),
+    }
 }
 
 /// What the time in the gutter says when the pointer rests on it: the
@@ -4590,8 +4854,8 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
                 }),
         );
     } else {
-        let mut said = col().child(if m.shut {
-            shut_line(&m.id, quiet)
+        let mut said = col().child(if let Some(words) = &m.shut {
+            shut_line(&m, words, quiet)
         } else {
             super::rich::blocks(&m, th)
         });
@@ -4670,6 +4934,14 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
             );
         }
         body = body.child(chips);
+    }
+    if m.waits {
+        body = body.child(
+            parts::small(t("encrypted.sendWait"), th.text_3)
+                .wrap()
+                .role("status")
+                .key(format!("chat-waits-{}", m.id)),
+        );
     }
     // A message whose signature failed, or that was not sent, says so last.
     if !m.verified {
@@ -5369,6 +5641,25 @@ mod tests {
             })));
             assert_eq!(kept_rows(&waiting, &log), None);
         }
+        // In an encrypted channel: lines and closed messages in between.
+        let line = |key: &str| Row::Happened {
+            key: key.into(),
+            words: String::new(),
+        };
+        let closed = |id: &str, n| Row::Closed { id: id.into(), n };
+        let begin = Row::Begin { alone: false };
+        let mixed = vec![
+            begin,
+            line("1"),
+            row("a"),
+            closed("b", 2),
+            line("2"),
+            row("d"),
+        ];
+        assert_eq!(kept_rows(&mixed, &log), Some((3, 4)));
+        assert_eq!(kept_rows(&mixed, &log[1..]), None);
+        assert_eq!(kept_rows(&mixed, &log[2..]), None);
+        assert_eq!(kept_rows(&mixed, &log[3..]), Some((6, 1)));
         // Newer ones are missing, or the rows end in something else.
         let mut newer = rows.clone();
         newer.push(Row::Newer { after: 2 });

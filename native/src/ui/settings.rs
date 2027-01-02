@@ -50,6 +50,9 @@ pub struct SettingsDialog {
     /// refused, the identity exported or imported), said where it was
     /// done, not behind the dialog.
     pub note: Option<Note>,
+    /// One of one's own devices, by server and key, that is asked about
+    /// whether it is to go.
+    pub device: Option<(Key, String)>,
 }
 
 /// A line in the profile under what it is about.
@@ -82,6 +85,7 @@ impl SettingsDialog {
             open_select: None,
             unusable: None,
             note: None,
+            device: None,
         }
     }
 }
@@ -1141,6 +1145,7 @@ impl Client {
                     .children(note(NoteAbout::Identity))
                     .children(self.keeping_view()),
             )
+            .children(self.devices_sections(d.device.as_ref()))
     }
 
     /// A `.select`: the chosen one of `options` (value, words) in a box
@@ -3371,6 +3376,7 @@ mod tests {
             open_select: None,
             unusable: None,
             note: None,
+            device: None,
         };
         let note = |about, error, text: &str| Note {
             about,

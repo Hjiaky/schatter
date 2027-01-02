@@ -19,8 +19,8 @@
     <p class="error-text" role="alert" data-testid="own-trouble">{t(conn.enc.trouble === 'lacks' ? 'encrypted.cannot' : conn.enc.trouble === 'storage' ? 'encrypted.cannotStore' : 'encrypted.cannotEnded')}</p>
   {/if}
   {#if conn.deviceOut === 'full'}<p class="error-text" role="alert" data-testid="own-full">{t('encrypted.ownFull', { count: MAX_OWN })}</p>{/if}
-  {#if conn.deviceOut === 'removed'}
-    <p class="error-text" role="alert" data-testid="own-gone">{t('encrypted.ownGone')}</p>
+  {#if conn.deviceOut === 'removed' || conn.deviceOut === 'copied'}
+    <p class="error-text" role="alert" data-testid="own-gone">{t(conn.deviceOut === 'copied' ? 'encrypted.copied' : 'encrypted.ownGone')}</p>
     <div><button class="btn" data-testid="own-again" onclick={() => conn.addDevice()}>{t('encrypted.ownAgain')}</button></div>
   {/if}
   <ul>

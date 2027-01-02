@@ -370,6 +370,31 @@ class EncryptedTest {
         assertEquals(Harboured.ID, pressed("forget").text("channel"))
     }
 
+    /** Taken back, or copied, and the app started again: the server lists none of them, and nobody is left waiting for it. */
+    @Test
+    fun aPhoneThatIsNoDeviceAnyMoreSaysSoWhereItsChannelsWere() {
+        start(state = Harboured.state(Harboured.known(Harboured.channel("""{"is":"waiting","keeper":false}"""), devices = "", out = "removed"), row = false))
+        noField()
+        assertTrue(there(t("encrypted.ownGone")))
+        assertFalse(there(t("encrypted.waiting")))
+        compose.runOnIdle { app.nav.drawer = Nav.Drawer.NAV }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("encrypted-removed").assertCountEquals(1)
+        // In use a second time it says that, and not that somebody removed it.
+        tell(Harboured.state(Harboured.known(Harboured.channel(), devices = "", out = "copied"), row = false))
+        assertTrue(there(t("encrypted.copied")))
+        assertFalse(there(t("encrypted.ownGone")))
+        compose.onAllNodesWithTag("encrypted-removed").assertCountEquals(1)
+        tell(Harboured.state(Harboured.known(Harboured.channel(), out = "copied")))
+        compose.runOnIdle { app.nav.drawer = Nav.Drawer.NONE }
+        noField()
+        assertTrue(there(t("encrypted.copied")))
+        // Used again, the word goes.
+        tell(Harboured.state(Harboured.known(Harboured.channel())))
+        compose.onAllNodesWithTag("encrypted-removed").assertCountEquals(0)
+        field()
+    }
+
     @Test
     fun aNewDeviceIsSaidUntilItIsPutAwayAndAnOldOneRemoved() {
         start()

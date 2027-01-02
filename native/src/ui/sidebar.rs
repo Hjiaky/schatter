@@ -215,6 +215,7 @@ impl Client {
             list = list.child(col().px(S2).py(S1).child(small(away, th.danger).wrap()));
         }
         let Some(state) = &s.state else { return list };
+        list = list.children(self.missing_view(s));
         let selected = s.selected.clone();
         let can_manage = s.can_manage();
         let marks = s.marks_guests();
@@ -287,17 +288,21 @@ impl Client {
         }));
         for (id, name, restricted, mentions, unread, open) in text {
             let active = selected.as_deref() == Some(id.as_str());
+            // The lock stands for an encrypted channel alone, by its id: whatever
+            // else a server says of a channel looks otherwise.
+            let sign = if schatter_proto::is_enc_channel(&id) {
+                super::encrypted::lock(16.0, th).label(t("encrypted.lock"))
+            } else {
+                icon(if restricted { "eye-off" } else { "hash" }, 16.0, th.text_3)
+            };
             let mut row = self
                 .channel_row(key, &id, active, cx)
-                .child(icon(
-                    if restricted { "lock" } else { "hash" },
-                    16.0,
-                    th.text_3,
-                ))
+                .child(sign)
                 .child(row_name(name, active || unread, th))
                 .children(open.then(|| guests_mark(th)));
             if mentions > 0 {
-                row = row.child(parts::mentions(mentions, th));
+                let more = s.more_mentions(&id);
+                row = row.child(parts::mentions_of(mentions, more, th));
             } else if unread && !active {
                 row = row.child(parts::dot(th));
             }
@@ -523,7 +528,15 @@ impl Client {
         );
         let connected = s.status == ConnStatus::Online;
         let can_manage = connected && s.can_manage();
-        if connected && !voice && s.has("files") && c.can("manage_messages") {
+        let encrypted = schatter_proto::is_enc_channel(channel);
+        if encrypted {
+            let (k, id) = (k.clone(), id.clone());
+            out.push(
+                item("readers", t("encrypted.readers"), false)
+                    .on_press_tx(move |s: &mut Client, tx| s.open_readers(&k, &id, tx)),
+            );
+        }
+        if connected && !voice && !encrypted && s.has("files") && c.can("manage_messages") {
             let (k, id) = (k.clone(), id.clone());
             out.push(item("files", t("sidebar.menu.files"), false).on_press_tx(
                 move |s: &mut Client, tx| {

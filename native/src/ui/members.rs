@@ -1414,7 +1414,7 @@ impl Client {
         let several = self.servers.len() > 1;
         let mut list = col().gap(S2).w(420.0);
         let mut any = false;
-        for news in self.case_news() {
+        for news in self.fresh_devices().into_iter().chain(self.case_news()) {
             any = true;
             list = list.child(news);
         }

@@ -206,7 +206,7 @@ export default {
   'native.identity.made': 'Eine neue Identität ist aufbewahrt, Schlüssel {short}. Wähle sie beim Hinzufügen eines Servers oder mit „Hier verwenden“.',
   'native.identity.removeTitle': '„{name}“ vergessen?',
   'native.identity.removeBody':
-    'Schlüssel {short}. Ihre Server werden von nun an als {first} betreten. Ohne exportierte Datei lässt sie sich nicht zurückholen.',
+    'Schlüssel {short}. Ihre Server werden von nun an als {first} betreten. Ohne exportierte Datei lässt sie sich nicht zurückholen. Was sie in verschlüsselten Kanälen lesen konnte, ist auf diesem Computer dann endgültig weg, auch mit einer solchen Datei.',
   'native.identity.servers_one': 'auf {count} Server',
   'native.identity.servers_other': 'auf {count} Servern',
   'native.identity.here': 'Hier in Verwendung',
@@ -224,4 +224,11 @@ export default {
     'Es gibt kein Konto und kein Passwort. Du bist ein <key>Schlüssel</key> auf diesem Gerät, einer je Identität: Server, die denselben Schlüssel sehen, wissen, dass es dieselbe Person ist. Um auf einem anderen Gerät dieselbe Person zu sein, exportiere sie hier und importiere sie dort. Wer die Datei hat, kann du sein, also bewahre sie sicher auf.',
   'native.identity.chosenNotOpened':
     'Die für diesen Server gewählte Identität ließ sich nicht öffnen. An ihrer Stelle geht keine andere hin: Öffne sie wieder, oder wähle in den Einstellungen eine andere für diesen Server.',
+  // Why there are no encrypted channels here; the rest of their words is the web client's.
+  'native.encrypted.locked':
+    'Verschlüsselte Kanäle gehen hier nicht auf: Der Schlüsselbund des Systems verschließt ihre Schlüssel und hat sie nicht herausgegeben. Entsperre ihn, und starte das Programm neu. Alles andere geht wie sonst.',
+  'native.encrypted.inUse':
+    'Verschlüsselte Kanäle gehen hier nicht auf: Ein anderes Programm hat ihre Schlüssel offen. Schließ es, und starte dieses neu. Alles andere geht wie sonst.',
+  'native.encrypted.storage':
+    'Verschlüsselte Kanäle gehen hier nicht auf: Ihre Schlüssel lassen sich nicht auf die Festplatte dieses Computers schreiben. Schaff etwas Platz, und starte das Programm neu. Alles andere geht wie sonst.',
 };
