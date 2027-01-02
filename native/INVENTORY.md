@@ -126,6 +126,11 @@ Closed since (channel permissions, settings, terms; each with a test):
   system can be asked (X11, Windows), can be the key to talk; the Screen
   page lists the programs whose sound a share carries; under 640 points the
   settings put their pages above what they hold, three to a row.
+- How loud the person is the gate learns by the web client's rule (one file of
+  numbers tests both, `crates/gate/src/rule.txt`), but for one thing: the web's
+  also lowers the level for a quiet microphone. There the browser's automatic
+  gain made such a microphone heard, and would be missed; here nothing did, and
+  whoever only listens would let in the next room.
 - A term's explanation opens by Tab and by a press (Return and Space too),
   closes with Escape, and stands above the term where there is no room
   below; the term is underlined in dashes.

@@ -240,6 +240,14 @@ pub extern "system" fn Java_de_schatter_android_core_Native_mic(
     }
 }
 
+/// The microphone is another one from here on.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_schatter_android_core_Native_newMic(_: JNIEnv, _: JClass) {
+    if let Some(engine) = engine() {
+        quietly((), || engine.sound.new_mic());
+    }
+}
+
 /// Fills `out`, 20 ms of two channels, with what is to be heard.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_de_schatter_android_core_Native_speaker(

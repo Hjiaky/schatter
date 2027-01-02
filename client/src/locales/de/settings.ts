@@ -128,10 +128,10 @@ const de: Record<keyof typeof en, string> = {
   'settings.voice.openHint': 'Das Mikrofon bleibt offen: Andere hören alles, auch wenn du still bist.',
   'settings.voice.gate': 'Mikrofon öffnen ab',
   'settings.voice.gateTip':
-    'Wie laut ein Geräusch sein muss, bevor andere es hören, in Dezibel: -70 ist sehr leise, -10 ist laut. Erhöhe den Wert, wenn deine Tastatur oder dein Atmen durchkommt. Senke ihn, wenn der Anfang deiner Wörter abgeschnitten wird.',
+    'Wie laut ein Geräusch sein muss, bevor andere es hören, in Dezibel: -70 ist sehr leise, -10 ist laut. Erhöhe den Wert, wenn deine Tastatur oder dein Atmen durchkommt. Senke ihn, wenn der Anfang deiner Wörter abgeschnitten wird oder andere dich nicht hören, weil dein Mikrofon sehr leise ist. Sobald Schatter gehört hat, wie laut du bist, verschiebt es diese Grenze von selbst etwas, damit viel leisere Stimmen draußen bleiben.',
   'settings.voice.levelIdle': 'Starte den Test oder tritt einem Sprachkanal bei, um hier deinen Pegel zu sehen.',
   'settings.voice.levelVoice':
-    'Sprich: Der Balken sollte über den Regler hinausgehen und die Farbe wechseln. Tippen kann auch über den Regler kommen, aber nur eine Stimme hält das Mikrofon offen.',
+    'Sprich: Der Balken sollte über den Regler hinausgehen und die Farbe wechseln. Reicht er nicht heran, senke den Regler. Tippen kann auch über den Regler kommen, aber nur eine Stimme, die nicht viel leiser ist als deine, hält das Mikrofon offen.',
   'settings.voice.levelNoise':
     'Sprich: Der Balken sollte über den Regler hinausgehen. Sei still: Er sollte links davon bleiben. Dieser Browser kann eine Stimme nicht von Geräuschen unterscheiden, deshalb öffnet alles Lautere das Mikrofon.',
   'settings.voice.noGate':

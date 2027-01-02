@@ -68,7 +68,7 @@ class PhoneVoice(
         sound.onNoMic = { scope.launch { if (live) remark(if (hasMicrophone()) "voice.media.inUse" else "voice.media.noDevice") } }
         scope.launch { core.call.collect(::follow) }
         scope.launch {
-            settings.map { MicSettings(it.echoCancellation, it.noiseSuppression, it.autoGainControl) }.distinctUntilChanged().collect { sound.settings = it }
+            settings.map { MicSettings(it.echoCancellation, it.noiseSuppression) }.distinctUntilChanged().collect { sound.settings = it }
         }
         scope.launch { routes.collect { atEar() } }
     }

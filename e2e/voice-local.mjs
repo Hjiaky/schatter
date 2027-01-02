@@ -95,6 +95,34 @@ try {
   if ((await liveMics(olivia)) !== 0) throw new Error(`${await liveMics(olivia)} microphone(s) still on after leaving during a device change`);
   step('a microphone fetched for a device change is stopped when the call ends meanwhile (R18-1)');
 
+  // The browser raises a quiet voice only where the gate does not judge how loud it is. What is
+  // switched takes effect in the call, though the microphone before runs until the new one is there.
+  const mic = () => olivia.evaluate(() => window.__schatter.voice.stream.getAudioTracks()[0].getSettings());
+  const becomes = (what, key, on) => waitFor(what, async () => (await mic())[key] === on);
+  const choose = (data) =>
+    olivia.evaluate((data) => {
+      Object.assign(window.__schatter.settings.data, data);
+      window.__schatter.voice.applyGate();
+    }, data);
+  await joinVoice(olivia);
+  await becomes('a microphone as it is, for the gate', 'autoGainControl', false);
+  await choose({ mode: 'open' });
+  await becomes("the browser's gain with the microphone always open", 'autoGainControl', true);
+  await choose({ mode: 'vad' });
+  await becomes('a microphone as it is again', 'autoGainControl', false);
+  await choose({ mode: 'ptt' });
+  await becomes("the browser's gain with a key to talk", 'autoGainControl', true);
+  await choose({ autoGainControl: false });
+  await becomes('no gain when it is switched off', 'autoGainControl', false);
+  await choose({ mode: 'vad', autoGainControl: true });
+  await olivia.evaluate(() => ((window.__schatter.settings.data.noiseSuppression = false), window.__schatter.voice.refreshInput()));
+  await becomes('no noise suppression when it is switched off', 'noiseSuppression', false);
+  await olivia.evaluate(() => ((window.__schatter.settings.data.noiseSuppression = true), window.__schatter.voice.refreshInput()));
+  await becomes('noise suppression again', 'noiseSuppression', true);
+  if ((await liveMics(olivia)) !== 1) throw new Error(`${await liveMics(olivia)} microphones on after switching`);
+  await leaveVoice(olivia);
+  step("the browser's gain follows the way of talking, in the call");
+
   // R18-1 (V5 case d): replaceTrack fails while in the call.
   await joinVoice(olivia);
   const inCall = await liveMics(olivia);
@@ -180,6 +208,58 @@ try {
   );
   step('a microphone that ends mid-call is fetched again, and the person is told (R18-7)');
 
+  // A new microphone goes away while it is being put in, before anything listens for that.
+  const fetchedBefore = await olivia.evaluate(async () => {
+    const v = window.__schatter.voice;
+    v.notice = null;
+    const real = RTCRtpSender.prototype.replaceTrack;
+    RTCRtpSender.prototype.replaceTrack = async function (t) {
+      RTCRtpSender.prototype.replaceTrack = real;
+      await real.call(this, t);
+      window.__mics.at(-1).stop();
+    };
+    const n = window.__mics.length;
+    await v.refreshInput();
+    return n;
+  });
+  await waitFor('a microphone that runs in place of one that ended', () =>
+    olivia.evaluate((n) => {
+      const track = window.__schatter.voice.stream?.getAudioTracks()[0];
+      return window.__mics.length === n + 2 && track === window.__mics.at(-1) && track.readyState === 'live';
+    }, fetchedBefore),
+  );
+  if (!(await olivia.evaluate(() => window.__schatter.voice.notice))) throw new Error('a microphone that went away at once was fetched again without a word');
+  if ((await liveMics(olivia)) !== 1) throw new Error(`${await liveMics(olivia)} microphones on after one that ended at once`);
+  await leaveVoice(olivia);
+  step('a microphone that ends while it is put in is fetched again, and the person is told');
+
+  // The automatic level switched while the call is being joined, its microphone on its way.
+  await choose({ mode: 'open', autoGainControl: true });
+  await olivia.evaluate(() => {
+    const real = navigator.mediaDevices.getUserMedia;
+    window.__fetching = false;
+    navigator.mediaDevices.getUserMedia = async (c) => {
+      navigator.mediaDevices.getUserMedia = real;
+      window.__fetching = true;
+      const s = await real(c);
+      await new Promise((r) => (window.__handOver = r));
+      return s;
+    };
+  });
+  await olivia.getByTestId('channel-Lounge').dblclick();
+  await waitFor('the microphone on its way', () => olivia.evaluate(() => window.__fetching && !!window.__handOver));
+  await olivia.evaluate(() => {
+    window.__schatter.settings.data.autoGainControl = false;
+    return window.__schatter.voice.refreshInput();
+  });
+  await olivia.evaluate(() => window.__handOver());
+  await connected(olivia);
+  await becomes('the level as it was chosen while joining', 'autoGainControl', false);
+  if ((await liveMics(olivia)) !== 1) throw new Error(`${await liveMics(olivia)} microphones on after switching while joining`);
+  await choose({ mode: 'vad', autoGainControl: true });
+  await becomes('a microphone for the gate again', 'autoGainControl', false);
+  step('the automatic level switched while joining is taken');
+
   // R18-3: the desktop app's share sound, set up for a capture the call no longer wants.
   const share = await olivia.evaluate(async () => {
     const calls = [];
@@ -232,6 +312,24 @@ try {
     return v.includes('#invite=') ? v : null;
   });
   await olivia.keyboard.press('Escape');
+  // Without its voice detector, or without the gate, nothing of ours raises a quiet voice.
+  for (const what of ['voice detector', 'gate']) {
+    const without = await browser.newContext();
+    await trackMics(without);
+    if (what === 'gate') await without.addInitScript(() => (AudioWorklet.prototype.addModule = () => Promise.reject(new Error('test'))));
+    else await without.route('**/*.wasm', (route) => route.abort());
+    const page = await enter(without, `No ${what}`, invite);
+    await page.evaluate(() => window.__schatter.voice.startTest());
+    await waitFor(`the browser's gain without a ${what}`, () =>
+      page.evaluate(() => window.__schatter.voice.stream?.getAudioTracks()[0].getSettings().autoGainControl),
+    );
+    await page.waitForTimeout(1000);
+    const fetched = await page.evaluate(() => window.__mics.length);
+    if (fetched !== 2 || (await liveMics(page)) !== 1) throw new Error(`without a ${what}: ${fetched} microphones fetched, ${await liveMics(page)} on`);
+    await without.close();
+  }
+  step("without a voice detector, or a gate, the browser's gain is on");
+
   const gus = await enter(await browser.newContext(), 'Gus', invite);
   renameGus = await gus.evaluate(() => window.__schatter.identity.pub);
   await joinVoice(gus);

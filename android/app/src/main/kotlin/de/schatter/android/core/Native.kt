@@ -14,6 +14,7 @@ internal object Native {
     @JvmStatic external fun next(millis: Int): String?
     @JvmStatic external fun ask(what: String, a: String?, b: String?): String?
     @JvmStatic external fun mic(samples: FloatArray)
+    @JvmStatic external fun newMic()
     @JvmStatic external fun speaker(out: FloatArray)
     @JvmStatic external fun ephemeral(cmd: String, files: Array<ByteArray>): String?
     @JvmStatic external fun ephemeralRead(server: String, id: String, file: Int, at: Long, length: Int): ByteArray?

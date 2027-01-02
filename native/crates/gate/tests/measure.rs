@@ -411,6 +411,102 @@ fn noise_suppression_and_level() {
     assert!(over < 20, "{over} samples near full scale");
 }
 
+/// How much of the time the gate was open between two times, in seconds.
+fn open_between(r: &Run, from: f64, to: f64) -> f64 {
+    let at = |s: f64| (s * f64::from(RATE)) as usize + DELAY;
+    let part = &r.gains[at(from)..at(to).min(r.gains.len())];
+    part.iter().filter(|g| **g > 0.5).count() as f64 / part.len() as f64
+}
+
+/// Somebody three rooms away, above the threshold and much quieter than the
+/// person at the microphone, is not heard once the person has spoken; the
+/// person is, also after having been loud for once, and with a microphone
+/// that is quiet.
+#[test]
+fn only_the_person_at_the_microphone_is_heard() {
+    let seconds = |x: &[f32]| x.len() as f64 / f64::from(RATE);
+    let far = sentence(-40.0, 1.8, 1.0, 2).samples;
+    let near = sentence(-20.0, 1.0, 1.0, 3).samples;
+    let alone = run(&far, default());
+    assert!(open_between(&alone, 0.5, seconds(&far)) > 0.5);
+    let all = [&near[..], &far[..], &near[..]].concat();
+    let r = run(&all, default());
+    let (a, b) = (seconds(&near), seconds(&near) + seconds(&far));
+    let open = open_between(&r, a + 0.5, b);
+    println!("a voice 20 dB quieter than one's own: gate open {open:.3}");
+    assert!(open < 0.03, "{open}");
+    let own = open_between(&run(&near, default()), 0.0, a);
+    assert!(open_between(&r, b, b + a - 0.1) > 0.9 * own);
+
+    let usual = sentence(-32.0, 1.0, 1.0, 4).samples;
+    let loud = sentence(-12.0, 1.0, 1.0, 5).samples;
+    let all = [&loud[..], &usual[..], &usual[..]].concat();
+    let from = seconds(&loud) + seconds(&usual);
+    let own = open_between(&run(&usual, default()), 0.0, seconds(&usual));
+    let after = open_between(&run(&all, default()), from, from + seconds(&usual) - 0.1);
+    assert!(after > 0.85 * own, "{after} of {own}");
+}
+
+/// Nobody stays unheard for having been loud: after `before`, a voice at
+/// `db` is sent nearly as well from `wait` seconds on as if it came first.
+fn heard_after(what: &str, before: &[f32], db: f64, wait: f64) {
+    let said = sentence(db, 1.0, 1.0, 4).samples;
+    let voice = [&said[..]; 4].concat();
+    let (start, end) = (before.len() as f64 / 48e3, voice.len() as f64 / 48e3);
+    let alone = open_between(&run(&voice, default()), wait, end - 0.1);
+    let all = [before, &voice[..]].concat();
+    let after = open_between(&run(&all, default()), start + wait, start + end - 0.1);
+    println!("{what}: gate open {after:.3}, {alone:.3} without it");
+    assert!(alone > 0.3, "{what}: {alone}");
+    assert!(after > 0.9 * alone, "{what}: {after} of {alone}");
+}
+
+#[test]
+fn whoever_was_loud_before_is_heard() {
+    let hello = sentence(-15.0, 1.0, 1.0, 5).samples;
+    let second = RATE as usize;
+    // As short as a cough: of this the whole of the person was made.
+    heard_after("a cough", &hello[second / 2..second], -43.0, 0.0);
+    heard_after("a loud hello", &hello[..2 * second], -43.0, 4.0);
+    let long = [&hello[..]; 4].concat();
+    heard_after("25 dB quieter in mid-call", &long, -40.0, 8.0);
+    heard_after("the microphone turned down by 25 dB", &long, -44.0, 8.0);
+}
+
+/// Another microphone is another loudness: nothing of the old one counts.
+#[test]
+fn on_another_microphone_the_person_is_learnt_anew() {
+    fn sent(gate: &mut Gate, x: &[f32]) -> usize {
+        let (frames, _) = x.as_chunks::<FRAME>();
+        frames
+            .iter()
+            .filter(|f| gate.process(&f[..]).is_some())
+            .count()
+    }
+    let quiet = sentence(-43.0, 1.0, 1.0, 4).samples;
+    let loud = sentence(-15.0, 1.0, 1.0, 5).samples;
+    let mut gate = Gate::new(default());
+    let first = sent(&mut gate, &quiet);
+    for _ in 0..4 {
+        sent(&mut gate, &loud);
+    }
+    gate.reset();
+    gate.forget();
+    let after = sent(&mut gate, &quiet);
+    assert!(after * 10 > first * 9, "{after} of {first} frames");
+}
+
+/// Who only listens does not let the next room in: a voice under the
+/// threshold opens nothing however long it goes on.
+#[test]
+fn neighbours_open_nothing_while_one_listens() {
+    let said = sentence(-51.0, 1.8, 1.0, 2).samples;
+    let room = [&said[..]; 12].concat();
+    let open = open_between(&run(&room, default()), 0.5, room.len() as f64 / 48e3);
+    println!("neighbours at -51 dBFS: gate open {open:.3}");
+    assert!(open < 0.1, "{open}");
+}
+
 #[test]
 fn settings_do_what_they_say() {
     // Always: typing and a fan are sent, all of them, after the first

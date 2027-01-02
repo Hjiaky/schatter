@@ -79,6 +79,7 @@ class PhoneVoiceTest {
         val played = CountDownLatch(3)
         @Volatile var last = 0f
         override fun mic(samples: FloatArray) { check(samples.size == 960); last = samples[959]; heard.countDown() }
+        override fun newMic() {}
         override fun speaker(out: FloatArray) { check(out.size == 1920); out.fill(0.25f); played.countDown() }
     }
 
