@@ -243,5 +243,6 @@ const de: Record<keyof typeof en, string> = {
   'android.encrypted.lost': 'Dieses Telefon ist in deinen verschlüsselten Kanälen ein neues Gerät',
   'android.encrypted.lostWhy':
     'Android hat den Schlüssel zu dem, was du dort lesen konntest, nicht mehr. Was vorher geschrieben wurde, lässt sich auf diesem Telefon nicht mehr lesen. Deine anderen Geräte behalten es.',
+  'android.encrypted.noCalls': 'In verschlüsselten Kanälen gibt es noch keine Anrufe.',
 };
 export default de;

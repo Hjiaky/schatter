@@ -132,7 +132,10 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     }
 
     /** Joins a voice channel, asking for the microphone first; without it one listens. */
-    fun joinVoice(server: String, channel: String) = phone.join(server, channel)
+    fun joinVoice(server: String, channel: String) {
+        // Said before the microphone is asked for; the core would hold it back.
+        if (isEncrypted(channel)) nav.remark = "android.encrypted.noCalls" else phone.join(server, channel)
+    }
 
     /** Mutes or unmutes; whoever only listened is asked for the microphone again. */
     fun muteVoice(on: Boolean) = phone.mute(on)

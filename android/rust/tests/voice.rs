@@ -407,6 +407,10 @@ async fn a_call_says_why_it_ended() {
     let call = gus.call("a refusal", |u| u["status"] == "idle").await;
     assert_eq!(call["why"], "voice.err.setup");
     assert!(call["detail"].as_str().is_some_and(|d| !d.is_empty()));
+    // There are no calls in encrypted channels, whatever a server lists.
+    gus.enter(&server, &"ab".repeat(16));
+    let call = gus.call("why not", |u| u["status"] == "idle").await;
+    assert_eq!(call["why"], "android.encrypted.noCalls");
     gus.voice(json!({ "t": "join", "server": "http://127.0.0.1:1", "channel": den }));
     let call = gus.call("nothing there", |u| u["status"] == "idle").await;
     assert_eq!(call["why"], "voice.err.notConnected");

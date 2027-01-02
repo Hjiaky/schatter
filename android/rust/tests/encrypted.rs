@@ -252,6 +252,13 @@ async fn a_channel_from_its_making_to_its_end() {
         .await;
     assert_eq!(no["frame"]["message"], "encrypted.stopped");
 
+    // Nor does a request that is not for such a channel go off without a word.
+    olivia.send(json!({ "area": "server", "t": "ask", "server": url,
+        "request": { "t": "files_list", "channel": c } }));
+    olivia
+        .wait("why not", |u| u["frame"]["message"] == "encrypted.stopped")
+        .await;
+
     // Mo cannot let anybody in, and hears why it did not happen.
     let cmd = json!({ "t": "let_in", "channel": c, "users": [olivia.id] });
     assert_eq!(press(&mut mo, url, "no", cmd).await, "encrypted.busy");

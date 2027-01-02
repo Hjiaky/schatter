@@ -426,6 +426,16 @@ class EncryptedTest {
         for (no in listOf("dialogs.perm.view", "dialogs.perm.attach", "dialogs.perm.mentionEveryone", "dialogs.visible.label")) assertFalse(no, there(t(no)))
     }
 
+    /** A server may list one as a voice channel: nobody is asked for the microphone, and nothing is joined. */
+    @Test
+    fun thereAreNoCallsInOne() {
+        start(open = false)
+        compose.runOnIdle { app.joinVoice(Water.URL, Harboured.ID) }
+        compose.waitForIdle()
+        assertTrue(there(t("android.encrypted.noCalls")))
+        assertTrue(sent("voice", "join").isEmpty())
+    }
+
     @Test
     fun theKeyIsGivenToTheCoreBesideTheRest() {
         var given: de.schatter.android.core.DeviceKey? = null

@@ -241,4 +241,5 @@ export default {
   'android.encrypted.lost': 'This phone is a new device in your encrypted channels',
   'android.encrypted.lostWhy':
     'Android no longer has the key to what you could read there. What was written before can no longer be read on this phone. Your other devices keep it.',
+  'android.encrypted.noCalls': 'There are no calls in encrypted channels yet.',
 };

@@ -712,9 +712,13 @@ impl Worker {
             ServerCmd::Ask { server, request } => {
                 if let Some(handle) = self.handle(&server) {
                     // A press on "Message" that asks for nothing says why.
-                    if at_once(handle.request(request)) == Err(Error::ManyTalks) {
-                        self.out.tell(said(&server, "sidebar.dm.full")).await;
-                    }
+                    // So does what may not go into an encrypted channel.
+                    let why = match at_once(handle.request(request)) {
+                        Err(Error::ManyTalks) => "sidebar.dm.full",
+                        Err(Error::Unsealed) => "encrypted.stopped",
+                        _ => return,
+                    };
+                    self.out.tell(said(&server, why)).await;
                 }
             }
             ServerCmd::Act { server, id, action } => {
