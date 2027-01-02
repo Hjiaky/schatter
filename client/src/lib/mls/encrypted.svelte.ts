@@ -3,7 +3,7 @@
 // keys are on a thread of their own (worker.ts); a page that reads a server without such channels
 // never loads it.
 import { compareAt, type At } from './exit.ts';
-import type { Ask, Device, Held, Line, Said } from './desk';
+import type { Why, Ask, Device, Held, Line, Said } from './desk';
 import type { FromWorker, ToWorker } from './worker';
 import moduleUrl from './mls.wasm?url';
 import { t } from '../i18n.svelte';
@@ -86,7 +86,7 @@ export class Encrypted {
   onHeld: (channel: string, held: Held | null, before: Held | undefined) => void = () => {};
   onNoDevice: (channel: string, users: string[]) => void = () => {};
   onRenewed: () => void = () => {};
-  onCopied: () => void = () => {};
+  onOut: (why: Why, names: Record<string, string>) => void = () => {};
 
   #thread: Thread | null = null;
   /** Goes up with each thread: what an earlier one still says is not heard. */
@@ -198,7 +198,7 @@ export class Encrypted {
       this.#changed();
     } else if (m.t === 'missing') this.missing = { ...this.missing, [m.channel]: m.name };
     else if (m.t === 'renewed') this.onRenewed();
-    else if (m.t === 'copied') this.onCopied();
+    else if (m.t === 'out') this.onOut(m.why, m.names);
     else if (m.t === 'no_device') this.onNoDevice(m.channel, m.users);
     else if (m.t === 'new_devices') this.fresh = [...this.fresh.filter((d) => !m.devices.some((x) => x.key === d.key)), ...m.devices].slice(-10);
     else if (m.t === 'over') this.#over(m.why, m.message);

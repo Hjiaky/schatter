@@ -65,7 +65,7 @@ import { compareAt, isEncrypted, mayLeave, readOuter, type At } from './mls/exit
 import { Encrypted, type Opened as Unsealed, type Shut, type What } from './mls/encrypted.svelte';
 import { dropShelf } from './mls/shelf';
 import { shutText } from './mls/words';
-import type { Held } from './mls/desk';
+import type { Held, Why } from './mls/desk';
 import { commandsIn } from './commands';
 import {
   Conversation,
@@ -730,8 +730,10 @@ export class ServerConn {
     this.cachedName = cachedName;
     globalThis.addEventListener?.('storage', this.onStorage);
     this.enc.onSend = (frame) => {
-      // It is not ours to speak for any more.
-      if (this.deviceOut === 'removed') return;
+      // A copy of it speaks for this device now. Two would take each other's place without end.
+      if (this.copied) return;
+      // Another window led until now: the one that does now is to know it too.
+      if (frame.t === 'mls_hello' && this.deviceOut) this.out(this.deviceOut);
       // The server tells our other devices of this one, and not this one.
       if (frame.t === 'mls_hello') this.greeted += 1;
       if (this.send(frame as ClientMsg) && frame.t === 'mls_device' && this.me && !this.devices.some((d) => d.key === frame.key)) {
@@ -739,7 +741,7 @@ export class ServerConn {
       }
     };
     this.enc.onRenewed = () => this.anew();
-    this.enc.onCopied = () => (this.deviceOut = 'removed');
+    this.enc.onOut = (why, names) => this.onOut(why, names);
     this.enc.onHeld = (channel, held, before) => this.onHeld(channel, held, before);
     this.enc.onNoDevice = (_channel, users) => (this.notice = users.map((u) => t('encrypted.noDevice', { name: this.memberName(u) })).join(' '));
   }
@@ -1471,6 +1473,7 @@ export class ServerConn {
     const { secret, pub } = this.hooks.identity();
     if (pub !== this.me.id) return;
     this.deviceOut = null;
+    this.copied = false;
     this.greeted = 0;
     this.enc.start({ server: this.info.id, user: pub, secret, kind: typeof window !== 'undefined' && window.schatterDesktop ? 'desktop' : 'web' });
   }
@@ -1849,6 +1852,22 @@ export class ServerConn {
   }
   private removing: OwnDevice | null = null;
 
+  private onOut(why: Why, names: Record<string, string>): void {
+    this.copied = why === 'copied';
+    this.deviceOut = why === 'copied' ? 'removed' : why;
+    if (!this.copied || this.encSaid) return;
+    // The server lists none of them to us now, and it is there that it is said.
+    const away = Object.entries(names).filter(([id]) => isEncrypted(id) && !this.channel(id));
+    if (away.length) this.channels = sortChannels([...this.channels, ...away.map(([id, name]): Channel => ({ id, name, kind: 'text', position: Number.MAX_SAFE_INTEGER, last_seq: 0 }))]);
+  }
+  private copied = false;
+
+  /** The server has this device no more, or has no room for it. All windows of this browser are that device. */
+  private out(why: 'full' | 'removed'): void {
+    this.deviceOut = why;
+    void this.enc.ask({ f: 'out', why }).catch(() => {});
+  }
+
   /** This device was removed by another one, or is one of two: it becomes a new one, and keeps what it can read. */
   addDevice(): void {
     // Every window of this browser hears of it and connects again, so there may be nobody left to answer.
@@ -1874,7 +1893,7 @@ export class ServerConn {
       this.stayAway(before);
     } else if (msg.t === 'mls_device' && mine(msg)) {
       this.devices = [...this.devices.filter((d) => d.key !== msg.key), ...(msg.gone ? [] : [msg])];
-      if (msg.gone && msg.key === this.enc.key) this.deviceOut = 'removed';
+      if (msg.gone && msg.key === this.enc.key) this.out('removed');
       // There is room now: this device says again that it is there.
       else if (msg.gone && this.deviceOut === 'full') return this.anew();
     } else if (msg.t === 'mls_stale') this.onStale(msg.channel);
@@ -2370,7 +2389,7 @@ export class ServerConn {
           break;
         }
         if (msg.ref === 'mls_device' && (msg.code === 'full' || msg.code === 'no_device')) {
-          this.deviceOut = msg.code === 'full' ? 'full' : 'removed';
+          this.out(msg.code === 'full' ? 'full' : 'removed');
           this.devices = this.devices.filter((d) => d.key !== this.enc.key);
           break;
         }

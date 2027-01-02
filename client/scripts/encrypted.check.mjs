@@ -497,8 +497,8 @@ try {
     await settle(20);
     return ws;
   }
-  async function connect(opts) {
-    drive = disk();
+  async function connect(opts, kept = disk()) {
+    drive = kept;
     const calls = { unseen: [], eph: [] };
     const hooks = new Proxy(
       { identity: () => ME, isViewing: () => false, stripLocation: () => false, onUnseen: (_c, m, ping) => calls.unseen.push({ m, ping }), onEphemeral: (_c, e) => calls.eph.push(e) },
@@ -927,6 +927,19 @@ try {
       await settle(50);
       assert.deepEqual(c.ws.sent.filter((f) => f.t.startsWith('mls_')), []);
       assert.deepEqual(c.conn.enc.missing, {});
+      // The page loaded anew: the server lists the channel to no device, and it still has to be said somewhere.
+      c.ws.drop();
+      c.conn.dispose();
+      const again = await connect({}, drive);
+      await until('it says so in a new page', () => again.conn.deviceOut === 'removed');
+      assert.equal(again.conn.channel(c.id)?.name, 'plans');
+      assert.equal(standing(again.conn, c.id).is, 'off');
+      again.conn.select(c.id);
+      await settle(50);
+      assert.deepEqual(again.ws.sent.filter((f) => f.t.startsWith('mls_') || f.channel === c.id), []);
+      assert.deepEqual(again.conn.enc.missing, {});
+      again.ws.rooms = c.ws.rooms;
+      [c.conn, c.ws] = [again.conn, again.ws];
       // The button.
       c.conn.addDevice();
       await back();
