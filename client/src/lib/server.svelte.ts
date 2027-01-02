@@ -597,7 +597,7 @@ export class ServerConn {
   /** One's own devices, as the server lists them. */
   devices = $state.raw<OwnDevice[]>([]);
   /** The server does not take this device: one has as many as there can be, or removed it from another one. */
-  deviceOut = $state<'full' | 'removed' | null>(null);
+  deviceOut = $state<Why | null>(null);
   /** Encrypted channels in which more is unread than was looked through for mentions. */
   mentionsMore = $state<Record<string, true>>({});
 
@@ -731,7 +731,7 @@ export class ServerConn {
     globalThis.addEventListener?.('storage', this.onStorage);
     this.enc.onSend = (frame) => {
       // A copy of it speaks for this device now. Two would take each other's place without end.
-      if (this.copied) return;
+      if (this.deviceOut === 'copied') return;
       // Another window led until now: the one that does now is to know it too.
       if (frame.t === 'mls_hello' && this.deviceOut) this.out(this.deviceOut);
       // The server tells our other devices of this one, and not this one.
@@ -1473,7 +1473,6 @@ export class ServerConn {
     const { secret, pub } = this.hooks.identity();
     if (pub !== this.me.id) return;
     this.deviceOut = null;
-    this.copied = false;
     this.greeted = 0;
     this.enc.start({ server: this.info.id, user: pub, secret, kind: typeof window !== 'undefined' && window.schatterDesktop ? 'desktop' : 'web' });
   }
@@ -1853,17 +1852,15 @@ export class ServerConn {
   private removing: OwnDevice | null = null;
 
   private onOut(why: Why, names: Record<string, string>): void {
-    this.copied = why === 'copied';
-    this.deviceOut = why === 'copied' ? 'removed' : why;
-    if (!this.copied || this.encSaid) return;
+    this.deviceOut = why;
+    if (why !== 'copied' || this.encSaid) return;
     // The server lists none of them to us now, and it is there that it is said.
     const away = Object.entries(names).filter(([id]) => isEncrypted(id) && !this.channel(id));
     if (away.length) this.channels = sortChannels([...this.channels, ...away.map(([id, name]): Channel => ({ id, name, kind: 'text', position: Number.MAX_SAFE_INTEGER, last_seq: 0 }))]);
   }
-  private copied = false;
 
   /** The server has this device no more, or has no room for it. All windows of this browser are that device. */
-  private out(why: 'full' | 'removed'): void {
+  private out(why: Why): void {
     this.deviceOut = why;
     void this.enc.ask({ f: 'out', why }).catch(() => {});
   }
