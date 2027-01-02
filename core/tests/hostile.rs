@@ -6331,6 +6331,62 @@ mod channels {
         mo.acted(&act).await;
     }
 
+    /// "A new device uses your identity" is said of a device its person signed
+    /// for, once, and of no other.
+    #[tokio::test]
+    async fn a_new_device_is_one_its_person_signed_for() {
+        let server = Shared::start().await;
+        let (olivia, mut mo, _) = two(&server).await;
+        let device = |by: &schatter_core::Identity, of: &str, n: u8| {
+            let key = format!("{n:064x}");
+            let text = schatter_proto::device_payload(server.key.id(), &key, "web", 5);
+            json!({"user": of, "key": key, "kind": "web", "ts": 5,
+                "sig": by.sign(&text), "package": "00".repeat(32)})
+        };
+        let live = |device: &Value, gone: bool| {
+            let mut frame = device.clone();
+            frame["t"] = json!("mls_device");
+            frame["gone"] = json!(gone);
+            frame
+        };
+        let listed =
+            |devices: &[&Value]| json!({"t": "mls_ready", "devices": devices, "channels": []});
+        let (me, her) = (mo.id(), olivia.id());
+        let forged = device(&olivia.me, &me, 1);
+        let hers = device(&olivia.me, &her, 2);
+        let (one, two) = (device(&mo.me, &me, 3), device(&mo.me, &me, 4));
+        let frames = [
+            listed(&[&forged, &hers]),
+            live(&forged, false),
+            live(&hers, false),
+            listed(&[&one]),
+            live(&one, false),
+            live(&two, false),
+            live(&two, true),
+            live(&two, false),
+            listed(&[]),
+            listed(&[&one, &two, &forged]),
+        ];
+        mo.frames.clear();
+        lied(&server, &mut mo, &frames).await;
+        mo.again(&server, true).await;
+        lied(&server, &mut mo, &[listed(&[&one, &two])]).await;
+        let told: Vec<String> = mo
+            .frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::Encrypted(news) => match &**news {
+                    schatter_core::wire::News::Devices { new, .. } => Some(new.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(told, [&one, &two].map(|d| d["key"].as_str().unwrap()));
+        assert_eq!(mo.state.devices.len(), 3);
+    }
+
     /// The action that took somebody out does not do so again once they were
     /// let in anew, however soon that was.
     #[tokio::test]
@@ -6385,7 +6441,10 @@ mod channels {
         server.lock().heard.clear();
         mo.again(&server, false).await;
         mo.open(&c).await;
-        let stale = |epoch: u64| json!({"t": "mls_stale", "channel": c, "generation": 1, "epoch": epoch, "mark": ""});
+        let stale = |epoch: u64| {
+            json!({"t": "mls_stale", "channel": c, "generation": 1, "epoch": epoch,
+                "mark": "ab".repeat(16)})
+        };
         for n in 0..50 {
             lied(&server, &mut mo, &[stale(9 + n)]).await;
         }
@@ -6491,7 +6550,8 @@ mod channels {
             lied(&server, &mut mo, some).await;
         }
         let rows: Vec<Value> = (0..300)
-            .map(|n| json!({"t": "mls_state", "channel": format!("{n:032x}"), "generation": 1, "epoch": 0, "mark": ""}))
+            .map(|n| json!({"t": "mls_state", "channel": format!("{n:032x}"), "generation": 1, "epoch": 0,
+                "mark": "ab".repeat(16)}))
             .collect();
         lied(&server, &mut mo, &rows).await;
         let _ = mo.session().say(&c, "a secret", None).await;

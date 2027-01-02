@@ -64,6 +64,9 @@ const UNSENT_PATIENCE: i64 = 120_000;
 const PRESS_PATIENCE: i64 = 120_000;
 /// How long a page that was asked for to count is waited for (ms).
 const COUNT_PATIENCE: i64 = 10_000;
+/// How often a device begins anew by itself because another program has a copy
+/// of it (ms): a server that lies can bring that about.
+const RENEW_AGAIN: i64 = 24 * 60 * 60 * 1000;
 /// An action is taken for one of now if it is no older than this before the
 /// time it is held against: clocks differ.
 const SLACK: i64 = 10 * 60 * 1000;
@@ -370,6 +373,7 @@ pub(crate) struct Enc {
     /// What was last told of each.
     told: HashMap<String, Encrypted>,
     own: Vec<Gadget>,
+    own_changed: bool,
     rows: HashMap<String, Row>,
     /// Who is on the server's list of a channel, as it last said.
     lists: HashMap<String, Vec<String>>,
@@ -387,6 +391,10 @@ pub(crate) struct Enc {
     /// This device was taken back from another one: nothing more is written
     /// with it.
     taken_back: bool,
+    /// Another program has a copy of this device, and this one gives way.
+    copied: bool,
+    /// The session ends: the device began anew, which takes a new connection.
+    pub over: bool,
     /// Presses that wait for the one before them, and since when.
     queue: Vec<(String, Wish, i64)>,
     /// The one that is being tried.
@@ -425,6 +433,7 @@ impl Enc {
             known: HashMap::new(),
             told: HashMap::new(),
             own: Vec::new(),
+            own_changed: false,
             rows: HashMap::new(),
             lists: HashMap::new(),
             mods: HashSet::new(),
@@ -435,6 +444,8 @@ impl Enc {
             asking: HashMap::new(),
             presses: HashMap::new(),
             taken_back: false,
+            copied: false,
+            over: false,
             queue: Vec::new(),
             trying: None,
             to_count: VecDeque::new(),
@@ -477,6 +488,22 @@ impl Enc {
             Err(_) => return self.trouble(Trouble::Storage),
         }
         let lines = self.with(|room| Ok(room.lines())).await;
+        let copied = self
+            .with(|room| {
+                let key = &room.machine.device().key;
+                Ok(room.more.copied.as_ref() == Some(key))
+            })
+            .await;
+        if copied == Some(true) {
+            // It says nothing, or the two would take each other's place for
+            // ever. What the server lists it does not learn.
+            self.ready = true;
+            self.look_at_all().await;
+            for (channel, line) in lines.unwrap_or_default() {
+                self.news(News::Line { channel, line });
+            }
+            return self.take_back();
+        }
         let served = self.served;
         self.step(move |machine, now| {
             machine.disconnected();
@@ -505,7 +532,35 @@ impl Enc {
     /// here on is refused, and so is what waited.
     fn take_back(&mut self) {
         self.taken_back = true;
+        self.refuse("mls_device", "no_device", "This device was taken back.");
         self.refuse_all("no_device", "This device was taken back.");
+    }
+
+    /// Two programs cannot be one device. This one begins anew by itself, once
+    /// a day; past that it waits for its person, as one that was taken back.
+    async fn give_way(&mut self) {
+        let now = now_ms();
+        let may = self
+            .with(move |room| {
+                let last = room.more.renewed;
+                let may = last.is_none_or(|last| now >= last.saturating_add(RENEW_AGAIN));
+                let key = room.machine.device().key.clone();
+                room.note(|more| match may {
+                    true => more.renewed = Some(now),
+                    false => more.copied = Some(key),
+                })?;
+                Ok(may)
+            })
+            .await;
+        if may == Some(true)
+            && let Some(devices) = self.devices.clone()
+            && devices.renew(&self.server, self.me.id()).await.is_ok()
+        {
+            self.slot = None;
+            self.over = true;
+        } else {
+            self.take_back();
+        }
     }
 
     fn trouble(&mut self, why: Trouble) {
@@ -609,6 +664,9 @@ impl Enc {
         for (channel, line) in std::mem::take(&mut self.new_lines) {
             lines.entry(channel).or_default().push(line);
         }
+        if std::mem::take(&mut self.own_changed) {
+            self.tell_devices().await;
+        }
         if !lines.is_empty() {
             self.with(move |room| {
                 lines
@@ -681,12 +739,9 @@ impl Enc {
                 self.news(News::NoDevice { channel, users });
             }
             Told::Bad { channel, user, by } => self.line(&channel, None, What::Bad { user, by }),
-            // To be renewed (`Devices::renew`) and connected again: not done yet.
-            Told::Copied => {}
+            Told::Copied => self.copied = true,
             Told::Device { device, gone } => {
-                let known = self.own.iter().any(|d| d.key == device.key);
                 self.own.retain(|d| d.key != device.key);
-                let key = device.key.clone();
                 if !gone && self.own.len() < 64 {
                     self.own.push(Gadget {
                         here: false,
@@ -696,14 +751,7 @@ impl Enc {
                         ts: device.ts,
                     });
                 }
-                let new = match gone || known {
-                    true => Vec::new(),
-                    false => vec![key],
-                };
-                self.news(News::Devices {
-                    devices: self.own.clone(),
-                    new,
-                });
+                self.own_changed = true;
             }
         }
     }
@@ -1141,7 +1189,6 @@ impl Enc {
             Mls::MlsDevice { device, gone } => {
                 let here = self.own.iter().find(|d| d.here);
                 if *gone && here.is_some_and(|d| d.key == device.device.key) {
-                    self.refuse("mls_device", "no_device", "This device was taken back.");
                     self.take_back();
                 }
             }
@@ -1149,6 +1196,9 @@ impl Enc {
         let whole = matches!(frame, Mls::MlsReady { .. });
         self.step(move |machine, now| ((), machine.take(frame, now)))
             .await;
+        if std::mem::take(&mut self.copied) {
+            return self.give_way().await;
+        }
         if whole {
             self.half_made().await;
             self.again = 0;
@@ -1209,19 +1259,36 @@ impl Enc {
                         });
                     }
                 }
-                // The first time all there are were there before this one.
-                let first = room.more.devices.is_empty();
-                let new: Vec<String> = all
-                    .iter()
-                    .filter(|d| !first && !room.more.devices.contains(&d.key))
-                    .map(|d| d.key.clone())
-                    .collect();
-                room.note(|more| more.devices = all.iter().map(|d| d.key.clone()).collect())?;
-                Ok((all, new))
+                Ok(all)
             })
             .await;
-        if let Some((devices, new)) = told {
-            self.own.clone_from(&devices);
+        if let Some(all) = told {
+            self.own = all;
+            self.tell_devices().await;
+        }
+    }
+
+    /// Says which devices this person has, and which of them they were not
+    /// told of yet: each once, also if the server loses it meanwhile.
+    async fn tell_devices(&mut self) {
+        let devices = self.own.clone();
+        let all: Vec<(String, bool)> = devices.iter().map(|d| (d.key.clone(), d.here)).collect();
+        let new = self
+            .with(move |room| {
+                // The first time all there are were there before this one.
+                let first = room.more.devices.is_empty();
+                let told = &room.more.devices;
+                let new = all.iter().filter(|(key, _)| !told.contains(key));
+                let (here, new): (Vec<_>, Vec<_>) = new.cloned().partition(|(_, here)| *here);
+                let keys = |of: &[(String, bool)]| -> Vec<String> {
+                    of.iter().map(|(key, _)| key.clone()).collect()
+                };
+                let (here, new) = (keys(&here), keys(&new));
+                room.note(|more| more.tell_of(here.into_iter().chain(new.clone())))?;
+                Ok(if first { Vec::new() } else { new })
+            })
+            .await;
+        if let Some(new) = new {
             self.news(News::Devices { devices, new });
         }
     }
@@ -1342,6 +1409,7 @@ impl Enc {
         }
         if id == "mls_device" && code == "no_device" {
             self.take_back();
+            return None;
         }
         // Of what goes on between the groups and the server a person hears
         // nothing. That a device is one too many they do.

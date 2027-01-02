@@ -181,9 +181,9 @@ fn frames() -> Vec<String> {
         r##"{"t":"error","code":"bad_request","message":"Your clock is too far ahead.","ref":"dm_key"}"##.into(),
         // Encrypted channels: what keeps their groups going.
         format!(
-            r##"{{"t":"mls_ready","devices":[{{"user":"{user}","key":"{user}","kind":"web","ts":5,"sig":"{sig}","package":"{user}"}}],"channels":[{{"channel":"{enc}","generation":1,"epoch":3,"mark":"cd","welcome":true}}]}}"##
+            r##"{{"t":"mls_ready","devices":[{{"user":"{user}","key":"{user}","kind":"web","ts":5,"sig":"{sig}","package":"{user}"}}],"channels":[{{"channel":"{enc}","generation":1,"epoch":3,"mark":"0123456789abcdef0123456789abcdef","welcome":true}}]}}"##
         ),
-        format!(r##"{{"t":"mls_state","channel":"{enc}","generation":1,"epoch":3,"mark":"cd"}}"##),
+        format!(r##"{{"t":"mls_state","channel":"{enc}","generation":1,"epoch":3,"mark":"0123456789abcdef0123456789abcdef"}}"##),
         format!(
             r##"{{"t":"mls_device","user":"{user}","key":"{user}","kind":"web","ts":5,"sig":"{sig}","package":"{user}","gone":true}}"##
         ),
@@ -191,7 +191,7 @@ fn frames() -> Vec<String> {
             r##"{{"t":"mls_packages","channel":"{enc}","packages":[{{"user":"{user}","package":"AAEC"}}]}}"##
         ),
         format!(
-            r##"{{"t":"mls_group","channel":"{enc}","generation":1,"epoch":3,"mark":"cd","state":{{"info":"AAEC","tree":"AAEC"}}}}"##
+            r##"{{"t":"mls_group","channel":"{enc}","generation":1,"epoch":3,"mark":"0123456789abcdef0123456789abcdef","state":{{"info":"AAEC","tree":"AAEC"}}}}"##
         ),
         format!(
             r##"{{"t":"mls_log","channel":"{enc}","generation":1,"epoch":3,"commits":["AAEC"],"cut":true,"restart":{{"user":"{user}","generation":2,"state":{{"info":"AAEC","tree":"AAEC"}},"sig":"{sig}"}}}}"##
@@ -205,7 +205,7 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"mls_due","channel":"{enc}","users":["{user}"],"devices":["{user}"],"act":{act}}}"##
         ),
-        format!(r##"{{"t":"mls_stale","channel":"{enc}","generation":1,"epoch":3,"mark":"cd"}}"##),
+        format!(r##"{{"t":"mls_stale","channel":"{enc}","generation":1,"epoch":3,"mark":"0123456789abcdef0123456789abcdef"}}"##),
         format!(
             r##"{{"t":"mls_restart","channel":"{enc}","user":"{user}","generation":2,"state":{{"info":"AAEC","tree":"AAEC"}},"sig":"{sig}"}}"##
         ),
