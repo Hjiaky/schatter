@@ -26,7 +26,8 @@ pub const LEAST: u32 = 150_000;
 /// How much of the estimate is used: the rest is room for what the
 /// encoder overshoots by and for packets sent again.
 const USE: f64 = 0.9;
-/// What a voice takes of the way, and a screen's sound.
+/// What a voice takes of the way, and a screen's sound (120 kbit/s and the
+/// headers of 50 packets a second).
 const VOICE: u64 = 48_000;
 const SOUND: u64 = 140_000;
 /// By how much width and height are divided while a share is held.

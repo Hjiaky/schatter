@@ -81,7 +81,11 @@ const CLOSED_BY_FAULT: Record<string, Key> = {
   renegotiate: 'voice.err.afresh',
   server_error: 'voice.err.server',
 };
-const SCREEN_AUDIO_BITRATE = 128_000;
+/**
+ * The sound of a share, constant as a voice is. Neither gives way on a slow line, so what a voice
+ * takes more than it used to, this takes less (docs/testing.md, "Packets of one length").
+ */
+const SCREEN_AUDIO_BITRATE = 120_000;
 /**
  * What a voice is sent at, the whole time (`cbr`, below): what sounds as good as the 32 kbit/s a
  * browser takes for one channel where the rate may vary (docs/testing.md, "Voice"). It has to be
