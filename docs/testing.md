@@ -97,7 +97,8 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   channel: what is said in the head, what is marked, what becomes of a message that was on its way
   as the connection went, and that no text, file name or file is in a frame
   or in the server's data directory; `SEALED_SHOTS=DIR` keeps pictures). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
-  `node e2e/showcase.mjs`, which takes the pictures of the README (`docs/readme`) again.
+  `node e2e/showcase.mjs FILM`, which takes the pictures of the README (`docs/readme`) and of the
+  wiki (`docs/wiki/images`) again.
   `node e2e/perf.mjs` notes what the client costs; see "What the client costs".
 - In `desktop/`, `npm run check` (see "Desktop app") and, after
   `npx electron-builder --linux dir`, `node check.mjs --packaged`.

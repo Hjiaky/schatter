@@ -3,8 +3,9 @@
 Schatter aims to combine what makes TeamSpeak good (own your server, own your
 identity, voice that is simply there and fast) with what makes Discord good
 (text, history, many communities in one client, joining by link) — as free
-software, with no third party anywhere, and a path towards working even when
-the network is hostile.
+software, where nothing phones home and the one third party is a certificate
+authority, if the operator wants one ([Encryption](#encryption)), and a path
+towards working even when the network is hostile.
 
 This document describes what exists today, why it is shaped the way it is, and
 where it is going. Sections marked **planned** are not implemented.
@@ -1070,7 +1071,7 @@ name, version, size and SHA-256 joined by line breaks. The name says for which s
 version that an old package is not a new one. An offer that is not signed so is not shown at
 all (`offerSigned`), and refused if the page asks for it all the same. An app built without a
 release key takes no update from anyone; the release workflow does not build one.
-The private half is kept by the maintainer (`desktop/sign.mjs`, README). What a server says about its package
+The private half is kept by the maintainer (`desktop/sign.mjs`, [releasing.md](releasing.md)). What a server says about its package
 reaches the main process through the page and is checked there once more: HTTPS only, the path
 exactly `/desktop/<the name of this system's package of that version>`, a version above the
 app's own (never back), a hash of 64 hex digits, a size of at most 1 GiB. No redirect is
@@ -4870,8 +4871,10 @@ Roughly in order. Each step is usable on its own.
    though this step did not name them: pictures of members and of the
    server, the soundboard, and who is connected and for how long. Cameras
    are there, each a still until one asks to watch it, and screens and
-   cameras come in the size a viewer has use for. Not built:
-   notifications while no client is open. What was built of which phase is in
+   cameras come in the size a viewer has use for. Not built,
+   and on purpose: notifications while no client is open. A browser is woken
+   only through the push service of its maker (Google, Mozilla, Apple), and
+   nothing here goes through a third party. What was built of which phase is in
    [design/everyday-completeness.md](design/everyday-completeness.md).
 3. **Desktop and mobile apps.** A desktop app for Linux and Windows exists
    (`desktop/`, an Electron shell around the same client): a tray icon,

@@ -43,7 +43,7 @@ function* texts(b) {
 /** Asks the agent one thing. A token waits for its PIN or a touch, so there is no hurry. */
 function askAgent(type, body = Buffer.alloc(0)) {
   const at = process.env.SSH_AUTH_SOCK || (process.platform === 'win32' ? '\\\\.\\pipe\\openssh-ssh-agent' : '');
-  if (!at) fail('no SSH agent: SSH_AUTH_SOCK is not set (README.md, "Desktop app: releases")');
+  if (!at) fail('no SSH agent: SSH_AUTH_SOCK is not set (docs/releasing.md)');
   return new Promise((done, failed) => {
     let got = Buffer.alloc(0);
     const socket = net.connect(at, () => socket.write(text(Buffer.concat([Buffer.from([type]), body]))));
@@ -95,7 +95,7 @@ if (command === 'keygen' && args.length === 1) {
   writeFileSync(args[0], privateKey.export({ type: 'pkcs8', format: 'pem' }), { flag: 'wx', mode: 0o600 });
   console.log(publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex'));
 } else if (command === 'check' && !args.length) {
-  if (!releaseKey(RELEASE_KEY)) fail('desktop/update.js holds no RELEASE_KEY: the app could never update itself (README.md, "Desktop app: releases")');
+  if (!releaseKey(RELEASE_KEY)) fail('desktop/update.js holds no RELEASE_KEY: the app could never update itself (docs/releasing.md)');
 } else if (command === 'agent' && !args.length) {
   const keys = await agentKeys().catch((e) => fail(e.message));
   if (!keys.length) fail('the SSH agent holds no Ed25519 key');
