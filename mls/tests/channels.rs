@@ -486,6 +486,7 @@ fn it_wakes_when_there_is_something_to_do() {
                 channel: w.channel.clone(),
                 generation: at.generation,
                 epoch: at.epoch + 1,
+                mark: "0f".repeat(16),
                 welcome: false,
             };
             w.server.lie(1, Frame::MlsState(head));

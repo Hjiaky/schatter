@@ -9,8 +9,9 @@ use openmls::group::{
     GroupId, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, PURE_PLAINTEXT_WIRE_FORMAT_POLICY,
     ProposalStore, PublicGroup, StagedCommit, StagedWelcome,
 };
+use openmls::messages::ConfirmationTag;
 use openmls::prelude::{
-    CapabilitiesPolicy, Extension, KeyPackage, LeafNodeIndex, LeafNodeLifetimePolicy,
+    CapabilitiesPolicy, Extension, GroupContext, KeyPackage, LeafNodeIndex, LeafNodeLifetimePolicy,
     LeafNodeParameters, OpenMlsCrypto, OpenMlsSignaturePublicKey, ProcessedMessage,
     ProcessedMessageContent, ProtocolMessage, Sender, SignatureScheme, Verifiable,
 };
@@ -466,6 +467,14 @@ impl Member {
         Ok(out)
     }
 
+    /// As [`Outside::mark`].
+    pub fn mark(&self) -> Result<String> {
+        mark(
+            self.group.public_group().group_context(),
+            self.group.confirmation_tag(),
+        )
+    }
+
     /// What two people compare to see that they are in the same group.
     pub fn code(&self) -> String {
         code(self.group.epoch_authenticator().as_slice())
@@ -491,6 +500,15 @@ impl Member {
             provider,
         })
     }
+}
+
+/// A short name for a group at one epoch: the first half of the SHA-256 over
+/// its context and confirmation tag, in hex. Everything that ever happened to
+/// the group goes into both.
+fn mark(context: &GroupContext, tag: &ConfirmationTag) -> Result<String> {
+    let mut mark = wire::hash(&[pack(context)?, pack(tag)?].concat());
+    mark.truncate(32);
+    Ok(mark)
 }
 
 /// 30 digits in six groups of five, each from five bytes.
@@ -577,6 +595,12 @@ impl Outside {
     pub fn same(&self, other: &Self) -> bool {
         self.group.group_context() == other.group.group_context()
             && self.group.confirmation_tag() == other.group.confirmation_tag()
+    }
+
+    /// What a server says beside the epoch, so that whoever stands at another
+    /// group with the same number notices: 32 hex digits.
+    pub fn mark(&self) -> Result<String> {
+        mark(self.group.group_context(), self.group.confirmation_tag())
     }
 
     pub fn roster(&self) -> Option<Roster> {

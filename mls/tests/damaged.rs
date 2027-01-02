@@ -47,6 +47,11 @@ fn listed(w: &World, generation: u32, epoch: u64, welcome: bool) -> Frame {
         channel,
         generation,
         epoch,
+        mark: w
+            .server
+            .rooms
+            .get(&w.channel)
+            .map_or(String::new(), |r| r.group.mark().unwrap()),
         welcome,
     };
     Frame::MlsReady {
@@ -235,6 +240,7 @@ fn frames_that_make_no_sense() {
                 channel: channel.clone(),
                 generation,
                 epoch,
+                mark: "0f".repeat(16),
                 welcome: true,
             };
             let (channel, commits) = (channel.clone(), vec![junk.clone(); 40]);
@@ -244,6 +250,7 @@ fn frames_that_make_no_sense() {
                     channel: channel.clone(),
                     generation,
                     epoch,
+                    mark: String::new(),
                     state: state.clone(),
                 },
                 Frame::MlsLog {
@@ -285,6 +292,7 @@ fn frames_that_make_no_sense() {
                     channel: channel.clone(),
                     generation,
                     epoch,
+                    mark: String::new(),
                 },
                 Frame::MlsRestart {
                     channel: channel.clone(),
@@ -340,6 +348,7 @@ fn channels_have_an_end() {
             channel: format!("{n:032x}"),
             generation: 1,
             epoch: 1,
+            mark: String::new(),
             welcome: false,
         };
         w.devs[0].machine.take(Frame::MlsState(head), w.now);
