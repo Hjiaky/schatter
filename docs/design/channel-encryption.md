@@ -118,7 +118,7 @@ profile is a device; so is the same browser after its storage was cleared.
 - **Enrolling.** A device states itself when it first connects to a server that lists the feature, and
   leaves one *key package*: a public key by which it can be added while it is offline. One each, marked
   as last resort, so there is no stock that someone could use up. It is replaced after it was used and
-  every 30 days; the private half of the last one is kept another 30 days, for a welcome on its way. The
+  every 30 days; the private half of the last one is kept for a welcome on its way, until the server says that none waits and for 7 days at most: whoever has it opens an old welcome again, and with it the ephemeral messages since. The
   library takes none that is valid for longer than 12 weeks. So whoever was away for longer than that, and is
   let in meanwhile, is not in with that device; it joins by itself if another of theirs is in.
 - **Every own device is told** of a new one: "A new device uses your identity: Firefox".

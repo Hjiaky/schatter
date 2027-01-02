@@ -1769,10 +1769,18 @@ impl Enc {
                 }
                 let id = channel.clone();
                 let done = self
-                    .step(move |machine, now| ((), machine.accept(&id, now)))
+                    .step(
+                        move |machine, now| match machine.accept(&id, &strangers, now) {
+                            Ok(out) => (true, out),
+                            Err(_) => (false, Out::default()),
+                        },
+                    )
                     .await;
                 match done {
-                    Some(()) => self.tell.push_back(Frame::Acted { id: act }),
+                    Some(false) => {
+                        self.refuse(&act, "enc_not_now", "Somebody else is new as well.")
+                    }
+                    Some(true) => self.tell.push_back(Frame::Acted { id: act }),
                     None => self.refuse(&act, "enc_closed", "This device cannot keep that."),
                 }
                 channel

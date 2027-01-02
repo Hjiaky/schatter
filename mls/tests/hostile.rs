@@ -46,7 +46,7 @@ fn strangers_stay_strangers() {
     let frame = w.server.next(2).unwrap();
     let _ = w.devs[2].machine.take(frame, w.now);
     assert!(matches!(w.status(2), Some(Status::Broken { .. })));
-    let _ = w.devs[2].machine.accept(&c, w.now);
+    assert!(w.devs[2].machine.accept(&c, &[user(4)], w.now).is_err());
     // Once more, and nobody has looked at the list yet.
     w.offline(2);
     let out = w.devs[0]
@@ -565,7 +565,6 @@ fn names_that_came_to_nothing_are_forgotten() {
 /// some time after it was let in, with its disk, and the server recorded what
 /// it passed on.
 #[test]
-#[ignore = "a finding that is not mended: the package a welcome was for is kept for 30 days more"]
 fn what_passed_by_is_gone() {
     let mut w = World::with(&[1, 2]);
     let c = w.channel.clone();
@@ -591,12 +590,13 @@ fn what_passed_by_is_gone() {
     }
     w.settle();
     let said = w.seal(0, What::Ephemeral, ID, None, "passing").unwrap();
-    // Twenty days later, and the device has long made keys of its own.
-    for at in [late, 0] {
-        w.pass(10 * DAY);
-        let _ = w.seal(at, What::Message, ID, None, "x");
-        w.settle();
-    }
+    // Eight days later. The device wrote nothing, and has made no keys of its
+    // own: that the package is gone has to be enough, whether it connected
+    // again or not.
+    w.pass(8 * DAY);
+    let _ = w.seal(0, What::Message, ID, None, "x");
+    w.settle();
+    w.pass(120 * SECOND);
     let opened = w.open_as(late, 0, ID, &said, Kind::Ephemeral, false);
     assert!(matches!(opened, Opened::Shut { .. }));
     // The thief leaves out what says that the channel went on.
@@ -741,11 +741,14 @@ fn a_puppet_seen_before_is_no_acquaintance() {
         devices: vec![],
         channels,
     };
-    let _ = w.devs[2].machine.take(ready, w.now);
+    let asked = w.devs[2].machine.take(ready, w.now).send;
+    let Some(Request::MlsLog { epoch, .. }) = asked.last() else {
+        panic!("{asked:?}")
+    };
     let lost = Frame::MlsLog {
         channel: c.clone(),
         generation: 1,
-        epoch: 7,
+        epoch: *epoch,
         commits: vec![],
         cut: true,
         restart: None,
@@ -833,4 +836,104 @@ fn a_fork_leaks_nothing() {
     w.settle();
     w.agree(&[2, 3]);
     assert_eq!(w.code(3), code);
+}
+
+/// A removal that is owed and a press at the same time: the removal goes
+/// first, and the press still has its signed list.
+#[test]
+fn a_press_keeps_its_list() {
+    for letting_in in [true, false] {
+        let mut w = World::with(&[1, 2, 3]);
+        let c = w.channel.clone();
+        let new = w.device(4);
+        w.settle();
+        // Asked to take 3 out, and it does not know yet.
+        let out = w.act(1, &[1, 2]);
+        w.server.remove(&c, &user(3), Some(out));
+        let due = w.server.next(0).unwrap();
+        assert!(matches!(due, Frame::MlsDue { .. }));
+        let first = w.devs[0].machine.take(due, w.now);
+        // The press comes before the answer.
+        let pressed = match letting_in {
+            true => {
+                let act = w.act(1, &[1, 2, 4]);
+                w.devs[0].machine.let_in(&c, &[user(4)], act, w.now)
+            }
+            false => {
+                let act = w.act(1, &[1]);
+                w.devs[0].machine.take_out(&c, &[user(2)], act, w.now)
+            }
+        };
+        w.done(0, first);
+        w.done(0, pressed.unwrap());
+        w.settle();
+        w.rest();
+        assert_eq!(w.refused, []);
+        let roster = w.server.rooms[&c].group.roster().unwrap();
+        assert!(!roster.has(&user(3)));
+        assert_eq!(roster.has(&user(4)), letting_in);
+        assert_eq!(roster.has(&user(2)), letting_in);
+        if letting_in {
+            w.agree(&[0, 1, new]);
+        }
+    }
+}
+
+/// A slow server answers what was asked twice, twice: the second answer is
+/// about a generation that is over for this device by then.
+#[test]
+fn the_second_answer_is_dropped() {
+    let mut w = World::with(&[1, 2, 3]);
+    let c = w.channel.clone();
+    w.offline(2);
+    let out = w.devs[0].machine.restart(&c, &[], None, w.now).unwrap();
+    w.done(0, out);
+    w.settle();
+    w.rest();
+    w.server.connect(2, &user(3));
+    w.devs[2].online = true;
+    let out = w.devs[2].machine.connected(w.now);
+    w.done(2, out);
+    // Every question about the log goes out twice.
+    while let Some(frame) = w.server.next(2) {
+        let out = w.devs[2].machine.take(frame, w.now);
+        for request in &out.send {
+            if matches!(request, Request::MlsLog { .. }) {
+                let _ = w.server.take(2, request.clone());
+            }
+        }
+        w.done(2, out);
+        assert!(!matches!(w.status(2), Some(Status::Broken { .. })));
+    }
+    w.rest();
+    w.agree(&[0, 1, 2]);
+}
+
+/// A yes is to those who were shown. Whoever comes into a group that nobody
+/// said yes to, let in by whoever keeps it there, is somebody to look at.
+#[test]
+fn a_yes_is_to_whom_was_shown() {
+    let mut w = World::with(&[1, 2, 3]);
+    let c = w.channel.clone();
+    w.offline(2);
+    w.device(4);
+    w.device(5);
+    w.settle();
+    w.let_in(0, &[4], &[1, 2, 3, 4]);
+    w.server.forget_log(&c);
+    w.online(2);
+    w.settle();
+    w.rest();
+    w.let_in(0, &[5], &[1, 2, 3, 4, 5]);
+    w.rest();
+    let now = w.now;
+    let machine = &mut w.devs[2].machine;
+    let both = vec![user(4), user(5)];
+    let strangers = both.clone();
+    assert_eq!(machine.status(&c), Some(Status::Unproven { strangers }));
+    assert!(machine.accept(&c, &[user(4)], now).is_err());
+    assert!(matches!(machine.status(&c), Some(Status::Unproven { .. })));
+    let out = machine.accept(&c, &both, now).unwrap();
+    w.done(2, out);
+    w.agree(&[0, 1, 2]);
 }
