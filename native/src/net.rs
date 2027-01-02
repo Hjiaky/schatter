@@ -64,6 +64,30 @@ pub struct SelfView {
     pub servers: Vec<Key>,
 }
 
+/// What is asked of encrypted channels: the core's calls of these names.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EncAsk {
+    /// Makes one called so.
+    Create(String),
+    LetIn(Vec<String>),
+    TakeOut(Vec<String>),
+    Keepers(Vec<String>),
+    /// Begins it anew, without these people.
+    Restart(Vec<String>),
+    Leave,
+    /// These, whom the person was shown, are right.
+    Accept(Vec<String>),
+    Forget,
+    /// Takes one of one's own devices back.
+    RemoveDevice(String),
+    /// Uses this device again, which another one of one's own removed: as a
+    /// new one, that reads what it could.
+    Renew,
+    /// Begins the connection again: whether this device is taken a server
+    /// says only to a new one.
+    Anew,
+}
+
 /// What the window asks for.
 #[derive(Debug)]
 pub enum Cmd {
@@ -167,6 +191,14 @@ pub enum Cmd {
         server: Key,
         id: String,
         action: Action,
+    },
+    /// Something about the encrypted channel `channel` (empty where it is
+    /// about none). The window is told the id by which the answer comes
+    /// ([`Update::EncAsked`]).
+    Enc {
+        server: Key,
+        channel: String,
+        ask: EncAsk,
     },
     /// An ephemeral message, under the id the window chose. Its files are
     /// read from where they are and go after it in pieces, each when the
@@ -738,6 +770,14 @@ pub enum Update {
         to: String,
     },
     /// A message could not be sent.
+    /// What was asked of an encrypted channel went out: with the id its
+    /// answer names, if there will be one. Or why it did not. `channel` is
+    /// that of a new one, which has its id only now, and else empty.
+    EncAsked {
+        server: Key,
+        channel: String,
+        act: Result<Option<String>, String>,
+    },
     NotSent {
         server: Key,
         id: String,
@@ -1544,6 +1584,9 @@ struct Worker {
     /// Whom nothing is written to in the clear any more, for every session
     /// ([`Store::pins`]).
     pins: schatter_core::Pins,
+    /// What this program is in encrypted channels, and its keys there: one
+    /// for the whole program, for every connection ([`Store::devices`]).
+    devices: schatter_core::Devices,
     eph_held: u64,
     eph_out: HashMap<(Key, String), EphOut>,
     /// A picture for the card is being made: one at a time.
@@ -1682,6 +1725,7 @@ impl Worker {
         let first = Own::kept(&store, identity, true);
         let prefs = store.prefs();
         let pins = store.pins();
+        let devices = store.devices();
         schatter_audio::choose(&prefs.input_device, &prefs.output_device);
         Self {
             first,
@@ -1737,6 +1781,7 @@ impl Worker {
             sending: BTreeMap::new(),
             eph_in: HashMap::new(),
             pins,
+            devices,
             eph_held: 0,
             eph_out: HashMap::new(),
             card_making: Arc::new(AtomicBool::new(false)),
@@ -2215,6 +2260,7 @@ impl Worker {
         options.claim = conn.claim.clone();
         options.expect_server = conn.pin.clone();
         options.pins = self.pins.clone();
+        options.devices = Some(self.devices.clone());
         let tx = self.net_tx.clone();
         let key = server.to_owned();
         tokio::spawn(async move {
@@ -3116,6 +3162,51 @@ impl Worker {
                     self.tell(Update::Notice("Not connected.".into()));
                 }
             }
+            Cmd::Enc {
+                server,
+                ask: EncAsk::Anew,
+                ..
+            } => self.reconnect(&server),
+            Cmd::Enc {
+                server,
+                ask: EncAsk::Renew,
+                ..
+            } => {
+                let who = self.own_on(&server).identity.id().to_owned();
+                let pin = self.conns.get(&server).and_then(|c| c.pin.clone());
+                if let Some(pin) = pin {
+                    // (That it failed shows with the connection that follows.)
+                    if let Err(why) = self.devices.renew(&pin, &who).await {
+                        log::warn!("the device was not renewed: {why:?}");
+                    }
+                    self.reconnect(&server);
+                }
+            }
+            Cmd::Enc {
+                server,
+                channel,
+                ask,
+            } => {
+                let updates = self.updates.clone();
+                let to = server.clone();
+                let sending = self.send_to(&to, |handle| async move {
+                    let (channel, act) = enc_asked(&handle, channel, ask).await;
+                    let _ = updates
+                        .send(Update::EncAsked {
+                            server,
+                            channel,
+                            act,
+                        })
+                        .await;
+                });
+                if !sending {
+                    self.tell(Update::EncAsked {
+                        server: to,
+                        channel: String::new(),
+                        act: Err(crate::ui::i18n::t("core.conn.notConnected")),
+                    });
+                }
+            }
             Cmd::React {
                 server,
                 channel,
@@ -3325,8 +3416,8 @@ impl Worker {
                     let updates = self.updates.clone();
                     let gone = || Update::Notice("The connection is gone.".into());
                     let asked = self.send_to(&server, |handle| async move {
-                        if handle.request(ask).await.is_err() {
-                            let _ = updates.send(gone()).await;
+                        if let Err(e) = handle.request(ask).await {
+                            let _ = updates.send(Update::Notice(unsent(&e))).await;
                         }
                     });
                     if !asked {
@@ -3973,6 +4064,15 @@ impl Worker {
             self.tell(Update::Upload {
                 local,
                 progress: Progress::Failed("not now".into()),
+            });
+            return;
+        }
+        // None is taken there yet, and the core sends no such request: nobody
+        // would answer.
+        if schatter_proto::is_enc_channel(&upload.channel) {
+            self.tell(Update::Upload {
+                local,
+                progress: Progress::Failed(crate::ui::i18n::t("encrypted.noFiles")),
             });
             return;
         }
@@ -5994,13 +6094,47 @@ fn join_notice(e: &Error) -> String {
 /// nothing after it would say nothing. What else can go wrong is the
 /// connection, which says so itself.
 fn not_asked(e: &Error) -> Option<String> {
-    matches!(e, Error::ManyTalks).then(|| crate::ui::i18n::t("sidebar.dm.full"))
+    match e {
+        Error::ManyTalks => Some(crate::ui::i18n::t("sidebar.dm.full")),
+        // What may not go into an encrypted channel: nobody will answer it.
+        Error::Unsealed => Some(unsent(e)),
+        _ => None,
+    }
+}
+
+/// Asks an encrypted channel for something: the id of a new one (else
+/// nothing), and the id its answer will name, if one will come.
+async fn enc_asked(
+    handle: &Handle,
+    channel: String,
+    ask: EncAsk,
+) -> (String, Result<Option<String>, String>) {
+    let c = channel.as_str();
+    let act = match ask {
+        EncAsk::Create(name) => match handle.create_encrypted(&name).await {
+            Ok((act, channel)) => return (channel, Ok(Some(act))),
+            Err(e) => Err(e),
+        },
+        EncAsk::LetIn(users) => handle.let_in(c, &users).await.map(Some),
+        EncAsk::TakeOut(users) => handle.take_out(c, &users).await.map(Some),
+        EncAsk::Keepers(keepers) => handle.name_keepers(c, &keepers).await.map(Some),
+        EncAsk::Restart(without) => handle.restart(c, &without).await.map(Some),
+        EncAsk::Leave => handle.leave_channel(c).await.map(Some),
+        EncAsk::Accept(shown) => handle.accept(c, &shown).await.map(Some),
+        EncAsk::Forget => handle.forget_channel(c).await.map(|()| None),
+        EncAsk::RemoveDevice(key) => handle.remove_device(&key).await.map(|()| None),
+        EncAsk::Renew | EncAsk::Anew => Ok(None),
+    };
+    (String::new(), act.map_err(|e| unsent(&e)))
 }
 
 /// Why what was written did not go out, to be read beside it.
 fn unsent(e: &Error) -> String {
     match e {
         Error::InDoubt => crate::ui::i18n::t("chat.sealed.doubt"),
+        Error::Unsealed => crate::ui::i18n::t("encrypted.stopped"),
+        Error::NoDevice => crate::ui::i18n::t("encrypted.notNow"),
+        Error::Closed => crate::ui::i18n::t("core.conn.notConnected"),
         e => e.to_string(),
     }
 }
@@ -6958,6 +7092,29 @@ mod tests {
         assert!(more.is_err(), "one task sent it, not a hundred");
         assert_eq!(taken_here.load(Ordering::Relaxed), 1);
         assert_eq!(taken_elsewhere.load(Ordering::Relaxed), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The core refuses it, so nobody would answer: it is said at once.
+    #[tokio::test]
+    async fn a_file_for_an_encrypted_channel_is_refused_at_once() {
+        let (mut w, mut updates, dir) = worker("sealed-upload");
+        let server = "https://a.example".to_owned();
+        let mut conn = Conn::new(None, None, None);
+        conn.limits.upload = 1000;
+        w.conns.insert(server.clone(), conn);
+        w.upload(Upload {
+            local: 7,
+            server,
+            channel: "0123456789abcdef0123456789abcdef".into(),
+            path: dir.join("a file"),
+            strip_location: false,
+        });
+        let said = crate::ui::i18n::t("encrypted.noFiles");
+        assert!(w.sending.is_empty());
+        assert!(
+            matches!(updates.try_recv(), Ok(Update::Upload { local: 7, progress: Progress::Failed(why) }) if why == said)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

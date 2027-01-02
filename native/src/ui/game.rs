@@ -234,6 +234,10 @@ impl Client {
         let (Some(channel), server) = (s.selected.clone(), s.key.clone()) else {
             return;
         };
+        // No tables in encrypted channels yet, and no button for them.
+        if schatter_proto::is_enc_channel(&channel) {
+            return;
+        }
         if !s.has("table") {
             self.say_notice(t("native.game.off"));
             return;

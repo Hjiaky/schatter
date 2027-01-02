@@ -163,6 +163,11 @@ pub enum Then {
         id: String,
         exported: Option<String>,
     },
+    /// Let go of an encrypted channel that is missing, with its keys.
+    ForgetChannel {
+        server: Key,
+        channel: String,
+    },
     /// Switch guest mode off.
     GuestsOff(Key),
     /// Keep the keys here as they are, and leave the keyring alone.
@@ -270,6 +275,8 @@ pub struct CreateChannel {
     pub sees: Option<Sees>,
     /// Whether the dropdown of who is to see it is open.
     pub open: bool,
+    /// It is to be encrypted: chosen here, and never again.
+    pub encrypt: bool,
 }
 
 /// Who may see a channel, as the settings offer it. It is the channel's
@@ -369,6 +376,7 @@ impl CreateChannel {
             name,
             sees: None,
             open: false,
+            encrypt: false,
         }
     }
 }
@@ -977,6 +985,9 @@ impl Client {
                 };
                 self.act(&server, off, Acting::Other);
             }
+            Then::ForgetChannel { server, channel } => {
+                self.ask_enc(&server, &channel, crate::net::EncAsk::Forget);
+            }
             Then::ImportIdentity(identity) => self.keep_identity(*identity),
             Then::RemoveIdentity { id, .. } => self.send(Cmd::RemoveIdentity(id)),
             Then::SealOff => self.seal_off(),
@@ -1219,6 +1230,13 @@ impl Client {
             return;
         };
         let (server, kind, view) = (d.server.clone(), d.kind, d.sees.and_then(Sees::list));
+        if d.encrypt
+            && kind == ChannelKind::Text
+            && self.server(&server).is_some_and(super::Server::can_encrypt)
+        {
+            self.ask_enc(&server, "", crate::net::EncAsk::Create(name));
+            return self.close(tx);
+        }
         self.act(
             &server,
             Action::ChannelCreate { name, kind, view },
@@ -1488,7 +1506,9 @@ impl Client {
             }
             let state = s.state.as_ref()?;
             let managed = |c: &&schatter_core::wire::Channel| {
-                super::has_chat(state, c) && c.can("manage_messages")
+                super::has_chat(state, c)
+                    && c.can("manage_messages")
+                    && !schatter_proto::is_enc_channel(&c.id)
             };
             s.selected
                 .as_deref()
@@ -2245,6 +2265,7 @@ impl Client {
             Dialog::Confirm(c) => (self.confirm_view(c, cx), 416.),
             Dialog::Invite(d) => (self.invite_view(d, cx), 416.),
             Dialog::CreateChannel(d) => (self.create_channel_view(d, cx), 416.),
+            Dialog::Readers(d) => (self.readers_view(d, cx), 520.),
             Dialog::Notifications(d) => (self.notifications_view(d, cx), 416.),
             Dialog::Moderate(d) => (self.moderate_view(d, cx), 520.),
             // The web's widths: `wide` 520 and the plain 416.
@@ -2283,6 +2304,7 @@ impl Client {
                 | Dialog::Moderation(_)
                 | Dialog::Groups(_)
                 | Dialog::ChannelSettings(_)
+                | Dialog::Readers(_)
                 | Dialog::GuestMode(_)
                 | Dialog::Files(_)
                 | Dialog::Settings(_)
@@ -2390,7 +2412,7 @@ impl Client {
     /// A dialog whose head stays and whose rest scrolls once the dialog
     /// is taller than the window lets it be (the web's `.panel` has
     /// `overflow: auto`); a dropdown stands over it, not inside it.
-    fn scrolled(&self, key: &'static str, head: El, rest: El) -> El {
+    pub(super) fn scrolled(&self, key: &'static str, head: El, rest: El) -> El {
         col().gap(S4).shrink().min_h(0.0).child(head).child(
             col()
                 // Anew for each opening: it opens at its top.
@@ -2891,10 +2913,16 @@ impl Client {
                     }),
             );
         }
-        // Who is to see it, where there are guests to tell apart.
+        let encrypt = (d.kind == ChannelKind::Text)
+            .then(|| self.encrypt_choice(&d.server, d.encrypt))
+            .flatten();
+        // Who is to see it, where there are guests to tell apart. In an
+        // encrypted one that is its maker alone.
         let mut list = None;
+        let encrypting = d.encrypt && encrypt.is_some();
         let sees = self
             .server(&d.server)
+            .filter(|_| !encrypting)
             .and_then(|s| s.state.as_ref())
             .filter(|st| st.server.has("guests"))
             .map(|st| {
@@ -2951,6 +2979,7 @@ impl Client {
                 .on_submit(|s: &mut Client, tx| s.create_channel_go(tx)),
                 th,
             ))
+            .children(encrypt)
             .children(sees)
             .children(
                 problem
@@ -3700,7 +3729,14 @@ impl Client {
         let guests = state.server.has("guests");
         let mode = guests && state.server.guests;
         let voice_text = self.server(&key).is_some_and(|s| s.has("voice_text"));
-        let perms = perms_for((!defaults).then_some(kind), voice_text);
+        let mut perms = perms_for((!defaults).then_some(kind), voice_text);
+        // Who reads an encrypted channel is decided in it, by its keepers, and
+        // not by a list here; files are not taken there, and who calls everybody
+        // the server cannot see.
+        let encrypted = schatter_proto::is_enc_channel(&d.channel);
+        if encrypted {
+            perms.retain(|(p, _)| !["view", "attach", "mention_everyone"].contains(p));
+        }
         let subject_name = |s: &str| subject_name(state, s);
         // As tall as the panel lets it be (720, or the window), then it
         // scrolls as a whole, as the web's `.panel` does.
@@ -3782,6 +3818,26 @@ impl Client {
                             }
                         }),
                 );
+        }
+        if encrypted {
+            let (k, c) = (key.clone(), d.channel.clone());
+            body = body.child(
+                row()
+                    .center_y()
+                    .gap(S2)
+                    .py(S2)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(parts::words(t("encrypted.readers"), th.text))
+                            .child(parts::hint(t("encrypted.keeperWhy"), th)),
+                    )
+                    .child(
+                        parts::btn("dlg-chan-readers", t("dialogs.acl.change"), Kind::Plain, th)
+                            .on_press_tx(move |s: &mut Client, tx| s.open_readers(&k, &c, tx)),
+                    ),
+            );
         }
         body = body
             .child(parts::small(t("dialogs.acl.heading"), th.text_3).mt(S2))
@@ -4401,6 +4457,7 @@ impl Client {
             .channels
             .iter()
             .filter(|c| super::has_chat(state, c) && c.can("manage_messages"))
+            .filter(|c| !schatter_proto::is_enc_channel(&c.id))
             .take(200)
             .map(|c| (c.id.clone(), cut(&c.name, 48), c.kind, c.restricted))
             .collect();
@@ -4486,7 +4543,7 @@ impl Client {
             let sign = if kind == ChannelKind::Voice {
                 "speaker"
             } else if restricted {
-                "lock"
+                "eye-off"
             } else {
                 "hash"
             };

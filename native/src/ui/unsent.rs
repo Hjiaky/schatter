@@ -5,6 +5,7 @@
 
 use schatter_core::State;
 use schatter_core::wire::{Frame, Message, Ready, Request};
+use schatter_proto::is_enc_channel;
 
 use super::i18n::t;
 use super::{Pending, Server};
@@ -65,9 +66,24 @@ impl Server {
         if !self.has("reply") {
             return Vec::new();
         }
-        let mut channels: Vec<&str> = self.pending.iter().map(|p| p.channel.as_str()).collect();
+        self.ask_for(false)
+    }
+
+    /// The same of encrypted channels, once the server has listed them on
+    /// this connection: before that it gives nothing of them.
+    pub(super) fn ask_for_sealed(&self) -> Vec<Request> {
+        match self.has("reply") {
+            true => self.ask_for(true),
+            false => Vec::new(),
+        }
+    }
+
+    fn ask_for(&self, encrypted: bool) -> Vec<Request> {
+        let failed = self.pending.iter().filter(|p| p.failed.is_some());
+        let mut channels: Vec<&str> = failed.map(|p| p.channel.as_str()).collect();
         channels.sort_unstable();
         channels.dedup();
+        channels.retain(|c| is_enc_channel(c) == encrypted && self.readable(c));
         let mut asked = Vec::new();
         for channel in channels {
             let here = self.pending.iter().filter(|p| p.channel == channel);

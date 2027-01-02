@@ -100,6 +100,14 @@ impl Entry {
     }
 }
 
+/// The words of a message as the file may hold them.
+fn words_kept(channel: &str, text: &str) -> String {
+    match schatter_proto::is_enc_channel(channel) {
+        true => String::new(),
+        false => text.to_owned(),
+    }
+}
+
 /// The key of the entry for a poke.
 pub fn poke_key(server: &str, id: &str) -> String {
     format!("p {server} {id}")
@@ -207,9 +215,15 @@ impl Inbox {
         }
         let saved = Saved {
             user: self.user.clone(),
+            // What was written in an encrypted channel is on this disk only
+            // sealed: here it would lie open.
             entries: self
                 .entries
                 .iter()
+                .map(|e| Entry {
+                    text: words_kept(&e.channel, &e.text),
+                    ..e.clone()
+                })
                 .filter_map(|e| serde_json::to_value(e).ok())
                 .collect(),
             mine: self
@@ -218,7 +232,10 @@ impl Inbox {
                 .map(|(server, list)| {
                     let list = list
                         .iter()
-                        .map(|m| (m.id.clone(), m.channel.clone(), m.text.clone()))
+                        .map(|m| {
+                            let text = words_kept(&m.channel, &m.text);
+                            (m.id.clone(), m.channel.clone(), text)
+                        })
                         .collect();
                     (server.clone(), list)
                 })
@@ -474,6 +491,30 @@ mod tests {
         assert_eq!(inbox.entries().len(), 1);
         inbox.clear();
         assert!(inbox.entries().is_empty());
+    }
+
+    /// Shown while the program runs, and not written down where it would lie
+    /// open.
+    #[test]
+    fn the_words_of_encrypted_channels_are_not_in_the_file() {
+        let secret = "0123456789abcdef0123456789abcdef";
+        let mut inbox = Inbox::new("me");
+        let e = Entry {
+            channel: secret.into(),
+            text: "the plan".into(),
+            ..entry(Kind::Mention, "https://a", "m1")
+        };
+        inbox.add(e, NOW);
+        inbox.note_mine("https://a", "x1", secret, "my plan");
+        assert_eq!(inbox.entries()[0].text, "the plan");
+        let text = inbox.take_write().unwrap();
+        assert!(!text.contains("plan"), "{text}");
+        let back = Inbox::read(&text, "me", NOW);
+        assert_eq!(
+            (back.entries().len(), back.entries()[0].text.as_str()),
+            (1, "")
+        );
+        assert!(back.mine("https://a", "x1").is_some());
     }
 
     #[test]

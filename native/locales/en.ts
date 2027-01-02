@@ -225,4 +225,11 @@ export default {
     'There is no account and no password. You are a <key>key</key> kept on this device, one per identity: servers that see the same key know it is the same person. To be the same person on another device, export it here and import it there. Whoever holds the file can be you, so keep it safe.',
   'native.identity.chosenNotOpened':
     'The identity chosen for this server could not be opened. Nobody else goes there in its place: open it again, or choose another for this server in the settings.',
+  // Why there are no encrypted channels here; the rest of their words is the web client's.
+  'native.encrypted.locked':
+    'Encrypted channels do not open here: the system’s keyring seals their keys and did not give them out. Unlock it and start the program again. Everything else works as usual.',
+  'native.encrypted.inUse':
+    'Encrypted channels do not open here: another program has their keys open. Close it and start this one again. Everything else works as usual.',
+  'native.encrypted.storage':
+    'Encrypted channels do not open here: their keys cannot be written to this computer’s disk. Free some space and start the program again. Everything else works as usual.',
 };
