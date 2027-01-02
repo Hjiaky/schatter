@@ -3112,7 +3112,7 @@ try {
     const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     const calls = [];
     navigator.mediaDevices.getUserMedia = async (constraints) => {
-      const call = { noise: constraints.audio.noiseSuppression, track: null };
+      const call = { track: null };
       // The first fetch comes back late, the second at once.
       if (calls.push(call) === 1) await new Promise((r) => setTimeout(r, 600));
       const stream = await real(constraints);
@@ -3128,7 +3128,7 @@ try {
     } finally {
       navigator.mediaDevices.getUserMedia = real;
     }
-    return { wanted: was, calls: calls.map((c) => ({ noise: c.noise, live: c.track?.readyState === 'live' })) };
+    return { wanted: was, calls: calls.map(({ track }) => ({ noise: track?.getSettings().noiseSuppression, live: track?.readyState === 'live' })) };
   });
   const kept = fetched.calls.filter((c) => c.live);
   if (fetched.calls.length !== 2 || kept.length !== 1 || kept[0].noise !== fetched.wanted) {
