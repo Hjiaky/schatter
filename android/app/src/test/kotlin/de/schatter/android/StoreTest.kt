@@ -253,4 +253,34 @@ class StoreTest {
         assertTrue("whom it has can be saved anew", store.contact(eve, "Eva"))
         assertEquals(Store.MAX_CONTACTS, store.contacts.value.size)
     }
+
+    @Test
+    fun whatStandsInForANameIsNotSavedAsOne() {
+        val eve = "cd".repeat(32)
+        val store = Store(fresh(), KeystoreSeal())
+        for (stand in listOf("cdcdcdcd", "cdcdcdcd…")) {
+            assertTrue(store.contact(eve, stand))
+            assertEquals(mapOf(eve to ""), store.contacts.value)
+        }
+    }
+
+    @Test
+    fun aContactThatCannotBeWrittenIsNotSaidToBe() {
+        val (ada, eve) = listOf("ab".repeat(32), "cd".repeat(32))
+        val store = Store(fresh(), KeystoreSeal())
+        assertTrue(store.contact(ada, "Ada"))
+        // A file where the folder was: nothing can be written there.
+        val folder = file.parentFile!!
+        val away = File(folder.path + ".away")
+        assertTrue(folder.renameTo(away))
+        assertTrue(folder.createNewFile())
+        assertFalse(store.contact(ada, null))
+        assertFalse(store.contact(eve, "Eve"))
+        assertEquals(mapOf(ada to "Ada"), store.contacts.value)
+        assertTrue(folder.delete() && away.renameTo(folder))
+        // Nor does a later write bring what was refused.
+        store.set { it.copy(faces = false) }
+        assertTrue(store.contact(ada, "Ada"))
+        assertEquals(mapOf(ada to "Ada"), Store(fresh(), KeystoreSeal()).contacts.value)
+    }
 }

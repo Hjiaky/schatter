@@ -40,6 +40,7 @@ export default {
   'people.contact': 'Saved by you as a contact',
   'people.contactAs': 'Saved as {name}',
   'people.contactNotKept': 'The contact was not saved: this device cannot keep any more.',
+  'people.contactNotRemoved': 'The contact was not removed: this device could not store the change.',
   'people.block': 'Block',
   'people.unblock': 'Unblock',
   'people.makeAdmin': 'Make admin',

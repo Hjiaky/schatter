@@ -538,7 +538,7 @@ impl Client {
             }
         };
         let saved_as = (!mine)
-            .then(|| self.prefs.saved_as(user, &state.name_of(user)))
+            .then(|| crate::store::saved_as(&self.contacts, user, &state.name_of(user)))
             .flatten();
         let in_voice = state.voice.get(user).and_then(|v| {
             let channel = v.channel.as_deref()?;
@@ -627,7 +627,7 @@ impl Client {
                     "card-name",
                     th,
                 ),
-                (!mine).then(|| self.prefs.contacts.contains_key(user)),
+                (!mine).then(|| self.contacts.contains_key(user)),
                 th,
             ))
             .children(saved_as.map(|saved| {
@@ -937,16 +937,29 @@ impl Client {
         let Some(state) = self.server(key).and_then(|s| s.state.as_ref()) else {
             return;
         };
-        let name = crate::names::of_contact(&state.name_of(user));
-        if self.prefs.contacts.remove(user).is_none() {
-            if self.prefs.contacts.len() >= crate::store::MAX_CONTACTS {
-                self.say_notice(t("people.contactNotKept"));
-                return;
+        let name = crate::names::to_save(user, &state.name_of(user));
+        let saving = !self.contacts.contains_key(user);
+        // Read anew: a list that did not read is not written over.
+        let changed = self.store.contacts().and_then(|mut all| {
+            if saving {
+                all.insert(user.to_owned(), name);
+            } else {
+                all.remove(user);
             }
-            self.prefs.contacts.insert(user.to_owned(), name);
+            self.store.save_contacts(&all).map(|()| all)
+        });
+        match changed {
+            Ok(all) => self.contacts = all,
+            Err(why) => {
+                log::warn!("{why}");
+                self.say_notice(t(if saving {
+                    "people.contactNotKept"
+                } else {
+                    "people.contactNotRemoved"
+                }));
+            }
         }
-        self.save_prefs();
-        self.trace(|| format!("contacts {}", self.prefs.contacts.len()));
+        self.trace(|| format!("contacts {}", self.contacts.len()));
     }
 
     /// Someone's menu (the web's person menu): their card, their key, how
@@ -1005,7 +1018,7 @@ impl Client {
             let (k, u2) = (k.clone(), u.clone());
             item(
                 "card-contact",
-                if self.prefs.contacts.contains_key(user) {
+                if self.contacts.contains_key(user) {
                     t("people.removeContact")
                 } else {
                     t("people.saveContact")

@@ -40,16 +40,19 @@ export class Contacts {
   /** False where it could not be kept: there are as many as are kept, or no room for it. */
   save(id: string, name: string): boolean {
     // Read anew: another window may have saved someone since.
-    const all = { ...read(), [id]: contactName(name) };
+    // Where the server has no name for them, the start of their key stands in for it: that is none.
+    const all = { ...read(), [id]: name === `${id.slice(0, 8)}…` ? '' : contactName(name) };
     if (Object.keys(all).length > MAX_CONTACTS || !saveJson(KEY, all)) return false;
     this.all = all;
     return true;
   }
 
-  remove(id: string): void {
+  /** False where that could not be kept: then they are still one. */
+  remove(id: string): boolean {
     const { [id]: _, ...all } = read();
-    saveJson(KEY, all);
+    if (!saveJson(KEY, all)) return false;
     this.all = all;
+    return true;
   }
 }
 

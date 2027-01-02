@@ -335,8 +335,9 @@
   function toggleContact() {
     if (!menu) return;
     const { conn, id } = menu;
-    if (contacts.has(id)) contacts.remove(id);
-    else if (!contacts.save(id, conn.memberName(id))) conn.notice = t('people.contactNotKept');
+    if (contacts.has(id)) {
+      if (!contacts.remove(id)) conn.notice = t('people.contactNotRemoved');
+    } else if (!contacts.save(id, conn.memberName(id))) conn.notice = t('people.contactNotKept');
     leaveMenu();
   }
 

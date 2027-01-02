@@ -266,13 +266,23 @@ class Store(private val context: Context, private val seal: Seal = KeystoreSeal(
     /** Whom the person saved as a contact, for themselves alone: by key, with the name they had then. No server is told. */
     val contacts: StateFlow<Map<String, String>> = _contacts.asStateFlow()
 
-    /** Saves [user] under [name], or with null lets go of them. False where there are as many as are kept. */
+    /**
+     * Saves [user] under [name], or with null lets go of them. False, and nothing changed, where
+     * there are as many as are kept or the phone could not write it.
+     */
     @Synchronized
     fun contact(user: String, name: String?): Boolean {
-        val all = if (name == null) _contacts.value - user else _contacts.value + (user to contactName(name))
+        // Where the server has no name for them, the start of their key stands in for it: that is none.
+        val all = if (name == null) _contacts.value - user
+            else _contacts.value + (user to if (name.removeSuffix("…") == user.take(8)) "" else contactName(name))
         if (all.size > MAX_CONTACTS) return false
+        val before = prefs.getString("contacts", null)
+        if (!prefs.edit().putString("contacts", WireJson.encodeToString(all)).commit()) {
+            // Android has it in memory all the same, and would write it with the next change.
+            prefs.edit().putString("contacts", before).apply()
+            return false
+        }
         _contacts.value = all
-        prefs.edit().putString("contacts", WireJson.encodeToString(all)).apply()
         return true
     }
 

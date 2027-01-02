@@ -146,10 +146,6 @@ pub struct Prefs {
     /// How loud each voice is played, 0..2, by user.
     pub volumes: BTreeMap<String, f32>,
     pub screen_volumes: BTreeMap<String, f32>,
-    /// Whom this person saved as a contact, for themselves alone: by key,
-    /// with the name they had then. No server is told.
-    #[serde(deserialize_with = "contacts")]
-    pub contacts: BTreeMap<String, String>,
     /// Push to talk: only while the key is held is anything sent.
     pub push_to_talk: bool,
     /// The key for push to talk, as the window names keys (`settings::key_name`) (`` ` ``, `f8`, …).
@@ -301,7 +297,6 @@ impl Default for Prefs {
             noticed: BTreeMap::new(),
             volumes: BTreeMap::new(),
             screen_volumes: BTreeMap::new(),
-            contacts: BTreeMap::new(),
             push_to_talk: false,
             ptt_key: "`".into(),
             ptt_elsewhere: false,
@@ -368,12 +363,8 @@ const MAX_VOLUMES: usize = 512;
 /// People saved as a contact, at most, as in the web client.
 pub const MAX_CONTACTS: usize = 500;
 
-/// Contacts as stored, whatever was stored: someone whose name does not
-/// read stays one without it, and the other settings are read all the same.
-fn contacts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
-    serde_json::Value::deserialize(d).map(|stored| contacts_of(&stored))
-}
-
+/// Contacts out of what was stored, whatever was stored: someone whose name
+/// does not read stays one without it.
 pub fn contacts_of(stored: &serde_json::Value) -> BTreeMap<String, String> {
     let Some(stored) = stored.as_object() else {
         return BTreeMap::new();
@@ -389,16 +380,20 @@ pub fn contacts_of(stored: &serde_json::Value) -> BTreeMap<String, String> {
         .collect()
 }
 
-impl Prefs {
-    /// The name a contact was saved with, where they are called something
-    /// else now.
-    pub fn saved_as(&self, user: &str, now: &str) -> Option<&str> {
-        self.contacts
-            .get(user)
-            .filter(|name| !name.is_empty() && **name != crate::names::of_contact(now))
-            .map(String::as_str)
-    }
+/// The name a contact was saved with, where they are called something else
+/// now.
+pub fn saved_as<'a>(
+    contacts: &'a BTreeMap<String, String>,
+    user: &str,
+    now: &str,
+) -> Option<&'a str> {
+    contacts
+        .get(user)
+        .filter(|name| !name.is_empty() && **name != crate::names::of_contact(now))
+        .map(String::as_str)
+}
 
+impl Prefs {
     /// The same settings, held to what they may be.
     pub fn sane(mut self) -> Self {
         let d = Self::default();
@@ -695,7 +690,6 @@ impl Store {
     /// cannot be moved the new one is not kept, and the file stays: this
     /// run is another person than the one the file holds, and says so.
     pub fn identity_or_aside(&self, name: &str) -> Result<(Identity, Option<SetAside>), String> {
-        let path = self.dir.join("identity.json");
         let why = match self.identity(name) {
             Ok(identity) => return Ok((identity, None)),
             Err(why) => why,
@@ -705,24 +699,7 @@ impl Store {
             return Err(why);
         }
         log::warn!("{why}");
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
-        let mut moved = None;
-        for n in 0..100u32 {
-            let file = if n == 0 {
-                format!("identity.unreadable.{now}.json")
-            } else {
-                format!("identity.unreadable.{now}-{n}.json")
-            };
-            let to = self.dir.join(&file);
-            // `rename` takes over what is there on Unix: look first.
-            if to.symlink_metadata().is_ok() {
-                continue;
-            }
-            moved = std::fs::rename(&path, &to).ok().map(|()| file);
-            break;
-        }
+        let moved = self.put_aside("identity");
         let identity = Identity::generate(name).map_err(|e| e.to_string())?;
         match moved {
             Some(file) => {
@@ -737,6 +714,30 @@ impl Store {
                 }),
             )),
         }
+    }
+
+    /// Moves `<what>.json` aside as it is (`<what>.unreadable.<time>.json`),
+    /// never over another: what it is called now, or none where it stays.
+    fn put_aside(&self, what: &str) -> Option<String> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        for n in 0..100u32 {
+            let file = if n == 0 {
+                format!("{what}.unreadable.{now}.json")
+            } else {
+                format!("{what}.unreadable.{now}-{n}.json")
+            };
+            let to = self.dir.join(&file);
+            // `rename` takes over what is there on Unix: look first.
+            if to.symlink_metadata().is_ok() {
+                continue;
+            }
+            return std::fs::rename(self.dir.join(format!("{what}.json")), &to)
+                .ok()
+                .map(|()| file);
+        }
+        None
     }
 
     /// Keeps `identity` where it is kept: in `identities/` if it is one of
@@ -1175,6 +1176,38 @@ impl Store {
     pub fn save_prefs(&self, prefs: &Prefs) -> Result<(), String> {
         let text = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
         write(&self.dir.join("settings.json"), &text)
+    }
+
+    /// Whom this person saved as a contact, for themselves alone: by key,
+    /// with the name they had then. No server is told. In a file of its own:
+    /// a version that does not know them writes the settings without them. A
+    /// damaged one is put aside as it is.
+    pub fn contacts(&self) -> Result<BTreeMap<String, String>, String> {
+        let path = self.dir.join("contacts.json");
+        let why = match read(&path) {
+            Ok(None) => return Ok(BTreeMap::new()),
+            Ok(Some(text)) => match serde_json::from_str(&text) {
+                Ok(stored @ serde_json::Value::Object(_)) => return Ok(contacts_of(&stored)),
+                _ => "no list of contacts".to_owned(),
+            },
+            // It may read the next time: it stays, and is not written over.
+            Err(Unread::Io(e)) if e.kind() != std::io::ErrorKind::InvalidData => {
+                return Err(format!("{}: {e}", path.display()));
+            }
+            Err(e) => e.to_string(),
+        };
+        log::warn!("{}: {why}", path.display());
+        self.put_aside("contacts")
+            .map(|_| BTreeMap::new())
+            .ok_or_else(|| format!("{}: {why}", path.display()))
+    }
+
+    pub fn save_contacts(&self, contacts: &BTreeMap<String, String>) -> Result<(), String> {
+        if contacts.len() > MAX_CONTACTS {
+            return Err("contacts.json: no more are kept".to_owned());
+        }
+        let text = serde_json::to_string_pretty(contacts).map_err(|e| e.to_string())?;
+        write(&self.dir.join("contacts.json"), &text)
     }
 
     /// Whom nothing is written to in the clear any more, by server
@@ -2385,6 +2418,71 @@ mod tests {
     }
 
     #[test]
+    fn contacts_outlive_whatever_becomes_of_the_settings() {
+        let dir = scratch("contacts-apart");
+        let store = Store::at(&dir).unwrap();
+        let contacts = BTreeMap::from([("ab".repeat(32), "Ada".to_owned())]);
+        store.save_prefs(&Prefs::default()).unwrap();
+        store.save_contacts(&contacts).unwrap();
+        // Written by a version that does not know them; one setting of a
+        // wrong type; no settings at all.
+        for settings in [r#"{"theme":"plum"}"#, r#"{"theme":5}"#, "{"] {
+            std::fs::write(dir.join("settings.json"), settings).unwrap();
+            store.save_prefs(&store.prefs()).unwrap();
+            assert_eq!(store.contacts().unwrap(), contacts, "{settings}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn contacts_are_bounded_cleaned_and_put_aside_when_damaged() {
+        let dir = scratch("contacts");
+        let store = Store::at(&dir).unwrap();
+        let path = dir.join("contacts.json");
+        let (ada, eve) = ("ab".repeat(32), "cd".repeat(32));
+        assert!(store.contacts().unwrap().is_empty());
+        std::fs::write(
+            &path,
+            serde_json::json!({ "x": "Ada", &ada: " Ada ", &eve: 5 }).to_string(),
+        )
+        .unwrap();
+        let read = store.contacts().unwrap();
+        assert_eq!(read.len(), 2);
+        assert_eq!(saved_as(&read, &ada, "Ada"), None);
+        assert_eq!(saved_as(&read, &ada, "Eve"), Some("Ada"));
+        assert_eq!(saved_as(&read, &eve, "Ada"), None);
+        // As many as are kept, with the longest names, are read again.
+        let id = |n: usize| format!("{n:064x}");
+        let mut full: BTreeMap<_, _> = (0..MAX_CONTACTS)
+            .map(|n| (id(n), "\u{1f469}".repeat(32)))
+            .collect();
+        store.save_contacts(&full).unwrap();
+        assert_eq!(store.contacts().unwrap(), full);
+        full.insert(ada, "Ada".into());
+        assert!(store.save_contacts(&full).is_err());
+        // What is no list is kept as it is, and a new one begins.
+        let aside = || {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.to_string_lossy().contains("contacts.unreadable."))
+                .map(|p| std::fs::read(p).unwrap())
+                .collect::<Vec<_>>()
+        };
+        for (n, damaged) in [&b"{"[..], b"7", b"\xff"].into_iter().enumerate() {
+            std::fs::write(&path, damaged).unwrap();
+            assert!(store.contacts().unwrap().is_empty());
+            assert!(!path.exists());
+            assert_eq!(aside().len(), n + 1);
+            assert!(aside().iter().any(|kept| kept == damaged));
+        }
+        // What cannot be read now is neither moved nor taken for none.
+        std::fs::create_dir(&path).unwrap();
+        assert!(store.contacts().is_err() && path.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn settings_are_held_to_their_ranges() {
         let dir = scratch("prefs");
         let store = Store::at(&dir).unwrap();
@@ -2455,39 +2553,6 @@ mod tests {
         assert_eq!(kept[0], "program 469");
         assert_eq!(kept[30], "program 499");
         assert_eq!(kept[31], "é".repeat(80));
-        // Contacts: whatever is stored for them, the rest is read, and of
-        // them what reads.
-        let (ada, eve) = ("ab".repeat(32), "cd".repeat(32));
-        for stored in ["7", "null", r#"["x"]"#, r#"{"x":"Ada"}"#] {
-            std::fs::write(
-                dir.join("settings.json"),
-                format!(r#"{{"theme":"plum","contacts":{stored}}}"#),
-            )
-            .unwrap();
-            let read = store.prefs();
-            assert!(read.contacts.is_empty(), "{stored}");
-            assert_eq!(read.theme, "plum", "{stored}");
-        }
-        std::fs::write(
-            dir.join("settings.json"),
-            serde_json::json!({ "contacts": { &ada: "Ada", &eve: 5 } }).to_string(),
-        )
-        .unwrap();
-        let read = store.prefs();
-        assert_eq!(read.saved_as(&ada, "Ada"), None);
-        assert_eq!(read.saved_as(&ada, "Eve"), Some("Ada"));
-        assert!(read.contacts.contains_key(&eve));
-        assert_eq!(read.saved_as(&eve, "Ada"), None);
-        // As many as are kept, with the longest names, are read again.
-        let mut full = Prefs::default();
-        let id = |n: usize| format!("{n:064x}");
-        full.contacts = (0..MAX_CONTACTS)
-            .map(|n| (id(n), "\u{1f469}".repeat(32)))
-            .collect();
-        full.volumes = (0..MAX_VOLUMES).map(|n| (id(n), 0.35)).collect();
-        full.screen_volumes = full.volumes.clone();
-        store.save_prefs(&full).unwrap();
-        assert_eq!(store.prefs(), full);
         // Nothing picked is not every program.
         std::fs::write(dir.join("settings.json"), r#"{"share_programs":[]}"#).unwrap();
         assert_eq!(store.prefs().share_programs, Some(Vec::new()));

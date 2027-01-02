@@ -47,8 +47,10 @@ the server and gets the same changes as soon as the server is updated.
   dots on their card). Their card then has a check beside the name, on every
   server you meet them on, and says so when they have another name than when
   you saved them. Only you see it: it stays on this device and no server is
-  told. Somebody else with the same name or picture does not get the check. In
-  the browser, the app, the Rust client and on Android.
+  told. It goes by the person's key, so another member who takes their name or
+  picture does not get it. It does not prove that they are there: who is a
+  member and who is online is what the server says. In the browser, the app,
+  the Rust client and on Android.
 
 **Watching on a slow connection**
 - Screens and cameras are sent in more than one size, and you get the one

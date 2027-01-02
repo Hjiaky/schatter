@@ -78,6 +78,19 @@ try {
   // No room in the browser: it is not said to be saved.
   full = true;
   assert.equal(new Contacts().save(eve, 'Eve'), false);
+  // Nor to be removed, where it would be back after a reload.
+  const kind = new Contacts();
+  assert.equal(kind.remove(ada), false);
+  assert.ok(kind.has(ada) && new Contacts().has(ada));
+  full = false;
+  assert.equal(kind.remove(ada), true);
+
+  // Where the server has no name for somebody, what stands in for one is not their name.
+  kept.clear();
+  const nameless = new Contacts();
+  assert.equal(nameless.save(eve, 'cdcdcdcd…'), true);
+  assert.equal(nameless.has(eve), true);
+  assert.equal(nameless.savedAs(eve, 'Eve'), undefined);
 } finally {
   await vite.close();
 }

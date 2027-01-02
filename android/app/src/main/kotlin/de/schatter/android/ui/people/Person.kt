@@ -150,7 +150,7 @@ internal fun ContactItem(user: String, name: String, then: () -> Unit = {}) {
     val saved = user in contacts
     MenuItem(t(if (saved) "people.removeContact" else "people.saveContact"), {
         then()
-        if (!app.store.contact(user, if (saved) null else name)) app.nav.remark = "people.contactNotKept"
+        if (!app.store.contact(user, if (saved) null else name)) app.nav.remark = if (saved) "people.contactNotRemoved" else "people.contactNotKept"
     }, if (saved) "x" else "check")
 }
 

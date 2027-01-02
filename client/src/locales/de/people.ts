@@ -41,6 +41,7 @@ const de: Record<keyof typeof en, string> = {
   'people.contact': 'Von dir als Kontakt gespeichert',
   'people.contactAs': 'Gespeichert als {name}',
   'people.contactNotKept': 'Der Kontakt wurde nicht gespeichert: Dieses Gerät kann keinen weiteren behalten.',
+  'people.contactNotRemoved': 'Der Kontakt wurde nicht entfernt: Dieses Gerät konnte die Änderung nicht speichern.',
   'people.block': 'Blockieren',
   'people.unblock': 'Nicht mehr blockieren',
   'people.makeAdmin': 'Zum Admin machen',

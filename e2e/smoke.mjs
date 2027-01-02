@@ -1953,6 +1953,26 @@ try {
     await shot(olivia, 'card-contact');
     if ((await focusOn()) !== 'member-menu') throw new Error(`after the contact was saved the focus is on ${await focusOn()}`);
     if (olivia.sent.slice(told).some((f) => f.includes(gusId) && !f.includes('"presence_get"'))) throw new Error('the server was told something about a contact');
+    // Called something else, the card says what they were saved as, until they have that name again.
+    const savedAs = cardOf(gusId).getByTestId('card-saved-as');
+    if (await savedAs.count()) throw new Error('a contact with the name they were saved with is said to have another');
+    await gus.evaluate(() => window.__schatter.setName('Gustav'));
+    await savedAs.filter({ hasText: 'Saved as Gus' }).waitFor();
+    await shot(olivia, 'card-contact-renamed');
+    await gus.evaluate(() => window.__schatter.setName('Gus'));
+    await savedAs.waitFor({ state: 'detached' });
+    // A browser that refuses to store it: still a contact, and that is said.
+    await olivia.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      window.__storeAgain = () => (Storage.prototype.setItem = set);
+      Storage.prototype.setItem = () => {
+        throw new Error('full');
+      };
+    });
+    await contact();
+    await olivia.getByText('The contact was not removed').waitFor();
+    await check.waitFor();
+    await olivia.evaluate(() => window.__storeAgain());
     await contact();
     await check.waitFor({ state: 'detached' });
     await olivia.keyboard.press('Escape');

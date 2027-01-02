@@ -2461,6 +2461,20 @@ async fn the_cards() {
         .await;
     tokio::time::sleep(Duration::from_millis(400)).await;
     screenshot("cards-3c-copied");
+    // Whether the check is on the card: its disc is light where the card
+    // is dark.
+    let shot = scratch.join("check.png");
+    let checked = || {
+        let done = Command::new("import")
+            .args(["-window", "root", "-crop", "18x18+1238+225", "+repage"])
+            .arg(&shot)
+            .status()
+            .unwrap();
+        assert!(done.success());
+        let seen = image::open(&shot).unwrap().to_rgb8();
+        seen.pixels().filter(|p| p.0[1] > 120).count() > 120
+    };
+    assert!(!checked(), "no contact yet");
     let copied = Command::new("xclip")
         .args(["-selection", "clipboard", "-o"])
         .output()
@@ -2479,16 +2493,45 @@ async fn the_cards() {
     xdotool(&["key", "Return"]);
     app.expect("a contact", |l| l == "TRACE contacts 1").await;
     let kept: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(app_dir.join("settings.json")).unwrap()).unwrap();
-    assert_eq!(
-        kept["contacts"],
-        serde_json::json!({ (olivia.id()): "Olivia" })
-    );
+        serde_json::from_slice(&std::fs::read(app_dir.join("contacts.json")).unwrap()).unwrap();
+    assert_eq!(kept, serde_json::json!({ (olivia.id()): "Olivia" }));
     click(1350, 141);
     app.expect("the contact's card", |l| l == "TRACE card Olivia")
         .await;
     tokio::time::sleep(Duration::from_millis(600)).await;
     screenshot("cards-3e-contact");
+    assert!(checked(), "a contact's card has the check");
+    // She takes another name: a line under it says what she was saved as,
+    // and the key, with its button, stands a line lower.
+    session
+        .request(Request::SetName {
+            name: "Livia".into(),
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    screenshot("cards-3f-renamed");
+    assert!(checked(), "the check goes by the key and not by the name");
+    click(1229, 280);
+    app.expect("the key copied, a line lower", |l| l == "TRACE copied key")
+        .await;
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The same entry lets go of her.
+    xdotool(&["mousemove", "1350", "141", "click", "3"]);
+    app.expect("Livia's menu", |l| l == "TRACE person menu Livia")
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    xdotool(&["key", "Home", "Down", "Down", "Down", "Return"]);
+    app.expect("no contact", |l| l == "TRACE contacts 0").await;
+    assert_eq!(
+        std::fs::read_to_string(app_dir.join("contacts.json")).unwrap(),
+        "{}"
+    );
+    click(1350, 141);
+    app.expect("the card", |l| l == "TRACE card Livia").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(!checked(), "let go of, she has no check");
     xdotool(&["key", "Escape"]);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
