@@ -74,6 +74,10 @@ class EncryptedScreens(private val theme: String, private val language: String, 
     @Test fun strangers() = show("strangers", access("""{"is":"unproven","strangers":["${Water.jonas}","${Water.tide}"]}"""))
     @Test fun setBack() = show("set-back", access("""{"is":"broken","why":"set_back"}"""))
     @Test fun removed() = show("removed", Harboured.state(Harboured.known(Harboured.channel(), out = "removed")))
+    @Test fun noDevice() = show("no-device", Harboured.state(Harboured.known(Harboured.channel("""{"is":"waiting"}"""), devices = "", out = "removed"), row = false), log = null)
+    @Test fun noDeviceList() = show(
+        "no-device-list", Harboured.state(Harboured.known(Harboured.channel("""{"is":"waiting"}"""), devices = "", out = "removed"), row = false), log = null,
+    ) { compose.runOnIdle { app.nav.drawer = Nav.Drawer.NAV } }
     @Test fun outside() = show("outside", Harboured.state(Harboured.known(), can = "[]"), log = null)
     @Test fun missing() = show("missing", Harboured.state(Harboured.known(Harboured.channel(missing = true)), row = false), log = null)
     @Test fun coming() = show("coming", Harboured.state(Harboured.known(Harboured.channel("""{"is":"waiting"}""")), row = false), log = null)

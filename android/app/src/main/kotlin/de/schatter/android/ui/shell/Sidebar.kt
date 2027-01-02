@@ -139,14 +139,12 @@ private fun Channels(server: Server) {
                 }
             }
         }
+        // The server lists such a phone no encrypted channels: without a word they would just not be there.
+        if (server.enc.out == "removed") item("removed") {
+            Notice(t("encrypted.ownGone"), t("encrypted.own"), "encrypted-removed") { app.nav.to(Place.Settings("profile")) }
+        }
         for (gone in server.enc.channels.filter { it.missing }) item("missing ${gone.channel}") {
-            Column(
-                Modifier.fillMaxWidth().padding(vertical = S1).clip(RoundedCornerShape(RadiusS)).background(look.dangerSoft).padding(S3).testTag("encrypted-missing"),
-                Arrangement.spacedBy(S2),
-            ) {
-                Say(t("encrypted.missing", "name" to gone.name.ifEmpty { gone.channel.take(8) }), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Small)
-                Button(t("encrypted.missingForget"), { askForget(app, server, gone) }, kind = Kind.QUIET)
-            }
+            Notice(t("encrypted.missing", "name" to gone.name.ifEmpty { gone.channel.take(8) }), t("encrypted.missingForget"), "encrypted-missing") { askForget(app, server, gone) }
         }
         section(server, ChannelKind.TEXT, text, moving) { c -> TextRow(server, c, text, moving) }
         section(server, ChannelKind.VOICE, voice, moving, below = { c ->
@@ -154,6 +152,16 @@ private fun Channels(server: Server) {
             if (moving.id == null) items(inside[c.id].orEmpty(), key = { "in " + it.user }) { Occupant(server, it, call) }
         }) { c -> VoiceRow(server, c, voice, moving, call) }
     }
+}
+
+/** What has to be heard of encrypted channels before the list begins, and what to do about it. */
+@Composable
+private fun Notice(text: String, go: String, tag: String, onClick: () -> Unit) = Column(
+    Modifier.fillMaxWidth().padding(vertical = S1).clip(RoundedCornerShape(RadiusS)).background(look.dangerSoft).padding(S3).testTag(tag),
+    Arrangement.spacedBy(S2),
+) {
+    Say(text, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Small)
+    Button(go, onClick, kind = Kind.QUIET)
 }
 
 /** Who is in which voice channel, by name as the language sorts them. */

@@ -194,10 +194,11 @@ private fun ColumnScope.Vanished(server: Server, channel: String) {
         if (coming) Breath()
         Say(
             server.enc.trouble?.let(::troubleText) ?: t(
-                if (coming) "encrypted.waiting" else if (known?.missing == true) "encrypted.missing" else "encrypted.left", "name" to name,
+                if (server.enc.out == "removed") "encrypted.ownGone" else if (coming) "encrypted.waiting" else if (known?.missing == true) "encrypted.missing" else "encrypted.left", "name" to name,
             ),
             Modifier.widthIn(max = 420.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = look.text2, align = TextAlign.Center,
         )
+        if (server.enc.out == "removed") Button(t("encrypted.own"), { app.nav.to(Place.Settings("profile")) }, kind = Kind.PRIMARY)
         if (!coming && !LocalColumns.current.nav) Button(t("sidebar.nav.open"), { app.nav.drawer = Drawer.NAV })
         if (known?.missing == true) Button(t("encrypted.missingForget"), { askForget(app, server, known) }, kind = Kind.QUIET)
     }

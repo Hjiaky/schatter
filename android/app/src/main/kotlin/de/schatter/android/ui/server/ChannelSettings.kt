@@ -208,7 +208,7 @@ private fun NewChannel(server: Server, first: ChannelKind) {
     // Chosen here, and never again.
     var encrypt by rememberSaveable { mutableStateOf(false) }
     val offers = kind == ChannelKind.TEXT && server.has("mls") && server.has("act")
-    val can = server.enc.trouble == null && server.enc.devices.isNotEmpty()
+    val can = server.enc.trouble == null && server.enc.out != "removed" && server.enc.devices.isNotEmpty()
     val encrypting = encrypt && offers && can
     LaunchedEffect(server.ready) { if (guests && server.ready) app.core.lists(server.address, "")?.let { fallback = it } }
 
@@ -250,6 +250,7 @@ private fun NewChannel(server: Server, first: ChannelKind) {
         if (offers) Section(null) {
             Toggle(t("encrypted.make") + " (${t("encrypted.trial")})", encrypting, { encrypt = it }, enabled = can)
             server.enc.trouble?.let { Hint(troubleText(it)) }
+            if (server.enc.out == "removed") Hint(t("encrypted.ownGone"))
             if (encrypting) for (key in listOf("makeWhy", "makePrice", "makeNotYet", "trialWhy", "makeThen")) Say(t("encrypted.$key"), style = Small, color = look.text2)
         }
         if (guests && !encrypting) {

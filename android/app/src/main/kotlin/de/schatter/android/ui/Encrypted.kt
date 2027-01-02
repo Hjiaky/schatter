@@ -101,5 +101,5 @@ fun Server.standing(channel: String): Standing {
 /** Whether the server may still be about to list an encrypted channel that is not in its list: it has not said yet which there are. */
 fun Server.mayCome(channel: String): Boolean {
     val known = encrypted(channel)
-    return enc.trouble == null && if (known == null) !ready || (has("mls") && enc.devices.isEmpty()) else !known.missing && known.access.how != "closed"
+    return enc.trouble == null && enc.out != "removed" && if (known == null) !ready || (has("mls") && enc.devices.isEmpty()) else !known.missing && known.access.how != "closed"
 }
