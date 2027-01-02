@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, row};
 use schatter_core::State;
 use schatter_core::wire::{
-    Access, Action, Broken, Encrypted, Frame, Gadget, Message, News, Reader, Request, Role, Shut,
-    Trouble, What,
+    Access, Action, Broken, Encrypted, Frame, Gadget, News, Reader, Request, Role, Shut, Trouble,
+    What,
 };
 use schatter_proto::is_enc_channel;
 
@@ -368,24 +368,12 @@ pub fn refusal(code: &str, message: &str) -> String {
     match code {
         "enc_closed" => t("encrypted.notNow"),
         "enc_no_key" => t("encrypted.noEdit"),
+        "enc_late" => t("encrypted.noKeyCame"),
+        "no_device" => t("encrypted.ownGone"),
         "enc_invalid" => t("chat.message.notSent"),
         "enc_not_now" | "enc_no_device" => t("encrypted.busy"),
         _ => message.to_owned(),
     }
-}
-
-/// Whether the oldest page of a log is closed from its first message to its
-/// last: written before this device had a key. More like it is fetched only if
-/// the person asks, not page after page.
-// shortcut: the core does not say where reading begins, so the first page is
-// judged by itself; ask it once it has `Machine::reads_from`.
-pub fn all_closed(messages: &[Message]) -> bool {
-    const PAGE: usize = 50;
-    messages.len() >= PAGE
-        && messages
-            .iter()
-            .take(PAGE)
-            .all(|m| m.shut == Some(Shut::NoKey))
 }
 
 // ------------------------------------------------------------ what comes in
@@ -843,9 +831,14 @@ impl Client {
         if let Some(e) = held {
             rest = rest.child(parts::hint(t("encrypted.readersWhy"), th));
             let keepers = e.readers.iter().filter(|r| r.keeper).count();
-            if keepers == 0 {
-                rest = rest.child(parts::hint(t("encrypted.keeperNone"), th));
-            } else if keeper && keepers == 1 {
+            rest = rest.child(parts::hint(
+                t(match keepers {
+                    0 => "encrypted.keeperNone",
+                    _ => "encrypted.keeperWhy",
+                }),
+                th,
+            ));
+            if keeper && keepers == 1 {
                 rest = rest.child(parts::hint(t("encrypted.keeperAlone"), th));
             }
             let mut people: Vec<&Reader> = e.readers.iter().collect();
@@ -856,35 +849,33 @@ impl Client {
                 let id = r.user.as_str();
                 let mut kinds: Vec<String> = r.devices.iter().map(|g| kind_name(&g.kind)).collect();
                 kinds.sort();
-                let words = col()
-                    .child(
-                        row()
-                            .center_y()
-                            .gap(S2)
-                            .child(parts::words(name(id), th.text).truncate().shrink())
-                            .child(
-                                rune::text(super::chat::short_id(id))
-                                    .font(TEXT_S.mono())
-                                    .color(th.text_3)
-                                    .nowrap()
-                                    .key(format!("rd-id-{id}"))
-                                    .help(id.to_owned()),
-                            )
-                            .children(r.keeper.then(|| {
-                                parts::small(t("encrypted.keeper"), th.text_2)
-                                    .nowrap()
-                                    .key(format!("rd-keeper-{id}"))
-                                    .help(t("encrypted.keeperWhy"))
-                            })),
-                    )
-                    .child(parts::hint(
-                        format!(
-                            "{}: {}",
-                            tn("encrypted.devices", r.devices.len() as i64, &[]),
-                            kinds.join(", ")
-                        ),
-                        th,
-                    ));
+                let words =
+                    col()
+                        .child(
+                            row()
+                                .center_y()
+                                .gap(S2)
+                                .child(parts::words(name(id), th.text).truncate().shrink())
+                                .child(
+                                    rune::text(super::chat::short_id(id))
+                                        .font(TEXT_S.mono())
+                                        .color(th.text_3)
+                                        .nowrap()
+                                        .key(format!("rd-id-{id}"))
+                                        .help(id.to_owned()),
+                                )
+                                .children(r.keeper.then(|| {
+                                    parts::small(t("encrypted.keeper"), th.text_2).nowrap()
+                                })),
+                        )
+                        .child(parts::hint(
+                            format!(
+                                "{}: {}",
+                                tn("encrypted.devices", r.devices.len() as i64, &[]),
+                                kinds.join(", ")
+                            ),
+                            th,
+                        ));
                 let mut does = Vec::new();
                 if keeper && !(r.keeper && keepers == 1) {
                     let label = t(match r.keeper {
@@ -1144,7 +1135,22 @@ impl Client {
         match s.enc.out {
             Some(Out::Full) => part = part.child(parts::error_text(own_full(), th)),
             Some(Out::Removed) => {
-                part = part.child(parts::error_text(t("encrypted.ownGone"), th));
+                let key = s.key.clone();
+                part = part
+                    .child(parts::error_text(t("encrypted.ownGone"), th))
+                    .child(
+                        row().child(
+                            parts::small_btn(
+                                "set-dev-again",
+                                t("encrypted.ownAgain"),
+                                Kind::Plain,
+                                th,
+                            )
+                            .on_press(move |s: &mut Client| {
+                                s.ask_enc(&key, "", EncAsk::Renew);
+                            }),
+                        ),
+                    );
             }
             None => {}
         }
@@ -1404,22 +1410,33 @@ impl Client {
         let words = stands.text.clone()?;
         let s = self.server(key)?;
         let keeper = s.encrypted(channel).is_some_and(|e| e.keeper);
-        let readers = |id: &str, words: &str| {
+        let readers = |id: &str, words: &str, kind: Kind| {
             let (k, c) = (key.to_owned(), channel.to_owned());
-            parts::small_btn(id, t(words), Kind::Plain, th)
+            parts::small_btn(id, t(words), kind, th)
                 .on_press_tx(move |s: &mut Client, tx| s.open_readers(&k, &c, tx))
         };
+        let access = s.encrypted(channel).map(|e| &e.access);
         let mut does = Vec::new();
         match stands.is {
             Is::Unproven => {
-                does.push(readers("enc-look", "encrypted.readers"));
+                // To look is the strong one: the press made without thinking is
+                // then not the yes. That is for those named here alone.
+                does.push(readers("enc-look", "encrypted.readers", Kind::Primary));
+                let shown = match access {
+                    Some(Access::Unproven { strangers }) => strangers.clone(),
+                    _ => Vec::new(),
+                };
                 let (k, c) = (key.to_owned(), channel.to_owned());
                 does.push(
-                    parts::small_btn("enc-fine", t("encrypted.strangersFine"), Kind::Primary, th)
-                        .on_press(move |s: &mut Client| s.ask_enc(&k, &c, EncAsk::Accept)),
+                    parts::small_btn("enc-fine", t("encrypted.strangersFine"), Kind::Plain, th)
+                        .on_press(move |s: &mut Client| {
+                            s.ask_enc(&k, &c, EncAsk::Accept(shown.clone()));
+                        }),
                 );
             }
-            Is::Broken if keeper => does.push(readers("enc-repair", "encrypted.repair")),
+            Is::Broken if keeper => {
+                does.push(readers("enc-repair", "encrypted.repair", Kind::Plain))
+            }
             Is::Off if s.enc.out.is_some() => does.push(
                 parts::small_btn("enc-own", t("encrypted.own"), Kind::Plain, th)
                     .on_press_tx(|s: &mut Client, tx| s.open_own_devices(tx)),
@@ -1634,7 +1651,6 @@ pub fn lock(size: f32, th: &Theme) -> El {
 
 #[cfg(test)]
 mod tests {
-    use schatter_core::Seal;
     use schatter_core::wire::{Ended, Line, Ready};
     use serde_json::json;
 
@@ -1686,6 +1702,7 @@ mod tests {
             keeper: true,
             waiting: Vec::new(),
             repair: Vec::new(),
+            reads_from: None,
         }
     }
 
@@ -1869,25 +1886,6 @@ mod tests {
         assert!(!words.contains(&shut_text(None)));
         assert_eq!(refusal("enc_closed", "x"), t("encrypted.notNow"));
         assert_eq!(refusal("forbidden", "No."), "No.");
-    }
-
-    #[test]
-    fn a_wall_of_closed_messages_is_fetched_only_if_asked_for() {
-        let m = |shut| Message {
-            shut,
-            seal: Seal::Shut,
-            ..serde_json::from_value(json!({"seq": 1, "id": "a", "channel": C,
-                "author": user(1), "content": "", "ts": 1, "at": 1, "sig": ""}))
-            .unwrap()
-        };
-        let mut all = vec![m(Some(Shut::NoKey)); 49];
-        assert!(!all_closed(&all));
-        all.push(m(Some(Shut::NoKey)));
-        assert!(all_closed(&all));
-        all.push(m(None));
-        assert!(all_closed(&all), "the oldest page counts");
-        all[3] = m(None);
-        assert!(!all_closed(&all));
     }
 
     #[test]

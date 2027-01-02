@@ -471,7 +471,7 @@ async fn a_channel_is_made_shared_and_taken_away() {
 
     // ---- shared
     let_in_first(&app, FIRST_IN, Some("3-let-in")).await;
-    app.happened("Mo let Ada in").await;
+    app.happened("Mo added Ada").await;
     let line = app.stands("secret", "open", 2).await;
     ada.people(&secret, 2).await;
     let code = ada.state.encrypted(&secret).unwrap().code.clone();
@@ -524,7 +524,7 @@ async fn a_channel_is_made_shared_and_taken_away() {
     pause(900).await;
     screenshot("7-readers");
     click(KEEP_SECOND);
-    app.happened("Mo made Ada a keeper").await;
+    app.happened("Mo made Ada a manager").await;
     pause(400).await;
     screenshot("8-keepers");
     key("Escape");
@@ -841,8 +841,6 @@ async fn devices_and_strangers() {
     phone.until("the program", |p| native(p).is_some()).await;
     let key_of = native(&phone).unwrap();
     phone.session.remove_device(&key_of).await.unwrap();
-    olivia.people(&secret, 3).await;
-    harbour.stopped(|_| {}).await;
     app.expect("that it is out", |l| l == "TRACE device out Removed")
         .await;
     pause(600).await;
@@ -853,6 +851,18 @@ async fn devices_and_strangers() {
     xdotool(&["click", "--repeat", "20", "5"]);
     pause(600).await;
     screenshot("28-removed-settings");
+
+    // ---- and used again: another device, which reads what it could
+    click(AGAIN);
+    app.expect("another connection", |l| l == "TRACE status online")
+        .await;
+    app.stands("secret", "open", 3).await;
+    key("Escape");
+    pause(900).await;
+    screenshot("29-again");
+    write("Wieder da.");
+    key("Return");
+    bo.reads("Wieder da.").await;
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -864,10 +874,10 @@ const ENCRYPT: (u32, u32) = (624, 500);
 const CREATE: (u32, u32) = (944, 797);
 const SEAL: (u32, u32) = (1140, 105);
 const SEAL_DE: (u32, u32) = (1130, 105);
-const FIRST_IN: (u32, u32) = (1003, 704);
+const FIRST_IN: (u32, u32) = (1007, 732);
 /// The same, once there are two in it, one in a browser.
-const FIRST_OF_TWO: (u32, u32) = (1003, 777);
-const KEEP_SECOND: (u32, u32) = (898, 442);
+const FIRST_OF_TWO: (u32, u32) = (1007, 805);
+const KEEP_SECOND: (u32, u32) = (895, 471);
 const OFF_FIRST: (u32, u32) = (998, 561);
 const GENERAL: (u32, u32) = (260, 191);
 const SECRET: (u32, u32) = (260, 227);
@@ -877,7 +887,8 @@ const LINE: (u32, u32) = (800, 887);
 const FORGET: (u32, u32) = (221, 235);
 const REPAIR: (u32, u32) = (1166, 862);
 const REPAIR_GO: (u32, u32) = (635, 837);
-const NEW_DEVICE: (u32, u32) = (862, 198);
+const NEW_DEVICE: (u32, u32) = (862, 218);
 const REMOVE_DEVICE: (u32, u32) = (1099, 834);
 const FINE: (u32, u32) = (1196, 859);
+const AGAIN: (u32, u32) = (792, 800);
 const OWN: (u32, u32) = (1180, 862);

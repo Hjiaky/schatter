@@ -75,10 +75,14 @@ pub enum EncAsk {
     /// Begins it anew, without these people.
     Restart(Vec<String>),
     Leave,
-    Accept,
+    /// These, whom the person was shown, are right.
+    Accept(Vec<String>),
     Forget,
     /// Takes one of one's own devices back.
     RemoveDevice(String),
+    /// Uses this device again, which another one of one's own removed: as a
+    /// new one, that reads what it could.
+    Renew,
     /// Begins the connection again: whether this device is taken a server
     /// says only to a new one.
     Anew,
@@ -1895,20 +1899,6 @@ impl Worker {
         self.connect(server);
     }
 
-    /// Deletes what is kept for encrypted channels of the identity `who` on
-    /// the server with this key, unless another entry of the list is the same
-    /// server and goes there as the same person.
-    async fn forget_device(&self, server_id: &str, who: &str) {
-        let same = |(key, conn): (&Key, &Conn)| {
-            conn.pin.as_deref() == Some(server_id) && self.own_on(key).identity.id() == who
-        };
-        if !self.conns.iter().any(same)
-            && let Err(e) = self.devices.forget(server_id, who).await
-        {
-            self.tell(Update::Notice(e.to_string()));
-        }
-    }
-
     fn tell(&self, update: Update) {
         use mpsc::error::TrySendError;
         let mut untold = self.untold.borrow_mut();
@@ -2879,11 +2869,7 @@ impl Worker {
                     self.end_call().await;
                     self.voice_status();
                 }
-                let who = self.own_on(&server).identity.id().to_owned();
                 let id = self.conns.remove(&server).and_then(|c| c.pin.clone());
-                if let Some(id) = &id {
-                    self.forget_device(id, &who).await;
-                }
                 if let Err(e) = self.store.remove(&server) {
                     self.tell(Update::Notice(e));
                 }
@@ -3003,15 +2989,10 @@ impl Worker {
                 self.others.remove(at);
                 self.voice_ends_on(&servers).await;
                 for server in servers {
-                    let mut pin = None;
                     if let Some(conn) = self.conns.get_mut(&server) {
                         conn.who = String::new();
-                        pin.clone_from(&conn.pin);
                     }
                     self.reconnect(&server);
-                    if let Some(pin) = pin {
-                        self.forget_device(&pin, &id).await;
-                    }
                 }
                 self.tell_selves();
             }
@@ -3164,6 +3145,21 @@ impl Worker {
                 ask: EncAsk::Anew,
                 ..
             } => self.reconnect(&server),
+            Cmd::Enc {
+                server,
+                ask: EncAsk::Renew,
+                ..
+            } => {
+                let who = self.own_on(&server).identity.id().to_owned();
+                let pin = self.conns.get(&server).and_then(|c| c.pin.clone());
+                if let Some(pin) = pin {
+                    // (That it failed shows with the connection that follows.)
+                    if let Err(why) = self.devices.renew(&pin, &who).await {
+                        log::warn!("the device was not renewed: {why:?}");
+                    }
+                    self.reconnect(&server);
+                }
+            }
             Cmd::Enc {
                 server,
                 channel,
@@ -3398,8 +3394,8 @@ impl Worker {
                     let updates = self.updates.clone();
                     let gone = || Update::Notice("The connection is gone.".into());
                     let asked = self.send_to(&server, |handle| async move {
-                        if handle.request(ask).await.is_err() {
-                            let _ = updates.send(gone()).await;
+                        if let Err(e) = handle.request(ask).await {
+                            let _ = updates.send(Update::Notice(unsent(&e))).await;
                         }
                     });
                     if !asked {
@@ -4046,6 +4042,15 @@ impl Worker {
             self.tell(Update::Upload {
                 local,
                 progress: Progress::Failed("not now".into()),
+            });
+            return;
+        }
+        // None is taken there yet, and the core sends no such request: nobody
+        // would answer.
+        if schatter_proto::is_enc_channel(&upload.channel) {
+            self.tell(Update::Upload {
+                local,
+                progress: Progress::Failed(crate::ui::i18n::t("encrypted.noFiles")),
             });
             return;
         }
@@ -6088,10 +6093,10 @@ async fn enc_asked(
         EncAsk::Keepers(keepers) => handle.name_keepers(c, &keepers).await.map(Some),
         EncAsk::Restart(without) => handle.restart(c, &without).await.map(Some),
         EncAsk::Leave => handle.leave_channel(c).await.map(Some),
-        EncAsk::Accept => handle.accept(c).await.map(|()| None),
+        EncAsk::Accept(shown) => handle.accept(c, &shown).await.map(Some),
         EncAsk::Forget => handle.forget_channel(c).await.map(|()| None),
         EncAsk::RemoveDevice(key) => handle.remove_device(&key).await.map(|()| None),
-        EncAsk::Anew => Ok(None),
+        EncAsk::Renew | EncAsk::Anew => Ok(None),
     };
     (String::new(), act.map_err(|e| unsent(&e)))
 }
@@ -7060,6 +7065,29 @@ mod tests {
         assert!(more.is_err(), "one task sent it, not a hundred");
         assert_eq!(taken_here.load(Ordering::Relaxed), 1);
         assert_eq!(taken_elsewhere.load(Ordering::Relaxed), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The core refuses it, so nobody would answer: it is said at once.
+    #[tokio::test]
+    async fn a_file_for_an_encrypted_channel_is_refused_at_once() {
+        let (mut w, mut updates, dir) = worker("sealed-upload");
+        let server = "https://a.example".to_owned();
+        let mut conn = Conn::new(None, None, None);
+        conn.limits.upload = 1000;
+        w.conns.insert(server.clone(), conn);
+        w.upload(Upload {
+            local: 7,
+            server,
+            channel: "0123456789abcdef0123456789abcdef".into(),
+            path: dir.join("a file"),
+            strip_location: false,
+        });
+        let said = crate::ui::i18n::t("encrypted.noFiles");
+        assert!(w.sending.is_empty());
+        assert!(
+            matches!(updates.try_recv(), Ok(Update::Upload { local: 7, progress: Progress::Failed(why) }) if why == said)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

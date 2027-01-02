@@ -101,7 +101,7 @@ const port = 20000 + Math.floor(Math.random() * 20000);
 const scratch = mkdtempSync(join(tmpdir(), 'schatter-interop-'));
 const server = spawn(
   serverBin,
-  ['--listen', `127.0.0.1:${port}`, '--voice-ip', '127.0.0.1', '--data-dir', join(scratch, 'server'), '--name', 'Still Water', '--guest-mode', 'off'],
+  ['--listen', `127.0.0.1:${port}`, '--voice-ip', '127.0.0.1', '--data-dir', join(scratch, 'server'), '--name', 'Still Water', '--guest-mode', 'off', '--trial-encrypted-channels'],
   { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1' } },
 );
 let serverLog = '';
@@ -1090,6 +1090,52 @@ try {
     });
     nativeShot('8-sealed');
     await browserShot(olivia, '8-sealed');
+  }
+
+  // --- 9. an encrypted channel between the two --------------------------------------
+  let plans = null;
+  const shared = await check('9a. an encrypted channel made in the browser, the program let in: both see the same code', async () => {
+    const from = trace.mark();
+    plans = await olivia.evaluate(() => window.__schatter.active.createEncrypted('plans'));
+    await olivia.waitForFunction((id) => window.__schatter.active.enc.status(id)?.is === 'open', plans);
+    await olivia.evaluate(([id, mo]) => window.__schatter.active.letIn(id, [mo]), [plans, moId]);
+    const line = await trace.wait('the program to be in it', /^encrypted plans \{"is":"open"\} missing=false people=2 code=/, { from });
+    const code = await olivia.evaluate((id) => window.__schatter.active.enc.held[id].readers.code, plans);
+    if (!line.endsWith(`code=${code}`)) throw new Error(`${line}\nin the browser: ${code}`);
+    return line;
+  });
+  if (shared) {
+    await check('9b. a message in it, browser → program', async () => {
+      const from = trace.mark();
+      await olivia.evaluate((id) => window.__schatter.active.select(id), plans);
+      await olivia.evaluate(() => (window.__schatter.dmView = false));
+      await olivia.getByTestId('channel-seal').waitFor();
+      await olivia.getByTestId('composer').fill('The boat leaves at six.');
+      await olivia.getByTestId('composer').press('Enter');
+      const line = await trace.wait('the message of Olivia', /^message plans Olivia signed The boat leaves at six\.$/, { from });
+      if (wires().some((f) => f.includes('boat leaves'))) throw new Error('its text is in a frame');
+      return line;
+    });
+    await check('9c. an answer, program → browser', async () => {
+      const from = trace.mark();
+      // The server in the rail, then the channel below "general".
+      for (const [x, y] of [[132, 163], [260, 227]]) {
+        xdotool('mousemove', String(x), String(y));
+        await sleep(200);
+        xdotool('click', '1');
+        await sleep(700);
+      }
+      await trace.wait('the channel opened', new RegExp(`^channel ${plans}$`), { from });
+      xdotool('type', '--delay', '20', 'then I pack tonight');
+      key('Return');
+      const row = olivia.locator('[data-testid="message"]', { hasText: 'then I pack tonight' }).first();
+      await row.waitFor({ timeout: 15000 });
+      await waitFor('the signature to verify in the browser', async () => (await row.getAttribute('data-verified')) === 'true');
+      if (wires().some((f) => f.includes('pack tonight'))) throw new Error('its text is in a frame');
+      return 'opened and verified in the browser; in no frame';
+    });
+    nativeShot('9-encrypted');
+    await browserShot(olivia, '9-encrypted');
   }
 } catch (error) {
   failedHard = error;

@@ -350,7 +350,16 @@ impl Store {
                 return None;
             }
         };
-        let identity = match text.map(|text| self.open_text(&text)) {
+        let found = text.map(|text| match self.open_text(&text) {
+            // The keyring was not asked yet, or answered late: now it is, as for
+            // an identity (never on the window's thread).
+            Err(Unopened::Shut(_)) => match sealed(&text) {
+                Some(file) => self.find_key(&file, false).map_err(Unopened::Shut),
+                None => Err(Unopened::Not(Problem::Damaged)),
+            },
+            found => found,
+        });
+        let identity = match found {
             Some(Ok(identity)) => identity,
             Some(Err(why @ Unopened::Shut(_))) => {
                 log::warn!("the keys of encrypted channels: {why}");
@@ -1083,8 +1092,16 @@ mod tests {
         assert_eq!(store.begin(true).recv().unwrap(), Ok(()));
         assert!(!readable(&dir, &hex), "sealed with the others");
         assert_eq!(store.channels_key(), Some(key));
-        // Where the keyring was not asked, there is no key, and no new one.
-        assert_eq!(start(&dir, &bus).channels_key(), None);
+        // Not asked yet, or answered too late before: it is asked now. Locked or
+        // without an answer there is no key, and no new one.
+        assert_eq!(start(&dir, &bus).channels_key(), Some(key));
+        for (locked, silent) in [(true, false), (false, true)] {
+            bus.way(|w| (w.locked, w.silent) = (locked, silent));
+            let store = start(&dir, &bus);
+            assert_eq!(store.channels_key(), None);
+            bus.way(|w| (w.locked, w.silent) = (false, false));
+            assert_eq!(store.channels_key(), Some(key));
+        }
         // Switched off: it lies there as it is, and is the same.
         store.seal_off().unwrap();
         assert!(readable(&dir, &hex));

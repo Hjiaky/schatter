@@ -3450,6 +3450,8 @@ It holds to the rules of the core, with these ends of its own:
     that is set back.
   - There is a line only where `Server::standing` says that what is written can go out; `submit` looks once
     more. History is asked for once the server has listed the channel on this connection.
+  - **A keyring that is late or locked** costs nothing: the key is asked for when the connections begin,
+    and where it is not given the core touches nothing (`Trouble::Locked`).
   - **Bounds:** 10 devices of one's own to be told of a server and 1000 remembered as told, 32 edits under
     way, 50 people offered to be let in at once. OpenMLS starts `rayon`'s threads, one for each processor,
     with the first commit, and a step that changes a group runs on one of tokio's blocking threads; none
@@ -5111,11 +5113,9 @@ numbers:
     - A device that joined a group the server made up stays at its number. Where that is far ahead, it follows
       the real one only after a restart.
 46. Encrypted channels in the native client:
-    - A device that was removed from another one cannot be used again: the core has no call that makes a new
-      one and keeps the keys (the web client's `renew`). That it was removed it hears with its next connection.
-    - The core does not say where a device's reading begins. Older pages that are closed are fetched as they
-      are scrolled to, and after one that is closed from end to end only at a press.
-    - What happened in a channel is kept in memory and gone when the program ends; the web client keeps it.
+    - What is kept of them stays on the disk when a server is taken off the list or an identity forgotten,
+      since the history has to be there when one comes back. Nothing in the window deletes it then; only
+      leaving the server does, or deleting the folder `channels/` by hand.
     - It has not run with an encrypted channel on Windows.
 
 ## Encryption

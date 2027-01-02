@@ -49,11 +49,10 @@ pub enum Row {
         words: String,
     },
     /// So many messages from before this device had the channel's keys, the
-    /// first of them `id`; `before`: there are more, asked for by a press.
+    /// first of them `id`.
     Closed {
         id: String,
         n: usize,
-        before: Option<i64>,
     },
     Day(String),
     Msg(Rc<MsgRow>),
@@ -79,14 +78,7 @@ impl PartialEq for Row {
                 },
             ) => (key, words) == (key2, words2),
             (Row::Begin { alone: a }, Row::Begin { alone: b }) => a == b,
-            (
-                Row::Closed { id, n, before },
-                Row::Closed {
-                    id: id2,
-                    n: n2,
-                    before: before2,
-                },
-            ) => (id, n, before) == (id2, n2, before2),
+            (Row::Closed { id, n }, Row::Closed { id: id2, n: n2 }) => (id, n) == (id2, n2),
             (Row::Msg(a), Row::Msg(b)) => a.sig == b.sig,
             (Row::Eph(a), Row::Eph(b)) => a.sig == b.sig,
             (Row::Newer { after: a }, Row::Newer { after: b }) => a == b,
@@ -1344,13 +1336,7 @@ impl Client {
         // Something of an encrypted channel stands between a message and the one
         // before it: then it begins a group.
         let mut parted = false;
-        // Closed from end to end: more of it only if it is asked for.
-        let more_closed = (encrypted && log.more_before)
-            .then(|| log.messages.first())
-            .flatten()
-            .filter(|_| super::encrypted::all_closed(&log.messages))
-            .map(|m| m.seq);
-        if encrypted && (!log.more_before || more_closed.is_some()) {
+        if encrypted && !state.older(&channel) {
             let closed = stands
                 .as_ref()
                 .is_some_and(|s| s.is == super::encrypted::Is::Closed);
@@ -1446,11 +1432,7 @@ impl Client {
                 }
                 closed = Some((m.id.clone(), 1));
             } else if let Some((id, n)) = closed.take() {
-                built.push(Row::Closed {
-                    id,
-                    n,
-                    before: None,
-                });
+                built.push(Row::Closed { id, n });
             }
             while happened.peek().is_some_and(|(after, _)| *after < m.seq) {
                 if let Some((_, line)) = happened.next() {
@@ -1653,18 +1635,7 @@ impl Client {
             built.push(Row::Msg(Rc::new(row)));
         }
         if let Some((id, n)) = closed {
-            built.push(Row::Closed {
-                id,
-                n,
-                before: None,
-            });
-        }
-        // The first of them, where there are more: a way to go on.
-        if more_closed.is_some()
-            && let Some(Row::Closed { before, .. }) =
-                built.iter_mut().find(|r| matches!(r, Row::Closed { .. }))
-        {
-            *before = more_closed;
+            built.push(Row::Closed { id, n });
         }
         built.extend(happened.map(|(_, line)| line));
         built.extend(ephs.map(|(_, e)| Row::Eph(Rc::new(e))));
@@ -3070,21 +3041,12 @@ impl Client {
                         .align(rune::Align::Center),
                 )
             }
-            Some(Row::Closed { n, before, .. }) => {
-                let words = quiet(tn("encrypted.before", *n as i64, &[]));
-                col()
-                    .w_full()
-                    .px(S5)
-                    .py(S2)
-                    .gap(S2)
-                    .items_center()
-                    .child(words.wrap().align(rune::Align::Center))
-                    .children(before.map(|before| {
-                        let label = t("dialogs.audit.older");
-                        parts::small_btn("chat-closed-more", label, parts::Kind::Quiet, th)
-                            .on_press(move |s: &mut Client| s.load_older(before))
-                    }))
-            }
+            Some(Row::Closed { n, .. }) => row().w_full().px(S5).py(S2).justify_center().child(
+                quiet(tn("encrypted.before", *n as i64, &[]))
+                    .wrap()
+                    .shrink()
+                    .align(rune::Align::Center),
+            ),
             Some(Row::Day(label)) => row()
                 .w_full()
                 .px(S5)

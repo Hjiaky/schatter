@@ -31,17 +31,17 @@ The words in the tables:
 
 ## Summary
 
-1221 lines in all: 1184 present, 5 partial, none absent, none that differs on purpose, none in work, 32 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The partial lines are three of encrypted channels (what happened in one is forgotten when the program ends, where reading begins, using a removed device again), the sound of a share on Windows, written and never run there, and who sees a new channel, of which one choice of four waits for its settings. (Before encrypted channels: 1197 lines, 1163 present, 2 partial. Before several sizes of a picture, the keyring and the encrypted conversations: 1167 lines, 1134 present. Before cameras: 1153 lines, 1120 present, 1 that differed. Before guest mode and the list of all channels' files, seven lines more: 1114 present, 1 partial. Before the motion of cases and the film's controls, three lines more, and the four differences closed with it: 1110 present, 31 only for a browser. Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
+1221 lines in all: 1187 present, 2 partial, none absent, none that differs on purpose, none in work, 32 that only a browser needs. A line is one thing a person can see or do, or one frame of the protocol; some things stand in two tables (a request and the button that sends it), so the numbers say how much, not exactly how many. The partial lines are the sound of a share on Windows, written and never run there, and who sees a new channel, of which one choice of four waits for its settings. (Before encrypted channels: 1197 lines, 1163 present, 2 partial. Before several sizes of a picture, the keyring and the encrypted conversations: 1167 lines, 1134 present. Before cameras: 1153 lines, 1120 present, 1 that differed. Before guest mode and the list of all channels' files, seven lines more: 1114 present, 1 partial. Before the motion of cases and the film's controls, three lines more, and the four differences closed with it: 1110 present, 31 only for a browser. Before the last rows: 1104 present, 7 partial, 1 absent. Before the small items of dialogs, errors, the desktop and looks: 1081 present, 30 partial. Before the cost of watching screens was cut down: 1080 present, 29 partial, 2 in work. Before VP8, counted the same way as now: 1078 present, 31 partial, 1 absent. Before the cards: 1067 present, 35 partial, 8 absent. Before the channel permissions, the settings and the terms were closed, as counted then: 1054 present, 45 partial, 8 absent. Before films and the ten smaller items were merged: 1027 present, 44 partial, 30 in work. This morning: 1136 lines, 726 present, 156 partial, 68 absent, 152 in work.)
 
 | | present | partial | absent | differs | in work | n/a | lines |
 |---|---|---|---|---|---|---|---|
 | The Electron shell | 30 | 1 | 0 | 0 | 0 | 7 | 38 |
 | The app and the protocol | 288 | 0 | 0 | 0 | 0 | 16 | 304 |
-| The chat | 218 | 3 | 0 | 0 | 0 | 0 | 221 |
+| The chat | 221 | 0 | 0 | 0 | 0 | 0 | 221 |
 | Sidebar, voice, screens, cameras, soundboard | 209 | 0 | 0 | 0 | 0 | 5 | 214 |
 | People, files, games | 239 | 0 | 0 | 0 | 0 | 0 | 239 |
 | Settings and dialogs | 200 | 1 | 0 | 0 | 0 | 4 | 205 |
-| **In all** | **1184** | **5** | **0** | **0** | **0** | **32** | **1221** |
+| **In all** | **1187** | **2** | **0** | **0** | **0** | **32** | **1221** |
 
 How it was counted: the first word of the status cell of every table row (`in work (…)` counts as in work), by a script over the tables after the merge of the cards, the channel permissions, the settings, VP8, the cost of watching screens, the small items, the last rows, the four differences closed after them (the archive of conversations a browser kept, counted until then as nothing the native client needs, is taken over now) and the motion of cases and films. Not counted: the rows that only head a group of the app's table, and four rows with no one status (the spoiler row, the helpers of `util.ts`, and two that neither client has). A few rows were added where the web client had something the tables lacked; the counts include them.
 
@@ -851,9 +851,7 @@ Built in the web client and the desktop app (package W) and here on the core (pa
 `client/src/locales/*/encrypted.ts`; still no server lists `mls` that is not started for a trial. The thread, Web
 Locks and the browser's storage are the web client's own; here the core keeps the state on the disk. What can
 go wrong here and not there (the keyring does not give the key, another program has the folder, the disk is
-full) has words of its own in `native/locales`, as what a browser lacks has there. Where the two differ on
-purpose: what is written while a channel changes its keys waits for as long as the connection lasts, since the
-core sends it until it says that it will not, and is not called failed after two minutes as there.
+full) has words of its own in `native/locales`, as what a browser lacks has there.
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
@@ -862,8 +860,8 @@ core sends it until it says that it will not, and is not called failed after two
 | Lock at its row, by its id alone; a channel that not everybody sees has a struck-out eye now, here and in the file browser, and no lock | Sidebar.svelte, FileBrowser.svelte, Icon.svelte (`eye-off`) | sidebar.rs, dialogs.rs (files) | present |  | - |
 | "Encrypted" in its head, which opens who can read it | Chat.svelte (`channel-seal`) | chat.rs (`chat-enc-seal`) | present |  | - |
 | Its beginning: read from here on, what a browser is worth (not in a program), that it is a trial, and "Let people in" while one is alone | Chat.svelte (`encrypted-begin`) | encrypted.rs (`begin_view`) | present |  | - |
-| What happened in it as lines between the messages, by their epoch, kept over a restart | Chat.svelte (`happened`), lib/mls/words.ts | chat.rs (`Row::Happened`), encrypted.rs (`line_text`) | partial | The core keeps them in memory: they are gone when the program ends. A keeper who repairs is not told so in a line of their own | S |
-| Messages from before this device as one line, and no more of them fetched | Chat.svelte (`closed-before`) | chat.rs (`Row::Closed`) | partial | The core does not say where reading begins: a page that is closed from end to end is followed by the next only after a press of "Older entries"; fewer are fetched like any others | S |
+| What happened in it as lines between the messages, by their epoch, kept over a restart | Chat.svelte (`happened`), lib/mls/words.ts | chat.rs (`Row::Happened`), encrypted.rs (`line_text`), core/src/devices.rs | present |  | - |
+| Messages from before this device as one line, and no more of them fetched | Chat.svelte (`closed-before`) | chat.rs (`Row::Closed`), core/src/state.rs (`older`) | present |  | - |
 | A message that is not shown says why, in the log, in a quote and in a notification | lib/mls/words.ts (`shutText`) | encrypted.rs (`shut_text`) | present |  | - |
 | A message that waits for a key says so; one that came too late for its key goes again without a word | Chat.svelte (`waits-for-key`), server.svelte.ts (`goOut`) | chat.rs (`waits`), core/src/enc.rs | present |  | - |
 | How it stands, in place of the composer where it cannot be written in: catching up, waiting for a keeper, closed, for an admin outside, set back, broken, the server without the feature, a device that was removed or is one too many | Chat.svelte (`encrypted-state`), lib/mls/words.ts (`standing`) | encrypted.rs (`standing`, `standing_view`) | present |  | - |
@@ -879,7 +877,7 @@ core sends it until it says that it will not, and is not called failed after two
 | A channel that went missing, on top of the list, with "Forget it", asked first | Sidebar.svelte (`encrypted-missing`) | encrypted.rs (`missing_view`) | present |  | - |
 | An open one that goes is followed by no other channel: nobody types on in one that is not encrypted | App.svelte (`encrypted-left`), server.svelte.ts (`stayAway`) | encrypted.rs (`left`), ui.rs (`settle_selected`, `line_went`) | present |  | - |
 | It stays open over a lost connection until the server has listed such channels | server.svelte.ts (`onReady`) | core/src/state.rs, ui.rs (`settle_selected`) | present |  | - |
-| One's own devices in the settings, this one, when each was last there, removed after a question; ten at most; one that was removed can be used again | Devices.svelte | encrypted.rs (`devices_section`) | partial | Using a removed one again: the core has no call that makes a new device and keeps the keys. That this one was removed shows with the next connection | S |
+| One's own devices in the settings, this one, when each was last there, removed after a question; ten at most; one that was removed can be used again | Devices.svelte | encrypted.rs (`devices_section`) | present |  | - |
 | A new device of one's own is said on every other | Pokes.svelte (`new-device`) | encrypted.rs (`fresh_devices`) | present |  | - |
 
 ### Ephemeral.svelte (core/src/ephemeral.rs)
