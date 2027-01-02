@@ -680,19 +680,19 @@ async fn a_copied_phone_begins_anew_once_and_then_says_so() {
                 })
                 .await;
         } else {
-            known(&mut olivia, "that it is none", |u| u["out"] == "removed").await;
+            known(&mut olivia, "that it is none", |u| u["out"] == "copied").await;
             drop(olivia);
             tokio::time::sleep(Duration::from_millis(1000)).await;
             olivia = go(&at("olivia"));
             known(&mut olivia, "that it still is none", |u| {
-                u["out"] == "removed"
+                u["out"] == "copied"
             })
             .await;
             say(&olivia, url, &c, "no", "a secret");
             let no = olivia
                 .wait("why not", |u| u["frame"]["ref"] == id("no"))
                 .await;
-            assert_eq!(no["frame"]["message"], "encrypted.ownGone");
+            assert_eq!(no["frame"]["message"], "encrypted.copied");
             olivia.send(json!({ "area": "encrypted", "t": "renew", "server": url }));
         }
         known(&mut olivia, "a new device", |u| {

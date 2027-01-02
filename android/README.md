@@ -95,7 +95,8 @@ Keystore's of their own (`schatter-devices`), and go to the core as bytes and in
 
 A phone that is no device any more, taken back from another one or copied twice within a day, is listed no such
 channels when the app starts. So that is said in their place, on top of the list and in the settings, with the way
-to have it used again. Copied once, it comes back by itself as after any lost connection.
+to have it used again; a copy is told apart, in its own words. Copied once, it comes back by
+itself as after any lost connection.
 
 A server that is taken off the list leaves what was read there; who leaves the server takes it along, and so
 does removing the identity from the phone.

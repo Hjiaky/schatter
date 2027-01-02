@@ -22,6 +22,21 @@ class WordsTest {
         assertEquals(emptyList<Any>(), missing)
     }
 
+    /** What is chosen first and put into words later, in the Rust side too, is no `t("a.b")`. */
+    @Test
+    fun everyKeyOfEncryptedChannelsHasWords() {
+        val en = table("en").keys
+        val used = listOf("src/main/kotlin", "../rust/src").associateWith { root ->
+            File(root).walk().filter { it.extension in setOf("kt", "rs") }
+                .flatMap { Regex(""""((?:android\.)?encrypted\.\w+)"""").findAll(it.readText()).map { m -> m.groupValues[1] } }
+                .toSet() - "encrypted.made" // What an update is called, no text.
+        }
+        for ((root, keys) in used) {
+            assertTrue(root, keys.size > 5)
+            assertEquals(root, emptySet<String>(), keys.filter { it !in en && "${it}_other" !in en }.toSet())
+        }
+    }
+
     @Test
     fun bothLanguagesSayTheSameThings() {
         val en = table("en")
