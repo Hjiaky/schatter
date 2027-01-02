@@ -1336,7 +1336,55 @@ single UDP socket, which means no STUN/TURN infrastructure and exactly one
 port to open. Behind NAT, set `--voice-ip` to the public address.
 
 Loss concealment, jitter buffering, echo cancellation and noise suppression
-happen in the clients (Opus in-band FEC and DTX are enabled).
+happen in the clients. DTX is on in the browser; the native client and Android
+send nothing while the gate is closed. Opus in-band FEC is enabled everywhere,
+but a browser puts it into a voice only when it hears of loss, and it hears of
+that on its own way to the server alone: what gets lost on a listener's way
+finds no correction in a browser's voice. The native client and Android always
+plan for a tenth.
+
+**What the packets of a voice give away.** SRTP encrypts what is in a packet,
+not how long it is nor what stands in its header. With a variable bit rate the
+length follows the speech, and phrases have been recognised from lengths alone
+(RFC 6562). So every client sends a voice at a constant 40 kbit/s (`cbr=1` in the browser,
+`set_vbr(false)` in `native/crates/audio`, which Android uses too): while
+somebody speaks, each packet is as long as the next, from the first after a
+pause to the last before the gate closes. Nor is the loudness of each packet
+sent any more, which a browser writes into the open header (RFC 6464, steps of
+1 dB) and the server used to pass on. Neither the server nor the web client
+agrees on that extension now, and either of them alone stops it, so it is gone
+with an older one at the other end too. Nothing here read it: the ring around
+who speaks is worked out from the sound itself.
+
+- *Hidden* from whoever watches the line: what the sizes and the loudness told
+  of the words.
+- *Not hidden* from them: that somebody speaks, when and for how long, since pauses
+  send next to nothing; who talks to which server, and with how many; when
+  a picture is shared and how much it changes.
+- *The server's operator* hears calls as before. This is no end-to-end encryption.
+- A client older than this still sends lengths that follow the speech; the
+  server passes packets on and cannot make them alike. It says nothing in the
+  call.
+- A browser now and then sends packets of filler, of other lengths, to measure
+  the line. They hold no sound.
+- It costs a listener about 7 kbit/s for each voice that speaks (67 instead of 60
+  with all headers), and ten at once 670 instead of 600. Four at once need 268
+  instead of 240, so on a listener's line of 250 kbit/s some of it is lost
+  (3 to 4 %) and the rest comes about 90 ms later.
+- With "Always", the native client and Android, which have no DTX for a voice, send the
+  full 40 kbit/s (60 to 70 with headers) in silence too, a phone all the time the microphone is open.
+  Before, a room with some noise in it took 8 to 10 kbit/s less than speech,
+  and digital silence 8 in all, without headers.
+- The sound of a shared screen is constant as well, 120 kbit/s in the browser and
+  in the native client: a film has voices in it too. In a browser it could not
+  be otherwise, because lines that are bundled share the parameters of Opus.
+  It was 128 on average, of which music took 114, loud or soft, and a faint hiss 88; now each takes
+  the 120. While nothing plays at all it is next to nothing. It is 120 and not
+  128 because neither a voice nor this sound gives way on a slow line, only
+  the picture does, and a voice takes 8 more than it did.
+- A sound of the soundboard is mixed into the microphone and goes as a voice does.
+
+How it was measured is in `docs/testing.md`, "Voice".
 
 The web client takes from a server only what a call can be: an offer or
 answer is a string of at most 512 KiB (`frames.ts`, as the core), the screen and camera slots of an
@@ -3374,7 +3422,9 @@ authority.
   where browsers ignore it). An address under `/api/` or `/f/` that is no
   route answers a bare 404, not the app.
 - Voice is encrypted hop by hop (DTLS-SRTP). The server can technically hear
-  it, like every SFU without end-to-end encryption. Messages in channels are
+  it, like every SFU without end-to-end encryption. Whoever watches the line sees
+  that somebody speaks, but not in the lengths of the packets what
+  ([Voice](#voice)). Messages in channels are
   stored in plain text on the server; those between two people are not where
   both have a client that seals them
   ([Direct messages, encrypted](#direct-messages-encrypted)).

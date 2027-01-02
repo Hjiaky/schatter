@@ -1370,6 +1370,9 @@ async fn the_program_from_the_outside() {
         "{clean} of {} frames are Mo's tone",
         heard.len()
     );
+    // Lengths are not encrypted, so they say nothing of what is in a frame.
+    let lengths: std::collections::BTreeSet<usize> = heard.iter().map(|f| f.len()).collect();
+    assert_eq!(lengths.len(), 1, "frames of different lengths: {lengths:?}");
     // And the program hears Olivia: her voice is loud, and it is played.
     let olivia8 = &olivia.id()[..8];
     app.forget();
@@ -1748,6 +1751,11 @@ async fn the_program_from_the_outside() {
         let _ = player.kill();
         let _ = player.wait();
         println!("  the screen's sound arrived as a clean 700 Hz");
+        // As long whatever plays; a byte while nothing does.
+        let track = bot.track(TrackKind::Audio, &mo_screen).unwrap();
+        let lengths: std::collections::BTreeSet<usize> =
+            (bot.audio[&track].iter().map(|f| f.len()).filter(|n| *n > 1)).collect();
+        assert_eq!(lengths.len(), 1, "frames of different lengths: {lengths:?}");
     }
     let track = bot.track(TrackKind::Video, &mo_screen).unwrap();
     let mut decoder = Decoder::new().unwrap();

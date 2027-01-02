@@ -67,12 +67,13 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   and a browser that answers without sizes; it needs a machine with time to spare; `--measure` prints what each size takes and how long a change does, `--shots
   DIR` saves pictures); `node e2e/views.mjs` (3 steps, on two servers: what is
   read when a server is gone to and behind the direct messages, and the list of servers in two
-  tabs); `node e2e/voice-local.mjs` (21 steps: microphones and the share's sound stopped
+  tabs); `node e2e/voice-local.mjs` (26 steps: microphones and the share's sound stopped
   when a call no longer uses them, voice offers of the wrong type, streams named after no
   member, the key to talk in a text field, one the desktop app says is held and then says
   nothing more of, what is said of another call, and joining again by itself: after a short break,
   after a long one and a long sleep, with the person in the call on another device, after a change of channel nobody heard of, and
-  after being thrown out); `node e2e/talk.mjs` (7 steps: the desktop app in a call with a terminal in front; the key to
+  after being thrown out; and, read on the line between the page and the server, that every packet of a
+  voice is as long as the next and its header does not say how loud it is); `node e2e/talk.mjs` (7 steps: the desktop app in a call with a terminal in front; the key to
   talk held there is heard and typed, and let go of with the key, the window, the switch and the
   call; then the same as a Wayland desktop's portal says it; it needs an X display with a window
   manager, `xdotool` and `xterm`); `node e2e/identity.mjs` (10 steps: an identity file under a password goes
@@ -318,6 +319,42 @@ Nothing here can be checked by a program on the real server.
   the call within a few seconds without clicking.
 - [ ] **Second device.** B joins voice on a phone while in the call on a desktop. The desktop says
   voice was taken over and does not rejoin.
+
+### Packets of one length
+
+What was measured, 2027-01-02, before voices were sent at a constant rate (why:
+`docs/ARCHITECTURE.md`, "Voice"). Speech that is not in this repository: a minute of English (the
+16 kHz example of silero-vad), a minute of Czech dialogue (Debian's `fillets-ng-data-cs`,
+22 kHz) and 18 s at 48 kHz (`alsa-utils`). The native client and Android have the same encoder
+(libopus, 10 % loss planned for); Chromium 159 was given the web client's settings, and its packets
+were read where they arrive. English / Czech:
+
+| | varying, 32 kbit/s (before) | constant, 32 | constant, 40 (now) |
+| --- | --- | --- | --- |
+| native: lengths while speaking (standard deviation) | 45 / 49 (7.6 / 7.2 bytes) | 1 | 1 |
+| native: PESQ | 4.26 / 4.29 | 4.04 / 4.11 | 4.27 / 4.29 |
+| native: PESQ with 8 % of packets lost | 3.59 / 3.70 | 3.50 / 3.59 | 3.73 / 3.81 |
+| native: encoder, ms of a core for a second of sound | 9.9 / 9.6 | 11.9 / 11.5 | 11.9 / 12.1 |
+| Chromium: lengths (standard deviation) | 54 / 63 (11 / 12 bytes) | 1 | 1 |
+| Chromium: PESQ | 4.44 / 4.27 | 4.41 / 4.21 | 4.48 / 4.34 |
+
+- Error correction stays: with 8 % lost, 74 to 86 % of Chromium's packets that can carry it did,
+  and 76 to 88 % before. So does DTX: a pause is packets of a byte or none, as before.
+- One voice at the listener, with all headers: 168 bytes a packet and 67 kbit/s, before 152 and 60.
+- Beside a screen shared from a browser with sound, on a line of 500 kbit/s up, the voice keeps its
+  length and loses nothing, and the picture gives way. At 250 kbit/s, which voice and sound alone
+  nearly fill, the picture falls to some 45 kbit/s and packets of the voice are lost. Five runs of
+  20 s each, mean (least to most): before 8.4 % (5.4 to 14.4); with the voice constant and the
+  share's sound left at 128 kbit/s 14.9 % (3.4 to 25.1); with that at 120, as it is now, 3.7 %
+  (2.0 to 8.3). The native client was not tried on such a line.
+- What the share's sound loses by 120 instead of 128: nothing that ViSQOL hears (its audio mode, at most
+  about 4.73). 14 pieces of music (`fillets-ng-data`): 4.72 varying at 128, 4.73 constant at 128
+  and at 120, 4.70 at 64. Four made-up film scenes, speech over music: 4.43, 4.47, 4.47 and 4.28.
+- PESQ hears nothing above 8 kHz, and is a program. ViSQOL gave these rates no clear order. Nobody
+  has listened, and Firefox, Safari and a real phone were not tried.
+
+- [ ] **Voices at a constant rate.** A and B talk for a minute, B once in Firefox and once on a
+  phone: voices sound as before or better, also quiet ones and laughter.
 
 ## Voice gate and microphone test
 

@@ -6297,6 +6297,28 @@ static SHARES: AtomicUsize = AtomicUsize::new(0);
 /// makes: its pictures and its sound to the call, a small picture to the
 /// window, once a second what it did. A `camera` is shared the same way, and
 /// its stills with it.
+/// What encodes the sound of the screen: stereo, at the web client's constant
+/// rate (`SCREEN_AUDIO_BITRATE`), so that the length of a packet says nothing
+/// of a voice in it.
+fn screen_sound() -> opus::Result<opus::Encoder> {
+    let mut encoder = opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Audio)?;
+    encoder.set_bitrate(opus::Bitrate::Bits(120_000))?;
+    encoder.set_vbr(false)?;
+    Ok(encoder)
+}
+
+/// 20 ms of the screen's sound as a packet in `out`, and how long it is. A
+/// byte soon does for silence, but only for none at all: libopus would take a
+/// faint hiss for a pause too.
+fn encode_screen_sound(
+    encoder: &mut opus::Encoder,
+    pcm: &[f32],
+    out: &mut [u8],
+) -> opus::Result<usize> {
+    encoder.set_dtx(pcm.iter().all(|s| *s == 0.0))?;
+    encoder.encode_float(pcm, out)
+}
+
 // `store` keeps the Wayland portal's token: only Linux has one.
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 fn share_on_a_thread(
@@ -6321,7 +6343,9 @@ fn share_on_a_thread(
     steer(&mut how, rate.tick(Instant::now()));
     // The sound of the screen is encoded where it is read: stereo Opus.
     let encoder = if options.sound {
-        opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Audio).ok()
+        screen_sound()
+            .map_err(|e| log::error!("no opus encoder: {e}"))
+            .ok()
     } else {
         None
     };
@@ -6348,13 +6372,10 @@ fn share_on_a_thread(
     let sound = {
         let side = side.clone();
         let mut encoder = encoder;
-        if let Some(encoder) = &mut encoder {
-            let _ = encoder.set_bitrate(opus::Bitrate::Bits(128_000));
-        }
         let mut out = vec![0u8; 4000];
         move |pcm: &[f32]| {
             if let Some(encoder) = &mut encoder
-                && let Ok(n) = encoder.encode_float(pcm, &mut out)
+                && let Ok(n) = encode_screen_sound(encoder, pcm, &mut out)
             {
                 let _ = side.try_send(Side::ScreenSound(out[..n].to_vec()));
             }
@@ -8101,6 +8122,38 @@ mod fix_08 {
     // ------------------------------------------------------------- R13-3
 
     // ------------------------------------------------------------- R13-4
+
+    #[test]
+    fn a_packet_of_the_screens_sound_is_as_long_whatever_plays() {
+        let mut encoder = screen_sound().unwrap();
+        let mut out = [0u8; 4000];
+        let mut noise = 1u32;
+        let mut lengths = Vec::new();
+        for n in 0..300 {
+            let pcm: Vec<f32> = (0..960)
+                .flat_map(|i| {
+                    noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let hiss = noise as f32 / u32::MAX as f32 - 0.5;
+                    let tone = (i as f32 * std::f32::consts::TAU / 96.0).sin();
+                    match n / 25 % 4 {
+                        0 => [0.3 * tone, 0.0],
+                        1 => [0.001 * hiss, 0.001 * tone],
+                        2 => [0.5 * hiss, -0.2 * hiss],
+                        _ => [0.1 * tone + 0.1 * hiss, 0.3 * tone],
+                    }
+                })
+                .collect();
+            lengths.push(encode_screen_sound(&mut encoder, &pcm, &mut out).unwrap());
+        }
+        assert!(lengths.iter().all(|n| *n == 300), "{lengths:?}");
+        let silent: Vec<usize> = (0..50)
+            .map(|_| encode_screen_sound(&mut encoder, &[0.0; 1920], &mut out).unwrap())
+            .collect();
+        assert!(
+            silent.iter().filter(|n| **n == 1).count() > 25,
+            "{silent:?}"
+        );
+    }
 
     #[test]
     fn r13_4_opus_is_decoded_no_faster_than_it_plays() {

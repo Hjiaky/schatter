@@ -81,12 +81,17 @@ const CLOSED_BY_FAULT: Record<string, Key> = {
   renegotiate: 'voice.err.afresh',
   server_error: 'voice.err.server',
 };
-const SCREEN_AUDIO_BITRATE = 128_000;
 /**
- * What a voice is sent at: the browser's own choice for one channel. It has to be said, because
- * with stereo allowed (below) the browser would take twice as much for the same voice.
+ * The sound of a share, constant as a voice is. Neither gives way on a slow line, so what a voice
+ * takes more than it used to, this takes less (docs/testing.md, "Packets of one length").
  */
-const VOICE_BITRATE = 32_000;
+const SCREEN_AUDIO_BITRATE = 120_000;
+/**
+ * What a voice is sent at, the whole time (`cbr`, below): what sounds as good as the 32 kbit/s a
+ * browser takes for one channel where the rate may vary (docs/testing.md, "Voice"). It has to be
+ * said, because with stereo allowed (below) the browser would take twice as much for one voice.
+ */
+const VOICE_BITRATE = 40_000;
 /**
  * How long a share for games holds its resolution before it may give it up for smoothness.
  * A share starts at whatever the connection carried before, which is a voice's worth; told
@@ -125,8 +130,11 @@ function opusParams(sdp: string, keys: string[]): string {
   return out;
 }
 
+/** The extension that puts how loud a packet's sound is into its header, which nobody encrypts. */
+const AUDIO_LEVEL = /^a=extmap:\S+ urn:ietf:params:rtp-hdrext:ssrc-audio-level[^\r\n]*\r?\n/gm;
+
 /**
- * Ask Opus for in-band FEC, DTX and stereo. The fmtp of the *remote* description is
+ * Ask Opus for in-band FEC, DTX, stereo and a constant bit rate. The fmtp of the *remote* description is
  * what steers our encoder, so this is applied to every SDP the server sends
  * and (harmlessly) to the copies of our own SDP that we send to the server.
  *
@@ -134,9 +142,14 @@ function opusParams(sdp: string, keys: string[]): string {
  * channel. It cannot be asked for on that line alone: bundled m-lines that
  * share a payload type must share its parameters. A microphone stays one
  * channel either way, and `VOICE_BITRATE` keeps it from costing more.
+ *
+ * With a constant bit rate every packet of a voice is as long as the next:
+ * lengths are not encrypted, and following the speech they would give it away.
+ * So would how loud each packet is, which is therefore not agreed on. The sound
+ * of a share comes at a constant rate too, for the same reason as its stereo.
  */
 export function tuneOpus(sdp: string): string {
-  return opusParams(sdp, ['useinbandfec', 'usedtx', 'stereo']);
+  return opusParams(sdp.replace(AUDIO_LEVEL, ''), ['useinbandfec', 'usedtx', 'stereo', 'cbr']);
 }
 
 /**
