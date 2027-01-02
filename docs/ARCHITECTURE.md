@@ -5115,6 +5115,15 @@ numbers:
       (`Why::Full`). One member with a commit every ten minutes needs 138 days; with the server's help, hours.
     - **In the browser a yes names nobody.** The web client says yes to whoever is new by then, who need not
       be whom the person was shown. The core names them.
+    - **A removal counts again when it is shown again.** A server can play a signed removal once more after
+      the person was let in again, and a device takes them out for it. Left so: a server can have people taken
+      out by its word alone, and can stop serving them. It only ever takes access away, everybody sees it, and
+      a keeper lets the person in again with a press. To ask for a signature for persons would keep in whom a
+      server rightly removed.
+    - **A name the server adds to a list is signed along.** A keeper's list of who may see a channel is made out
+      of the server's last one, and may hold somebody the server put there. The signature then says that the
+      keeper sent this list, and not that they let everybody on it in: into the group, and so to the keys, only
+      a commit of a keeper's device brings anybody.
     - A device that joined a group the server made up stays at its number. Where that is far ahead, it follows
       the real one only after a restart.
 
