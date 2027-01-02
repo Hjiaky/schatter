@@ -318,6 +318,35 @@ fn main() {
             );
         }
     }
+    // Its own, the real one, and its own again.
+    let show = |pile: &[Frame], kind: u8| -> Vec<Vec<u8>> {
+        let groups = pile.iter().enumerate();
+        let groups = groups.filter(|(_, f)| matches!(f, Frame::MlsGroup { generation: 1, .. }));
+        groups
+            .map(|(at, _)| {
+                // Said to be ahead of wherever the device is.
+                let ahead = 128 | 1 << 4 | 15;
+                [
+                    [11, 0, 0, 0],
+                    [5, 0, ahead, 0],
+                    [5, log, 0, 3],
+                    [kind, at as u8, 0, 0],
+                    [15, 0, 0, 0],
+                    [12, 0, 0, 0],
+                ]
+                .concat()
+            })
+            .collect()
+    };
+    let (own, real) = (show(&f.own, 5), show(&f.honest, 0));
+    for (a, one) in own.iter().enumerate() {
+        for (r, between) in real.iter().enumerate() {
+            for (b, two) in own.iter().enumerate().skip(a) {
+                let all = [&[2], &one[..], &between[..], &two[..]].concat();
+                write("frames", &format!("between-{a}-{r}-{b}"), &all);
+            }
+        }
+    }
     // In the order they came, for each device; then to and fro between the
     // two groups.
     for who in 0..3u8 {
