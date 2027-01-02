@@ -139,6 +139,21 @@ class SettingsTest {
         assertEquals(gus.id, app.goesTo(Water.URL)?.id)
     }
 
+    /** One identity did not open at this start: none is removed until it is clear whose what is, and no channel keys go. */
+    @Test
+    fun nothingIsForgottenWhileAnIdentityDoesNotOpen() {
+        val other = app.core.newIdentity("Work").getOrThrow()
+        assertNull(app.keepIdentity(other))
+        app.use(Water.URL, other.id)
+        app.context.getSharedPreferences("schatter", 0).edit().putString("identities", "what is no list").commit()
+        app.readIdentities()
+        assertTrue(app.store.unreadable)
+        assertNull("nobody else in its place", app.goesTo(Water.URL))
+        app.forgetIdentity(other.id)
+        app.forgetIdentity(gus.id)
+        assertTrue(commands("forget_identity").isEmpty())
+    }
+
     @Test
     fun aFileMaySayAnyName() {
         val other = app.core.newIdentity("x").getOrThrow()
