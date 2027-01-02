@@ -77,7 +77,7 @@ const DETECTOR_GAIN = 0.25;
 const NEAR_DB = 16;
 const SOFT_DB = 10;
 const RAISED_MOST_DB = 15;
-const LOWERED_MOST_DB = 15;
+const LOWERED_MOST_DB = 8;
 /** A voice is counted down to this far under the threshold. */
 const FAINT_DB = 15;
 /** Frames of voice after which its mean is how loud the person is: 1 s, longer than a cough. */
@@ -92,7 +92,7 @@ const OWN_DOWN_DB = 0.01;
  */
 const OUT_FORGET = 300;
 const OUT_LEARNT = 200;
-const OUT_LOUD = 5;
+const OUT_LOUD = 2;
 const OUT_FADE = 0.125;
 /**
  * The level control: what 10 ms of a sure voice are brought to (dBFS), the least and most gain,

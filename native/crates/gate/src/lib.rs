@@ -149,7 +149,7 @@ const OUT_FORGET: f32 = 300.0;
 const OUT_LEARNT: f32 = 200.0;
 /// What a tick of voice that was loud enough takes off that, and what one
 /// without a voice does: somebody next door now and then does not add up.
-const OUT_LOUD: f32 = 5.0;
+const OUT_LOUD: f32 = 2.0;
 const OUT_FADE: f32 = 0.125;
 /// The highest peak let out: -1 dBFS.
 const PEAK: f32 = 0.891;

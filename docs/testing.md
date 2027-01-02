@@ -339,6 +339,7 @@ nobody has heard it yet, so every line here is open again.
   the name (measured: 40 to 50 ms of silence), and A's loudness settles within three seconds.
 - [ ] **A quiet microphone.** In the browser, turned down in the system until the bar hardly reaches
   the slider: A is heard after a few seconds of talking, and B hears them about as loud as others.
+  Far under the slider parts of it stay out: the words beside the slider say to lower it.
   In the native client and on Android the slider has to be moved.
 
   What the gate was measured on, 2027-01-02: recorded speech (MS-SNSD, close to the microphone, 8
@@ -352,21 +353,21 @@ nobody has heard it yet, so every line here is open again.
   | voice at -35 | 98 % | 98 % | 98 % | 99 % | 98 % | 98 % |
   | a cough at -15, then a voice at -45, 30 s | 96 % | 13 % | 96 % | | | |
   | a knock, then the same | 96 % | 49 % | 96 % | | | |
-  | a laugh of 5 s, then the same | 96 % | 17 % | 91 % | | | |
-  | a "hello" of 2 s at -15, then the same | 96 % | 1 % | 86 % | 97 % | 1 % | 85 % |
+  | a laugh of 5 s, then the same | 96 % | 17 % | 92 % | | | |
+  | a "hello" of 2 s at -15, then the same | 96 % | 1 % | 88 % | 97 % | 1 % | 89 % |
   | 15 dB quieter in mid-call, 60 s | 98 % | 96 % | 96 % | | | |
-  | 20 dB quieter, 60 s | 96 % | 70 % | 85 % | 98 % | 81 % | 90 % |
+  | 20 dB quieter, 60 s | 96 % | 70 % | 86 % | 98 % | 81 % | 90 % |
   | 25 dB quieter, first 40 s | 95 % | 2 % | 79 % | 97 % | 6 % | 83 % |
   | the same, the 160 s after | 96 % | 84 % | 96 % | 99 % | 91 % | 99 % |
-  | microphone turned down from -25 to -50, first 40 s | 61 % | 1 % | 50 % | 97 % | 2 % | 78 % |
+  | microphone turned down from -25 to -50, first 40 s | 61 % | 1 % | 50 % | 97 % | 2 % | 77 % |
   | the same, the 160 s after | 63 % | 5 % | 63 % | 99 % | 15 % | 99 % |
-  | microphone at -50, first 20 s / after | 59 / 65 % | 97 / 98 % | 59 / 65 % | 99 / 99 % | 97 / 99 % | 95 / 99 % |
-  | microphone at -55, first 20 s / after | 2 / 2 % | 75 / 98 % | 2 / 2 % | 99 / 99 % | 69 / 99 % | 87 / 99 % |
-  | somebody else 20 dB quieter, 30 s on end | 80 % | 38 % | 59 % | | | |
+  | microphone at -50, first 20 s / after | 59 / 65 % | 97 / 98 % | 59 / 65 % | 99 / 99 % | 97 / 99 % | 94 / 98 % |
+  | microphone at -55, first 20 s / after | 2 / 2 % | 75 / 98 % | 2 / 2 % | 99 / 99 % | 69 / 99 % | 74 / 95 % |
+  | somebody else 20 dB quieter, 30 s on end | 80 % | 38 % | 63 % | | | |
   | somebody else 25 dB quieter, 30 s on end | 51 % | 1 % | 38 % | 83 % | 1 % | 63 % |
-  | recorded neighbours at -45, one's own voice at -25 | 70 % | 36 % | 47 % | 91 % | 62 % | 69 % |
-  | one only listens, neighbours up to -46, 90 s | 6 % | 71 % | 6 % | 91 % | 86 % | 88 % |
-  | one only listens, neighbours up to -50, 90 s | 1 % | 56 % | 1 % | 91 % | 76 % | 85 % |
+  | recorded neighbours at -45, one's own voice at -25 | 70 % | 36 % | 50 % | 91 % | 62 % | 70 % |
+  | one only listens, neighbours up to -46, 90 s | 6 % | 71 % | 6 % | 91 % | 86 % | 78 % |
+  | one only listens, neighbours up to -50, 90 s | 1 % | 56 % | 1 % | 91 % | 76 % | 49 % |
   | eating at -35 after one's own voice | 9 % | 7 % | 7 % | | | |
 - [ ] **Level meter.** Settings → Voice → "Test microphone", outside a call. The bar moves with the voice
   and changes colour when the gate opens. The line under it says that only a voice keeps the

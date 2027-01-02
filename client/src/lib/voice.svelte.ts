@@ -843,9 +843,11 @@ export class Voice {
 
   /** Re-acquire the microphone after device / processing settings changed. */
   async refreshInput(): Promise<void> {
+    // Without a microphone nothing is asked for: one being fetched for a call is still without this.
+    if (!this.stream) return;
+    // Before the gate, which fetches the microphone itself where this is not what it finds.
     this.gainAsked = this.browserGain;
     this.applyGate();
-    if (!this.stream) return;
     const gen = this.gen;
     // Two changes in a row each fetch the microphone, and the fetches may come back in either
     // order. Each reads the settings when it starts, so only the last one started is taken:
@@ -888,11 +890,14 @@ export class Voice {
    */
   private watchMic(stream: MediaStream): void {
     for (const track of stream.getAudioTracks()) {
-      track.addEventListener('ended', () => {
+      const ended = () => {
         if (this.stream !== stream) return;
         this.notice = t('voice.mic.lost');
         void this.refreshInput();
-      });
+      };
+      track.addEventListener('ended', ended);
+      // Gone already while it was being put in: that was said to nobody.
+      if (track.readyState === 'ended') ended();
     }
   }
 

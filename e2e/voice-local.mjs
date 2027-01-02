@@ -149,6 +149,58 @@ try {
   );
   step('a microphone that ends mid-call is fetched again, and the person is told (R18-7)');
 
+  // A new microphone goes away while it is being put in, before anything listens for that.
+  const fetchedBefore = await olivia.evaluate(async () => {
+    const v = window.__schatter.voice;
+    v.notice = null;
+    const real = RTCRtpSender.prototype.replaceTrack;
+    RTCRtpSender.prototype.replaceTrack = async function (t) {
+      RTCRtpSender.prototype.replaceTrack = real;
+      await real.call(this, t);
+      window.__mics.at(-1).stop();
+    };
+    const n = window.__mics.length;
+    await v.refreshInput();
+    return n;
+  });
+  await waitFor('a microphone that runs in place of one that ended', () =>
+    olivia.evaluate((n) => {
+      const track = window.__schatter.voice.stream?.getAudioTracks()[0];
+      return window.__mics.length === n + 2 && track === window.__mics.at(-1) && track.readyState === 'live';
+    }, fetchedBefore),
+  );
+  if (!(await olivia.evaluate(() => window.__schatter.voice.notice))) throw new Error('a microphone that went away at once was fetched again without a word');
+  if ((await liveMics(olivia)) !== 1) throw new Error(`${await liveMics(olivia)} microphones on after one that ended at once`);
+  await leaveVoice(olivia);
+  step('a microphone that ends while it is put in is fetched again, and the person is told');
+
+  // The automatic level switched while the call is being joined, its microphone on its way.
+  await choose({ mode: 'open', autoGainControl: true });
+  await olivia.evaluate(() => {
+    const real = navigator.mediaDevices.getUserMedia;
+    window.__fetching = false;
+    navigator.mediaDevices.getUserMedia = async (c) => {
+      navigator.mediaDevices.getUserMedia = real;
+      window.__fetching = true;
+      const s = await real(c);
+      await new Promise((r) => (window.__handOver = r));
+      return s;
+    };
+  });
+  await olivia.getByTestId('channel-Lounge').dblclick();
+  await waitFor('the microphone on its way', () => olivia.evaluate(() => window.__fetching && !!window.__handOver));
+  await olivia.evaluate(() => {
+    window.__schatter.settings.data.autoGainControl = false;
+    return window.__schatter.voice.refreshInput();
+  });
+  await olivia.evaluate(() => window.__handOver());
+  await connected(olivia);
+  await becomes('the level as it was chosen while joining', 'autoGainControl', false);
+  if ((await liveMics(olivia)) !== 1) throw new Error(`${await liveMics(olivia)} microphones on after switching while joining`);
+  await choose({ mode: 'vad', autoGainControl: true });
+  await becomes('a microphone for the gate again', 'autoGainControl', false);
+  step('the automatic level switched while joining is taken');
+
   // R18-3: the desktop app's share sound, set up for a capture the call no longer wants.
   const share = await olivia.evaluate(async () => {
     const calls = [];

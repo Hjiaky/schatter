@@ -6,7 +6,7 @@ the server and gets the same changes as soon as the server is updated.
 ## Unreleased
 
 **Voice**
-- "When I speak" no longer lets in people in the next room. Your microphone
+- "When I speak" lets in less of the people in the next room. Your microphone
   was turned up before Schatter looked at how loud a sound is, so a voice
   from the kitchen was as loud as yours, and the slider did next to nothing.
   Now the sound is judged as it comes in, and turned up only afterwards. In
@@ -15,13 +15,14 @@ the server and gets the same changes as soon as the server is updated.
   smacking and eating, as far as it can be told from speaking. In the
   browser, the app, the Rust client and on Android.
 - What it cannot do: tell who is speaking. A neighbour as loud as you is
-  heard. A much quieter one is heard after a few seconds if you say nothing
-  meanwhile, because it could be you, leaning back. And if two of you share
-  one microphone, the one far away from it may be cut after the near one.
+  heard. A much quieter one who talks on while you say nothing is heard after
+  a few seconds, until you speak: it could be you, leaning back. And if two
+  of you share one microphone, the one far away from it may be cut after the
+  near one.
 - If you had raised "Open the microphone above" in the browser or the app, it
-  is back at -45 dB: the scale is that of your microphone now. With a very
-  quiet microphone the first seconds of a call may be missing; lower the
-  slider then.
+  is back at -45 dB: the scale is that of your microphone now. If your
+  microphone is very quiet, others may miss the first seconds of a call, or
+  much of what you say: lower the slider until the bar passes it.
 - Noise suppression and the automatic microphone level, switched during a
   call, take effect at once. In the browser and the app they did nothing
   until the next call.

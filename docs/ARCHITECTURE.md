@@ -1325,29 +1325,31 @@ threshold the user set, and not much quieter than the user is. After a second
 of voice it knows how loud they are, follows that, and a voice 16 dB quieter
 opens nothing even above the threshold (to which at most 15 dB are added). It
 forgets that again after three seconds of voice kept out (one, if it was
-learnt just before), from which voice that was loud enough takes five times
-its length and time without a voice an eighth: whoever leant back, coughed
-first or turned the microphone down is heard again soon. In the browser the
-same knowledge lowers the threshold for a quiet microphone, by 15 dB at most;
-the native and the Android client leave it where the user set it. Nothing is
-learnt while muted or while the key to talk is up, and another microphone or a
-new call is learnt anew. No rule by loudness can tell who is speaking: a
-neighbour as loud as the user is sent, a much quieter one is too after those
-three seconds if the user says nothing meanwhile, and of two people at one
-microphone, 20 dB apart, the quieter is cut whenever the louder has just
-spoken.
+learnt just before), from which voice that was loud enough takes twice its
+length and time without a voice an eighth: whoever leant back, coughed first
+or turned the microphone down is heard again soon. In the browser the same
+knowledge lowers the threshold for a quiet microphone, by 8 dB at most: a
+microphone quieter than that (about -55 dBFS) needs a lower slider, and more
+would let in the next room while the user only listens; the native and the
+Android client leave it where the user set it. Nothing is learnt while muted
+or while the key to talk is up, and another microphone or a new call is learnt
+anew. No rule by loudness can tell who is speaking: a neighbour as loud as the
+user is sent, a much quieter one is too after those three seconds if the user
+says nothing meanwhile, and of two people at one microphone, 20 dB apart, the
+quieter is cut whenever the louder has just spoken.
 
 The browser's automatic gain is off in this mode: it would raise the next room
 to the level of the user before the gate hears it. The worklet raises what
 passes instead, by up to 20 dB, as the native client does. In the other two
 modes, and where there is no gate or no voice detector, the browser's gain is
-used, and the microphone is fetched anew when that changes, the old one sending
-until the new one is there. What is a voice is decided by RNNoise, a small
-neural network compiled to WebAssembly and built into the server binary like
-the rest of the client; but for its level the sound is not altered, only
-delayed by 30 ms. Where WebAssembly is not to be had the gate goes by loudness
-alone and delays the sound by 10 ms, and where the browser has no AudioWorklet
-the microphone is sent as it is.
+used, and the microphone is fetched anew when that changes, the old one
+sending until the new one is there; a sound of the soundboard that plays is
+mixed into the old one and stops with it. What is a voice is decided by
+RNNoise, a small neural network compiled to WebAssembly and built into the
+server binary like the rest of the client; but for its level the sound is not
+altered, only delayed by 30 ms. Where WebAssembly is not to be had the gate
+goes by loudness alone and delays the sound by 10 ms, and where the browser
+has no AudioWorklet the microphone is sent as it is.
 
 The server is a selective forwarding unit. It does not decode, mix or buffer
 audio; each RTP packet is forwarded on arrival, so the server adds one network
