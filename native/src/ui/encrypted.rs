@@ -1997,4 +1997,148 @@ mod tests {
         s.enc.was_read(C);
         assert!(!s.more_mentions(C));
     }
+
+    /// A window with one server, whose `channel` is open and has a log as full
+    /// as it gets but for `less`, lines and closed messages among the others.
+    fn window(
+        name: &'static str,
+        channel: &str,
+        people: u32,
+        less: u32,
+    ) -> (Client, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("schatter-{name}-{}", std::process::id()));
+        let store = std::sync::Arc::new(crate::store::Store::at(&dir).unwrap());
+        let spec = rune::AppSpec::new(name, (900.0, 700.0), || unreachable!(), super::super::view);
+        let start = super::super::Start {
+            address: String::new(),
+            invite: String::new(),
+            name: "Mo".into(),
+            gate: Default::default(),
+            moved: None,
+            set_aside: None,
+        };
+        let (net, _, _) = crate::net::ends();
+        let app = rune::App::new(spec).handle();
+        let (stage, players) = (Default::default(), Default::default());
+        let mut c = Client::new(net, stage, players, store, user(1), start, false, app);
+        let mut ready = ready("member", Some(ALL));
+        let members = (1..=people).map(|n| {
+            json!({"id": format!("{n:064x}"), "name": format!("Somebody {n}"), "role": "member"})
+        });
+        ready.members = serde_json::from_value(members.collect()).unwrap();
+        let mut s = Server::new("https://s".into(), String::new());
+        s.take_ready(ready);
+        tell(&mut s, News::Channel(held(Access::Open)));
+        s.state.as_mut().unwrap().use_log(channel);
+        for n in 1..=2000 - less {
+            s.state.as_mut().unwrap().apply(&message(channel, n));
+            if n % 10 == 0 {
+                tell(&mut s, line(n));
+            }
+        }
+        s.selected = Some(channel.into());
+        c.active = Some(s.key.clone());
+        c.rows_for = Some((s.key.clone(), channel.into()));
+        c.servers = vec![s];
+        c.rebuild();
+        (c, dir)
+    }
+
+    fn at<T: serde::de::DeserializeOwned>(epoch: u32) -> Option<T> {
+        serde_json::from_value(json!({"generation": 1, "epoch": epoch})).ok()
+    }
+
+    /// The `n`th message; in an encrypted channel every ten are of an epoch,
+    /// which the line after the last ten began, and some are closed.
+    fn message(channel: &str, n: u32) -> Frame {
+        let m = json!({"seq": n, "id": format!("m{n}"), "channel": channel,
+            "author": format!("{:064x}", n / 3 % 100 + 1), "ts": n, "at": n, "sig": "",
+            "content": format!("Message **{n}** for <@{:064x}>, with `words`.", n % 50 + 1)});
+        let mut m: schatter_core::wire::Message = serde_json::from_value(m).unwrap();
+        m.verified = true;
+        if channel == C {
+            (m.seal, m.epoch) = (schatter_core::Seal::Open, at((n - 1) / 10 + 1));
+            if (23..26).contains(&(n % 100)) {
+                (m.seal, m.shut) = (schatter_core::Seal::Shut, Some(Shut::NoKey));
+            }
+        }
+        Frame::Message { m }
+    }
+
+    fn line(n: u32) -> News {
+        let line = Line {
+            at: i64::from(n),
+            after: 0,
+            epoch: at(n / 10 + 1),
+            what: What::LetIn {
+                by: user(1),
+                who: vec![user(2)],
+            },
+        };
+        let channel = C.to_owned();
+        News::Line { channel, line }
+    }
+
+    /// Where only a message came, only its row is made; and the rows are then
+    /// those that would have been made anew.
+    #[test]
+    fn a_message_leaves_the_rows_of_an_encrypted_channel_where_they_are() {
+        let (mut c, dir) = window("rows", C, 120, 15);
+        let of = |c: &Client, id: &str| {
+            c.rows.iter().find_map(|r| match r {
+                super::super::chat::Row::Msg(m) if m.id == id => Some(m.clone()),
+                _ => None,
+            })
+        };
+        let mut stayed = 0;
+        for n in 1986..=2040u32 {
+            let before = of(&c, "m1900").unwrap();
+            let state = c.servers[0].state.as_mut().unwrap();
+            state.apply(&message(C, n));
+            c.rebuild_appended();
+            stayed += u32::from(std::rc::Rc::ptr_eq(&before, &of(&c, "m1900").unwrap()));
+            let quick = c.rows.clone();
+            c.rebuild();
+            assert!(*quick == *c.rows, "after message {n}");
+            if n % 10 == 0 {
+                tell(&mut c.servers[0], line(n));
+                c.rebuild();
+            }
+        }
+        // All but the first after a line, and some around the closed ones.
+        assert!(stayed >= 40, "{stayed}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What one message that comes costs the window in the fullest log there is,
+    /// with many names: printed, for an encrypted channel beside any other.
+    /// `cargo test --release --bin schatter-native -- --ignored --nocapture a_message_that_comes`
+    #[test]
+    #[ignore = "a measurement, of use in a release build alone"]
+    fn a_message_that_comes_costs_this_much() {
+        for channel in ["general", C] {
+            let (mut c, dir) = window("cost", channel, 5000, 0);
+            let (mut quick, mut whole) = (Vec::new(), Vec::new());
+            for n in 2001..=2200 {
+                let state = c.servers[0].state.as_mut().unwrap();
+                state.apply(&message(channel, n));
+                let began = Instant::now();
+                c.rebuild_appended();
+                quick.push(began.elapsed());
+                let began = Instant::now();
+                c.rebuild();
+                whole.push(began.elapsed());
+            }
+            quick.sort();
+            whole.sort();
+            println!(
+                "{channel}: {} rows, for a message {:?} (nine of ten within {:?}), all of them {:?}",
+                c.rows.len(),
+                quick[100],
+                quick[180],
+                whole[100]
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

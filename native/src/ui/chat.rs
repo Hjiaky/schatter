@@ -685,7 +685,11 @@ fn kept_rows(rows: &[Row], messages: &[Message]) -> Option<(usize, usize)> {
             }
             Row::Msg(_) => of += 1,
             Row::Eph(_) | Row::Newer { .. } => return None,
-            Row::Begin { .. } | Row::Happened { .. } | Row::Closed { .. } => return None,
+            // Several messages in one row: it has no place to begin inside it.
+            Row::Closed { id, .. } if from.is_none() && id == first => return None,
+            Row::Closed { n, .. } if from.is_some() => of += n,
+            Row::Closed { .. } => {}
+            Row::Begin { .. } | Row::Happened { .. } => {}
             Row::Older { .. } | Row::Edge(_) | Row::Day(_) => {}
         }
     }
@@ -697,6 +701,23 @@ fn kept_rows(rows: &[Row], messages: &[Message]) -> Option<(usize, usize)> {
     let same = messages.get(of.checked_sub(1)?).map(|m| &m.id) == Some(&last.id);
     // Nothing new and nothing gone is no reason to be here.
     (same && of < messages.len()).then_some((from?, of))
+}
+
+/// Whether the messages of an encrypted channel after the first `of` leave
+/// every line where it stands ([`Row::Happened`]): each is read and no older
+/// than the one before it, by its key and by its time. What else moves a line,
+/// or opens a message, comes with news of its own, and then all rows are made.
+/// That costs 7 to 8 ms for 2000 messages and 200 lines, this way 0.5 ms
+/// (`a_message_that_comes_costs_this_much`).
+fn keep_lines(messages: &[Message], of: usize) -> bool {
+    let read = |m: &Message| m.verified && m.seal == Seal::Open && m.epoch.is_some();
+    let Some(new) = of.checked_sub(1).and_then(|at| messages.get(at..)) else {
+        return false;
+    };
+    new.iter().all(read)
+        && new
+            .windows(2)
+            .all(|m| m[0].epoch <= m[1].epoch && m[0].at <= m[1].at)
 }
 
 /// Stands for the keys of `rows` (`Client::row_key`): the same number, the
@@ -1301,12 +1322,10 @@ impl Client {
             .flatten();
         // The rows that stay ([`kept_rows`]): then a row is made for the
         // first message and for those after the ones the rows are of.
-        // shortcut: not in an encrypted channel, where lines stand between the
-        // messages and a key that comes changes old ones. All its rows are made
-        // for each message; worth changing once such channels are busy.
-        let kept = (appended && !encrypted)
+        let kept = appended
             .then(|| kept_rows(&self.rows, &log.messages))
             .flatten()
+            .filter(|(_, of)| !encrypted || keep_lines(&log.messages, *of))
             .filter(|_| {
                 // What came in the clear is marked from the moment the
                 // conversation is sealed.
@@ -1317,19 +1336,19 @@ impl Client {
             });
         self.more.rows_sealed.set(sealed);
         // What happened in it, each line before the message it came before.
+        // (Where rows stay, so do the lines: see below for those at the top.)
         let happened = match &stands {
-            Some(s) if s.is != super::encrypted::Is::Closed => state.lines(&channel),
+            Some(s) if kept.is_none() && s.is != super::encrypted::Is::Closed => {
+                state.lines(&channel)
+            }
             _ => Vec::new(),
         };
         let mut happened = happened
             .into_iter()
-            .enumerate()
-            .map(|(n, l)| {
-                let row = Row::Happened {
-                    key: format!("{}-{n}", l.at),
-                    words: super::encrypted::line_text(state, &l.what),
-                };
-                (l.after, row)
+            .map(|l| {
+                let words = super::encrypted::line_text(state, &l.what);
+                let key = format!("{}-{:?}-{}", l.at, l.epoch, text_sig(&words));
+                (l.after, Row::Happened { key, words })
             })
             .peekable();
         let mut closed: Option<(String, usize)> = None;
@@ -1369,6 +1388,12 @@ impl Client {
                     &[("name", &c.map(|c| cut(&c.name, 64)).unwrap_or_default())],
                 )
             }));
+        }
+        // Those before the first message there is: gone with it where older ones
+        // are missing, as of any other message that is not there.
+        if let Some((from, _)) = kept.filter(|_| !log.more_before) {
+            let top = self.rows[..from].iter();
+            rows.extend(top.filter(|r| matches!(r, Row::Happened { .. })).cloned());
         }
         // Who the shown messages are from and mention, by name.
         let rank = |user: &str| state.members.get(user).map(|m| m.role);
@@ -1463,8 +1488,8 @@ impl Client {
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or(Value::Null);
             let replies = meta.get("re").and_then(Value::as_str).is_some();
-            let head = starts_group(last.map(|(a, at, _)| (a, at)), &m.author, m.at, replies)
-                || std::mem::take(&mut parted);
+            let head = std::mem::take(&mut parted)
+                || starts_group(last.map(|(a, at, _)| (a, at)), &m.author, m.at, replies);
             last = Some((&m.author, m.at, day));
             if !state.members.contains_key(&m.author) && !s.asked_names.contains(&m.author) {
                 unknown.push(m.author.clone());
@@ -5616,6 +5641,25 @@ mod tests {
             })));
             assert_eq!(kept_rows(&waiting, &log), None);
         }
+        // In an encrypted channel: lines and closed messages in between.
+        let line = |key: &str| Row::Happened {
+            key: key.into(),
+            words: String::new(),
+        };
+        let closed = |id: &str, n| Row::Closed { id: id.into(), n };
+        let begin = Row::Begin { alone: false };
+        let mixed = vec![
+            begin,
+            line("1"),
+            row("a"),
+            closed("b", 2),
+            line("2"),
+            row("d"),
+        ];
+        assert_eq!(kept_rows(&mixed, &log), Some((3, 4)));
+        assert_eq!(kept_rows(&mixed, &log[1..]), None);
+        assert_eq!(kept_rows(&mixed, &log[2..]), None);
+        assert_eq!(kept_rows(&mixed, &log[3..]), Some((6, 1)));
         // Newer ones are missing, or the rows end in something else.
         let mut newer = rows.clone();
         newer.push(Row::Newer { after: 2 });

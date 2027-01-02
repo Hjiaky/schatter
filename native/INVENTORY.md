@@ -879,6 +879,7 @@ are not kept over its end, and ephemeral text is offered only while the channel 
 | A channel that went missing, on top of the list, with "Forget it", asked first | Sidebar.svelte (`encrypted-missing`) | encrypted.rs (`missing_view`) | present |  | - |
 | An open one that goes is followed by no other channel: nobody types on in one that is not encrypted | App.svelte (`encrypted-left`), server.svelte.ts (`stayAway`) | encrypted.rs (`left`), ui.rs (`settle_selected`, `line_went`) | present |  | - |
 | It stays open over a lost connection until the server has listed such channels | server.svelte.ts (`onReady`) | core/src/state.rs, ui.rs (`settle_selected`) | present |  | - |
+| Keys go for good when one leaves the server, and with an identity that is forgotten, on every server, those off the list too; taking a server off the list keeps them | server.svelte.ts (`forgetChannel`); leaving alone, as a browser has one identity and no command that forgets it | net.rs (`forget_devices`), store.rs (`channel_servers`), core/src/devices.rs (`forget`) | present |  | - |
 | One's own devices in the settings, this one, when each was last there, removed after a question; ten at most; one that was removed, or stopped since a copy of it is in use, can be used again | Devices.svelte | encrypted.rs (`devices_section`) | present |  | - |
 | A new device of one's own is said on every other | Pokes.svelte (`new-device`) | encrypted.rs (`fresh_devices`) | present |  | - |
 

@@ -206,7 +206,7 @@ export default {
   'native.identity.made': 'Eine neue Identität ist aufbewahrt, Schlüssel {short}. Wähle sie beim Hinzufügen eines Servers oder mit „Hier verwenden“.',
   'native.identity.removeTitle': '„{name}“ vergessen?',
   'native.identity.removeBody':
-    'Schlüssel {short}. Ihre Server werden von nun an als {first} betreten. Ohne exportierte Datei lässt sie sich nicht zurückholen.',
+    'Schlüssel {short}. Ihre Server werden von nun an als {first} betreten. Ohne exportierte Datei lässt sie sich nicht zurückholen. Was sie in verschlüsselten Kanälen lesen konnte, ist auf diesem Computer dann endgültig weg, auch mit einer solchen Datei.',
   'native.identity.servers_one': 'auf {count} Server',
   'native.identity.servers_other': 'auf {count} Servern',
   'native.identity.here': 'Hier in Verwendung',

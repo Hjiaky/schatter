@@ -207,7 +207,7 @@ export default {
   'native.identity.made': 'A new identity is kept, key {short}. Choose it when you add a server, or with “Use here”.',
   'native.identity.removeTitle': 'Forget “{name}”?',
   'native.identity.removeBody':
-    'Key {short}. Its servers are joined as {first} from now on. Without an exported file it cannot be brought back.',
+    'Key {short}. Its servers are joined as {first} from now on. Without an exported file it cannot be brought back. What it could read in encrypted channels goes from this computer for good, also with one.',
   'native.identity.servers_one': 'on {count} server',
   'native.identity.servers_other': 'on {count} servers',
   'native.identity.here': 'In use here',

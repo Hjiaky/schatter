@@ -1174,6 +1174,15 @@ impl Store {
         schatter_core::Devices::new("native", self.dir.join(seal::CHANNELS), self.channels_key())
     }
 
+    /// The servers, by their keys, of which something is kept for encrypted
+    /// channels, in the list or not.
+    pub fn channel_servers(&self) -> Vec<String> {
+        let all = std::fs::read_dir(self.dir.join(seal::CHANNELS));
+        let names = all.into_iter().flatten().flatten();
+        let names = names.map(|e| e.file_name().to_string_lossy().into_owned());
+        names.filter(|name| safe_server_id(name)).collect()
+    }
+
     /// The notifications behind the bell, for `user` (`inbox.rs`); none
     /// if the file is not there, not readable or another identity's.
     pub fn inbox(&self, user: &str) -> crate::inbox::Inbox {

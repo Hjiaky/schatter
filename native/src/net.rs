@@ -1904,6 +1904,18 @@ impl Worker {
         self.connect(server);
     }
 
+    /// Deletes what an identity could read in encrypted channels, on every
+    /// server there is something of, in the list or not. Only where the person
+    /// forgets that identity ([`Cmd::RemoveIdentity`]): never because one is
+    /// missing or did not open.
+    async fn forget_devices(&self, who: &str) {
+        for server in self.store.channel_servers() {
+            if let Err(e) = self.devices.forget(&server, who).await {
+                self.tell(Update::Notice(e.to_string()));
+            }
+        }
+    }
+
     fn tell(&self, update: Update) {
         use mpsc::error::TrySendError;
         let mut untold = self.untold.borrow_mut();
@@ -3016,6 +3028,8 @@ impl Worker {
                     }
                     self.reconnect(&server);
                 }
+                // After its connections ended, which keep its files open.
+                self.forget_devices(&id).await;
                 self.tell_selves();
             }
             Cmd::UseIdentity { server, who } => {
@@ -7626,6 +7640,16 @@ mod tests {
         .unwrap();
         let (one, me) = online_as(&mut updates, "the first server").await;
         assert_eq!(me, pia, "the identity chosen");
+        // What both could read in encrypted channels, on this server and on
+        // one that is no longer in the list.
+        let (here, away) = (store.pin(&one).unwrap().unwrap(), "cd".repeat(32));
+        let channels = dir.join("me").join("channels");
+        let key = |server: &str, who: &str| channels.join(server).join(who).join("keys-x");
+        for (server, who) in [(&here, &pia), (&here, &mo), (&away, &pia), (&away, &mo)] {
+            let file = key(server, who);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "key").unwrap();
+        }
         cmds.send(Cmd::Connect {
             address: url2.clone(),
             invite: None,
@@ -7698,6 +7722,10 @@ mod tests {
         assert_eq!((back.as_str(), me.as_str()), (two.as_str(), mo.as_str()));
         assert!(store.identities().is_empty());
         assert_eq!(store.identity_for(&two), None);
+        // And what it could read goes with it, everywhere; the other's stays.
+        let there = |server: &str, who: &str| key(server, who).exists();
+        assert!(!there(&here, &pia) && !there(&away, &pia));
+        assert!(there(&here, &mo) && there(&away, &mo));
         // The one chosen for a server is not here (its file did not open):
         // nobody goes there, the first least of all.
         store
@@ -7736,6 +7764,20 @@ mod tests {
         })
         .await;
         assert_eq!(store.identity("").unwrap().id(), mo);
+        // Nor is anything of it forgotten, also by a server that is taken off
+        // the list.
+        cmds.send(Cmd::Remove {
+            server: one.clone(),
+        })
+        .unwrap();
+        cmds.send(Cmd::AddIdentity(store.identity("").unwrap()))
+            .unwrap();
+        until(&mut updates, "a server less", |u| match u {
+            Update::Selves(v) if !v[0].servers.contains(&one) => Some(()),
+            _ => None,
+        })
+        .await;
+        assert!(there(&here, &mo) && there(&away, &mo));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

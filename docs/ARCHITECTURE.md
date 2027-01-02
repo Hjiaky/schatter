@@ -5163,9 +5163,9 @@ numbers:
     - A device that joined a group the server made up stays at its number. Where that is far ahead, it follows
       the real one only after a restart.
 46. Encrypted channels in the native client:
-    - What is kept of them stays on the disk when a server is taken off the list or an identity forgotten,
-      since the history has to be there when one comes back. Nothing in the window deletes it then; only
-      leaving the server does, or deleting the folder `channels/` by hand.
+    - What is kept of them stays on the disk when a server is taken off the list, since the history has to be
+      there when one comes back. Only leaving the server deletes it, or forgetting the identity, which takes it
+      on every server.
     - It has not run with an encrypted channel on Windows.
 
 ## Encryption
