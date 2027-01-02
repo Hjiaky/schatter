@@ -1880,7 +1880,8 @@ export class ServerConn {
     } else if (msg.t === 'mls_stale') this.onStale(msg.channel);
     else if (msg.t === 'mls_state') this.encOver.delete(msg.channel);
     else if (msg.t === 'mls_gone') return this.onGone(msg.channel, msg.act);
-    this.enc.frame(msg);
+    // A device its person did not sign is none to warn them of either.
+    this.enc.frame(msg.t === 'mls_ready' ? { ...msg, devices: this.devices } : msg);
   }
 
   /**

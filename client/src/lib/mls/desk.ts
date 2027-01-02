@@ -445,7 +445,11 @@ export class Desk {
       this.#copied = again || !this.#copied ? { at: Date.now() } : { at: this.#copied.at, still: true };
       puts.push(['copied', packed(this.#copied)]);
       // In the one write, or a window closed in between would go on as the old one.
-      if (again) puts.push(['device', null]);
+      if (again) {
+        puts.push(['device', null]);
+        // The one it was goes on elsewhere, and is no news to its person.
+        if (this.#own) puts.push(['own', packed([...new Set([...this.#own, this.#key])])]);
+      }
     }
     // What goes first: a device that took the place of one that did not read is stored after that went.
     await this.#store([...more, ...puts]);

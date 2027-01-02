@@ -444,7 +444,7 @@ try {
   const row = (id, name, over = {}) => ({ id, name, kind: 'text', position: 0, last_seq: 0, read_seq: 0, ...over });
   const info = (features) => ({ id: SERVER.pub, name: 'Still Water', open: true, version: '1.0.0', features, limits: { content: 4000, meta: 4096, name: 32, channel_name: 48, eph_files: 8e6, upload: 1e6 } });
 
-  async function letIn(conn, { ready = {}, features = FEATURES, heads = [] } = {}) {
+  async function letIn(conn, { ready = {}, features = FEATURES, heads = [], devices = [] } = {}) {
     conn.connect();
     await settle();
     await settle();
@@ -455,7 +455,7 @@ try {
     // An honest server as far as it goes: one group, its commits in order.
     ws.rooms = new Map(heads);
     ws.answers = (f) => {
-      if (f.t === 'mls_hello') ws.deliver({ t: 'mls_ready', devices: [], channels: [...ws.rooms].map(([channel, epoch]) => ({ channel, generation: 1, epoch })) });
+      if (f.t === 'mls_hello') ws.deliver({ t: 'mls_ready', devices, channels: [...ws.rooms].map(([channel, epoch]) => ({ channel, generation: 1, epoch })) });
       if (f.t === 'history' && ws.empty) ws.deliver({ t: 'history', channel: f.channel, messages: [], more: false });
       if (f.t === 'mls_commit' && ws.rooms.get(f.channel) === f.epoch && !ws.holds) {
         ws.rooms.set(f.channel, f.epoch + 1);
@@ -856,6 +856,7 @@ try {
   await check('a device that is one of two becomes a new one by itself, once a day, and after that by its person alone', async () => {
     const c = await made();
     const seen = new Set();
+    const devices = [];
     const hellos = (ws) => sends(ws, 'mls_hello').map((f) => f.key);
     const twin = async () => {
       copied = true;
@@ -866,11 +867,18 @@ try {
     /** Connects again, as it has to by itself, and gives back which device it is then. */
     const back = async (ws = c.ws) => {
       await until('the connection is let go of', () => c.conn.ws !== ws);
-      c.ws = await letIn(c.conn, { ready: { channels: [row(c.id, 'plans')] }, heads: [[c.id, c.ws.rooms.get(c.id)]] });
+      // Those it was are listed still, and one nobody signed.
+      for (const d of sends(ws, 'mls_device')) devices.push({ user: ME.pub, key: d.key, kind: d.kind, ts: d.ts, sig: d.sig });
+      const fake = { user: ME.pub, key: 'f'.repeat(64), kind: 'web', ts: 1, sig: '0'.repeat(128) };
+      c.ws = await letIn(c.conn, { ready: { channels: [row(c.id, 'plans')] }, heads: [[c.id, c.ws.rooms.get(c.id)]], devices: [...devices, fake] });
       const key = await until('it says which device it is', () => hellos(c.ws)[0]);
       assert.ok(!seen.has(key), 'a new one');
       seen.add(key);
       assert.equal(c.conn.deviceOut, null);
+      await settle(20);
+      assert.ok(devices.length);
+      assert.deepEqual(c.conn.enc.fresh, [], 'it is no news to its own person');
+      assert.deepEqual(c.conn.enc.missing, {});
     };
     const stands = () => standing(c.conn, c.id);
     try {
@@ -892,6 +900,7 @@ try {
       await until('it says so again', () => c.conn.deviceOut === 'removed');
       await settle(50);
       assert.deepEqual(c.ws.sent.filter((f) => f.t.startsWith('mls_')), []);
+      assert.deepEqual(c.conn.enc.missing, {});
       // The button.
       c.conn.addDevice();
       await back();
