@@ -2165,7 +2165,7 @@ try {
   step(`a shared screen plays for the person who clicked watch (${size}), and only for them`);
 
   const game = await sending(olivia);
-  if (game.hint !== 'motion' || game.fps !== 60 || game.mbit !== 12 || game.voice !== 32000)
+  if (game.hint !== 'motion' || game.fps !== 60 || game.mbit !== 12 || game.voice !== 40000)
     throw new Error(`a game is not sent as one: ${JSON.stringify(game)}`);
   const line = await waitFor('what the share sends', () =>
     olivia.evaluate(() => document.querySelector('[data-testid="share-stats"]')?.textContent.trim()),

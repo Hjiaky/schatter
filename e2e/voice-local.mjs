@@ -605,8 +605,12 @@ try {
   const vera = await enter(veras, 'Vera', invite);
   await joinVoice(vera);
   await vera.waitForTimeout(8000);
-  const { opus, level } = await vera.evaluate(() => {
-    const sdp = window.__schatter.voice.pc.localDescription.sdp;
+  // By the numbers this browser gives them in an offer of its own, which is what the call began with.
+  const { opus, level } = await vera.evaluate(async () => {
+    const pc = new RTCPeerConnection();
+    pc.addTransceiver('audio', { direction: 'sendonly' });
+    const { sdp } = await pc.createOffer();
+    pc.close();
     return { opus: Number(sdp.match(/a=rtpmap:(\d+) opus/)[1]), level: Number(sdp.match(/a=extmap:(\d+)\S* urn:ietf:params:rtp-hdrext:ssrc-audio-level/)?.[1]) };
   });
   await leaveVoice(vera);
