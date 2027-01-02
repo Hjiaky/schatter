@@ -49,6 +49,8 @@ tempfile = "3"
 # Reads the browser's pictures that `src/skin.rs` is held to.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 schatter-server = { path = "../../server" }
+# What a pretend server says of a group that the app made.
+schatter-mls = { path = "../../mls" }
 clap = { version = "4", features = ["derive", "env"] }
 # Servers that lie (`tests/hostile.rs` and others): the version the core has.
 futures-util = "0.3"

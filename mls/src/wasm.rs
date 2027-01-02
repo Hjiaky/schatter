@@ -285,6 +285,7 @@ fn answer(ask: Ask<'_>) -> Result<Value, Error> {
                 "devices": roster.devices.into_values().collect::<Vec<_>>(),
                 "keepers": roster.keepers,
                 "code": code,
+                "mark": machine.mark(channel),
             }),
         }),
         Ask::ReadsFrom { channel } => value(machine.reads_from(channel)),

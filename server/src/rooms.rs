@@ -88,13 +88,14 @@ impl App {
 
     /// Where the group of `channel` stands, for `device`.
     pub fn mls_head(&self, channel: &str, device: &str) -> anyhow::Result<Option<Head>> {
-        let Some(at) = self.db.mls_at(channel)? else {
+        let Some((at, mark)) = self.db.mls_at(channel)? else {
             return Ok(None);
         };
         Ok(Some(Head {
             channel: channel.to_owned(),
             generation: at.generation,
             epoch: at.epoch,
+            mark,
             welcome: self.db.mls_waits(channel, device)?.is_some(),
         }))
     }
@@ -252,6 +253,7 @@ impl App {
                 channel: channel.to_owned(),
                 generation: group.at.generation,
                 epoch: group.at.epoch,
+                mark: group.mark,
                 state: State {
                     info: group.info.as_slice().into(),
                     tree: group.tree.as_slice().into(),

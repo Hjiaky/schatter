@@ -39,6 +39,7 @@ fn strangers_stay_strangers() {
             channel: c.clone(),
             generation: 1,
             epoch: 0,
+            mark: "0f".repeat(16),
             welcome: false,
         }),
     );
@@ -230,6 +231,7 @@ fn a_generation_out_of_all_reason() {
             channel: w.channel.clone(),
             generation,
             epoch: 0,
+            mark: "0f".repeat(16),
             welcome: false,
         })
     };
@@ -285,7 +287,6 @@ fn a_device_that_was_away_comes_back() {
 /// The server was set back, and went on with a device that was behind until
 /// its epoch had the same number again. It is another group all the same.
 #[test]
-#[ignore = "a finding that is not mended: the frames would have to name the group's state"]
 fn the_same_number_is_not_the_same_group() {
     let mut w = World::with(&[1, 2, 3]);
     let c = w.channel.clone();
@@ -312,6 +313,19 @@ fn the_same_number_is_not_the_same_group() {
         !matches!(w.status(0), Some(Status::Open)),
         "it writes where nobody reads"
     );
+    // A keeper mends it, and both are in one group again.
+    let out = w.devs[0].machine.restart(&c, &[], None, w.now).unwrap();
+    w.done(0, out);
+    w.settle();
+    w.online(1);
+    w.settle();
+    w.rest();
+    w.agree(&[0, 1, 2]);
+    // Where the server leaves the name out, that is no frame.
+    let at = serde_json::json!({
+        "t": "mls_stale", "channel": c, "generation": 1, "epoch": 2,
+    });
+    assert!(serde_json::from_value::<Frame>(at).is_err());
 }
 
 /// Whoever was taken out is shown nothing else: an old welcome, played again
@@ -531,6 +545,7 @@ fn names_that_came_to_nothing_are_forgotten() {
                 channel,
                 generation: 1,
                 epoch: 1,
+                mark: "0f".repeat(16),
                 welcome: false,
             }),
         );
@@ -596,6 +611,7 @@ fn what_passed_by_is_gone() {
         channel: c.clone(),
         generation: 1,
         epoch: *epoch,
+        mark: "0f".repeat(16),
         welcome: true,
     };
     machine.take(

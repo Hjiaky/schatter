@@ -6385,8 +6385,7 @@ mod channels {
         server.lock().heard.clear();
         mo.again(&server, false).await;
         mo.open(&c).await;
-        let stale =
-            |epoch: u64| json!({"t": "mls_stale", "channel": c, "generation": 1, "epoch": epoch});
+        let stale = |epoch: u64| json!({"t": "mls_stale", "channel": c, "generation": 1, "epoch": epoch, "mark": ""});
         for n in 0..50 {
             lied(&server, &mut mo, &[stale(9 + n)]).await;
         }
@@ -6492,7 +6491,7 @@ mod channels {
             lied(&server, &mut mo, some).await;
         }
         let rows: Vec<Value> = (0..300)
-            .map(|n| json!({"t": "mls_state", "channel": format!("{n:032x}"), "generation": 1, "epoch": 0}))
+            .map(|n| json!({"t": "mls_state", "channel": format!("{n:032x}"), "generation": 1, "epoch": 0, "mark": ""}))
             .collect();
         lied(&server, &mut mo, &rows).await;
         let _ = mo.session().say(&c, "a secret", None).await;
