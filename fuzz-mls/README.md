@@ -20,6 +20,8 @@ cd fuzz-mls
 cargo run --release --example seeds -- --keep     # the seeds, out of fixture.json
 cargo +nightly fuzz build --fuzz-dir . -O
 ./run.sh 600 frames commit                        # seconds, targets
+# Sequences without the address sanitizer: 145 a second and not 22. None of our code there is unsafe.
+cargo +nightly fuzz build --fuzz-dir . -O --sanitizer none frames && ./run.sh 30000 frames
 cargo run --release --example show                # what the numbers in a sequence name
 cargo run --release --example show -- artifacts/frames/crash-…   # plays one, step by step
 ```

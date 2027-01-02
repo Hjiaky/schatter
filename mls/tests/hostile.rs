@@ -631,40 +631,46 @@ fn what_passed_by_is_gone() {
 /// `fuzz-mls`, `frames`.)
 #[test]
 fn a_puppet_is_named_after_a_reload() {
-    let mut w = World::with(&[1, 2, 3]);
-    let c = w.channel.clone();
-    let mut other = World::with(&[9, 1, 2, 3]);
-    other.pass(8 * DAY);
-    let _ = other.seal(0, What::Message, ID, None, "x");
-    other.settle();
-    other.server.forget_log(&c);
-    for at in 0..4 {
-        other.offline(at);
-    }
-    w.pass(8 * DAY);
-    for at in 0..3 {
-        w.offline(at);
-    }
-    std::mem::swap(&mut w.server, &mut other.server);
-    w.online(2);
-    let epoch = w.server.rooms[&c].at().epoch;
-    while let Some(frame) = w.server.next(2) {
-        let out = w.devs[2].machine.take(frame, w.now);
-        w.done(2, out);
-        if w.server.rooms[&c].at().epoch > epoch {
-            break;
+    // And where the device is begun anew in that very moment.
+    for renewed in [false, true] {
+        let mut w = World::with(&[1, 2, 3]);
+        let c = w.channel.clone();
+        let mut other = World::with(&[9, 1, 2, 3]);
+        other.pass(8 * DAY);
+        let _ = other.seal(0, What::Message, ID, None, "x");
+        other.settle();
+        other.server.forget_log(&c);
+        for at in 0..4 {
+            other.offline(at);
         }
+        w.pass(8 * DAY);
+        for at in 0..3 {
+            w.offline(at);
+        }
+        std::mem::swap(&mut w.server, &mut other.server);
+        w.online(2);
+        let epoch = w.server.rooms[&c].at().epoch;
+        while let Some(frame) = w.server.next(2) {
+            let out = w.devs[2].machine.take(frame, w.now);
+            w.done(2, out);
+            if w.server.rooms[&c].at().epoch > epoch {
+                break;
+            }
+        }
+        if renewed {
+            w.devs[2].store.remove("device");
+        }
+        w.crash(2);
+        w.online(2);
+        w.settle();
+        w.rest();
+        assert_eq!(
+            w.status(2),
+            Some(Status::Unproven {
+                strangers: vec![user(9)]
+            })
+        );
     }
-    w.crash(2);
-    w.online(2);
-    w.settle();
-    w.rest();
-    assert_eq!(
-        w.status(2),
-        Some(Status::Unproven {
-            strangers: vec![user(9)]
-        })
-    );
 }
 
 /// What is sealed opens, or is not sealed: a text nobody could open is not
@@ -936,4 +942,62 @@ fn a_yes_is_to_whom_was_shown() {
     let out = machine.accept(&c, &both, now).unwrap();
     w.done(2, out);
     w.agree(&[0, 1, 2]);
+}
+
+/// Two programs on one device's state, as with a copied profile: whoever
+/// commits cannot be followed by the other. One of them gives way and is a
+/// new device from then on; neither is shut out, and they do not take each
+/// other's place without end.
+#[test]
+fn twins_do_not_end_each_other() {
+    let mut w = World::with(&[1, 2]);
+    let c = w.channel.clone();
+    // A copy of the second device's disk.
+    w.devs.push(Dev {
+        person: 2,
+        machine: World::with(&[2]).devs.remove(0).machine,
+        store: w.devs[1].store.clone(),
+        told: vec![],
+        online: false,
+    });
+    w.crash(2);
+    // Both at once, for an hour in which nobody writes.
+    w.online(1);
+    w.online(2);
+    w.settle();
+    let before = w.server.rooms[&c].at().epoch;
+    for _ in 0..40 {
+        w.rest();
+    }
+    let commits = w.server.rooms[&c].at().epoch - before;
+    assert!(commits < 5, "{commits} commits in an hour");
+    w.pass(8 * DAY);
+    let _ = w.seal(1, What::Message, ID, None, "x");
+    w.settle();
+    w.rest();
+    w.agree(&[0, 1, 2]);
+    let keys = [1, 2].map(|at| w.devs[at].machine.device().key.clone());
+    assert_ne!(keys[0], keys[1], "one of them gave way");
+    let copied = |d: &Dev| d.told.iter().filter(|e| **e == Event::Copied).count();
+    assert_eq!(copied(&w.devs[1]) + copied(&w.devs[2]), 1);
+    w.offline(1);
+    w.offline(2);
+    for round in 0..6 {
+        for at in [1, 2] {
+            w.online(at);
+            w.settle();
+            w.rest();
+            w.pass(8 * DAY);
+            let _ = w.seal(at, What::Message, ID, None, "x");
+            w.settle();
+            w.rest();
+            println!(
+                "{round} {at}: {:?} {:?}",
+                w.status(at),
+                w.server.rooms[&c].at()
+            );
+            assert_ne!(w.status(at), Some(Status::Closed), "{round} {at}");
+            w.offline(at);
+        }
+    }
 }

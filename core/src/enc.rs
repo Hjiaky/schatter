@@ -681,6 +681,8 @@ impl Enc {
                 self.news(News::NoDevice { channel, users });
             }
             Told::Bad { channel, user, by } => self.line(&channel, None, What::Bad { user, by }),
+            // To be renewed (`Devices::renew`) and connected again: not done yet.
+            Told::Copied => {}
             Told::Device { device, gone } => {
                 let known = self.own.iter().any(|d| d.key == device.key);
                 self.own.retain(|d| d.key != device.key);

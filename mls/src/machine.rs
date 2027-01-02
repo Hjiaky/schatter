@@ -128,6 +128,11 @@ pub enum Event {
         user: String,
         by: Option<String>,
     },
+    /// Another program works with a copy of this device's state, and has just
+    /// changed a group with its key. Two cannot be one device, so this one
+    /// gives way and does nothing more: open the machine again without the
+    /// stored `device`, as a new one, which keeps what can be read.
+    Copied,
     /// One of one's own devices came or went. Not said of this one.
     Device { device: Statement, gone: bool },
 }
@@ -322,6 +327,8 @@ struct Channel {
     /// The last epoch before that: a welcome to it is an old one.
     over: Option<At>,
     sent: Option<Sent>,
+    /// The commit of this device's own that it counts on no more.
+    given_up: Option<String>,
 
     // Of this connection, and not stored.
     head: Option<At>,
@@ -628,6 +635,8 @@ pub struct Machine {
     /// The package was used, or is old, or the server has another.
     stale: bool,
     connected: bool,
+    /// See [`Event::Copied`].
+    copied: bool,
     /// When this device renews its keys where they are old: some time in the
     /// hour after it connected, so that not everybody does at once.
     renew_at: i64,
@@ -763,6 +772,7 @@ impl Machine {
             old,
             stale: false,
             connected: false,
+            copied: false,
             renew_at: 0,
             channels,
         };
@@ -1131,7 +1141,7 @@ impl Machine {
         if c.sent.as_ref().is_some_and(|s| s.from == at) {
             // Another one won. Of a commit in the group itself, taking this
             // one forgets it there as well.
-            c.sent = None;
+            c.given_up = c.sent.take().map(|s| s.hash);
             c.dirty = true;
             c.not_before = now.saturating_add(below(AGAIN));
         }
@@ -1193,11 +1203,16 @@ impl Machine {
                 }
             }
         }
-        c.recent.push_back((name, change.by.user.clone()));
+        c.recent.push_back((name.clone(), change.by.user.clone()));
         if c.recent.len() > MAX_RECENT {
             c.recent.pop_front();
         }
         let me = &self.device.statement;
+        let mine = change.by.key == me.key;
+        if c.outside.is_some() && mine && c.given_up.as_ref() != Some(&name) {
+            self.copied = true;
+            out.tell.push(Event::Copied);
+        }
         let out_again = c.outside.is_some() && change.gone.contains(&me.user);
         let added = change.added.iter().any(|d| d.key == me.key);
         if c.outside.is_some() {
@@ -1341,7 +1356,7 @@ impl Machine {
             sent.from == from || (begun && restart.is_none() && stand == Some(from))
         };
         if c.sent.as_ref().is_some_and(never) {
-            c.sent = None;
+            c.given_up = c.sent.take().map(|s| s.hash);
             c.left.clear();
             c.dirty = true;
             if let Some(group) = &mut c.group
@@ -1408,6 +1423,9 @@ impl Machine {
 
     /// The next step of a channel, if there is one to take now.
     fn drive(&mut self, id: &str, now: i64, out: &mut Out) {
+        if self.copied {
+            return;
+        }
         let Some(c) = self.channels.get_mut(id) else {
             return;
         };
@@ -1911,7 +1929,8 @@ impl Machine {
     /// forgotten; what has to be done is tried again later.
     pub fn refused(&mut self, id: &str, now: i64) -> Out {
         if let Some(c) = self.channels.get_mut(id) {
-            if c.sent.take().is_some() {
+            if let Some(sent) = c.sent.take() {
+                c.given_up = Some(sent.hash);
                 c.dirty = true;
                 if let Some(group) = &mut c.group {
                     let _ = group.cancel();
