@@ -77,6 +77,8 @@ sealed interface Place {
      * says nothing itself.
      */
     data class ChannelSettings(val server: String, val channel: String?, val kind: ChannelKind = ChannelKind.TEXT) : Place
+    /** Who can read an encrypted channel. */
+    data class Readers(val server: String, val channel: String) : Place
     data class ServerSettings(val server: String) : Place
     data class Invites(val server: String) : Place
     data class Groups(val server: String) : Place

@@ -29,7 +29,7 @@ class AskTest {
     @Test
     fun theAnswerIsHeardAlsoByAScreenThatWasTurned() {
         val screen = Robolectric.buildActivity(MainActivity::class.java).setup()
-        state.joinVoice("https://chat.example", "0".repeat(32))
+        state.joinVoice("https://chat.example", "0".repeat(24))
         val asked = shadowOf(screen.get()).lastRequestedPermission
         assertEquals(Manifest.permission.RECORD_AUDIO, asked.requestedPermissions[0])
         screen.recreate()

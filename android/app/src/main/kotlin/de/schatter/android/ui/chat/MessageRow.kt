@@ -85,12 +85,14 @@ import de.schatter.android.core.Message
 import de.schatter.android.core.Original
 import de.schatter.android.core.Seal
 import de.schatter.android.core.Server
+import de.schatter.android.core.Shut
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.parts.Avatar
 import de.schatter.android.ui.parts.Icon
 import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.parts.press
+import de.schatter.android.ui.shutText
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import de.schatter.android.ui.tn
@@ -174,7 +176,7 @@ fun MessageRow(
             add(t("chat.blocked"))
             return@buildList
         }
-        if (shut) add(t("chat.sealed.shut"))
+        if (shut) add(shutText(message.shut))
         spoken(message.blocks, server, spoilers).takeIf { it.isNotBlank() }?.let(::add)
         when (meta.files.size) { 0 -> Unit; 1 -> add(meta.files[0]); else -> add(tn("files.count", meta.files.size)) }
         if (meta.game && message.verified) add(t("android.game.onComputer"))
@@ -223,7 +225,7 @@ fun MessageRow(
             if (meta.re != null) Quote(quote(original, server, message.channel), onJump?.let { { it(meta.re) } }, menu)
             if (folded) Fold(t("chat.blocked")) { unfolded = true }
             else {
-                if (shut) Shut() else Box(Modifier.alpha(if (pending) 0.55f else 1f)) { Words(server, message, spoilers, menu) }
+                if (shut) Shut(message.shut) else Box(Modifier.alpha(if (pending) 0.55f else 1f)) { Words(server, message, spoilers, menu) }
                 val beside = listOfNotNull(t("chat.sealed.clear").takeIf { clear }, t("chat.edited").takeIf { message.edit != null })
                 if (beside.isNotEmpty()) Say(beside.joinToString(" "), Modifier.semantics { hideFromAccessibility() }, LINE, l.text3)
                 Attachments(server, message)
@@ -300,9 +302,9 @@ private fun Fold(text: String, onClick: () -> Unit) =
 
 /** One that does not open here says so: never what came instead of its text. */
 @Composable
-internal fun Shut() = Row(Modifier.semantics { hideFromAccessibility() }, Arrangement.spacedBy(S1), Alignment.CenterVertically) {
-    Icon("lock", size = 14.dp, color = look.text3)
-    Say(t("chat.sealed.shut"), style = LINE, color = look.text3)
+internal fun Shut(why: Shut? = null) = Row(Modifier.semantics { hideFromAccessibility() }, Arrangement.spacedBy(S1)) {
+    Icon("lock", Modifier.padding(top = 2.dp), 14.dp, look.text3)
+    Say(shutText(why), style = LINE, color = look.text3)
 }
 
 /** A game is announced. There are none in this app, and it says so. */
@@ -384,7 +386,7 @@ private fun LookUp(lookups: Lookups, server: Server, message: Message, counted: 
 private fun originalOf(lookups: Lookups, server: Server, channel: String, id: String): Original? {
     val log = server.logs[channel]?.messages
     val loaded = remember(log, id) { log?.firstOrNull { it.id == id } }
-    if (loaded != null) return if (loaded.verified) Original.Said(loaded.author, loaded.blocks, loaded.meta, loaded.seal == Seal.SHUT) else Original.Unsigned
+    if (loaded != null) return if (loaded.verified) Original.Said(loaded.author, loaded.blocks, loaded.meta, loaded.seal == Seal.SHUT, loaded.shut) else Original.Unsigned
     val found = lookups.original(server.address, id)
     if (found == null && server.ready) LaunchedEffect(id) { lookups.wantOriginal(server.address, channel, id) }
     if (found is Original.Said && server.ready && found.author !in server.members) LaunchedEffect(found.author) { lookups.wantName(server, found.author) }
@@ -396,7 +398,7 @@ private fun quote(original: Original?, server: Server, channel: String): String 
     // To a guest, one from before they came looks like one that is gone.
     Original.Gone -> t(if (server.isGuest && server.dm(channel) == null) "chat.preview.unseen" else "chat.preview.deleted")
     Original.Unsigned -> t("chat.preview.unsigned")
-    is Original.Said -> server.nameOf(original.author) + ": " + if (original.shut) t("chat.sealed.shut") else preview(original.blocks, server).ifEmpty {
+    is Original.Said -> server.nameOf(original.author) + ": " + if (original.shut) shutText(original.why) else preview(original.blocks, server).ifEmpty {
         val files = Meta.of(original.meta, channel).files
         when (files.size) { 0 -> ""; 1 -> "📎 ${files[0]}"; else -> "📎 " + tn("files.count", files.size) }
     }

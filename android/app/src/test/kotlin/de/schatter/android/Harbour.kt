@@ -20,7 +20,7 @@ object Harbour {
     private val others = listOf(NORTH to "Nordlicht", "https://a.example" to "Verein für Küstenfischerei und Seenotrettung e. V.") +
         (1..11).map { "https://s$it.example" to "Server $it" }
 
-    fun channel(n: Int) = n.toString().padStart(32, '9')
+    fun channel(n: Int) = n.toString().padStart(24, '9')
 
     fun status(url: String, status: String, tries: Int = 1, more: String = "") =
         """{"area":"server","t":"status","server":"$url","status":"$status","tries":$tries$more}"""

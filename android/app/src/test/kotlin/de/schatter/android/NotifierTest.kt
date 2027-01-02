@@ -13,6 +13,7 @@ import de.schatter.android.platform.Notifier
 import de.schatter.android.platform.NotifyActions
 import de.schatter.android.platform.Settings
 import de.schatter.android.ui.Nav
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -414,5 +415,62 @@ class NotifierTest {
         assertEquals(3, app.inbox.entries.size)
         assertEquals(2, sent("read").size)
         assertEquals(0, all().size)
+    }
+
+    // -------------------------------------------------------- encrypted channels
+
+    private fun harboured(access: String = """{"is":"open"}""", row: Boolean = true, more: String = "") = Harboured.state(
+        if (row) Harboured.known(Harboured.channel(access)) else Harboured.known(Harboured.channel(missing = true)), row = row, more = more,
+    )
+
+    @Test fun whatIsSaidInAnEncryptedChannelIsShownAsIsAndKeptWithoutItsWords() {
+        tell(harboured(), came(10, Water.olivia, "the **safe** is open", Harboured.ID, mention + ""","seal":"open""""))
+        assertEquals(listOf("the safe is open"), lines(Harboured.ID))
+        assertEquals(Notification.VISIBILITY_PRIVATE, talk(Harboured.ID)!!.visibility)
+        assertEquals("the safe is open", app.inbox.entries.first().text)
+        tell(came(11, Water.gus, "noted: the safe", Harboured.ID, ""","seal":"open""""))
+        app.inbox.save()
+        val kept = context.getSharedPreferences("inbox", android.content.Context.MODE_PRIVATE).all.toString()
+        assertTrue(Harboured.ID in kept)
+        assertFalse(kept, "safe" in kept)
+        // One that does not open says why.
+        set { it.copy(notifyPreview = true) }
+        tell(frame("""{"t":"notify","scope":"${Harboured.ID}","level":"all"}"""), came(12, Water.mei, "", Harboured.ID, ""","seal":"shut","shut":"split""""))
+        assertEquals(de.schatter.android.ui.t("encrypted.shut.split"), lines(Harboured.ID).last())
+    }
+
+    /** What was written into the notification of a channel that is gone goes nowhere, and least of all into another one. */
+    @Test fun anAnswerToAChannelThatIsGoneIsNotSent() {
+        tell(harboured(), came(10, Water.olivia, "are you there?", Harboured.ID, mention + ""","seal":"open""""))
+        val reply = NotificationCompat.getAction(talk(Harboured.ID)!!, 0)!!
+        for (state in listOf(harboured(row = false), harboured("""{"is":"waiting"}"""), harboured("""{"is":"broken","why":"split"}"""))) {
+            tell(state)
+            door.sent.clear()
+            app.scope.launch { app.notifier.reply(Water.URL, Harboured.ID, "the code is 4711") }
+            settle(7000)
+            assertTrue(sent("say").isEmpty())
+            assertFalse(door.sent.any { "4711" in it })
+            assertEquals("Not sent: the code is 4711", lines(Harboured.ID).last())
+        }
+        // It is there again, and takes one.
+        tell(harboured())
+        app.scope.launch { app.notifier.reply(Water.URL, Harboured.ID, "now") }
+        settle(100)
+        assertTrue(Harboured.ID in sent("say").single())
+        assertNotNull(reply.actionIntent)
+    }
+
+    /** After a gap such a channel has to catch up first: only then is it read up on, and once. */
+    @Test fun whatWasMissedInAnEncryptedChannelIsToldOnceItHasCaughtUp() {
+        tell(harboured("""{"is":"waiting"}"""), """{"area":"server","t":"status","server":"${Water.URL}","status":"offline","tries":1}""")
+        door.sent.clear()
+        tell(Water.online(), harboured("""{"is":"waiting"}"""), Water.ready())
+        assertFalse(door.sent.any { "\"open\"" in it && Harboured.ID in it })
+        tell(harboured().replace(""""last_seq":4""", """"last_seq":6""").replace(""""name":"harbour","kind"""", """"name":"harbour","mentions":1,"kind""""))
+        assertEquals(1, door.sent.count { "\"open\"" in it && Harboured.ID in it })
+        tell(Harboured.log(listOf(Harboured.message(5, Water.olivia, "Gus?", mention + ""","seal":"open""""), Harboured.message(6, Water.mei, "never mind")), "[]"))
+        assertEquals(listOf("Gus?"), lines(Harboured.ID))
+        tell(harboured().replace(""""last_seq":4""", """"last_seq":6"""))
+        assertEquals(1, door.sent.count { "\"open\"" in it && Harboured.ID in it })
     }
 }

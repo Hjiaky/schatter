@@ -5,8 +5,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
+import de.schatter.android.core.Line
 import de.schatter.android.core.Log
 import de.schatter.android.core.Message
+import de.schatter.android.core.Shut
 import de.schatter.android.core.Unsent
 import de.schatter.android.core.WireJson
 import kotlinx.serialization.json.JsonObject
@@ -29,7 +31,17 @@ class Row(
     val line: Boolean,
     /** Set while the server has not confirmed it. */
     val unsent: Unsent? = null,
-)
+    /** What happened in an encrypted channel before it. */
+    val lines: List<Line> = emptyList(),
+    /** Not empty: the messages this row stands for, [message] the last of them, which this phone has no key for. */
+    val closed: List<String> = emptyList(),
+) {
+    /** What happened after it, where it is the last there is. */
+    var after: List<Line> = emptyList()
+        internal set
+
+    fun holds(id: String) = message.id == id || id in closed
+}
 
 /** Messages of one author further apart than this stand apart, as in Chat.svelte. */
 private const val GROUP_MS = 5 * 60_000L
@@ -52,9 +64,16 @@ fun rowsOf(log: Log, unsent: List<Unsent>, line: Long?, me: String, zone: ZoneId
     var from = 0L
     var until = 0L
     var drawn = line == null
+    // What happened before the oldest message there is stands further up, once that is loaded.
+    val happened = log.lines.filter { !log.moreBefore || log.messages.isEmpty() || it.after >= log.messages.first().seq }.sortedBy(Line::after)
+    var told = 0
+    var closed = ArrayList<String>()
 
     fun add(m: Message, waits: Unsent?) {
         val b = before
+        val since = told
+        while (told < happened.size && happened[told].after < m.seq) told++
+        val lines = happened.subList(since, told)
         var day: LocalDate? = null
         // A clock that is behind the server's does not put what is said now on the day before.
         if (b == null || m.at >= until || (m.at < from && waits == null)) {
@@ -69,12 +88,28 @@ fun rowsOf(log: Log, unsent: List<Unsent>, line: Long?, me: String, zone: ZoneId
         if (here) drawn = true
         // Under one that failed stands what to do about it: what follows begins anew.
         val after = waits != null && rows.lastOrNull()?.unsent?.failed != null
-        val first = b == null || after || day != null || here || b.author != m.author || m.at - b.at > GROUP_MS || answers(m)
+        // Those this phone has no key for are one row, however many; what happened between them stands above it.
+        val run = rows.lastOrNull()?.takeIf { it.closed.isNotEmpty() }
+        if (m.shut != Shut.NO_KEY) closed = ArrayList()
+        else {
+            closed += m.id
+            if (run != null) {
+                rows[rows.lastIndex] = Row("m:" + m.id, m, true, day ?: run.day, run.line || here, null, if (lines.isEmpty()) run.lines else run.lines + lines, closed)
+                before = m
+                return
+            }
+        }
+        val first = b == null || after || lines.isNotEmpty() || rows.last().after.isNotEmpty() || run != null || day != null || here || b.author != m.author || m.at - b.at > GROUP_MS || answers(m)
         // Two kinds of keys: whatever ids a server makes up, no two rows have one.
-        rows += Row((if (waits == null) "m:" else "u:") + m.id, m, first, day, here, waits)
+        rows += Row((if (waits == null) "m:" else "u:") + m.id, m, first, day, here, waits, lines, if (m.shut == Shut.NO_KEY) closed else emptyList())
         before = m
     }
     for (m in log.messages) add(m, null)
+    // After the last message, and before what is still on its way.
+    if (rows.isNotEmpty() && !log.moreAfter) {
+        rows.last().after = happened.drop(told)
+        told = happened.size
+    }
     // At an older place the newest is not in view, and what was just said comes after it.
     if (!log.moreAfter) for (u in unsent) add(u.message(me), u)
     rows.reverse()

@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import de.schatter.android.core.WireJson
+import de.schatter.android.core.isEncrypted
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -154,9 +155,10 @@ class Inbox(context: Context, private val scope: CoroutineScope) {
     internal fun save() {
         val edit = prefs.edit()
         for (what in unsaved) when (what) {
-            "entries" -> edit.putString(what, WireJson.encodeToString(entries))
+            // What was written in an encrypted channel is on this phone only sealed: here it would lie open.
+            "entries" -> edit.putString(what, WireJson.encodeToString(entries.map { if (isEncrypted(it.channel)) it.copy(text = "") else it }))
             "who" -> edit.putString(what, WireJson.encodeToString(who.toMap()))
-            else -> edit.putString(what, WireJson.encodeToString(mine[what]?.values?.toList().orEmpty()))
+            else -> edit.putString(what, WireJson.encodeToString(mine[what]?.values?.map { if (isEncrypted(it.channel)) it.copy(text = "") else it }.orEmpty()))
         }
         unsaved.clear()
         edit.apply()

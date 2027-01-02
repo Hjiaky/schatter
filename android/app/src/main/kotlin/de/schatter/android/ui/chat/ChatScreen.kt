@@ -1,5 +1,7 @@
 package de.schatter.android.ui.chat
 
+import de.schatter.android.core.isEncrypted
+import de.schatter.android.ui.Stands
 import de.schatter.android.ui.parts.Count
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
@@ -47,6 +49,7 @@ import de.schatter.android.ui.parts.SheetBody
 import de.schatter.android.ui.parts.press
 import de.schatter.android.ui.shell.MenuButton
 import de.schatter.android.ui.shell.managesFiles
+import de.schatter.android.ui.standing
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
 import kotlinx.coroutines.delay
@@ -55,9 +58,11 @@ import kotlinx.coroutines.delay
 @Composable
 fun ColumnScope.ChatScreen(server: Server, channel: String) {
     val app = app
-    DisposableEffect(server.address, channel) {
-        app.core.chat.open(server.address, channel)
-        onDispose { app.core.chat.close(server.address, channel) }
+    // Not in it: there is nothing to ask for.
+    val closed = isEncrypted(channel) && server.standing(channel).how == Stands.CLOSED
+    DisposableEffect(server.address, channel, closed) {
+        if (!closed) app.core.chat.open(server.address, channel)
+        onDispose { if (!closed) app.core.chat.close(server.address, channel) }
     }
     val room = server.channel(channel)
     val dm = server.dm(channel)
@@ -73,8 +78,11 @@ fun ColumnScope.ChatScreen(server: Server, channel: String) {
             IconButton("users", t("chat.members"), { app.nav.drawer = Nav.Drawer.MEMBERS })
         }
     }
-    MessageList(server, channel, server.logs[channel] ?: Log(), Modifier.weight(1f))
-    EphemeralStrip(server, channel)
+    if (closed) Box(Modifier.weight(1f))
+    else {
+        MessageList(server, channel, server.logs[channel] ?: Log(), Modifier.weight(1f))
+        EphemeralStrip(server, channel)
+    }
     Composer(server, channel)
 }
 
@@ -82,15 +90,25 @@ fun ColumnScope.ChatScreen(server: Server, channel: String) {
 @Composable
 private fun RowScope.Room(server: Server, room: Channel) {
     val app = app
+    // Of an encrypted one the head says so, and leads to who can read it; the topic stands there too.
+    val encrypted = isEncrypted(room.id)
+    val readers = t("chat.sealed.on") + ". " + t("encrypted.readers")
     Row(
-        Modifier.weight(1f).then(if (room.topic.isEmpty()) Modifier else Modifier.press({ app.nav.up(Place.Topic(server.address, room.id)) }))
+        Modifier.weight(1f).then(
+            if (encrypted) Modifier.press({ app.nav.to(Place.Readers(server.address, room.id)) }, label = "${room.name}. $readers")
+            else if (room.topic.isEmpty()) Modifier else Modifier.press({ app.nav.up(Place.Topic(server.address, room.id)) }),
+        )
             .heightIn(min = Touch).padding(horizontal = S1),
         Arrangement.spacedBy(S2), Alignment.CenterVertically,
     ) {
-        Icon(if (room.restricted) "lock" else if (room.kind == ChannelKind.VOICE) "speaker" else "hash", size = 18.dp, color = look.text3)
+        if (!encrypted) Icon(if (room.restricted) "eye-off" else if (room.kind == ChannelKind.VOICE) "speaker" else "hash", size = 18.dp, color = look.text3)
         Column {
             Say(room.name, style = BodyStrong, lines = 1)
-            if (room.topic.isNotEmpty()) Say(room.topic.replace('\n', ' '), style = Small, color = look.text3, lines = 1)
+            if (encrypted) Row(horizontalArrangement = Arrangement.spacedBy(S1), verticalAlignment = Alignment.CenterVertically) {
+                Icon("lock", size = 12.dp, color = look.accent)
+                Say(t("chat.sealed.on"), style = Small, color = look.accent, lines = 1)
+                if (room.topic.isNotEmpty()) Say("· " + room.topic.replace('\n', ' '), Modifier.weight(1f, fill = false), Small, look.text3, lines = 1)
+            } else if (room.topic.isNotEmpty()) Say(room.topic.replace('\n', ' '), style = Small, color = look.text3, lines = 1)
         }
     }
 }

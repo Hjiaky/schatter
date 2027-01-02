@@ -209,6 +209,8 @@ data class Message(
     /** Buttons a bot put under it. */
     val commands: List<String> = emptyList(),
     val seal: Seal = Seal.PLAIN,
+    /** Of one in an encrypted channel that is [Seal.SHUT]: why. */
+    val shut: Shut? = null,
 )
 
 /** How a message came (core/src/dm.rs): in the clear, sealed and opened, or sealed and not to be opened here. */

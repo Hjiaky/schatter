@@ -12,6 +12,7 @@ import de.schatter.android.core.NativeDoor
 import de.schatter.android.core.Own
 import de.schatter.android.core.Server
 import de.schatter.android.core.conversationWith
+import de.schatter.android.core.isEncrypted
 import de.schatter.android.core.text
 import de.schatter.android.platform.Connected
 import de.schatter.android.platform.Inbox
@@ -25,12 +26,14 @@ import de.schatter.android.platform.Store
 import de.schatter.android.platform.Tones
 import de.schatter.android.ui.Nav
 import de.schatter.android.ui.Words
+import de.schatter.android.ui.nameOfChannel
 import de.schatter.android.ui.chat.Staged
 import de.schatter.android.ui.chat.Composers
 import de.schatter.android.ui.chat.Composing
 import de.schatter.android.ui.parts.Pictures
 import de.schatter.android.ui.people.Pokes
 import de.schatter.android.ui.people.canReach
+import de.schatter.android.ui.t
 import de.schatter.android.ui.voice.keepVolumes
 import de.schatter.android.ui.voice.stopUnheard
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +53,9 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 
 /** Everything the app holds, made once in [SchatterApp]. Used from the main thread. */
@@ -93,7 +99,7 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         nav.server = store.current?.takeIf { c -> kept.any { it.address == c } } ?: kept.firstOrNull()?.address
         core.onPin = { address, id -> scope.launch { keep(address) { it.copy(pin = id) } } }
         tones.watch()
-        broken = core.start(_identities.value, kept, context.cacheDir.resolve("core").path, context.filesDir.path)
+        broken = core.start(_identities.value, kept, context.cacheDir.resolve("core").path, context.filesDir.path, store.deviceKey())
         // What of the microphone is sent: once now, for the next call, and whenever it is changed.
         scope.launch { store.settings.map { it.gate }.distinctUntilChanged().collect { core.voice.gate(it.mode, it.suppress, it.threshold, it.hold, it.level) } }
         connected.start()
@@ -101,6 +107,9 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         scope.launch {
             // What a server refuses without saying what is said to the person, as on the web.
             core.frames.collect { f ->
+                if (f.t == "encrypted" && f.frame.text("e") == "no_device") (f.frame["users"] as? JsonArray).orEmpty().take(5).joinToString(" ") {
+                    t("encrypted.noDevice", "name" to (core.server(f.server)?.nameOf((it as? JsonPrimitive)?.contentOrNull ?: "") ?: ""))
+                }.let { nav.remark = it }
                 if (f.t == "error" && (f.frame.text("ref") == null || core.chat.wasDoneTo(f.frame.text("ref"))) && !f.awaited) {
                     nav.remark = if (f.frame.text("code") == "guest") "core.guest.refused" else f.frame.text("message") ?: f.frame.text("code")
                 }
@@ -123,7 +132,10 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     }
 
     /** Joins a voice channel, asking for the microphone first; without it one listens. */
-    fun joinVoice(server: String, channel: String) = phone.join(server, channel)
+    fun joinVoice(server: String, channel: String) {
+        // Said before the microphone is asked for; the core would hold it back.
+        if (isEncrypted(channel)) nav.remark = "android.encrypted.noCalls" else phone.join(server, channel)
+    }
 
     /** Mutes or unmutes; whoever only listened is asked for the microphone again. */
     fun muteVoice(on: Boolean) = phone.mute(on)
@@ -237,6 +249,18 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         }
         nav.channels = nav.channels + (address to channel)
         store.setLastChannel(address, channel)
+        if (isEncrypted(channel)) core.server(address)?.nameOfChannel(channel)?.let { store.setLastName(address, it) }
+    }
+
+    /** Makes an encrypted channel, and shows it: whoever makes one has chosen it. Null, or what was said instead. */
+    suspend fun makeEncrypted(server: String, name: String): String? {
+        var channel: String? = null
+        val no = core.encrypted.create(server, name) { channel = it }
+        if (no == null) channel?.let {
+            store.setLastName(server, name)
+            open(server, it)
+        }
+        return no
     }
 
     private var asking: Job? = null
@@ -272,10 +296,15 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
     /**
      * The channel on the screen: in the direct messages the conversation open there, or none; else
      * the server's channel opened last, or its first.
+     *
+     * An encrypted one stays the one on the screen whatever becomes of it: gone, not back yet, or
+     * never there. Nothing takes its place until the person picks a channel, or a server could choose
+     * the moment in which the line that is being written goes into another one, in the clear
+     * (docs/ARCHITECTURE.md, "The Rust core").
      */
     fun channelOf(server: Server): String? {
         if (nav.dms) return nav.dm?.takeIf { it.first == server.address && server.dm(it.second) != null }?.second
-        val known = { id: String -> server.channel(id) != null }
+        val known = { id: String -> isEncrypted(id) || server.channel(id) != null }
         return nav.channels[server.address]?.takeIf(known)
             ?: store.lastChannel(server.address)?.takeIf(known)
             ?: server.channels.firstOrNull { it.kind == de.schatter.android.core.ChannelKind.TEXT }?.id

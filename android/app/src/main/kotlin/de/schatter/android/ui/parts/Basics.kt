@@ -199,12 +199,12 @@ fun Field(
     )
 }
 
-/** How many: unread mentions on a server or a channel. */
+/** How many: unread mentions on a server or a channel; [more]: at least. */
 @Composable
-fun Count(n: Int, modifier: Modifier = Modifier) {
+fun Count(n: Int, modifier: Modifier = Modifier, more: Boolean = false) {
     if (n <= 0) return
     Box(modifier.defaultMinSize(HCount, HCount).clip(CircleShape).background(look.accent).padding(horizontal = 5.dp), Alignment.Center) {
-        Say(if (n > 99) "99+" else n.toString(), style = SmallStrong.copy(lineHeight = SmallStrong.fontSize), color = look.onAccent, lines = 1)
+        Say(if (n > 99) "99+" else if (more) "$n+" else n.toString(), style = SmallStrong.copy(lineHeight = SmallStrong.fontSize), color = look.onAccent, lines = 1)
     }
 }
 

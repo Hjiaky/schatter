@@ -232,4 +232,58 @@ class StoreTest {
             assertEquals("system", store.settings.value.theme)
         }
     }
+
+    // ------------------------------------------------- what the phone is in encrypted channels
+
+    private fun folder() = File(ApplicationProvider.getApplicationContext<Context>().noBackupFilesDir, "devices")
+
+    @Test
+    fun theKeyOfTheDeviceIsTheSameAtEachStartAndLiesNowhereOpen() {
+        val first = Store(fresh(), KeystoreSeal()).deviceKey()!!
+        assertEquals(32, first.key.size)
+        assertEquals(folder().path, first.folder)
+        val store = Store(fresh(), KeystoreSeal())
+        assertTrue(first.key.contentEquals(store.deviceKey()!!.key))
+        assertFalse(store.devicesLost)
+        // With a key of the Keystore's own: losing one is not losing the identity.
+        assertEquals(setOf("schatter-devices"), FakeKeystore.keys.keys.toSet())
+        assertFalse(Base64.encodeToString(first.key, Base64.NO_WRAP) in file.readText())
+    }
+
+    /** Lost for good, whichever way: the phone begins anew with an empty folder, and says so until it was read. */
+    @Test
+    fun aKeyTheKeystoreLostIsFollowedByANewOne() {
+        val ways = listOf<() -> Unit>(
+            { FakeKeystore.keys.clear() },
+            { FakeKeystore.keys["schatter-devices"] = KeyGenerator.getInstance("AES", "SunJCE").apply { init(256) }.generateKey() },
+            { fresh().getSharedPreferences("schatter", Context.MODE_PRIVATE).edit().putString("devices.key", "AAAA").commit() },
+        )
+        for (lose in ways) {
+            val before = Store(fresh(), KeystoreSeal()).deviceKey()!!
+            folder().resolve("server").apply { mkdirs() }.resolve("device").writeText("sealed with the key before")
+            lose()
+            val store = Store(fresh(), KeystoreSeal())
+            val now = store.deviceKey()!!
+            assertFalse(before.key.contentEquals(now.key))
+            assertFalse(folder().resolve("server/device").exists())
+            assertTrue(store.devicesLost)
+            store.devicesLost = false
+            assertFalse(Store(fresh(), KeystoreSeal()).run { deviceKey(); devicesLost })
+        }
+    }
+
+    /** Out of order for now: nothing is made anew, nothing thrown away, and there is no key at all rather than an open folder. */
+    @Test
+    fun aKeystoreThatDoesNotAnswerCostsNothing() {
+        val before = Store(fresh(), KeystoreSeal()).deviceKey()!!
+        folder().mkdirs()
+        folder().resolve("device").writeText("sealed")
+        FakeKeystore.broken = java.security.ProviderException("Keystore operation failed")
+        val store = Store(fresh(), KeystoreSeal())
+        assertNull(store.deviceKey())
+        assertFalse(store.devicesLost)
+        assertTrue(folder().resolve("device").exists())
+        FakeKeystore.broken = null
+        assertTrue(before.key.contentEquals(Store(fresh(), KeystoreSeal()).deviceKey()!!.key))
+    }
 }

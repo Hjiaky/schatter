@@ -2,6 +2,7 @@ package de.schatter.android
 
 import android.content.Context
 import android.os.Looper
+import de.schatter.android.core.DeviceKey
 import de.schatter.android.core.Door
 import de.schatter.android.core.NativeDoor
 import de.schatter.android.platform.Seal
@@ -28,7 +29,7 @@ open class ScriptDoor : Door {
 
     fun tell(update: String) = updates.put(update)
 
-    override fun start(config: String): String? = null
+    override fun start(config: String, device: DeviceKey?): String? = null
     override fun stop() = Unit
     override fun send(cmd: String): String? { sent += cmd; return null }
     override fun next(millis: Int): String? = updates.poll(millis.toLong(), TimeUnit.MILLISECONDS)
@@ -88,11 +89,11 @@ object Water {
     val mei = id('c')
     val jonas = id('d')
     val tide = id('e')
-    const val GENERAL = "00000000000000000000000000000001"
-    const val BOATS = "00000000000000000000000000000002"
-    const val LOUNGE = "00000000000000000000000000000003"
-    const val QUIET = "00000000000000000000000000000004"
-    const val DM = "00000000000000000000000000000005"
+    const val GENERAL = "000000000000000000000001"
+    const val BOATS = "000000000000000000000002"
+    const val LOUNGE = "000000000000000000000003"
+    const val QUIET = "000000000000000000000004"
+    const val DM = "000000000000000000000005"
 
     private fun id(c: Char) = c.toString().repeat(64)
     const val AT = 1_766_688_000_000 // 25 December 2025, 18:40 UTC

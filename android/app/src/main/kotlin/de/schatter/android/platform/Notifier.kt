@@ -27,6 +27,7 @@ import de.schatter.android.core.Message
 import de.schatter.android.core.Server
 import de.schatter.android.core.ServerFrame
 import de.schatter.android.core.flag
+import de.schatter.android.core.isEncrypted
 import de.schatter.android.core.long
 import de.schatter.android.core.putAway
 import de.schatter.android.core.text
@@ -164,6 +165,8 @@ class Notifier(private val app: AppState) {
     private var waiting = 0
     private var before: Map<String, Server> = emptyMap()
     private val missed = HashMap<String, Job>()
+    /** Encrypted channels read up on since their server came back: each can be only once it has caught up. */
+    private val caughtUp = HashMap<String, MutableSet<String>>()
 
     // --------------------------------------------------------------- running
 
@@ -348,6 +351,7 @@ class Notifier(private val app: AppState) {
             inbox.keepOnly(before.keys)
             drop { it.server !in before }
             newest.keys.retainAll(before.keys)
+            caughtUp.keys.retainAll(before.keys)
             missed.keys.filter { it !in before }.forEach { missed.remove(it)?.cancel() }
         }
         for (server in all) {
@@ -368,7 +372,9 @@ class Notifier(private val app: AppState) {
                 val read = server.readSeq(channel) ?: continue
                 if (read >= newest(server, channel)) inbox.channelRead(server.address, channel)
             }
+            if (was?.ready != true) caughtUp.remove(server.address)
             if (was?.ready != true && !front) missed(server)
+            if (!front) missedSealed(server)
         }
     }
 
@@ -385,22 +391,44 @@ class Notifier(private val app: AppState) {
         missed.remove(address)?.cancel()
         if (!telling) return
         val unread = (server.dms.filter { !it.putAway }.map { Triple(it.channel, it.readSeq ?: 0, it.lastSeq) } +
-            server.channels.filter { it.mentions > 0 || server.notifyLevel(it.id) == "all" }.mapNotNull { c -> c.readSeq?.let { Triple(c.id, it, c.lastSeq) } })
+            server.channels.filter { !isEncrypted(it.id) }.filter { it.mentions > 0 || server.notifyLevel(it.id) == "all" }.mapNotNull { c -> c.readSeq?.let { Triple(c.id, it, c.lastSeq) } })
             .filter { (channel, read, last) -> server.hasChat(channel) && server.notifyLevel(channel) != "none" && last > maxOf(read, newest[address]?.get(channel) ?: 0) }
             .take(MISSED)
         if (unread.isEmpty()) return
-        missed[address] = app.scope.launch {
-            for ((channel, read) in unread) {
-                val from = maxOf(read, newest[address]?.get(channel) ?: 0)
-                core.chat.open(address, channel)
-                val log = withTimeoutOrNull(10_000) {
-                    core.servers.map { all -> all.firstOrNull { it.address == address }?.logs?.get(channel) }
-                        .first { it != null && it.loaded && (it.messages.lastOrNull()?.seq ?: 0) > from }
-                }
-                // Not the one on the screen by now, which goes on wanting it.
-                if (app.nav.server != address || core.server(address)?.let(app::channelOf) != channel) core.chat.close(address, channel)
-                log?.messages?.filter { it.seq > from }?.takeLast(LINES)?.forEach { came(address, it, patient = false) }
+        missed[address] = app.scope.launch { readUp(address, unread.map { it.first to it.second }) }
+    }
+
+    /**
+     * The same for encrypted channels, one by one as they have caught up. Whom a message there calls the
+     * core finds out for itself, which takes a moment longer.
+     */
+    private fun missedSealed(server: Server) {
+        if (!server.ready || !telling) return
+        val address = server.address
+        val done = caughtUp.getOrPut(address, ::HashSet)
+        val now = server.channels.filter { c ->
+            val level = server.notifyLevel(c.id)
+            val read = c.readSeq
+            isEncrypted(c.id) && c.id !in done && server.encrypted(c.id)?.access?.open == true && read != null &&
+                (level == "all" || (level == "mentions" && c.mentions > 0)) && c.lastSeq > maxOf(read, newest[address]?.get(c.id) ?: 0)
+        }.take(MISSED - done.size)
+        if (now.isEmpty()) return
+        done += now.map { it.id }
+        app.scope.launch { readUp(address, now.map { it.id to (it.readSeq ?: 0) }) }
+    }
+
+    /** Has the newest messages of channels after where each was read go the way of those that come. */
+    private suspend fun readUp(address: String, unread: List<Pair<String, Long>>) {
+        for ((channel, read) in unread) {
+            val from = maxOf(read, newest[address]?.get(channel) ?: 0)
+            core.chat.open(address, channel)
+            val log = withTimeoutOrNull(10_000) {
+                core.servers.map { all -> all.firstOrNull { it.address == address }?.logs?.get(channel) }
+                    .first { it != null && it.loaded && (it.messages.lastOrNull()?.seq ?: 0) > from }
             }
+            // Not the one on the screen by now, which goes on wanting it.
+            if (app.nav.server != address || core.server(address)?.let(app::channelOf) != channel) core.chat.close(address, channel)
+            log?.messages?.filter { it.seq > from }?.takeLast(LINES)?.forEach { came(address, it, patient = false) }
         }
     }
 
@@ -699,13 +727,17 @@ class Notifier(private val app: AppState) {
         drop(tagOf(server.address, channel))
     }
 
-    private suspend fun ready(address: String): Server? =
-        withTimeoutOrNull(6_000) { core.servers.map { all -> all.firstOrNull { it.address == address } }.first { it?.ready == true } }
+    /** The server once it is there, and [channel], if it is an encrypted one, can be written in at once. */
+    private suspend fun ready(address: String, channel: String): Server? =
+        withTimeoutOrNull(6_000) {
+            core.servers.map { all -> all.firstOrNull { it.address == address } }
+                .first { it?.ready == true && (!isEncrypted(channel) || (it.can("send", channel) && it.encrypted(channel)?.access?.open == true)) }
+        }
 
     /** "Mark as read" was pressed; the app may only just have been started by it. */
     suspend fun markRead(address: String, channel: String) {
         drop(tagOf(address, channel))
-        ready(address)?.let { markRead(it, channel) }
+        ready(address, channel)?.let { markRead(it, channel) }
     }
 
     /**
@@ -723,7 +755,8 @@ class Notifier(private val app: AppState) {
             while (talk.lines.size > LINES) talk.lines.removeFirst()
             notify(tag, build(talk))
         }
-        val server = ready(address)
+        // An encrypted channel that is gone, or has no key now, takes nothing: it is said, and goes nowhere else.
+        val server = ready(address, channel)
         var id = ""
         val sent = server != null && withTimeoutOrNull(10_000) {
             merge(

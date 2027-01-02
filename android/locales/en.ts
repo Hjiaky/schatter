@@ -194,7 +194,7 @@ export default {
   'android.settings.identity.remove': 'Forget this identity',
   'android.settings.identity.removeTitle': 'Forget “{name}”?',
   'android.settings.identity.removeBody':
-    'Key {short}. Its servers are joined as {first} from now on. Without an exported file it cannot be brought back.',
+    'Key {short}. Its servers are joined as {first} from now on. Without an exported file it cannot be brought back. What it could read in encrypted channels goes from this phone for good, also with one.',
   'android.settings.voice.pttHint': 'Others hear you only while you hold the talk button.',
   'android.settings.voice.level':
     'Speak: the bar should pass the line and change colour. Other sounds may pass it too, but only a voice opens the microphone. It listens only while this page is open, and nothing is sent.',
@@ -234,4 +234,14 @@ export default {
   'android.cases.more': 'One more',
   'android.identity.notOpened':
     'The identity chosen for this server could not be opened. Nobody else goes there in its place: open it again, or choose another for this server in the settings.',
+
+  // Encrypted channels
+  'android.encrypted.again':
+    'Encrypted channels do not work right now: this phone did not hand out the key to them. End the app and start it again. Everything else works as usual.',
+  'android.encrypted.storage':
+    'Encrypted channels do not work here: this phone could not store anything. Free some space, and start the app again.',
+  'android.encrypted.lost': 'This phone is a new device in your encrypted channels',
+  'android.encrypted.lostWhy':
+    'Android no longer has the key to what you could read there. What was written before can no longer be read on this phone. Your other devices keep it.',
+  'android.encrypted.noCalls': 'There are no calls in encrypted channels yet.',
 };

@@ -12,6 +12,7 @@ import de.schatter.android.core.Role
 import de.schatter.android.core.Server
 import de.schatter.android.core.WireJson
 import de.schatter.android.core.flag
+import de.schatter.android.core.isEncrypted
 import de.schatter.android.core.text
 import de.schatter.android.core.validFolder
 import de.schatter.android.ui.Words
@@ -55,7 +56,7 @@ data class FileEntry(
 /** Channels whose files one may manage: those written in, but no conversation. */
 fun managedChannels(server: Server): List<Channel> =
     if (!server.has("files")) emptyList()
-    else server.channels.filter { it.kind != ChannelKind.DM && server.hasChat(it) && server.can("manage_messages", it.id) }.sortedBy { it.position }
+    else server.channels.filter { it.kind != ChannelKind.DM && !isEncrypted(it.id) && server.hasChat(it) && server.can("manage_messages", it.id) }.sortedBy { it.position }
 
 /** Whether one may list the files of all channels at once. */
 fun allFiles(server: Server): Boolean = server.has("files") && server.has("files_all") && server.atLeast(Role.ADMIN)
@@ -69,7 +70,7 @@ fun canActOnFile(server: Server, uploader: String): Boolean {
     return theirs < me.role || (me.role < Role.MOD && theirs == me.role)
 }
 
-fun iconOf(c: Channel): String = if (c.kind == ChannelKind.VOICE) "speaker" else if (c.restricted) "lock" else "hash"
+fun iconOf(c: Channel): String = if (c.kind == ChannelKind.VOICE) "speaker" else if (c.restricted) "eye-off" else "hash"
 
 fun parentOf(folder: String): String = folder.substringBeforeLast('/').ifEmpty { "/" }
 fun inside(folder: String, name: String): String = (if (folder == "/") "" else folder) + "/" + name
