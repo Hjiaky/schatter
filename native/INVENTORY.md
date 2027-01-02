@@ -864,7 +864,7 @@ channels"); there drafts are not kept over its end, and ephemeral text is offere
 | Messages from before this device as one line, and no more of them fetched | Chat.svelte (`closed-before`) | – | absent | all of it | S |
 | A message that is not shown says why, in the log, in a quote and in a notification | lib/mls/words.ts (`shutText`) | – | absent | all of it | S |
 | A message that waits for a key says so; one that came too late for its key goes again without a word | Chat.svelte (`waits-for-key`), server.svelte.ts (`goOut`) | – | absent | all of it | S |
-| How it stands, in place of the composer where it cannot be written in: catching up, waiting for a keeper, closed, for an admin outside, set back, broken, the server without the feature, a device that was removed or is one too many | Chat.svelte (`encrypted-state`), lib/mls/words.ts (`standing`) | – | absent | all of it | M |
+| How it stands, in place of the composer where it cannot be written in: catching up, waiting for a keeper, closed, for an admin outside, set back, broken, the server without the feature, a device that was removed, is one too many or is in use a second time | Chat.svelte (`encrypted-state`), lib/mls/words.ts (`standing`) | – | absent | all of it | M |
 | Who is new after commits were lost, with the start of their key, and the question whether that is right | Chat.svelte (`strangers-fine`) | – | absent | all of it | S |
 | No file, game or search there; a file that is dropped or pasted says why not | Chat.svelte (`refuseFiles`) | – | absent | all of it | S |
 | Ephemeral text, and its line above the composer | Chat.svelte (`encrypted.eph`) | – | absent | all of it | S |
@@ -877,7 +877,7 @@ channels"); there drafts are not kept over its end, and ephemeral text is offere
 | A channel that went missing, on top of the list, with "Forget it", asked first | Sidebar.svelte (`encrypted-missing`) | – | absent | all of it | S |
 | An open one that goes is followed by no other channel: nobody types on in one that is not encrypted | App.svelte (`encrypted-left`), server.svelte.ts (`stayAway`) | – | absent | all of it | S |
 | It stays open over a lost connection until the server has listed such channels | server.svelte.ts (`onReady`) | – | absent | all of it | S |
-| One's own devices in the settings, this one, when each was last there, removed after a question; ten at most; one that was removed can be used again | Devices.svelte | – | absent | all of it | M |
+| One's own devices in the settings, this one, when each was last there, removed after a question; ten at most; one that was removed, or stopped since a copy of it is in use, can be used again | Devices.svelte | – | absent | all of it | M |
 | A new device of one's own is said on every other | Pokes.svelte (`new-device`) | – | absent | all of it | S |
 
 ### Ephemeral.svelte (core/src/ephemeral.rs)

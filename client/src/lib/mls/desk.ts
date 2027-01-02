@@ -75,6 +75,12 @@ export interface Ask {
   [key: string]: unknown;
 }
 
+/**
+ * Why a device takes no part: it was removed; its person has as many as there can be; or something
+ * else works with a copy of its state, and it sends nothing more until it is renewed.
+ */
+export type Why = 'removed' | 'full' | 'copied';
+
 /** What is said to the page. */
 export type Said =
   | { t: 'send'; frame: Record<string, unknown> }
@@ -88,8 +94,11 @@ export type Said =
   | { t: 'no_device'; channel: string; users: string[] }
   /** This is a new device from the next connection on, which has to begin now. */
   | { t: 'renewed' }
-  /** Something else works with a copy of this device's state. It sends nothing more until its person renews it. */
-  | { t: 'copied' }
+  /**
+   * This device is out until its person does something. `names`: what the channels it has are called,
+   * since a server lists them only to a device that says which one it is.
+   */
+  | { t: 'out'; why: Why; names: Record<string, string> }
   /** Devices of one's own that are new since this one last looked. */
   | { t: 'new_devices'; devices: Device[] };
 
@@ -173,6 +182,7 @@ export class Desk {
   #notes = new Map<string, { name: string; since: number; over?: true }>();
   /** Channels made here of which the server has not said yet that they are there. */
   #made = new Set<string>();
+  #out: Why | null = null;
   /** When this device last gave way to a copy of it and became a new one by itself; `still` once it did not. */
   #copied: { at: number; still?: true } | null = null;
   /** One's own devices there ever were, as far as this one knows: each is news once. */
@@ -216,7 +226,7 @@ export class Desk {
       this.#copied = json<{ at: number; still?: true } | null>(kept.get('copied'), null);
       this.#key = opened.device.key;
       // Before anything is sent.
-      if (this.#copied?.still) this.#say({ t: 'copied' });
+      if (this.#copied?.still) this.#outNow('copied');
       await this.#done(opened.out, puts);
       this.#say({ t: 'device', key: this.#key });
       for (const [channel, lines] of this.#lines) this.#say({ t: 'lines', channel, lines });
@@ -232,7 +242,7 @@ export class Desk {
   state(): Said[] {
     // One that is over leads nobody: whoever asks waits for the next.
     if (this.over) return [];
-    const said: Said[] = this.#copied?.still ? [{ t: 'copied' }] : [];
+    const said: Said[] = this.#out ? [this.#isOut(this.#out)] : [];
     if (this.#key) said.push({ t: 'device', key: this.#key });
     for (const [channel, lines] of this.#lines) said.push({ t: 'lines', channel, lines });
     for (const [channel, held] of this.#held) said.push({ t: 'channel', channel, held });
@@ -311,6 +321,21 @@ export class Desk {
   /** What makes the next one that starts here a new device. The one it was is no news to its person; any other still is. */
   #letGo(): [string, Uint8Array | null][] {
     return [['device', null], ...(this.#own ? ([['own', packed([...new Set([...this.#own, this.#key])])]] as [string, Uint8Array][]) : [])];
+  }
+
+  /** A page heard from the server that this device is out: the others are to know, and those that open later. */
+  out(why: Why): Promise<void> {
+    return this.#after(async () => this.#outNow(why));
+  }
+
+  #outNow(why: Why): void {
+    if (this.#out === why) return;
+    this.#out = why;
+    this.#say(this.#isOut(why));
+  }
+
+  #isOut(why: Why): Said {
+    return { t: 'out', why, names: Object.fromEntries([...this.#notes].filter(([, note]) => !note.over).map(([id, note]) => [id, note.name])) };
   }
 
   #renewed(): void {
@@ -455,7 +480,7 @@ export class Desk {
     // What goes first: a device that took the place of one that did not read is stored after that went.
     await this.#store([...more, ...puts]);
     if (again) return this.#renewed();
-    if (copied) this.#say({ t: 'copied' });
+    if (copied) this.#outNow('copied');
     for (const frame of out.send) this.#say({ t: 'send', frame });
     for (const s of said) this.#say(s);
     if (this.#wake) clearTimeout(this.#wake);
@@ -468,6 +493,7 @@ export class Desk {
 /** What a desk can be asked: what the module answers, and what the desk does beside it. */
 export function askDesk(on: Desk, ask: Ask): Promise<unknown> {
   if (ask.f === 'renew') return on.renew();
+  if (ask.f === 'out') return on.out(ask.why as Why);
   if (ask.f === 'note') return on.note(ask.channel as string, ask.name as string);
   if (ask.f === 'accept') return on.accept(ask.channel as string, ask.shown as string[]);
   if (ask.f === 'ended') return on.ended(ask.channel as string, ask.ts as number);
