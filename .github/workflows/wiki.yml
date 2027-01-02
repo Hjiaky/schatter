@@ -1,0 +1,50 @@
+name: wiki
+
+# Copies docs/wiki to the wiki on GitHub. On a pull request it only checks that
+# what the pages link to is there. The wiki has to have a first page, made by
+# hand once: until then GitHub has no repository to push to.
+
+on:
+  push:
+    branches: [main]
+    paths: [docs/wiki/**, .github/scripts/wiki.mjs, .github/workflows/wiki.yml]
+  pull_request:
+    paths: [docs/wiki/**, .github/scripts/wiki.mjs, .github/workflows/wiki.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: wiki-${{ github.ref }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: mkdir "$RUNNER_TEMP/wiki" && node .github/scripts/wiki.mjs "$RUNNER_TEMP/wiki"
+
+  publish:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}.wiki
+          path: wiki
+      - run: |
+          node .github/scripts/wiki.mjs wiki
+          cd wiki
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git diff --cached --quiet || git commit -m "docs/wiki at ${GITHUB_SHA::12}"
+          git push

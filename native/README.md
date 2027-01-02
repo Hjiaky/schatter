@@ -301,7 +301,7 @@ node ../desktop/sign.mjs sign --agent schatter-native-*-x86_64.AppImage schatter
 ```
 
 which writes a `.sig` beside each (without `--agent`: the key from a file;
-the README of the repository → "Desktop app: releases"). The workflow has
+`docs/releasing.md`). The workflow has
 no part in it: sign what it built where the key is, and put the `.sig`
 files on the server beside the packages. Without them a browser still
 offers the download, and no program updates itself. The deb, the rpm, the

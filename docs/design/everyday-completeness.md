@@ -15,7 +15,7 @@ where the code was known to have gone another way; it was not rewritten after th
 | 6 | Direct messages (§8) | built | `dm` | The client asks the server for a conversation instead of computing its id (§8.2). |
 | 7 | Camera (§9) | built | `camera` | Where it differs from §9: [§9.4](#94-as-built). Android watches and does not send. |
 | 8 | Simulcast (§10) | built | `simulcast` | The spike (§10.4) carried in Chromium, for cameras and screens. What differs from §10: [§10.5](#105-as-built). The server's own estimate (§10.3, 3) is not built. |
-| 9 | Web Push (second half of §5.4) | not built | | Not part of step 2 ([decision 1](#decisions)). |
+| 9 | Web Push (second half of §5.4) | dropped | | On purpose ([decision 1](#decisions)). |
 
 Checked on 2026-11-23 against `FEATURES`, the frames and the actions in `server/src/proto.rs` and
 against what the client does with them. "Built" means that the feature is offered by the server
@@ -1000,6 +1000,8 @@ Taken by the operator on 2026-11-16.
 1. **Web Push (§5.4): not in step 2.** In-app notifications only (phase 3). Phase 9 stays
    specified and is decided again with step 3's apps, where background delivery has to be
    solved anyway.
+   Decided on 2027-01-01: not built at all. It would bring in the push services of Google,
+   Mozilla and Apple.
 2. **Edit history (§4.1): none kept.** Latest text plus the "edited" mark and time.
 3. **Admins see every channel (§7.1): yes, and the interface says so.**
 4. **Authority and audiences (§3.1, §7.3): fixed ladder owner > admin > mod > member, plus

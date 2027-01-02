@@ -40,7 +40,7 @@ RUN groupadd --system --gid 10001 schatter \
     && useradd --system --uid 10001 --gid 10001 --home /data --create-home schatter \
     && chmod 700 /data
 # Healthy while the server answers /api/info where it listens. It reads the
-# variables the server reads (README → Docker); a server configured by
+# variables the server reads (docs/wiki/Run-a-server.md → Docker); a server configured by
 # command-line flags instead needs a --health-cmd of its own.
 COPY --chmod=755 <<'EOF' /usr/local/bin/schatter-health
 #!/bin/sh

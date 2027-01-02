@@ -1,10 +1,16 @@
-// The pictures of the README (docs/readme): a small server with a few people in it, driven in a
-// real browser against a real server, so that nothing in them is drawn by hand.
+// The pictures of the README (docs/readme) and of the wiki (docs/wiki/images): a small server with
+// a few people in it, driven in a real browser against a real server, so that nothing in them is
+// drawn by hand.
 //
-//   node e2e/showcase.mjs [DIR]     save the pictures to DIR (docs/readme if none is given)
+//   node e2e/showcase.mjs FILM [DIR]     save the pictures to DIR (docs if none is given)
 //
-// Needs `pnpm --dir client build` and `cargo build`, like the other scripts here. Not a check:
-// it fails only where it cannot take a picture.
+// FILM is what is shared in `share.gif`, which moves. The one there is Big Buck Bunny (© Blender
+// Foundation, CC BY 3.0, named under the picture), from
+// https://raw.githubusercontent.com/mediaelement/mediaelement-files/master/big_buck_bunny.webm
+//
+// Needs `pnpm --dir client build` and `cargo build`, like the other scripts here, and ffmpeg for
+// the GIF. Not a check: it fails only where it cannot take a picture.
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,8 +18,11 @@ import { sentence } from '../client/scripts/sounds.mjs';
 import { chromium, connected, enter, messageRow, microphone, say, startServer, waitFor } from './common.mjs';
 
 const root = join(import.meta.dirname, '..');
-const out = resolve(process.argv[2] ?? join(root, 'docs/readme'));
-mkdirSync(out, { recursive: true });
+const [film, docs = join(root, 'docs')] = process.argv.slice(2);
+if (!film) throw new Error('Which film is shared? node e2e/showcase.mjs FILM [DIR]');
+const out = resolve(docs, 'readme');
+const wiki = resolve(docs, 'wiki/images');
+for (const dir of [out, wiki]) mkdirSync(dir, { recursive: true });
 // The whole window, which only the two pictures put together below are made of.
 const scratch = mkdtempSync(join(tmpdir(), 'schatter-showcase-'));
 const whole = join(scratch, 'main.png');
@@ -70,54 +79,37 @@ const react = async (page, text, emoji) => {
   await page.getByTestId('emoji-picker').getByRole('button', { name: emoji }).click();
 };
 
-// What the shared screen shows: a tide table, drawn so that it moves a little.
-const tideScreen = () => {
+// What the shared screen shows: the film, from where something happens in it.
+const filmScreen = () => {
   navigator.mediaDevices.getDisplayMedia = async () => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1280;
-    canvas.height = 720;
-    const g = canvas.getContext('2d');
-    let t = 0;
-    const draw = () => {
-      t++;
-      g.fillStyle = '#1f2421';
-      g.fillRect(0, 0, 1280, 720);
-      g.fillStyle = '#e7e2d7';
-      g.font = '500 44px system-ui, sans-serif';
-      g.fillText('Tides, Friday', 80, 110);
-      g.font = '28px system-ui, sans-serif';
-      g.fillStyle = '#9aa39a';
-      g.fillText('High water 06:42 and 19:05. We leave on the morning one.', 80, 160);
-      g.strokeStyle = '#3a423d';
-      g.lineWidth = 1;
-      for (let i = 0; i < 5; i++) {
-        g.beginPath();
-        g.moveTo(80, 250 + i * 80);
-        g.lineTo(1200, 250 + i * 80);
-        g.stroke();
-      }
-      g.strokeStyle = '#a3b88f';
-      g.lineWidth = 6;
-      g.beginPath();
-      for (let x = 0; x <= 1120; x += 8) {
-        const y = 410 + 140 * Math.sin(x / 178 - 1.2);
-        if (x === 0) g.moveTo(80 + x, y);
-        else g.lineTo(80 + x, y);
-      }
-      g.stroke();
-      const x = 300 + ((t * 2) % 620);
-      g.fillStyle = '#e7e2d7';
-      g.beginPath();
-      g.arc(80 + x, 410 + 140 * Math.sin(x / 178 - 1.2), 13, 0, 7);
-      g.fill();
-      g.fillStyle = '#9aa39a';
-      g.font = '26px system-ui, sans-serif';
-      ['00:00', '06:00', '12:00', '18:00', '24:00'].forEach((label, i) => g.fillText(label, 80 + i * 265, 660));
-    };
-    draw();
-    setInterval(draw, 33);
-    return canvas.captureStream(30);
+    const video = (window.film = document.createElement('video'));
+    // As a blob it can be wound on.
+    video.src = URL.createObjectURL(await (await fetch('/film')).blob());
+    video.muted = true;
+    video.loop = true;
+    video.currentTime = 42;
+    await video.play();
+    return video.captureStream();
   };
+};
+
+/** `page` for some seconds as a GIF, `width` pixels wide. */
+async function moving(page, file, seconds, width) {
+  const from = Date.now();
+  let n = 0;
+  while (Date.now() - from < seconds * 1000) {
+    await page.screenshot({ path: join(scratch, `frame-${String(n++).padStart(4, '0')}.png`), scale: 'css' });
+  }
+  const fps = (n * 1000) / (Date.now() - from);
+  const filter = `fps=10,scale=${width}:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`;
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-framerate', String(fps), '-i', join(scratch, 'frame-%04d.png'), '-vf', filter, file]);
+  console.log(`saved ${file} (${n} pictures, ${fps.toFixed(1)} a second)`);
+}
+
+const picture = async (page, name) => {
+  await settle(page);
+  await page.screenshot({ path: join(wiki, `${name}.png`), scale: 'css' });
+  console.log(`saved ${name}.png`);
 };
 
 const dataUrl = (file, type) => `data:${type};base64,${readFileSync(file).toString('base64')}`;
@@ -166,6 +158,12 @@ try {
   const claimLink = await waitFor('the claim link', () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0]);
   browser = await chromium.launch({ args: speaking });
 
+  const fresh = await (await browser.newContext({ viewport: VIEW, colorScheme: 'dark', reducedMotion: 'reduce' })).newPage();
+  await fresh.goto(`http://127.0.0.1:${server.port}`);
+  await fresh.getByTestId('name-input').fill('Mei');
+  await picture(fresh, 'welcome');
+  await fresh.context().close();
+
   const olivia = await person('Olivia', claimLink);
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-invite').click();
@@ -174,11 +172,20 @@ try {
     const value = await olivia.getByTestId('invite-link').inputValue();
     return value.includes('#invite=') ? value : null;
   });
+  await picture(olivia, 'invite');
   await olivia.keyboard.press('Escape');
 
   const mei = await person('Mei', invite);
   const jonas = await person('Jonas', invite);
   const meiId = await mei.evaluate(() => window.__schatter.identity.pub);
+  const jonasId = await jonas.evaluate(() => window.__schatter.identity.pub);
+  // Olivia vouches for both: they are no guests.
+  for (const id of [jonasId, meiId]) {
+    await olivia.getByTestId(`member-${id}`).click({ button: 'right' });
+    if (id === meiId) await picture(olivia, 'person-menu');
+    await olivia.getByTestId('make-regular').click();
+    await olivia.keyboard.press('Escape');
+  }
 
   for (const name of ['boats', 'music']) {
     await olivia.getByTestId('server-menu').click();
@@ -218,11 +225,12 @@ try {
   await settle(olivia);
   await olivia.screenshot({ path: whole });
 
-  // Mei shares the tide table; Olivia watches.
+  // Mei shares a film; Olivia watches.
   await olivia.getByTestId('channel-Lounge').click();
-  await mei.evaluate(tideScreen);
+  await mei.route('**/film', (route) => route.fulfill({ path: film, contentType: 'video/webm' }));
+  await mei.evaluate(filmScreen);
   await mei.getByTestId('screen-share').click();
-  await mei.getByTestId('screen-share-detail').click();
+  await mei.getByTestId('screen-share-motion').click();
   await mei.locator('[data-testid="screen-share"][aria-pressed="true"]').waitFor();
   await olivia.getByTestId(`screen-watch-${meiId}`).click();
   await waitFor('the shared screen to play', () =>
@@ -233,7 +241,13 @@ try {
   );
   await olivia.mouse.move(600, 660);
   await olivia.waitForTimeout(800);
-  await around(olivia, olivia.getByTestId(`screen-tile-${meiId}`), 'share');
+  // The film large and little else: no list of members, in a lower window.
+  await olivia.getByTestId('toggle-members').click();
+  await olivia.setViewportSize({ width: 1000, height: 560 });
+  await waitFor('the bunny to come out', () => mei.evaluate(() => window.film.currentTime > 47.5));
+  await moving(olivia, join(out, 'share.gif'), 5, 800);
+  await olivia.setViewportSize(VIEW);
+  await olivia.getByTestId('toggle-members').click();
   await mei.getByTestId('screen-share').click();
   await olivia.getByTestId(`screen-tile-${meiId}`).waitFor({ state: 'detached' });
 
@@ -263,6 +277,12 @@ try {
   await olivia.getByTestId('theme-moss-dark').waitFor();
   await olivia.mouse.move(40, 660);
   await around(olivia, olivia.locator('[data-testid^="theme-"]'), 'themes', 18);
+
+  await olivia.keyboard.press('Escape');
+
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-rename').click();
+  await picture(olivia, 'server-settings');
 
   await compose();
   console.log('done');
