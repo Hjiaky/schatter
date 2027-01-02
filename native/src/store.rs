@@ -1120,6 +1120,17 @@ impl Store {
         self.save_servers(&servers)
     }
 
+    /// From now on an authority's word is enough for the server at
+    /// `address` again; the key it has to have stays.
+    pub fn drop_key(&self, address: &str) -> Result<(), String> {
+        let _held = self.lock_servers();
+        let mut servers = self.servers()?;
+        for s in servers.known.iter_mut().filter(|s| s.address == address) {
+            s.by_key = false;
+        }
+        self.save_servers(&servers)
+    }
+
     /// The server that was looked at last.
     pub fn active(&self) -> Option<String> {
         let _held = self.lock_servers();

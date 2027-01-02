@@ -941,16 +941,17 @@ fn refused(code: String, message: String) -> Error {
 /// TCP, then TLS where the address says so, then the WebSocket upgrade.
 async fn open(address: &Address, options: &Options) -> Result<(Ws, SocketAddr, bool)> {
     let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
-    let tcp = address.connect().await?;
-    let peer = tcp.peer_addr().map_err(net)?;
-    // Small frames should not wait for more to come.
-    let _ = tcp.set_nodelay(true);
-    let (io, by_key): (Box<dyn Io>, bool) = if address.tls {
+    let (io, peer, by_key): (Box<dyn Io>, _, bool) = if address.tls {
         let trust = crate::tls::Trust::new(options.expect_server.clone(), options.by_key);
-        let (tls, by_key) = crate::tls::connect(tcp, address, &options.extra_roots, &trust).await?;
-        (Box::new(tls), by_key)
+        let (tls, by_key) = crate::tls::connect(address, &options.extra_roots, &trust).await?;
+        let peer = tls.get_ref().0.peer_addr().map_err(net)?;
+        (Box::new(tls), peer, by_key)
     } else {
-        (Box::new(tcp), false)
+        let tcp = address.connect().await?;
+        // Small frames should not wait for more to come.
+        let _ = tcp.set_nodelay(true);
+        let peer = tcp.peer_addr().map_err(net)?;
+        (Box::new(tcp), peer, false)
     };
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME))

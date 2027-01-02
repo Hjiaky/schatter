@@ -664,6 +664,7 @@ fn status_word(status: &ConnStatus) -> String {
         ConnStatus::Unreachable => "unreachable".into(),
         ConnStatus::NeedsInvite { invalid: true } => "invite invalid".into(),
         ConnStatus::NeedsInvite { invalid: false } => "invite needed".into(),
+        ConnStatus::NotVouched => "not vouched".into(),
         ConnStatus::NewServer { .. } => "new server".into(),
         ConnStatus::Failed { changed: true, .. } => "changed".into(),
         ConnStatus::Failed { why, .. } => format!("refused {why}"),

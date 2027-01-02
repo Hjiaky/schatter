@@ -1011,7 +1011,7 @@ export class ServerConn {
       this.looking = null;
       if (found.state === 'go') this.openSocket(null);
       else if (found.state === 'away') this.onClosed();
-      else if (found.state === 'none') this.fatal('identity_changed', t('core.conn.notVouched'));
+      else if (found.state === 'none') this.fatal('not_vouched', t('core.conn.notVouched'));
       else if (found.state === 'changed') this.fatal('identity_changed', t('core.conn.identityChanged'));
       else if (found.state === 'new') {
         this.newId = found.id;
@@ -1099,6 +1099,15 @@ export class ServerConn {
     pins[this.base] = this.newId;
     saveJson(PINS_KEY, pins);
     this.saveByKey(true);
+    this.reconnect();
+  }
+
+  /**
+   * The person says that the server moved to where its key vouches for nothing (`not_vouched`): an
+   * authority's word is enough again. It is still held to the key it had.
+   */
+  dropKey(): void {
+    this.saveByKey(false);
     this.reconnect();
   }
 

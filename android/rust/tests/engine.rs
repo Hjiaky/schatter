@@ -228,6 +228,21 @@ async fn a_server_no_authority_vouches_for_waits_for_the_persons_word() {
     assert_eq!(online["by_key"], true);
 
     let kept = json!({ "address": address, "pin": "ab".repeat(32), "by_key": true });
-    let refused = wait(&start(kept), "status", "failed");
+    let engine = start(kept);
+    let refused = wait(&engine, "status", "failed");
     assert_eq!(refused["why"], "core.conn.identityChanged");
+    // "It moved" is no word for another server; "trust the new one" asks
+    // about its key.
+    for (how, why) in [
+        ("drop_key", "core.conn.identityChanged"),
+        ("trust", "core.conn.newServer"),
+    ] {
+        engine.send(
+            serde_json::from_value(
+                json!({ "area": "server", "t": "retry", "server": address, how: true }),
+            )
+            .unwrap(),
+        );
+        assert_eq!(wait(&engine, "status", "failed")["why"], why);
+    }
 }

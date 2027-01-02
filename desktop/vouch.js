@@ -96,7 +96,7 @@ function origin(given) {
 
 /** What is known of the servers the page goes to, for as long as the app runs. */
 export class Vouched {
-  /** By origin: the host, the id it has to have (or null), whether only its key's word counts, and the certificate last found to be its own. */
+  /** By origin: the host, the id it has to have (or null), whether only its key's word counts, the certificate last found to be its own, and whether Chromium refused one its authority vouches for here. */
   servers = new Map();
 
   /**
@@ -120,7 +120,7 @@ export class Vouched {
     const at = origin(base);
     if (!at || (id !== null && !ID.test(id))) return { state: 'go' };
     const before = this.servers.get(base);
-    const s = { host: at.hostname.replace(/^\[|\]$/g, ''), id, byKey: byKey === true, certificate: null };
+    const s = { host: at.hostname.replace(/^\[|\]$/g, ''), id, byKey: byKey === true, certificate: null, refused: false };
     if (before && before.id === id && before.byKey === s.byKey) Object.assign(s, before);
     this.servers.delete(base);
     this.servers.set(base, s);
@@ -129,11 +129,14 @@ export class Vouched {
     let found;
     try {
       found = await this.askAt(base);
+      // Once more before that is an alarm: a server that renews its certificate just then vouches
+      // for the new one while the old one is still looked at.
+      if (!found.id && s.byKey) found = await this.askAt(base);
     } catch {
       // Chromium may know a way there (a proxy) that this does not.
       return { state: s.byKey ? 'away' : 'go' };
     }
-    if (found.authority && !s.byKey) return { state: 'go' };
+    if (found.authority && !s.byKey && !s.refused) return { state: 'go' };
     if (!found.id) return { state: s.byKey ? 'none' : 'go' };
     if (id === null) return { state: 'new', id: found.id };
     if (found.id !== id) return { state: 'changed' };
@@ -159,9 +162,13 @@ export class Vouched {
     // A certificate not seen before, renewed or someone else's: which port it is for is not said,
     // so each server at this host is asked.
     let word = false;
-    for (const found of await Promise.all(at.map(([base, s]) => this.askAt(base).then((f) => ({ ...f, s }), () => null)))) {
+    const all = await Promise.all(at.map(([base, s]) => this.askAt(base).then((f) => ({ ...f, s }), () => null)));
+    for (const found of all) {
       if (!found || found.certificate !== shown) continue;
       if (found.id) word = true;
+      // Node and Chromium do not trust the same authorities everywhere; Chromium's word is the one
+      // that counts, and the person is asked at the next look.
+      if (found.id && !fine) found.s.refused = true;
       if (found.id && found.id === found.s.id) {
         found.s.certificate = shown;
         found.s.byKey = true;
@@ -170,7 +177,8 @@ export class Vouched {
       // Another server at the same host, for which an authority is enough.
       if (fine && !found.s.byKey) return answer(-3);
     }
-    if (!strict && !word) return answer(-3);
+    // Held back too where a question was not answered: it says nothing about the server.
+    if (!strict && !word && !all.includes(null)) return answer(-3);
     setTimeout(() => answer(-2), this.hold);
   }
 }

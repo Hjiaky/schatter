@@ -144,6 +144,11 @@ pub enum ServerCmd {
         trust: bool,
         #[serde(default)]
         id: Option<String>,
+        /// They say that the server moved to where its key vouches for
+        /// nothing (`core.conn.notVouched`): an authority's word is enough
+        /// again, and the key it has to have stays.
+        #[serde(default)]
+        drop_key: bool,
     },
     /// The network is back, or the app is: whatever waits tries now.
     Wake,
@@ -667,10 +672,18 @@ impl Worker {
                     .tell(Update::Server(ServerUpdate::Removed { server }))
                     .await;
             }
-            ServerCmd::Retry { server, trust, id } => {
+            ServerCmd::Retry {
+                server,
+                trust,
+                id,
+                drop_key,
+            } => {
                 if let Some(conn) = self.conns.get_mut(&server) {
                     if trust {
                         conn.pin = None;
+                        conn.by_key = false;
+                    }
+                    if drop_key {
                         conn.by_key = false;
                     }
                     if id.is_some() {

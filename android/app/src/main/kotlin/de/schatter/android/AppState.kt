@@ -205,6 +205,12 @@ class AppState(val context: Context, door: Door = NativeDoor, seal: Seal = Keyst
         core.retry(address, trust = true)
     }
 
+    /** The person says that a server moved to where its key vouches for nothing. It is still held to the key it had. */
+    fun dropKey(address: String) {
+        keep(address) { it.copy(byKey = false) }
+        core.retry(address, dropKey = true)
+    }
+
     fun show(address: String) {
         nav.dms = false
         nav.server = address

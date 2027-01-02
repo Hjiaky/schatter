@@ -754,7 +754,14 @@ try {
       await settle();
       assert.deepEqual(asked.at(-1), [base, SERVER.pub, true, false]);
       assert.equal(conn.status, 'offline');
-      assert.deepEqual(await said({ state: 'none' }), ['error', 'identity_changed']);
+      assert.deepEqual(await said({ state: 'none' }), ['error', 'not_vouched']);
+      // It moved, says the person: an authority will do, but for no other server than this one.
+      found = { state: 'away' };
+      conn.dropKey();
+      await settle();
+      assert.deepEqual(asked.at(-1), [base, SERVER.pub, false, false]);
+      assert.equal(kept('schatter.pins'), SERVER.pub);
+      assert.equal(kept('schatter.by-key'), undefined);
       assert.deepEqual(await said({ state: 'changed' }), ['error', 'identity_changed']);
       // Taken anew, as a server that an authority vouches for.
       found = { state: 'go' };

@@ -173,13 +173,30 @@ async fn word_for(
 }
 
 /// TLS to the server at `address`, and whether it is its key's word that
-/// its certificate was taken on.
+/// its certificate was taken on. That its key vouches no more is only said
+/// once it did not twice: a server that renews its certificate in between
+/// vouches for the new one while the old one is still looked at.
 pub(crate) async fn connect(
-    tcp: TcpStream,
     address: &Address,
     extra_roots: &[Vec<u8>],
     trust: &Trust,
 ) -> Result<(TlsStream<TcpStream>, bool)> {
+    match connect_once(address, extra_roots, trust).await {
+        Err(Error::NotVouched) => connect_once(address, extra_roots, trust).await,
+        done => done,
+    }
+}
+
+/// TLS to the server at `address`, and whether it is its key's word that
+/// its certificate was taken on.
+async fn connect_once(
+    address: &Address,
+    extra_roots: &[Vec<u8>],
+    trust: &Trust,
+) -> Result<(TlsStream<TcpStream>, bool)> {
+    let tcp = address.connect().await?;
+    // Small frames should not wait for more to come.
+    let _ = tcp.set_nodelay(true);
     let tls = |e: &dyn std::fmt::Display| Error::Network(brief(&format!("TLS: {e}"), 200));
     let mut roots = RootCertStore::empty();
     // The usual authorities come with the program: a computer whose store

@@ -24,6 +24,11 @@ if (!dev && ['remote-debugging-port', 'remote-debugging-pipe'].some((s) => app.c
   process.exit(1);
 }
 const vouched = new Vouched();
+// One connection, one host: in HTTP/2 and QUIC Chromium sends what is for another host over a
+// connection it has, asking nobody about the certificate again (`vouch-names` in the checks). Our
+// servers speak HTTP/1.1; pictures from elsewhere come by that too.
+app.commandLine.appendSwitch('disable-http2');
+app.commandLine.appendSwitch('disable-quic');
 const auto = dev && process.argv.includes('--auto');
 const probe = dev && process.argv.includes('--probe-lock');
 const root = path.resolve(
@@ -1363,6 +1368,50 @@ async function runChecks(win) {
       return '';
     } finally {
       server.closeAllConnections();
+      server.close();
+    }
+  });
+  // A certificate taken for one host stays that host's: HTTP/2 would send what is for another
+  // over the connection it was taken on, if it names that one too and the way there leads to the
+  // same place, as whoever holds the network can have it (docs/ARCHITECTURE.md, same section).
+  await check('vouch-names', async () => {
+    const { createHash, generateKeyPairSync, sign, X509Certificate } = await import('node:crypto');
+    const { createSecureServer } = await import('node:http2');
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const id = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
+    const [key, cert] = ['key', 'cert'].map((f) => fs.readFileSync(path.join(process.env.SCHATTER_CERTS, `names-${f}.pem`)));
+    const hash = createHash('sha256').update(new X509Certificate(cert).raw).digest('hex');
+    const heard = [];
+    const server = createSecureServer({ key, cert, allowHTTP1: true, settings: { enableConnectProtocol: true } }, (req, res) => {
+      heard.push(`${req.authority || req.headers.host} ${req.method} ${req.httpVersion}`);
+      const nonce = new URL(req.url || '/', 'https://x').searchParams.get('nonce');
+      res.writeHead(200, { 'access-control-allow-origin': '*', 'content-type': nonce ? 'application/json' : 'image/svg+xml' });
+      res.end(nonce ? JSON.stringify({ server: id, sig: sign(null, Buffer.from(tlsPayload(nonce, hash)), privateKey).toString('hex') }) : '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+    });
+    // A WebSocket in HTTP/2 is a CONNECT, which the handler above is not given.
+    server.on('connect', (req, res) => {
+      heard.push(`${req.authority} CONNECT ${req.httpVersion}`);
+      res.writeHead(200);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address();
+    const [evil, victim] = ['evil', 'victim'].map((n) => `https://${n}.test:${port}`);
+    // Chromium is sent to this computer for both (`--host-resolver-rules` in check.mjs); so is this.
+    const { askAt } = vouched;
+    vouched.askAt = (base) => askAt(base.replace(/[a-z]+\.test/, '127.0.0.1'));
+    try {
+      await vouched.lookAt(evil, id, true, false);
+      await vouched.lookAt(victim, 'ab'.repeat(32), false, false);
+      heard.length = 0;
+      const picture = await run(`new Promise((done) => { const i = new Image(); i.onload = () => done('shown'); i.onerror = () => done('not shown'); i.src = '${evil}/x.svg'; })`);
+      if (picture !== 'shown') return 'the picture of the server itself did not come';
+      await run(`new Promise((done) => { const ws = new WebSocket('${victim.replace('https', 'wss')}/ws'); ws.onopen = ws.onerror = () => done(); setTimeout(done, 1500); })`);
+      await run(`fetch('${victim}/f', { credentials: 'include', signal: AbortSignal.timeout(1500) }).catch(() => {}).then(() => 0)`);
+      const arrived = heard.filter((h) => h.startsWith('victim'));
+      return arrived.length ? `what was for another host arrived: ${arrived}` : '';
+    } finally {
+      vouched.askAt = askAt;
+      server.closeAllConnections?.();
       server.close();
     }
   });

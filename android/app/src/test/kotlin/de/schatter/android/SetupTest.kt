@@ -294,8 +294,9 @@ class SetupTest {
         assertTrue(app.store.servers().single().byKey)
         status("failed", ""","why":"core.conn.notVouched","changed":true""")
         until(app) { it.changed }
-        press("sidebar.conn.trustIdentity")
-        assertEquals(null to false, app.store.servers().single().let { it.pin to it.byKey })
+        press("sidebar.conn.dropKey")
+        assertTrue("\"drop_key\":true" in sent("retry").last() && "\"trust\":false" in sent("retry").last())
+        assertEquals("an authority will do, for no other server than this one", id to false, app.store.servers().single().let { it.pin to it.byKey })
     }
 
     @Test

@@ -97,6 +97,32 @@ const checks = {
     now(theirs, () => {});
     assert.equal((await fresh(200).lookAt(base, server.id, true, false)).state, 'away');
   },
+  async 'a certificate renewed between the two looks is no alarm'() {
+    let asked = 0;
+    now(its, (nonce, res) => vouching(server, asked++ ? its.hash : renewed.hash)(nonce, res));
+    assert.deepEqual(await fresh().lookAt(base, server.id, true, false), { state: 'go' });
+    assert.equal(asked, 2);
+  },
+  async 'a question that is not answered is no refusal for Chromium to keep'() {
+    const v = fresh();
+    await v.lookAt(base, server.id, false, false);
+    for (const how of [no(503), no(429), (_n, res) => res.destroy()]) {
+      now(its, how);
+      assert.equal(await judged(v, its), 'held', String(how));
+    }
+    now(its, vouching(server, its.hash));
+    assert.equal(await judged(v, its), 0);
+  },
+  async 'an authority Chromium does not know is none, and the person is asked'() {
+    const context = tls.createSecureContext({ ca: its.cert });
+    now(its, vouching(server, its.hash));
+    for (const [id, state] of [[null, { state: 'new', id: server.id }], [other.id, { state: 'changed' }]]) {
+      const v = fresh(5_000, context);
+      assert.deepEqual(await v.lookAt(base, id, false, true), { state: 'go' });
+      assert.equal(await judged(v, its), 'held');
+      assert.deepEqual(await v.lookAt(base, id, false, true), state);
+    }
+  },
   async 'a refusal is given in the end'() {
     now(theirs, vouching(other, theirs.hash));
     const v = new Vouched(ask, 50);

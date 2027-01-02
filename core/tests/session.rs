@@ -871,6 +871,19 @@ async fn over_tls() {
     .await;
     assert!(m.verified);
 
+    // An authority's word is for the address: the key the server had before
+    // still has to be there, as after "the server moved" in the apps.
+    let other = Identity::generate("Other").unwrap().id().to_owned();
+    options.expect_server = Some(other.clone());
+    let found = ready.server.id.clone();
+    assert_eq!(
+        Session::connect(&olivia, &options).await.err(),
+        Some(Error::ServerChanged {
+            expected: other,
+            found
+        })
+    );
+
     // What is no certificate is not trusted, and says so.
     let mut options = Options::new(&address);
     options.extra_roots = vec![b"not a certificate".to_vec()];

@@ -138,7 +138,10 @@ private fun Changed(server: Server) {
         }
         Say(why(server))
     }
-    Button(t("sidebar.conn.trustIdentity"), { app.trust(server.address) }, kind = Kind.DANGER)
+    if (server.why == "core.conn.notVouched") {
+        Button(t("sidebar.conn.dropKey"), { app.dropKey(server.address) }, kind = Kind.DANGER)
+        Button(t("sidebar.conn.tryAgain"), { app.core.retry(server.address) })
+    } else Button(t("sidebar.conn.trustIdentity"), { app.trust(server.address) }, kind = Kind.DANGER)
 }
 
 /** It lets nobody in without an invite: the place to put one. */

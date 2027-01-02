@@ -5167,6 +5167,29 @@ impl Client {
                     )
                     .child(remove())
             }
+            ConnStatus::NotVouched => {
+                let server = key.clone();
+                let moved = parts::btn(
+                    "dlg-conn-drop-key",
+                    t("sidebar.conn.dropKey"),
+                    Kind::Danger,
+                    th,
+                )
+                .on_press(move |s: &mut Client| {
+                    s.send(Cmd::DropKey {
+                        server: server.clone(),
+                    });
+                });
+                let again = retry("dlg-conn-retry", t("sidebar.conn.tryAgain"), key.clone());
+                center
+                    .child(
+                        parts::words(t("core.conn.notVouched"), th.danger)
+                            .wrap()
+                            .max_w(480.0),
+                    )
+                    .child(row().gap(S2).child(again).child(moved))
+                    .child(remove())
+            }
             ConnStatus::Failed { why, changed } => {
                 let k2 = key.clone();
                 let mut tries = row().gap(S2).child(retry(

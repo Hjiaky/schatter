@@ -196,9 +196,12 @@ nonce of their own, and compare `C` with the certificate they see:
   one (`by_key` beside the pin, `schatter.by-key` in the desktop app), and
   from then on only that word counts, also where an authority vouches: a
   certificate someone got for its name does not get them in. If the word
-  stops (the server moved behind a proxy, or someone is in between), the
-  person is told and has to take the server anew. Where an authority
-  always was enough the word is not asked for, and all is as it was.
+  stops (the server moved behind a proxy, or someone is in between), which is
+  said only after it was asked for twice, since a renewal may fall between the
+  handshake and the question, the person is told. If they say that it moved,
+  an authority is enough again, and the server is still held to the id it had.
+  Where an authority always was enough the word is not asked for, and all is
+  as it was.
 - **Everything over HTTPS.** In the Rust core one function makes every TLS
   connection (`core/src/tls.rs`): the WebSocket, and `http`, by which
   pictures, files, thumbnails, sounds, the pieces of uploads and update
@@ -208,7 +211,14 @@ nonce of their own, and compare `C` with the certificate they see:
   (`desktop/vouch.js`), before the page connects and whenever Chromium meets
   another certificate at that host, and hands Chromium its verdict
   (`setCertificateVerifyProc`) for the whole session: the WebSocket, `fetch`,
-  pictures, sounds, uploads, and the app's own update. What opens in the
+  pictures, sounds, uploads, and the app's own update. HTTP/2 and QUIC are
+  off in the app: in those Chromium sends what is for one host over a
+  connection it has to another, if the certificate names both and both lead to
+  the same place, and asks nobody about the certificate again. Someone whose
+  own server the person had added could have had another server's login that
+  way. Our servers speak HTTP/1.1; pictures from other hosts come by it too,
+  six at a time from each, and not at all from one that speaks nothing else
+  than HTTP/2. What opens in the
   system's browser (a file's original, a download the app cannot install
   itself) meets that browser's warning.
 
@@ -4882,19 +4892,28 @@ numbers:
       whoever answered.
     - A server behind a proxy that ends TLS cannot vouch for the proxy's
       certificate: it needs an authority. One that moves behind a proxy after
-      people were let in on its key's word has each of them asked again.
+      people were let in on its key's word has each of them asked whether it
+      moved.
     - The word for a certificate is asked anew for every session, not for
       every request beside one. A certificate whose private key was stolen
       and that was replaced is taken by those requests until the next
       connection of the session.
     - Chromium says for which host it judges a certificate, not for which
       port. In the desktop app the certificate of one server is therefore
-      taken for every port of its host; the server's key is still checked at
-      each login. It also keeps a refusal for half an hour: a server whose
-      certificate it met before the person added that server (a picture
-      linked in a message) may take that long to be reached, or a restart.
-      Refusals at a known server's host are held back for that reason and
-      show as a connection that does not come up, for up to 30 seconds.
+      taken at every port of its host name, for as long as the app runs.
+      Whoever runs a server the person added at `name:8443`, and also holds
+      the way to another server at `name:443`, can show their certificate
+      there, pass the login on (gap 17) and read along. Servers under
+      different names are safe from each other, and so are those in the
+      native client and on Android, which judge each connection.
+    - Chromium keeps its verdict on a certificate at a host for half an hour
+      and does not ask again. One that it refused before the person added the
+      server (a picture linked in a message) may keep the server away for that
+      long, or until a restart. One that an authority vouched for, taken
+      before the app knew that only the server's key counts there, goes on
+      being taken for that long. Refusals at a known server's host are held
+      back for the first reason and show as a connection that does not come
+      up, for up to 30 seconds.
     - The desktop app asks for the word directly, not through the system's
       proxy: behind a proxy that is the only way out, such a server is not
       reached.

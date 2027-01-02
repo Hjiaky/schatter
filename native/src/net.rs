@@ -83,6 +83,12 @@ pub enum Cmd {
         trust: bool,
         invite: Option<String>,
     },
+    /// Connects to a server whose key vouches for its certificate no more:
+    /// the person says that it moved ([`ConnStatus::NotVouched`]). It is
+    /// still held to the key it had.
+    DropKey {
+        server: Key,
+    },
     /// Connects to a server no authority vouches for: the person says that
     /// `id` is its key ([`ConnStatus::NewServer`]).
     TakeKey {
@@ -532,11 +538,13 @@ pub enum ConnStatus {
     NewServer {
         id: String,
     },
+    /// Its key vouched for its certificate and does no more: it moved, or
+    /// someone is in between ([`Cmd::DropKey`]).
+    NotVouched,
     /// It cannot be connected to, and why (in the person's words, from the
     /// web client's keys, or the server's own). Also what a moderator did:
     /// kicked or banned, which is not undone by trying again by itself.
-    /// `changed`: another key answered at its address, or the one that
-    /// vouched for its certificate does no more.
+    /// `changed`: another key answered at its address.
     Failed {
         why: String,
         changed: bool,
@@ -2459,7 +2467,8 @@ impl Worker {
             Error::Refused { code, .. } if code == "invite_required" => ConnStatus::NeedsInvite {
                 invalid: invite_given,
             },
-            Error::ServerChanged { .. } | Error::NotVouched => ConnStatus::Failed {
+            Error::NotVouched => ConnStatus::NotVouched,
+            Error::ServerChanged { .. } => ConnStatus::Failed {
                 why: why_failed(&e),
                 changed: true,
             },
@@ -2862,6 +2871,17 @@ impl Worker {
                     conn.connecting = false;
                 }
                 self.connect(&server);
+            }
+            Cmd::DropKey { server } => {
+                if let Err(e) = self.store.drop_key(&server) {
+                    self.tell(Update::Notice(e));
+                    return;
+                }
+                if let Some(conn) = self.conns.get_mut(&server) {
+                    conn.by_key = false;
+                    conn.failures = 0;
+                    self.connect(&server);
+                }
             }
             Cmd::TakeKey { server, id } => {
                 if let Some(conn) = self.conns.get_mut(&server) {
@@ -6633,7 +6653,6 @@ fn why_failed(e: &Error) -> String {
         Error::Address(_) => t("core.conn.badAddress"),
         Error::ServerProof => t("core.conn.serverProof"),
         Error::ServerChanged { .. } => t("core.conn.identityChanged"),
-        Error::NotVouched => t("core.conn.notVouched"),
         Error::Version(v) => tp(
             "core.conn.protocolVersion",
             &[
@@ -9889,7 +9908,7 @@ mod connection_tests {
                 },
                 failed(t("core.conn.identityChanged"), true),
             ),
-            (Error::NotVouched, failed(t("core.conn.notVouched"), true)),
+            (Error::NotVouched, ConnStatus::NotVouched),
             (
                 Error::Protocol("the server changed its id".into()),
                 failed(t("core.conn.identityMismatch"), false),
@@ -9990,11 +10009,17 @@ mod connection_tests {
         let (key, generation, up) = w.net_rx.recv().await.unwrap();
         w.net(key, generation, up).await;
         assert_eq!(statuses(&mut updates).pop(), Some(ConnStatus::Online));
-        assert_eq!(w.store.pin(&address), Ok(Some(id)));
+        assert_eq!(w.store.pin(&address), Ok(Some(id.clone())));
         assert!(w.store.by_key(&address));
-        // Forgotten with the key, and only with it.
-        w.store.unpin(&address).unwrap();
-        assert!(!w.store.by_key(&address));
+        // It moved, says the person: an authority will do again, for no
+        // other server than this one.
+        w.command(Cmd::DropKey {
+            server: address.clone(),
+        })
+        .await;
+        assert_eq!(w.conns[&address].pin.as_ref(), Some(&id));
+        assert!(!w.conns[&address].by_key && !w.store.by_key(&address));
+        assert_eq!(w.store.pin(&address), Ok(Some(id)));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&data);
     }

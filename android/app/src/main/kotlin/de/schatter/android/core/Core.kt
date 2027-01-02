@@ -373,8 +373,8 @@ class Core(private val door: Door = NativeDoor) {
 
     /** Tries again now; [trust]: the person takes the key the server has. */
     /** [id]: the person says that this is the key of a server no authority vouches for. */
-    fun retry(address: String, trust: Boolean = false, id: String? = null) =
-        send("server", "retry") { put("server", address); put("trust", trust); put("id", id) }
+    fun retry(address: String, trust: Boolean = false, id: String? = null, dropKey: Boolean = false) =
+        send("server", "retry") { put("server", address); put("trust", trust); put("id", id); put("drop_key", dropKey) }
 
     /** The network or the app is back: whatever waits tries now. */
     fun wake() = send("server", "wake")

@@ -6268,6 +6268,35 @@ async fn an_authority_does_not_stand_in_for_a_key_that_vouched() {
     assert_eq!(*between.heard.lock().unwrap(), ["/ws"]);
 }
 
+/// A certificate renewed between the handshake and the question: the word
+/// is for the new one. That is asked about once more and is no alarm.
+#[tokio::test]
+async fn a_renewal_under_way_is_no_alarm() {
+    let (old, new) = (certificate().await, certificate().await);
+    let key = me();
+    let between = Between::new(&old, Box::new(|_| word(404, ""))).await;
+    for first in [vouching(&key, &new.2), Box::new(|_| word(404, ""))] {
+        let (asked, then) = (
+            std::sync::atomic::AtomicBool::new(false),
+            vouching(&key, &old.2),
+        );
+        between.now(
+            &old,
+            Box::new(move |nonce| {
+                if asked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    then(nonce)
+                } else {
+                    first(nonce)
+                }
+            }),
+        );
+        // It is let in as far as this goes: there is no WebSocket here.
+        let e = between.visit(Some(key.id()), true, &[]).await;
+        assert!(matches!(e, Error::Network(_)), "{e:?}");
+        assert_eq!(between.told(), ["/ws"]);
+    }
+}
+
 /// What goes beside a session (pictures, files, uploads, updates) goes to
 /// the server the session found, through a renewal of its certificate, and
 /// to nobody else.

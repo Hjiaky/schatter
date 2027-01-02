@@ -180,14 +180,13 @@ async fn call(
         return Err(Error::Invalid("not a content type"));
     }
     let go = async {
-        let mut tcp = address.connect().await?;
-        let _ = tcp.set_nodelay(true);
         if address.tls {
             let known = crate::tls::Trust::known(&address);
-            let (mut tls, _) =
-                crate::tls::connect(tcp, &address, &limits.extra_roots, &known).await?;
+            let (mut tls, _) = crate::tls::connect(&address, &limits.extra_roots, &known).await?;
             exchange(&mut tls, &address, method, path, body, how, sink).await
         } else {
+            let mut tcp = address.connect().await?;
+            let _ = tcp.set_nodelay(true);
             exchange(&mut tcp, &address, method, path, body, how, sink).await
         }
     };

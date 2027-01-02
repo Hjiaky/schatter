@@ -119,6 +119,7 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.conn.join': 'Beitreten',
   'sidebar.conn.trustIdentity': 'Der neuen Identität vertrauen',
   'sidebar.conn.takeKey': 'Die ID stimmt, verbinden',
+  'sidebar.conn.dropKey': 'Der Server ist umgezogen, verbinden',
   'sidebar.conn.tryAgain': 'Erneut versuchen',
   'sidebar.conn.offline': '{name} ist nicht erreichbar. Neuer Versuch läuft (Versuch {tries} von {limit}).',
   'sidebar.conn.tryNow': 'Jetzt versuchen',
