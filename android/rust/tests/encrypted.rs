@@ -603,3 +603,24 @@ async fn ended_at_any_moment_it_comes_back_whole() {
     }
     assert_eq!(keys.len(), 1, "it became another device");
 }
+
+/// Who removes one identity loses what that one could read, and nothing of
+/// another, also of one that did not open this time and is in no list.
+#[tokio::test(flavor = "multi_thread")]
+async fn forgetting_one_identity_leaves_the_one_that_did_not_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (gone, shut) = ("aa".repeat(32), "bb".repeat(32));
+    let of = |server: &str, user: &str| dir.path().join(server.repeat(32)).join(user);
+    for (server, user) in [("51", &gone), ("52", &gone), ("51", &shut)] {
+        std::fs::create_dir_all(of(server, user)).unwrap();
+        std::fs::write(of(server, user).join("device"), b"sealed").unwrap();
+    }
+    let app = phone("Gus", None, dir.path(), KEY);
+    app.send(json!({ "area": "encrypted", "t": "forget_identity", "user": gone }));
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while of("51", &gone).exists() || of("52", &gone).exists() {
+        assert!(std::time::Instant::now() < until, "it is still there");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(of("51", &shut).join("device").exists());
+}

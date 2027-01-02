@@ -29,6 +29,8 @@ const MAX_OUT: i64 = 20_000;
 /// A group as its last commit left it.
 pub struct Group {
     pub at: At,
+    /// See [`Db::mls_at`].
+    pub mark: String,
     pub info: Vec<u8>,
     pub tree: Vec<u8>,
     /// Since when the epoch is there.
@@ -65,6 +67,7 @@ pub struct Step<'a> {
     pub commit: &'a [u8],
     pub info: &'a [u8],
     pub tree: &'a [u8],
+    pub mark: &'a str,
     pub roster: &'a Roster,
     /// The devices it added, and the welcome for them.
     pub added: Vec<&'a str>,
@@ -239,7 +242,7 @@ impl Db {
     pub fn mls_group(&self, channel: &str) -> Result<Option<Group>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
-            "SELECT generation, epoch, info, tree, since FROM mls_groups WHERE channel = ?1",
+            "SELECT generation, epoch, info, tree, since, mark FROM mls_groups WHERE channel = ?1",
         )?;
         let found = stmt.query_row([channel], |r| {
             Ok(Group {
@@ -247,17 +250,20 @@ impl Db {
                 info: r.get(2)?,
                 tree: r.get(3)?,
                 since: r.get(4)?,
+                mark: r.get(5)?,
             })
         });
         Ok(found.optional()?)
     }
 
-    /// Where the group of `channel` stands.
-    pub fn mls_at(&self, channel: &str) -> Result<Option<At>> {
+    /// Where the group of `channel` stands, and which group it is that
+    /// stands there ([`schatter_mls::Outside::mark`]): numbers come twice
+    /// where a server was set back.
+    pub fn mls_at(&self, channel: &str) -> Result<Option<(At, String)>> {
         Ok(self
             .conn()
-            .prepare_cached("SELECT generation, epoch FROM mls_groups WHERE channel = ?1")?
-            .query_row([channel], |r| at(r, 0))
+            .prepare_cached("SELECT generation, epoch, mark FROM mls_groups WHERE channel = ?1")?
+            .query_row([channel], |r| Ok((at(r, 0)?, r.get(2)?)))
             .optional()?)
     }
 
@@ -418,7 +424,7 @@ impl Db {
             cut: false,
             restart: None,
         };
-        let Some(here) = self.mls_at(channel)? else {
+        let Some((here, _)) = self.mls_at(channel)? else {
             return Ok(page);
         };
         let conn = self.conn();
@@ -559,19 +565,27 @@ fn list(conn: &Connection, channel: &str) -> Result<BTreeSet<String>> {
 fn set_group(
     tx: &Connection,
     channel: &str,
-    here: At,
+    (here, mark): (At, &str),
     (info, tree): (&[u8], &[u8]),
     roster: &Roster,
     renewed: Option<&str>,
     now: i64,
 ) -> Result<()> {
     tx.execute(
-        "INSERT INTO mls_groups (channel, generation, epoch, info, tree, since)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO mls_groups (channel, generation, epoch, info, tree, since, mark)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (channel) DO UPDATE SET generation = excluded.generation,
              epoch = excluded.epoch, info = excluded.info, tree = excluded.tree,
-             since = excluded.since",
-        params![channel, here.generation, num(here.epoch), info, tree, now],
+             since = excluded.since, mark = excluded.mark",
+        params![
+            channel,
+            here.generation,
+            num(here.epoch),
+            info,
+            tree,
+            now,
+            mark
+        ],
     )?;
     let before: BTreeMap<String, i64> = leaves(tx, channel)?
         .into_iter()
@@ -594,7 +608,7 @@ fn set_group(
 pub fn found(
     tx: &Connection,
     channel: &str,
-    here: At,
+    here: (At, &str),
     state: (&[u8], &[u8]),
     roster: &Roster,
 ) -> Result<()> {
@@ -624,7 +638,15 @@ pub fn step(tx: &Connection, step: &Step<'_>) -> Result<()> {
         ],
     )?;
     let state = (step.info, step.tree);
-    set_group(tx, channel, here, state, step.roster, step.renewed, now)?;
+    set_group(
+        tx,
+        channel,
+        (here, step.mark),
+        state,
+        step.roster,
+        step.renewed,
+        now,
+    )?;
     for device in &step.added {
         tx.execute(
             "INSERT OR REPLACE INTO mls_waiting (device, channel, generation, epoch)
@@ -649,6 +671,7 @@ pub fn restart(
     (info, tree): (&[u8], &[u8]),
     restart: &Restart,
     roster: &Roster,
+    mark: &str,
 ) -> Result<()> {
     let now = now_ms();
     tx.execute(
@@ -672,7 +695,7 @@ pub fn restart(
         generation: restart.generation,
         epoch: 0,
     };
-    set_group(tx, channel, here, (info, tree), roster, None, now)?;
+    set_group(tx, channel, (here, mark), (info, tree), roster, None, now)?;
     trim(tx, channel, now)
 }
 
@@ -850,6 +873,7 @@ mod tests {
                     commit: &bytes,
                     info: b"info",
                     tree: &bytes,
+                    mark: "",
                     roster: &roster,
                     added: to.into_iter().collect(),
                     welcome: to.map(|_| &bytes[..]),
@@ -938,7 +962,7 @@ mod tests {
         });
         assert!(failed.is_err());
         assert_eq!(db.mls_list("c").unwrap(), people(&["u0", "u1"]));
-        assert_eq!(db.mls_at("c").unwrap().unwrap().epoch, 1);
+        assert_eq!(db.mls_at("c").unwrap().unwrap().0.epoch, 1);
         assert_eq!(rows(&db, "SELECT COUNT(*) FROM mls_log"), 1);
         // And one that ends the transaction by a panic.
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

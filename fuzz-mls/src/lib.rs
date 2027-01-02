@@ -28,6 +28,8 @@ pub struct Fixture {
     /// Where the group stood when the disks were as they are here.
     pub state: State,
     pub epoch: u64,
+    /// Its name there (`Outside::mark`).
+    pub mark: String,
     /// By person: what their device wrote down.
     pub disks: Vec<(u8, BTreeMap<String, String>)>,
     /// What the server sent the last of them from then on.
@@ -62,14 +64,15 @@ pub fn machine(at: usize, disk: BTreeMap<String, Zeroizing<Vec<u8>>>) -> Option<
 }
 
 pub fn listed(epoch: u64, welcome: bool) -> Frame {
-    listed_in(&FIXTURE.channel, epoch, welcome)
+    listed_in(&FIXTURE.channel, epoch, &FIXTURE.mark, welcome)
 }
 
-pub fn listed_in(channel: &str, epoch: u64, welcome: bool) -> Frame {
+pub fn listed_in(channel: &str, epoch: u64, mark: &str, welcome: bool) -> Frame {
     let head = Head {
         channel: channel.to_owned(),
         generation: 1,
         epoch,
+        mark: mark.to_owned(),
         welcome,
     };
     Frame::MlsReady {

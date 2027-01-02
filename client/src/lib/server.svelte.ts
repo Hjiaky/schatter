@@ -730,12 +730,16 @@ export class ServerConn {
     this.cachedName = cachedName;
     globalThis.addEventListener?.('storage', this.onStorage);
     this.enc.onSend = (frame) => {
+      // It is not ours to speak for any more.
+      if (this.deviceOut === 'removed') return;
       // The server tells our other devices of this one, and not this one.
       if (frame.t === 'mls_hello') this.greeted += 1;
       if (this.send(frame as ClientMsg) && frame.t === 'mls_device' && this.me && !this.devices.some((d) => d.key === frame.key)) {
         this.devices = [...this.devices, { user: this.me.id, key: String(frame.key), kind: String(frame.kind), ts: Number(frame.ts), sig: String(frame.sig) }];
       }
     };
+    this.enc.onRenewed = () => this.anew();
+    this.enc.onCopied = () => (this.deviceOut = 'removed');
     this.enc.onHeld = (channel, held, before) => this.onHeld(channel, held, before);
     this.enc.onNoDevice = (_channel, users) => (this.notice = users.map((u) => t('encrypted.noDevice', { name: this.memberName(u) })).join(' '));
   }
@@ -1845,10 +1849,10 @@ export class ServerConn {
   }
   private removing: OwnDevice | null = null;
 
-  /** This device was removed by another one: it becomes a new one, and keeps what it can read. */
-  async addDevice(): Promise<void> {
-    await this.enc.ask({ f: 'renew' });
-    this.anew();
+  /** This device was removed by another one, or is one of two: it becomes a new one, and keeps what it can read. */
+  addDevice(): void {
+    // Every window of this browser hears of it and connects again, so there may be nobody left to answer.
+    void this.enc.ask({ f: 'renew' }).catch(() => {});
   }
 
   /** Begins the connection again: what a server says once a connection is said again. */
@@ -1876,7 +1880,8 @@ export class ServerConn {
     } else if (msg.t === 'mls_stale') this.onStale(msg.channel);
     else if (msg.t === 'mls_state') this.encOver.delete(msg.channel);
     else if (msg.t === 'mls_gone') return this.onGone(msg.channel, msg.act);
-    this.enc.frame(msg);
+    // A device its person did not sign is none to warn them of either.
+    this.enc.frame(msg.t === 'mls_ready' ? { ...msg, devices: this.devices } : msg);
   }
 
   /**

@@ -85,6 +85,8 @@ export class Encrypted {
   onSend: (frame: Record<string, unknown>) => void = () => {};
   onHeld: (channel: string, held: Held | null, before: Held | undefined) => void = () => {};
   onNoDevice: (channel: string, users: string[]) => void = () => {};
+  onRenewed: () => void = () => {};
+  onCopied: () => void = () => {};
 
   #thread: Thread | null = null;
   /** Goes up with each thread: what an earlier one still says is not heard. */
@@ -195,6 +197,8 @@ export class Encrypted {
       this.onHeld(m.channel, m.held, before);
       this.#changed();
     } else if (m.t === 'missing') this.missing = { ...this.missing, [m.channel]: m.name };
+    else if (m.t === 'renewed') this.onRenewed();
+    else if (m.t === 'copied') this.onCopied();
     else if (m.t === 'no_device') this.onNoDevice(m.channel, m.users);
     else if (m.t === 'new_devices') this.fresh = [...this.fresh.filter((d) => !m.devices.some((x) => x.key === d.key)), ...m.devices].slice(-10);
     else if (m.t === 'over') this.#over(m.why, m.message);

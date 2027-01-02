@@ -163,6 +163,8 @@ pub struct Head {
     pub channel: String,
     pub generation: u32,
     pub epoch: u64,
+    /// Which group it is at that epoch ([`crate::Outside::mark`]).
+    pub mark: String,
     /// A welcome for this device waits, and comes next.
     #[serde(default)]
     pub welcome: bool,
@@ -286,6 +288,7 @@ pub enum Frame {
         channel: String,
         generation: u32,
         epoch: u64,
+        mark: String,
         state: State,
     },
     /// Commits in order, the first made out of `epoch`. Empty at the end, or
@@ -336,6 +339,7 @@ pub enum Frame {
         channel: String,
         generation: u32,
         epoch: u64,
+        mark: String,
     },
     MlsRestart {
         channel: String,

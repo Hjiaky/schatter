@@ -162,6 +162,7 @@ impl Server {
             channel: channel.to_owned(),
             generation: room.at().generation,
             epoch: room.at().epoch,
+            mark: room.group.mark().unwrap(),
             welcome: room.welcomes.contains_key(device),
         }
     }
@@ -334,7 +335,8 @@ impl Server {
             } => {
                 let at = may(&mut self.rooms, &user, &channel)?.at();
                 if at != (At { generation, epoch }) {
-                    self.send(line, stale(&channel, at));
+                    let frame = stale(&channel, &self.rooms[&channel]);
+                    self.send(line, frame);
                     return Err(Refusal::Stale);
                 }
                 self.commit(&user, &device, &channel, &commit, &info, welcome, act)?;
@@ -537,18 +539,24 @@ impl Server {
         }
         room.turn = None;
         while let Some(device) = self.rooms.get_mut(channel).unwrap().line.pop_front() {
-            let Some(line) = self.line_of(&device) else {
+            if self.line_of(&device).is_none() {
                 continue;
-            };
+            }
             let room = self.rooms.get_mut(channel).unwrap();
-            room.turn = Some((device, now + TURN));
+            room.turn = Some((device.clone(), now + TURN));
             let frame = Frame::MlsGroup {
                 channel: channel.to_owned(),
                 generation: room.at().generation,
                 epoch: room.at().epoch,
+                mark: room.group.mark().unwrap(),
                 state: room.state(),
             };
-            self.send(line, frame);
+            // Two programs may say that they are the same device.
+            for line in self.lines.values_mut() {
+                if line.device.as_ref() == Some(&device) {
+                    line.out.push_back(frame.clone());
+                }
+            }
             return;
         }
     }
@@ -614,8 +622,8 @@ impl Server {
             return Err(Refusal::Not("there"));
         }
         if outer.at != room.at() || room.is_due() {
-            let at = room.at();
-            self.send(line, stale(channel, at));
+            let frame = stale(channel, room);
+            self.send(line, frame);
             return Err(Refusal::Stale);
         }
         Ok(())
@@ -859,10 +867,12 @@ fn may<'a>(
     }
 }
 
-fn stale(channel: &str, at: At) -> Frame {
+fn stale(channel: &str, room: &Room) -> Frame {
+    let at = room.at();
     Frame::MlsStale {
         channel: channel.to_owned(),
         generation: at.generation,
         epoch: at.epoch,
+        mark: room.group.mark().unwrap(),
     }
 }

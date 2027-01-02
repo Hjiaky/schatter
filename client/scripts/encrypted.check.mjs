@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { MlsModule } from '../src/lib/mls/module.ts';
-import { Desk, linesOf } from '../src/lib/mls/desk.ts';
+import { askDesk, Desk, linesOf } from '../src/lib/mls/desk.ts';
 import { compareAt, isEncrypted, mayLeave, readOuter } from '../src/lib/mls/exit.ts';
 import { Sealer } from '../src/lib/mls/shelf.ts';
 
@@ -105,7 +105,9 @@ function deskOn(store, who = { secret: secretOf(v.device.person), user: v.device
   const desk = new Desk(() => new MlsModule(wasm, signs(who.secret)), { server, user: who.user, kind: 'web' }, store, (m) => said.push(m));
   return { desk, said, sent: () => said.filter((m) => m.t === 'send').map((m) => m.frame) };
 }
-const head = ({ generation, epoch }, more = 0) => ({ t: 'mls_ready', devices: [], channels: [{ channel: v.channel, generation, epoch: epoch + more }] });
+const head = ({ generation, epoch }, mark) => ({ t: 'mls_ready', devices: [], channels: [{ channel: v.channel, generation, epoch, mark }] });
+/** Which group a device is in, as an honest server names it. */
+const markOf = async (desk, channel = v.channel) => (await desk.ask({ f: 'readers', channel })).mark;
 /** The device of the vectors, caught up. */
 async function caughtUp(store = disk(v.device.stored)) {
   clock(v.now);
@@ -146,12 +148,13 @@ await check('a window closed between storing and sending is made good', async ()
   clock(v.now + 8 * DAY);
   await sealed(desk, 'x');
   const commit = sent().at(-1);
+  const mark = await markOf(desk);
   desk.stop();
   // The commit never went. The server is where it was, and its log ends there.
   const again = deskOn(store);
   await again.desk.start();
   const { generation, epoch } = commit;
-  await again.desk.frame(head(commit));
+  await again.desk.frame(head(commit, mark));
   assert.equal(again.sent().at(-1).t, 'mls_log', JSON.stringify(again.sent().map((f) => f.t)));
   await again.desk.frame({ t: 'mls_log', channel: v.channel, generation, epoch, commits: [] });
   assert.equal((await sealed(again.desk, 'x')).not, 'wait');
@@ -162,7 +165,7 @@ await check('a window closed between storing and sending is made good', async ()
   // And had it gone after all: that one counts.
   const third = deskOn(disk(Object.fromEntries([...store.kept].map(([k, x]) => [k, Buffer.from(x).toString('base64')]))));
   await third.desk.start();
-  await third.desk.frame(head(commit, 1));
+  await third.desk.frame(head({ generation, epoch: epoch + 1 }, await markOf(again.desk)));
   assert.ok((await sealed(third.desk, 'x')).sealed);
 });
 await check('a device that does not read begins anew and keeps what it could read', async () => {
@@ -184,9 +187,11 @@ await check('whom nobody said yes to stays so for a device that is renewed, dama
   const { store } = await caughtUp();
   store.kept.delete('device');
   await deskOn(store).desk.start();
-  // What is left of a channel then (`Channel::save`), with somebody among its strangers: their count is the 13th number.
+  // What is left of a channel then (`Channel::save`), with somebody among its strangers:
+  // they stand after twelve numbers and the list of whom the person knows of.
   const left = Buffer.from(store.kept.get(group));
-  const here = 96;
+  const strangersAt = (entry) => 104 + Number(entry.readBigUInt64BE(96)) * (8 + 64);
+  const here = strangersAt(left);
   assert.equal(left.readBigUInt64BE(here), 0n);
   const num = (n) => Buffer.from(n.toString(16).padStart(16, '0'), 'hex');
   const asked = Buffer.concat([left.subarray(0, here), num(1), num(64), Buffer.from(stranger), left.subarray(here + 8)]);
@@ -215,7 +220,7 @@ await check('whom nobody said yes to stays so for a device that is renewed, dama
   d.kept.delete('device');
   await deskOn(d).desk.start();
   const entry = Buffer.from(d.kept.get(group));
-  assert.ok(entry.readBigUInt64BE(96) > 0n);
+  assert.ok(entry.readBigUInt64BE(strangersAt(entry)) > 0n);
 });
 await check('a channel the server never took is not missing, and one it hides is, by its name', async () => {
   const { desk, store, said } = await caughtUp();
@@ -321,6 +326,27 @@ await check('devices of my own that are new are said once, and the first look sa
   assert.deepEqual(await told([other('a')]), []);
   assert.deepEqual(await told([other('a'), other('b')]), ['b']);
   assert.deepEqual(await told([other('a'), other('b')]), []);
+  // Left out by the server, and brought back.
+  assert.deepEqual(await told([other('a')]), []);
+  assert.deepEqual(await told([other('a'), other('b')]), []);
+  // One that was heard of while connected is not said again, gone in between or not.
+  const live = [];
+  const module = (tell) => ({
+    ask: ({ f }) => (f === 'open' ? { device: { key: 'k'.repeat(64) }, out: { store: [], send: [], tell: [], wake: null } } : { store: [], send: [], tell: f === 'tick' ? tell : [], wake: null }),
+  });
+  for (const gone of [false, true, false]) {
+    const desk = new Desk(() => module([{ e: 'device', device: other('c'), gone }]), { server: v.server, user: me.user, kind: 'web' }, store, (m) => m.t === 'new_devices' && live.push(...m.devices));
+    await desk.start();
+    await desk.ask({ f: 'tick' });
+    desk.stop();
+  }
+  assert.equal(live.length, 1);
+  assert.deepEqual(await told([other('a'), other('b'), other('c')]), []);
+  // Nor by a device that begins anew: whoever removed it and came instead is still said.
+  const { desk } = deskOn(store, me);
+  await desk.start();
+  await desk.renew();
+  assert.deepEqual(await told([other('a'), other('b'), other('c'), other('d')]), ['d']);
 });
 await check('what is kept is closed for another identity, another server and under another name', () => {
   const [mine, hers] = [person(1).secret, person(2).secret];
@@ -411,26 +437,40 @@ try {
   // The thread, without the thread: what worker.ts does where one window is all there is.
   threads.able = () => true;
   let drive = disk();
+  /** Says at the next tick that something else works with a copy of this device. */
+  let copied = false;
+  const twinned = (mls) => ({
+    ask(a) {
+      const out = mls.ask(a);
+      if (copied && a.f === 'tick') {
+        copied = false;
+        out.tell.push({ e: 'copied' });
+        out.send.push({ t: 'mls_get', channel: GENERAL });
+      }
+      return out;
+    },
+  });
   threads.start = async (open, hear) => {
-    const desk = new Desk(() => new MlsModule(wasm, signs(Buffer.from(open.secret, 'hex'))), { server: open.server, user: open.user, kind: open.kind }, drive, hear);
+    const desk = new Desk(() => twinned(new MlsModule(wasm, signs(Buffer.from(open.secret, 'hex')))), { server: open.server, user: open.user, kind: open.kind }, drive, hear);
     void desk.start();
     return {
       post(m) {
         if (m.t === 'frame') return void desk.frame(m.frame).catch(() => {});
         const { ask } = m;
-        const did = ask.f === 'note' ? desk.note(ask.channel, ask.name) : ask.f === 'ended' ? desk.ended(ask.channel, ask.ts) : desk.ask(ask);
-        did.then((ok) => hear({ t: 'answer', n: m.n, ok }), (e) => hear({ t: 'answer', n: m.n, no: e.message }));
+        askDesk(desk, ask).then((ok) => hear({ t: 'answer', n: m.n, ok }), (e) => hear({ t: 'answer', n: m.n, no: e.message }));
       },
       end: () => desk.stop(),
     };
   };
 
+  /** Of a group at an epoch nobody here stands at. */
+  const OTHER = '0'.repeat(32);
   let idn = 0;
   const newId = () => `M${String(++idn).padStart(25, '0')}`;
   const row = (id, name, over = {}) => ({ id, name, kind: 'text', position: 0, last_seq: 0, read_seq: 0, ...over });
   const info = (features) => ({ id: SERVER.pub, name: 'Still Water', open: true, version: '1.0.0', features, limits: { content: 4000, meta: 4096, name: 32, channel_name: 48, eph_files: 8e6, upload: 1e6 } });
 
-  async function letIn(conn, { ready = {}, features = FEATURES, heads = [] } = {}) {
+  async function letIn(conn, { ready = {}, features = FEATURES, heads = [], devices = [] } = {}) {
     conn.connect();
     await settle();
     await settle();
@@ -441,7 +481,7 @@ try {
     // An honest server as far as it goes: one group, its commits in order.
     ws.rooms = new Map(heads);
     ws.answers = (f) => {
-      if (f.t === 'mls_hello') ws.deliver({ t: 'mls_ready', devices: [], channels: [...ws.rooms].map(([channel, epoch]) => ({ channel, generation: 1, epoch })) });
+      if (f.t === 'mls_hello') ws.deliver({ t: 'mls_ready', devices, channels: [...ws.rooms].map(([channel, epoch]) => ({ channel, generation: 1, epoch, mark: OTHER })) });
       if (f.t === 'history' && ws.empty) ws.deliver({ t: 'history', channel: f.channel, messages: [], more: false });
       if (f.t === 'mls_commit' && ws.rooms.get(f.channel) === f.epoch && !ws.holds) {
         ws.rooms.set(f.channel, f.epoch + 1);
@@ -480,7 +520,7 @@ try {
     c.ws.rooms.set(id, 0);
     c.ws.empty = true;
     c.ws.deliver({ t: 'channel', channel: row(id, 'plans') });
-    c.ws.deliver({ t: 'mls_state', channel: id, generation: 1, epoch: 0 });
+    c.ws.deliver({ t: 'mls_state', channel: id, generation: 1, epoch: 0, mark: await markOf(c.conn.enc, id) });
     c.ws.deliver({ t: 'acted', id: act.id });
     await until('open', () => c.conn.enc.status(id)?.is === 'open');
     return { ...c, id, act };
@@ -614,7 +654,7 @@ try {
       const first = await until('sent', () => sends(c.ws)[0]);
       assert.equal(readOuter(first.meta).at.epoch, 1);
       // Too late, it says: and there is another key a moment later.
-      c.ws.deliver({ t: 'mls_stale', channel: c.id, generation: 1, epoch: 1 });
+      c.ws.deliver({ t: 'mls_stale', channel: c.id, generation: 1, epoch: 1, mark: await markOf(c.conn.enc, c.id) });
       c.ws.deliver({ t: 'error', code: 'mls_stale', message: '', ref: first.id });
       await settle(50);
       assert.ok(log(c, c.id)[0].pending && log(c, c.id)[0].waits && !log(c, c.id)[0].failed);
@@ -654,7 +694,7 @@ try {
       const twin = { kept: new Map(drive.kept), read: async () => [...twin.kept], write: async (puts) => puts.forEach(([k, x]) => (x === null ? twin.kept.delete(k) : twin.kept.set(k, x))) };
       const desk = new Desk(() => new MlsModule(wasm, signs(secretOf(2))), { server: SERVER.pub, user: ME.pub, kind: 'web' }, twin, () => {});
       await desk.start();
-      await desk.frame({ t: 'mls_ready', devices: [], channels: [{ channel: c.id, generation: 1, epoch: 1 }] });
+      await desk.frame({ t: 'mls_ready', devices: [], channels: [{ channel: c.id, generation: 1, epoch: 0, mark: await markOf(c.conn.enc, c.id) }] });
       await desk.frame({ ...commit, info: undefined });
       const id = newId();
       const { sealed: wire } = await desk.ask({ f: 'seal', channel: c.id, what: 'message', id, meta: null, text: 'first under the new key' });
@@ -838,6 +878,69 @@ try {
     lists([waits]);
     await assert.rejects(done);
     assert.ok(!sends(c.ws, 'act').some((f) => JSON.parse(f.act).k === 'acl_set'));
+  });
+  await check('a device that is one of two becomes a new one by itself, once a day, and after that by its person alone', async () => {
+    const c = await made();
+    const seen = new Set();
+    const devices = [];
+    const hellos = (ws) => sends(ws, 'mls_hello').map((f) => f.key);
+    const twin = async () => {
+      copied = true;
+      // It may be over before there is an answer.
+      c.conn.enc.ask({ f: 'tick' }).catch(() => {});
+      await until('it is heard of', () => !copied);
+    };
+    /** Connects again, as it has to by itself, and gives back which device it is then. */
+    const back = async (ws = c.ws) => {
+      await until('the connection is let go of', () => c.conn.ws !== ws);
+      // Those it was are listed still, and one nobody signed.
+      for (const d of sends(ws, 'mls_device')) devices.push({ user: ME.pub, key: d.key, kind: d.kind, ts: d.ts, sig: d.sig });
+      const fake = { user: ME.pub, key: 'f'.repeat(64), kind: 'web', ts: 1, sig: '0'.repeat(128) };
+      c.ws = await letIn(c.conn, { ready: { channels: [row(c.id, 'plans')] }, heads: [[c.id, c.ws.rooms.get(c.id)]], devices: [...devices, fake] });
+      const key = await until('it says which device it is', () => hellos(c.ws)[0]);
+      assert.ok(!seen.has(key), 'a new one');
+      seen.add(key);
+      assert.equal(c.conn.deviceOut, null);
+      await settle(20);
+      assert.ok(devices.length);
+      assert.deepEqual(c.conn.enc.fresh, [], 'it is no news to its own person');
+      assert.deepEqual(c.conn.enc.missing, {});
+    };
+    const stands = () => standing(c.conn, c.id);
+    try {
+      seen.add(hellos(c.ws)[0]);
+      await twin();
+      assert.ok(!sends(c.ws, 'mls_get').length, 'nothing more is sent');
+      await back();
+      assert.ok(drive.kept.has(`keys/${c.id}`), 'what it could read is kept');
+      // Again within the day: it stops, and says so.
+      await twin();
+      await until('it says so', () => c.conn.deviceOut === 'removed');
+      assert.equal(stands().is, 'off');
+      assert.ok(!sends(c.ws, 'mls_get').length);
+      const kept = drive.kept.get('device');
+      assert.ok(kept);
+      // Loaded again it is no other: it still says nothing to the server.
+      c.ws.drop();
+      c.ws = await letIn(c.conn, { ready: { channels: [row(c.id, 'plans')] }, heads: [[c.id, 0]] });
+      await until('it says so again', () => c.conn.deviceOut === 'removed');
+      await settle(50);
+      assert.deepEqual(c.ws.sent.filter((f) => f.t.startsWith('mls_')), []);
+      assert.deepEqual(c.conn.enc.missing, {});
+      // The button.
+      c.conn.addDevice();
+      await back();
+      // That is no new day.
+      await twin();
+      await until('it says so', () => c.conn.deviceOut === 'removed');
+      c.conn.addDevice();
+      await back();
+      clock(now() + DAY + 60_000);
+      await twin();
+      await back();
+    } finally {
+      Date.now = now;
+    }
   });
   await check('forgotten is forgotten, on the disk too', async () => {
     const c = await made();

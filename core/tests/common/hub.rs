@@ -4,7 +4,7 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -21,6 +21,20 @@ use tokio_tungstenite::tungstenite::Message as Ws;
 pub fn now() -> i64 {
     let since = std::time::UNIX_EPOCH.elapsed().unwrap();
     since.as_millis() as i64
+}
+
+/// All that is in a folder, in place of what was in the other.
+pub fn copy(from: &Path, to: &Path) {
+    let _ = std::fs::remove_dir_all(to);
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        match entry.file_type().unwrap().is_dir() {
+            true => copy(&entry.path(), &to),
+            false => drop(std::fs::copy(entry.path(), to).unwrap()),
+        }
+    }
 }
 
 struct Line {
@@ -608,15 +622,23 @@ impl Person {
         self.session.as_ref().unwrap()
     }
 
+    /// The program ends, and lets go of its folder.
+    pub async fn stop(&mut self) {
+        drop(self.session.take());
+        // The folder is free once the task of the session is over.
+        drop(std::mem::replace(
+            &mut self.devices,
+            Devices::new("native", "", None),
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
     /// The connection ends, and another one begins. `crash`: the program did
     /// as well, and knows what is on its disk and nothing else.
     pub async fn again(&mut self, server: &Shared, crash: bool) {
         drop(self.session.take());
         if crash {
-            // The folder is free once the task of the session is over.
-            let old = std::mem::replace(&mut self.devices, Devices::new("native", "", None));
-            drop(old);
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            self.stop().await;
             self.devices = Devices::new("native", &self.dir, Some([7; 32]));
         }
         let options = server.options(&self.devices);

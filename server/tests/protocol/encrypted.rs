@@ -302,7 +302,7 @@ async fn agree(devs: &mut [&mut Dev], channel: &str) {
 /// What the server holds of a channel's group: generation, epoch and the
 /// people in it.
 fn group(app: &App, channel: &str) -> ((u32, u64), BTreeSet<String>) {
-    let at = app.db.mls_at(channel).unwrap().unwrap();
+    let (at, _) = app.db.mls_at(channel).unwrap().unwrap();
     let leaves = app.db.mls_leaves(channel).unwrap();
     let people = leaves.into_iter().map(|l| l.user).collect();
     ((at.generation, at.epoch), people)
@@ -1754,7 +1754,7 @@ async fn devices_and_budgets_have_an_end() {
     let more = |n: u32| {
         db.execute(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
-             INSERT INTO mls_groups SELECT printf('%032x', i), 1, 0, x'00', x'00', 0 FROM n",
+             INSERT INTO mls_groups SELECT printf('%032x', i), 1, 0, '', x'00', x'00', 0 FROM n",
             [n],
         )
         .unwrap();
@@ -2079,4 +2079,62 @@ async fn commits_nobody_asked_for_have_an_end() {
         app.db.mls_leaves(&channel).unwrap().len() == 2
     })
     .await;
+}
+
+/// A server was set back and went on with who was behind: its group has the
+/// number another device stands at, and is another group. By its mark that
+/// device sees it, and writes nothing nobody could read.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_number_of_another_group() {
+    let (server, app, channel, mut devs) = room(&["Mia"]).await;
+    let (backup, mia_then) = (copied(&server), devs[1].store.clone());
+    let names = [devs[0].c.id.clone(), devs[1].c.id.clone()];
+    {
+        let [olivia, mia] = &mut devs[..] else {
+            unreachable!()
+        };
+        let out = olivia
+            .machine
+            .name_keepers(&channel, &names, now())
+            .unwrap();
+        olivia.done(out).await;
+        until(&mut [olivia, mia], "a keeper more", |_| {
+            group(&app, &channel).0 == (1, 2)
+        })
+        .await;
+        agree(&mut [olivia, mia], &channel).await;
+    }
+    let ahead = app.db.mls_at(&channel).unwrap().unwrap();
+
+    // Mia has not heard of it, and a new device of hers makes another 2.
+    let (second, app) = watched(Some(backup), &[TRIAL]).await;
+    let mut mia = back(&second, &devs[1].c.key, mia_then).await;
+    let mut new = back(&second, &devs[1].c.key, BTreeMap::new()).await;
+    until(&mut [&mut mia, &mut new], "another 2", |_| {
+        group(&app, &channel).0 == (1, 2)
+    })
+    .await;
+    agree(&mut [&mut mia, &mut new], &channel).await;
+    let behind = app.db.mls_at(&channel).unwrap().unwrap();
+    assert_eq!(ahead.0, behind.0);
+    assert!(ahead.1 != behind.1 && behind.1.len() == 32);
+
+    let olivia = devs.swap_remove(0);
+    let mut olivia = back(&second, &olivia.c.key, olivia.store).await;
+    settle(&mut [&mut olivia]).await;
+    let heads = olivia.took("mls_ready");
+    assert_eq!(heads[0]["channels"][0]["mark"], behind.1.as_str());
+    assert_eq!(
+        olivia.status(&channel),
+        Some(Status::Broken { why: Why::Split })
+    );
+    assert!(olivia.write(&channel, "to nobody").await.is_err());
+    // What is refused says the mark as well.
+    let junk = json!({"t": "mls_commit", "channel": channel, "generation": 1, "epoch": 0,
+        "commit": "AAAA", "info": "AAAA"});
+    olivia.c.send(junk).await;
+    assert_eq!(
+        olivia.c.recv_t("mls_stale").await["mark"],
+        behind.1.as_str()
+    );
 }

@@ -77,12 +77,12 @@ fn opened(state: &State) -> Reply<(Vec<u8>, Vec<u8>)> {
     Ok((bytes(&state.info, MAX_INFO)?, bytes(&state.tree, MAX_TREE)?))
 }
 
-/// Who is in a group that begins, if that is `device` alone.
-fn alone(group: &Outside, device: &Statement) -> Result<Roster, Error> {
+/// Who is in a group that begins, if that is `device` alone, and its mark.
+fn alone(group: &Outside, device: &Statement) -> Result<(Roster, String), Error> {
     let roster = group.roster().ok_or(Error::Invalid)?;
     let mine = roster.devices.values().all(|d| d == device);
     match mine && group.is_founded_by(&device.user) {
-        true => Ok(roster),
+        true => Ok((roster, group.mark()?)),
         false => Err(Error::Invalid),
     }
 }
@@ -652,7 +652,7 @@ impl Conn {
         self.limit(&self.budgets.mls_commits)?;
         let (info, tree) = opened(state)?;
         let server = app.key.id();
-        let roster = guarded(|| {
+        let (roster, mark) = guarded(|| {
             if Founding::hash(state)? != *hash {
                 return Err(Error::Invalid);
             }
@@ -671,7 +671,7 @@ impl Conn {
         let made = self.commit(audit, |tx| {
             db::insert_channel(tx, id, &name, ChannelKind::Text)?;
             db::mls::set_list(tx, id, &[me.id.clone()].into(), audit.id)?;
-            db::mls::found(tx, id, begins, (&info, &tree), &roster)
+            db::mls::found(tx, id, (begins, &mark), (&info, &tree), &roster)
         })?;
         if made.is_some() {
             let seers = app.seers(id).unwrap_or_default();
@@ -697,7 +697,7 @@ impl Conn {
         let group = app.db.mls_group(channel)?;
         let group = group.ok_or_else(|| Reject::not_found("Channel"))?;
         if group.at != from {
-            self.mls_stale(channel, group.at);
+            self.mls_stale(channel, group.at, group.mark);
             return Ok(());
         }
         self.limit(&self.budgets.mls_commits)?;
@@ -717,7 +717,7 @@ impl Conn {
         let now = db::now_ms();
         // shortcut: the group is read anew for each commit, 25 ms at 200
         // devices; keep it in memory once groups that size are common.
-        let (change, roster, tree) = guarded(|| {
+        let (change, roster, tree, mark) = guarded(|| {
             let crypto = RustCrypto::default();
             let place = Place::new(server, channel, from.generation)?;
             let state = State {
@@ -735,7 +735,12 @@ impl Conn {
             if tree.len() > MAX_TREE {
                 return Err(Error::Refused(rules::Refused::Bounds));
             }
-            Ok((change, next.roster().ok_or(Error::Invalid)?, tree))
+            Ok((
+                change,
+                next.roster().ok_or(Error::Invalid)?,
+                tree,
+                next.mark()?,
+            ))
         })?;
         if change.by != device {
             return Err(Reject::bad("Another device made that commit."));
@@ -768,6 +773,7 @@ impl Conn {
             commit: &commit,
             info: &info,
             tree: &tree,
+            mark: &mark,
             roster: &roster,
             added: change.added.iter().map(|d| d.key.as_str()).collect(),
             welcome: welcome.as_deref(),
@@ -940,7 +946,7 @@ impl Conn {
         self.mls_channel(me, channel)?;
         let device = self.mls_here()?;
         let over = app.db.mls_at(channel)?;
-        let over = over.ok_or_else(|| Reject::not_found("Channel"))?;
+        let (over, _) = over.ok_or_else(|| Reject::not_found("Channel"))?;
         active(me)?;
         if !self.keeps(me, channel)? {
             return Err(Reject::new("forbidden", "Only a keeper begins it anew."));
@@ -959,7 +965,7 @@ impl Conn {
         self.mls_may_list(me, true, &old, &new)?;
         let (info, tree) = opened(&restart.state)?;
         let server = app.key.id();
-        let roster = guarded(|| {
+        let (roster, mark) = guarded(|| {
             let group = Founding::check(&RustCrypto::default(), server, channel, &restart)?;
             alone(&group, &device)
         })?;
@@ -977,7 +983,7 @@ impl Conn {
             if let Some(act) = &act {
                 db::mls::set_list(tx, channel, &new, &act.id)?;
             }
-            db::mls::restart(tx, channel, over, (&info, &tree), &restart, &roster)?;
+            db::mls::restart(tx, channel, over, (&info, &tree), &restart, &roster, &mark)?;
             self.mls_log_keepers(tx, channel, named.as_deref())
         };
         self.mls_write(me, channel, act.as_ref(), apply)?;
@@ -1023,11 +1029,12 @@ impl Conn {
 
     // ------------------------------------------------------------ messages
 
-    fn mls_stale(&self, channel: &str, at: At) {
+    fn mls_stale(&self, channel: &str, at: At, mark: String) {
         self.tell(Frame::MlsStale {
             channel: channel.to_owned(),
             generation: at.generation,
             epoch: at.epoch,
+            mark,
         });
     }
 
@@ -1036,12 +1043,12 @@ impl Conn {
     fn mls_current(&self, channel: &str, outer: &Outer) -> Reply {
         let db = &self.app.db;
         let at = db.mls_at(channel)?;
-        let at = at.ok_or_else(|| Reject::not_found("Channel"))?;
+        let (at, mark) = at.ok_or_else(|| Reject::not_found("Channel"))?;
         if !db.mls_leaves(channel)?.iter().any(|l| l.user == self.user) {
             return Err(Reject::bad("You have no device in this channel yet."));
         }
         if outer.at != at || !db.mls_due(channel)?.is_empty() {
-            self.mls_stale(channel, at);
+            self.mls_stale(channel, at, mark);
             return Err(Reject::new(
                 "mls_stale",
                 "The keys have changed, or are about to. Seal it again.",

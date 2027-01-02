@@ -136,6 +136,7 @@ enum Ask<'a> {
     },
     Accept {
         channel: &'a str,
+        shown: Vec<String>,
         now: i64,
     },
     Refused {
@@ -251,7 +252,11 @@ fn answer(ask: Ask<'_>) -> Result<Value, Error> {
             act,
             now,
         } => value(machine.restart(channel, &but, act, now)?),
-        Ask::Accept { channel, now } => value(machine.accept(channel, now)),
+        Ask::Accept {
+            channel,
+            shown,
+            now,
+        } => value(machine.accept(channel, &shown, now)?),
         Ask::Refused { channel, now } => value(machine.refused(channel, now)),
         Ask::Forget { channel, now } => value(machine.forget(channel, now)),
         Ask::Ended { channel, now } => value(machine.ended(channel, now)),
@@ -285,6 +290,7 @@ fn answer(ask: Ask<'_>) -> Result<Value, Error> {
                 "devices": roster.devices.into_values().collect::<Vec<_>>(),
                 "keepers": roster.keepers,
                 "code": code,
+                "mark": machine.mark(channel),
             }),
         }),
         Ask::ReadsFrom { channel } => value(machine.reads_from(channel)),

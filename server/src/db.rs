@@ -380,6 +380,7 @@ CREATE TABLE mls_groups (
     channel    TEXT PRIMARY KEY,
     generation INTEGER NOT NULL,
     epoch      INTEGER NOT NULL,
+    mark       TEXT NOT NULL,
     info       BLOB NOT NULL,
     tree       BLOB NOT NULL,
     since      INTEGER NOT NULL
@@ -3167,12 +3168,14 @@ fn migrate(conn: &mut Connection, path: Option<&Path>, migrations: &[&str]) -> R
     let version = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? as usize;
     let latest = migrations.len();
     // The trial servers of 1 January 2027 called another schema 21 than the
-    // one that was released under that number.
-    let trial = "SELECT 1 FROM sqlite_master WHERE name = 'mls_devices'";
-    if version == 21 && conn.prepare(trial)?.exists([])? {
+    // one that was released under that number, and those of the day after
+    // knew no mark of a group.
+    let trial = "SELECT 1 FROM sqlite_master WHERE name = 'mls_groups'
+                 AND (?1 = 21 OR sql NOT LIKE '%mark%')";
+    if conn.prepare(trial)?.exists([version as i64])? {
         anyhow::bail!(
             "this database was made by an early trial of encrypted channels, and no released \
-             Schatter reads it. Restore the copy from before (schatter.db.pre-v21), or start \
+             Schatter reads it. Restore the copy from before (schatter.db.pre-v{version}), or start \
              with a new data directory."
         );
     }
@@ -4008,6 +4011,16 @@ mod tests {
         migrate(&mut conn, None, &early).unwrap();
         drop(conn);
         let refused = Db::open(&trial).err().unwrap().to_string();
+        assert!(refused.contains("early trial"), "{refused}");
+        // And its 22, before a group had a mark.
+        let day_after = dir.join("day-after.db");
+        let mut conn = Connection::open(&day_after).unwrap();
+        let unmarked = MIGRATIONS[21].replace("mark       TEXT NOT NULL,", "");
+        let mut early = MIGRATIONS[..21].to_vec();
+        early.push(&unmarked);
+        migrate(&mut conn, None, &early).unwrap();
+        drop(conn);
+        let refused = Db::open(&day_after).err().unwrap().to_string();
         assert!(refused.contains("early trial"), "{refused}");
         let conn = Connection::open(&trial).unwrap();
         assert_eq!(
