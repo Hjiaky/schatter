@@ -6,7 +6,10 @@
 // as speech and the browser's noise suppression leaves it in. So the gate asks
 // a small voice detector (RNNoise, a neural network made for exactly this) how
 // likely each 10 ms of sound is a voice, and opens only for a voice that is
-// also above the threshold. The sound itself passes through untouched.
+// also above the threshold and not much quieter than the person is. What passes is
+// raised to an even level afterwards, and only there: a browser's own automatic
+// gain comes before the gate, and lifts a voice from three rooms away to the level
+// of one's own, so that no threshold can tell them apart.
 //
 // ponytail: the detector hears what the browser made of the microphone, and
 // Chromium's noise suppression makes typing look more like a voice than it is
@@ -62,6 +65,46 @@ const TRIAL_FRAMES = 15;
  * quiet ones.
  */
 const DETECTOR_GAIN = 0.25;
+
+/**
+ * How loud the person is, learnt from the voice it hears. What is NEAR_DB quieter is somebody
+ * further away, or a smacking of lips, and opens nothing even above the threshold; a person with a
+ * quiet microphone is heard down to SOFT_DB under their own level. That moves the threshold by so
+ * much up and down at most. The rule and its numbers are those of the native client's gate
+ * (native/crates/gate/src/lib.rs, which says more about each) but for the way down: only here was
+ * such a microphone heard before, by the browser's gain.
+ */
+const NEAR_DB = 16;
+const SOFT_DB = 10;
+const RAISED_MOST_DB = 15;
+const LOWERED_MOST_DB = 8;
+/** A voice is counted down to this far under the threshold. */
+const FAINT_DB = 15;
+/** Frames of voice after which its mean is how loud the person is: 1 s, longer than a cough. */
+const OWN_FRAMES = 100;
+/** How fast that follows them then, in dB for each frame of voice, up and down. */
+const OWN_UP_DB = 0.1;
+const OWN_DOWN_DB = 0.01;
+/**
+ * It is forgotten once so many frames of voice were kept out, or 200 fewer if it was
+ * learnt just now: that may be the person, who leant back or only laughed before. A frame of voice
+ * that was loud enough takes OUT_LOUD off that, one without a voice OUT_FADE.
+ */
+const OUT_FORGET = 300;
+const OUT_LEARNT = 200;
+const OUT_LOUD = 2;
+const OUT_FADE = 0.125;
+/**
+ * The level control: what 10 ms of a sure voice are brought to (dBFS), the least and most gain,
+ * how fast it moves (dB a frame), how sure a voice has to be, and the highest peak let out.
+ */
+const LEVEL_TARGET_DB = -24;
+const LEVEL_MIN_DB = -10;
+const LEVEL_MAX_DB = 20;
+const LEVEL_UP_DB = 0.06;
+const LEVEL_DOWN_DB = 0.1;
+const LEVEL_SURE = 0.7;
+const PEAK = 0.891;
 
 /**
  * RNNoise, used only for its verdict "how likely is this a voice". `bytes` is
@@ -127,6 +170,19 @@ export class Gate {
     this.hold = 0.3;
     /** `gate`: pass sound only while speech is detected. `open`: pass everything. `closed`: pass nothing. */
     this.mode = 'gate';
+    /** Whether what passes is raised to an even level. Needs the detector. */
+    this.level = true;
+    this.levelDb = 0;
+    /** The factor last applied, with the limiter. */
+    this.applied = 1;
+    /** By how much a quiet microphone may lower the threshold. */
+    this.lowered = LOWERED_MOST_DB;
+    /** How loud the person is (dBFS), once known; until then the frames of voice heard and the sum of their levels. */
+    this.own = null;
+    this.heardFor = 0;
+    this.heardDb = 0;
+    /** Frames of voice kept out since. */
+    this.keptOut = 0;
     /** Speech is detected right now, whatever the mode. */
     this.open = false;
     this.db = SILENT_DB;
@@ -138,7 +194,7 @@ export class Gate {
     this.silent = 0;
     this.sounding = 0;
     this.steady = false;
-    this.level = SILENT_DB;
+    this.lastDb = SILENT_DB;
     /** Frames left of an opening on trial. */
     this.trial = 0;
     this.gain = 0;
@@ -159,7 +215,38 @@ export class Gate {
 
   /** Whether sound at `db` is above the threshold; an open gate is content with a little less. */
   loud(db) {
-    return db >= this.threshold - (this.open ? HYSTERESIS_DB : 0);
+    return db >= this.floor() - (this.open ? HYSTERESIS_DB : 0);
+  }
+
+  /** The level that opens the gate now: the threshold, moved by what is known of the person. */
+  floor() {
+    const chosen = this.threshold;
+    if (this.own === null) return chosen;
+    const wanted = Math.max(Math.min(chosen, this.own - SOFT_DB), this.own - NEAR_DB);
+    return Math.min(chosen + RAISED_MOST_DB, Math.max(chosen - this.lowered, wanted));
+  }
+
+  /** A frame at `db`, a `voice` or not, `loud` enough or not. */
+  learn(db, voice, loud) {
+    if (!voice) {
+      this.keptOut = Math.max(0, this.keptOut - OUT_FADE);
+    } else if (this.own !== null && loud) {
+      this.own += Math.min(OWN_UP_DB, Math.max(-OWN_DOWN_DB, db - this.own));
+      this.keptOut = Math.max(0, this.keptOut - OUT_LOUD);
+    } else if (db < this.threshold - FAINT_DB) {
+      // Too quiet to be anybody at this microphone.
+    } else if (this.own !== null) {
+      if (++this.keptOut >= OUT_FORGET) {
+        this.own = null;
+        this.keptOut = 0;
+      }
+    } else {
+      this.heardDb += db;
+      if (++this.heardFor < OWN_FRAMES) return;
+      this.own = this.heardDb / this.heardFor;
+      this.heardFor = this.heardDb = 0;
+      this.keptOut = OUT_LEARNT;
+    }
   }
 
   /** `seconds` of sound that is speech or is not: open, stay open or close. */
@@ -175,8 +262,12 @@ export class Gate {
 
   /** One frame of the detector at `db`, a voice with probability `voice`. */
   frameHeard(db, voice) {
+    const floor = this.floor();
     const loud = this.loud(db);
     const sure = loud && voice >= VOICE_SURE;
+    // Muted, one talks to somebody else, and not as loud.
+    const learns = this.mode !== 'closed';
+    if (learns) this.learn(db, voice >= VOICE_SURE, loud);
     if (loud && voice >= VOICE_MAYBE) {
       this.run++;
       this.sure ||= sure;
@@ -186,16 +277,16 @@ export class Gate {
     }
     const speech = this.open ? sure : this.run >= 2 && this.sure;
 
-    if (db < this.threshold) {
+    if (db < floor) {
       this.silent++;
       this.sounding = 0;
     } else {
       if (this.sounding === 0) this.steady = this.silent >= TRIAL_QUIET_FRAMES;
-      else if (db < this.level - TRIAL_FALL_DB) this.steady = false;
+      else if (db < this.lastDb - TRIAL_FALL_DB) this.steady = false;
       this.sounding++;
       this.silent = 0;
     }
-    this.level = db;
+    this.lastDb = db;
 
     if (this.trial > 0 && !speech) {
       // Still on trial; without a voice it ends when the time is up or the sound is over.
@@ -210,6 +301,12 @@ export class Gate {
     } else {
       this.trial = 0;
       this.heard(speech, FRAME / DETECTOR_RATE);
+    }
+
+    // It learns only from what is surely the voice that is sent.
+    if (learns && this.open && this.trial === 0 && voice >= LEVEL_SURE) {
+      const step = Math.min(LEVEL_UP_DB, Math.max(-LEVEL_DOWN_DB, LEVEL_TARGET_DB - db - this.levelDb));
+      this.levelDb = Math.min(LEVEL_MAX_DB, Math.max(LEVEL_MIN_DB, this.levelDb + step));
     }
   }
 
@@ -249,14 +346,25 @@ export class Gate {
     const delay = this.delay;
     let gain = this.gain;
     let pos = this.pos;
+    // The look-ahead holds what comes out next, so a peak is seen before it arrives.
+    let level = this.level && this.detector ? 10 ** (this.levelDb / 20) : 1;
+    if (level > 1) {
+      let peak = 0;
+      for (let i = 0; i < delay.length; i++) peak = Math.max(peak, Math.abs(delay[i]));
+      if (input) for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(input[i]));
+      if (peak * level > PEAK) level = Math.max(1, PEAK / peak);
+    }
+    const from = this.applied;
+    const step = (level - from) / n;
     for (let i = 0; i < n; i++) {
       if (gain < target) gain = Math.min(target, gain + up);
       else if (gain > target) gain = Math.max(target, gain - down);
       const delayed = delay[pos];
       delay[pos] = input ? input[i] : 0;
       pos = (pos + 1) % delay.length;
-      output[i] = delayed * gain;
+      output[i] = delayed * gain * (from + step * (i + 1));
     }
+    this.applied = level;
     this.gain = gain;
     this.pos = pos;
   }
@@ -282,9 +390,10 @@ if (typeof registerProcessor === 'function') {
       this.blocks = 0;
       this.peak = SILENT_DB;
       this.port.onmessage = (e) => {
-        const { threshold, hold, mode } = e.data;
+        const { threshold, hold, mode, level } = e.data;
         if (Number.isFinite(threshold)) this.gate.threshold = threshold;
         if (Number.isFinite(hold)) this.gate.hold = hold;
+        if (typeof level === 'boolean') this.gate.level = level;
         if (mode === 'gate' || mode === 'open' || mode === 'closed') this.gate.mode = mode;
       };
     }

@@ -239,6 +239,10 @@ export class Voice {
    * the code loads is only known once a microphone was opened.
    */
   noGate = $state(typeof AudioWorkletNode === 'undefined');
+  /** The gate that ran last had no voice detector: it raises nothing then. */
+  private noDetector = false;
+  /** Whether the microphone was fetched with the browser's own gain. */
+  private gainAsked = false;
   /** The microphone runs for the test in the settings, outside a call. */
   testing = $state(false);
   /** We play our own outgoing sound back to ourselves. */
@@ -841,8 +845,11 @@ export class Voice {
 
   /** Re-acquire the microphone after device / processing settings changed. */
   async refreshInput(): Promise<void> {
-    this.applyGate();
+    // Without a microphone nothing is asked for: one being fetched for a call is still without this.
     if (!this.stream) return;
+    // Before the gate, which fetches the microphone itself where this is not what it finds.
+    this.gainAsked = this.browserGain;
+    this.applyGate();
     const gen = this.gen;
     // Two changes in a row each fetch the microphone, and the fetches may come back in either
     // order. Each reads the settings when it starts, so only the last one started is taken:
@@ -885,11 +892,14 @@ export class Voice {
    */
   private watchMic(stream: MediaStream): void {
     for (const track of stream.getAudioTracks()) {
-      track.addEventListener('ended', () => {
+      const ended = () => {
         if (this.stream !== stream) return;
         this.notice = t('voice.mic.lost');
         void this.refreshInput();
-      });
+      };
+      track.addEventListener('ended', ended);
+      // Gone already while it was being put in: that was said to nobody.
+      if (track.readyState === 'ended') ended();
     }
   }
 
@@ -1051,6 +1061,7 @@ export class Voice {
   applyGate(): void {
     const mic = this.mic;
     if (!mic) return;
+    if (this.gainAsked !== this.browserGain) void this.refreshInput();
     const s = this.settings.data;
     // Mute and push-to-talk switch the track itself off: that holds whatever the gate does.
     // While the soundboard plays the track has to stay on, so then the gate is shut instead.
@@ -1060,6 +1071,8 @@ export class Voice {
       mode: !talking ? 'closed' : s.mode === 'vad' ? 'gate' : 'open',
       threshold: s.gateThreshold,
       hold: s.gateHold / 1000,
+      // Not both: until a microphone without the browser's gain is there, that one goes on.
+      level: s.autoGainControl && !this.stream?.getAudioTracks()[0]?.getSettings().autoGainControl,
     });
   }
 
@@ -1474,26 +1487,41 @@ export class Voice {
     }
   }
 
+  /**
+   * Whether the browser is to raise a quiet voice. Not where the gate decides who is heard: it has
+   * to judge how loud a voice is, and the browser would raise one in the next room before it can.
+   * The gate raises what it lets through itself (gate-worklet.js), if it has a voice detector.
+   */
+  private get browserGain(): boolean {
+    const s = this.settings.data;
+    return s.autoGainControl && (s.mode !== 'vad' || this.noGate || this.noDetector);
+  }
+
   private async acquire(): Promise<MediaStream> {
     const s = this.settings.data;
-    const base: MediaTrackConstraints = {
-      echoCancellation: s.echoCancellation,
-      noiseSuppression: s.noiseSuppression,
-      autoGainControl: s.autoGainControl,
-      channelCount: 1,
+    this.gainAsked = this.browserGain;
+    // While a microphone runs, Chromium hands out the same one again with the processing it has,
+    // whatever is asked for, unless it is told that nothing else will do.
+    const processed = (must: boolean): MediaTrackConstraints => {
+      const as = (on: boolean) => (must ? { exact: on } : on);
+      return {
+        echoCancellation: as(s.echoCancellation),
+        noiseSuppression: as(s.noiseSuppression),
+        autoGainControl: as(this.gainAsked),
+        channelCount: 1,
+      };
     };
-    if (s.inputDevice) {
+    const ways = this.stream ? [processed(true), processed(false)] : [processed(false)];
+    // The saved device may be gone: then the default one.
+    const tries = s.inputDevice ? [...ways.map((way) => ({ ...way, deviceId: { exact: s.inputDevice } })), ...ways] : ways;
+    for (let n = 0; ; n++) {
       try {
-        return await navigator.mediaDevices.getUserMedia({
-          audio: { ...base, deviceId: { exact: s.inputDevice } },
-        });
+        return await navigator.mediaDevices.getUserMedia({ audio: tries[n] });
       } catch (err) {
         const name = (err as { name?: string })?.name;
-        if (name !== 'OverconstrainedError' && name !== 'NotFoundError') throw err;
-        // The saved device is gone: fall back to the default one.
+        if ((name !== 'OverconstrainedError' && name !== 'NotFoundError') || n === tries.length - 1) throw err;
       }
     }
-    return navigator.mediaDevices.getUserMedia({ audio: base });
   }
 
   /** What asks again for all that is watched now. */
@@ -2019,6 +2047,9 @@ export class Voice {
         this.micLevel = e.data.db;
         this.micOpen = e.data.open;
         this.micVoice = e.data.voice;
+        if (this.noDetector === !e.data.voice) return;
+        this.noDetector = !e.data.voice;
+        this.applyGate();
       };
       this.noGate = false;
       return { out: dest.stream.getAudioTracks()[0], outStream: dest.stream, node, source, dest };

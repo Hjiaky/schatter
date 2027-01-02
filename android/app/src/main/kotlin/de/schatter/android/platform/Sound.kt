@@ -6,18 +6,22 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioRouting
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.util.Log
 import androidx.core.content.ContextCompat
 import de.schatter.android.core.Native
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /** Samples in 20 ms of one channel at 48 kHz: what goes through the door at once (`FRAME` in android/rust/src/voice.rs). */
@@ -28,17 +32,20 @@ private const val RATE = 48_000
 interface SoundDoor {
     /** 20 ms of the microphone, one channel. */
     fun mic(samples: FloatArray)
+    /** What comes from now on is another microphone. */
+    fun newMic()
     /** Fills [out], 20 ms of two channels, with what is to be heard now. */
     fun speaker(out: FloatArray)
 }
 
 object NativeSound : SoundDoor {
     override fun mic(samples: FloatArray) = Native.mic(samples)
+    override fun newMic() = Native.newMic()
     override fun speaker(out: FloatArray) = Native.speaker(out)
 }
 
 /** What the phone itself does to the microphone (the settings of the same names). */
-data class MicSettings(val echo: Boolean = true, val noise: Boolean = true, val gain: Boolean = true)
+data class MicSettings(val echo: Boolean = true, val noise: Boolean = true)
 
 /** A recorder or a player that is open. */
 internal interface Line {
@@ -140,6 +147,9 @@ class Sound(private val context: Context, private val door: SoundDoor = NativeSo
     private var recorder: Pump? = null
     private var player: Pump? = null
 
+    /** The microphone recorded last: a new [AudioRecord], as after an unmute, can be the same one. */
+    private val microphone = AtomicInteger()
+
     /** May change while it records. */
     @Volatile var settings = MicSettings()
 
@@ -184,6 +194,10 @@ class Sound(private val context: Context, private val door: SoundDoor = NativeSo
             .build()
         return opened(record::release) {
             if (record.state != AudioRecord.STATE_INITIALIZED) return@opened null
+            record.addOnRoutingChangedListener({ r: AudioRouting ->
+                val now = r.routedDevice?.id
+                if (now != null && microphone.getAndSet(now) != now) door.newMic()
+            }, Handler(Looper.getMainLooper()))
             record.startRecording()
             // Another app has it, one that may not share it.
             if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) null else Recorder(record) { settings }
@@ -240,7 +254,10 @@ internal inline fun whole(size: Int, step: (from: Int, left: Int) -> Int): Boole
 private class Recorder(private val record: AudioRecord, private val wanted: () -> MicSettings) : Line {
     private val echo = effect { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId) else null }
     private val noise = effect { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId) else null }
+    // Off, where the phone would do it by itself: it would raise a voice from the next room to the
+    // level of one's own before the gate hears it. The gate raises what it lets through.
     private val gain = effect { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(record.audioSessionId) else null }
+        .also { it?.turn(false) }
     private var set: MicSettings? = null
 
     /** Null where the phone has none, or says that it has and then does not give it. */
@@ -263,7 +280,6 @@ private class Recorder(private val record: AudioRecord, private val wanted: () -
         if (now != set) {
             echo?.turn(now.echo)
             noise?.turn(now.noise)
-            gain?.turn(now.gain)
             set = now
         }
         return whole(frame.size) { from, left -> record.read(frame, from, left, AudioRecord.READ_BLOCKING) }

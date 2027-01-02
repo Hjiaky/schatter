@@ -1553,6 +1553,10 @@ struct Worker {
     screen_volumes: BTreeMap<String, f32>,
     /// Whether the microphone is meant to be open; read by the capture.
     mic_on: Arc<AtomicBool>,
+    /// The device the microphone is, and whether the gate has yet to hear
+    /// that it is another one.
+    mic_name: String,
+    mic_new: Arc<AtomicBool>,
     /// The sound of the soundboard still to be sent, mono at 48 kHz.
     board: Arc<std::sync::Mutex<std::collections::VecDeque<f32>>>,
     /// Sounds of the soundboard decoded already, by file, newest last.
@@ -1744,6 +1748,8 @@ impl Worker {
             volumes: prefs.volumes,
             screen_volumes: prefs.screen_volumes,
             mic_on: Arc::new(AtomicBool::new(false)),
+            mic_name: String::new(),
+            mic_new: Arc::new(AtomicBool::new(false)),
             board: Default::default(),
             decoded: Vec::new(),
             players: player,
@@ -4660,6 +4666,7 @@ impl Worker {
         let settings = self.gate.clone();
         let speaking = self.speaking.clone();
         let mic_on = self.mic_on.clone();
+        let mic_new = self.mic_new.clone();
         let board_queue = self.board.clone();
         let board_volume = self.board_volume.clone();
         let mut gate = Gate::new(Settings::unpack(settings.load(Ordering::Relaxed)));
@@ -4702,6 +4709,9 @@ impl Worker {
                         let since = began.map_or(0, |b| now.duration_since(b).as_micros() as u64);
                         let frames = since / 20_000;
                         at = at.max(frames.saturating_mul(schatter_audio::FRAME as u64));
+                    }
+                    if mic_new.swap(false, Ordering::Relaxed) {
+                        gate.forget();
                     }
                     began.get_or_insert(now);
                     last = Some(now);
@@ -4825,12 +4835,19 @@ impl Worker {
     /// the system's default, and the person hears of that once. The call
     /// goes on through all of it, with the microphone's gate, encoder and
     /// clock as they are: a break in what is captured is a pause to the
-    /// others like any other.
+    /// others like any other. Only how loud the person is the gate learns
+    /// anew on another microphone.
     fn tend(&mut self) {
         let Some(devices) = self.call.as_ref().and_then(|c| c.devices.as_ref()) else {
             return;
         };
         let tended = devices.tend();
+        if let Status::Ok(name) = devices.input()
+            && name != self.mic_name
+        {
+            self.mic_name = name;
+            self.mic_new.store(true, Ordering::Relaxed);
+        }
         for told in &tended.told {
             self.trace(|| format!("devices {told:?}"));
             self.tell(Update::Notice(device_notice(told)));

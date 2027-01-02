@@ -128,6 +128,29 @@ const LEVEL_MAX_DB: f32 = 20.0;
 const LEVEL_UP_DB: f32 = 0.06;
 const LEVEL_DOWN_DB: f32 = 0.10;
 const LEVEL_SURE: f32 = 0.7;
+/// How loud the person is, learnt from what opened the gate: what is this
+/// much quieter is somebody further away, or a smacking of lips, and opens
+/// nothing even above the threshold.
+const NEAR_DB: f32 = 16.0;
+/// By how much that may raise the threshold at most.
+const RAISED_MOST_DB: f32 = 15.0;
+/// A voice is counted down to this far under the threshold.
+const FAINT_DB: f32 = 15.0;
+/// Ticks of voice after which its mean is how loud the person is: 1 s. A
+/// cough or a knock on the table is shorter.
+const OWN_TICKS: u32 = 100;
+/// How fast that follows them then, in dB per tick of voice, up and down.
+const OWN_UP_DB: f32 = 0.1;
+const OWN_DOWN_DB: f32 = 0.01;
+/// It is forgotten once this much voice was kept out, in ticks: 3 s, and
+/// only 1 s if it was learnt just now, maybe from a laugh.
+/// That may be the person, who leant back; whoever it is, nobody is louder.
+const OUT_FORGET: f32 = 300.0;
+const OUT_LEARNT: f32 = 200.0;
+/// What a tick of voice that was loud enough takes off that, and what one
+/// without a voice does: somebody next door now and then does not add up.
+const OUT_LOUD: f32 = 2.0;
+const OUT_FADE: f32 = 0.125;
 /// The highest peak let out: -1 dBFS.
 const PEAK: f32 = 0.891;
 
@@ -231,7 +254,6 @@ impl Settings {
         let voice = 0.85 - 0.06 * s;
         let stands = 8.5 - 0.5 * s;
         Thresholds {
-            floor_db: self.floor_db(),
             voice_open: voice,
             voice_keep: voice / 2.0,
             stands_open: stands,
@@ -253,7 +275,6 @@ impl Settings {
 /// through down to about 4 dB under the noise (A-weighted).
 #[derive(Debug, Clone, Copy)]
 struct Thresholds {
-    floor_db: f32,
     voice_open: f32,
     voice_keep: f32,
     stands_open: f32,
@@ -314,6 +335,13 @@ pub struct Gate {
     /// the limiter, as a factor.
     level_db: f32,
     applied: f32,
+    /// How loud the person is, in dBFS, once known; until then the ticks of
+    /// voice heard and the sum of their levels; and since then how much
+    /// voice was kept out, in ticks.
+    own_db: Option<f32>,
+    heard_for: u32,
+    heard_db: f32,
+    kept_out: f32,
     /// The frame that goes out, the gate's gain at each of its samples,
     /// and the detector's verdicts on its two ticks.
     out: [f32; FRAME],
@@ -350,6 +378,10 @@ impl Gate {
             gain: 0.0,
             level_db: 0.0,
             applied: 1.0,
+            own_db: None,
+            heard_for: 0,
+            heard_db: 0.0,
+            kept_out: 0.0,
             out: [0.0; FRAME],
             sent: false,
             gains: [0.0; FRAME],
@@ -370,7 +402,7 @@ impl Gate {
     /// Forgets the sound it holds and closes the gate, for after a gap in
     /// capture (muted, or a device that stalled): what it held is from
     /// before the gap and is not sent after it. What it learnt of the
-    /// noise and of the level stays.
+    /// noise, of the level and of the person stays.
     pub fn reset(&mut self) {
         self.ahead.fill(0.0);
         self.dry = [0.0; TICK];
@@ -383,6 +415,14 @@ impl Gate {
         self.sounding = 0;
         self.steady = false;
         self.gain = 0.0;
+    }
+
+    /// Forgets how loud the person is: for another microphone, or a new call.
+    pub fn forget(&mut self) {
+        self.own_db = None;
+        self.heard_for = 0;
+        self.heard_db = 0.0;
+        self.kept_out = 0.0;
     }
 
     /// Whether a voice is heard now (in either mode).
@@ -459,9 +499,11 @@ impl Gate {
     /// The gate's state after a tick.
     fn decide(&mut self, tick: &Evidence) {
         let t = self.settings.thresholds();
-        let loud = tick.db >= t.floor_db - if self.open { HYSTERESIS_DB } else { 0.0 };
+        let floor_db = self.floor_db();
+        let loud = tick.db >= floor_db - if self.open { HYSTERESIS_DB } else { 0.0 };
         let kept = tick.kept >= t.kept_db;
-        let sure = loud && kept && tick.voice >= t.voice_open && tick.stands >= t.stands_open;
+        let clear = kept && tick.voice >= t.voice_open && tick.stands >= t.stands_open;
+        let sure = loud && clear;
         let maybe = loud && kept && tick.voice >= t.voice_keep && tick.stands >= t.stands_keep;
 
         // A sound that starts out of quiet and holds its level could be the
@@ -469,7 +511,7 @@ impl Gate {
         // and by the time the vowel convinces it, the hiss has passed the
         // look-ahead. A key click does not hold its level; typing that
         // goes on does not start out of quiet.
-        let standing = tick.db >= t.floor_db && tick.stands >= t.stands_open + TRIAL_STANDS_DB;
+        let standing = tick.db >= floor_db && tick.stands >= t.stands_open + TRIAL_STANDS_DB;
         if standing {
             if self.sounding == 0 {
                 self.steady = self.still >= TRIAL_QUIET;
@@ -480,7 +522,7 @@ impl Gate {
         } else {
             self.sounding = 0;
         }
-        if tick.db < t.floor_db {
+        if tick.db < floor_db {
             self.still = self.still.saturating_add(1);
         } else {
             self.still = 0;
@@ -494,6 +536,7 @@ impl Gate {
             self.warming -= 1;
             return;
         }
+        self.learn(tick.db, clear, loud);
         if self.trial > 0 && !sure {
             // On trial: a voice has to follow, or the gate shuts again at
             // once, without the hold.
@@ -531,6 +574,43 @@ impl Gate {
             if !self.open && self.steady && self.sounding == TRIAL_STEADY {
                 self.open = true;
                 self.trial = TRIAL_TICKS;
+            }
+        }
+    }
+
+    /// The level that opens the gate now, in dBFS: the one that was chosen,
+    /// raised where the person is much louder than that.
+    fn floor_db(&self) -> f32 {
+        let chosen = self.settings.floor_db();
+        self.own_db.map_or(chosen, |own| {
+            (own - NEAR_DB).clamp(chosen, chosen + RAISED_MOST_DB)
+        })
+    }
+
+    /// A tick at `db`, a `voice` or not, `loud` enough or not.
+    fn learn(&mut self, db: f32, voice: bool, loud: bool) {
+        if !voice {
+            self.kept_out = (self.kept_out - OUT_FADE).max(0.0);
+            return;
+        }
+        if loud && let Some(own) = &mut self.own_db {
+            *own += (db - *own).clamp(-OWN_DOWN_DB, OWN_UP_DB);
+            self.kept_out = (self.kept_out - OUT_LOUD).max(0.0);
+        } else if db < self.settings.floor_db() - FAINT_DB {
+            // Too quiet to be anybody at this microphone.
+        } else if self.own_db.is_some() {
+            self.kept_out += 1.0;
+            if self.kept_out >= OUT_FORGET {
+                self.forget();
+            }
+        } else {
+            self.heard_for += 1;
+            self.heard_db += db;
+            if self.heard_for >= OWN_TICKS {
+                let own = self.heard_db / self.heard_for as f32;
+                self.forget();
+                self.own_db = Some(own);
+                self.kept_out = OUT_LEARNT;
             }
         }
     }
@@ -759,6 +839,35 @@ mod tests {
             ticks += 1;
         }
         ticks
+    }
+
+    /// `rule.txt` is what the web client's gate makes of the same ticks.
+    #[test]
+    fn the_person_is_learnt_as_in_the_web_client() {
+        let mut gate = Gate::new(Settings::default());
+        gate.warming = 0;
+        for line in include_str!("rule.txt").lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            let [db, voice, ticks, own, floor] = line.split(' ').collect::<Vec<_>>()[..] else {
+                panic!("{line}");
+            };
+            let number = |x: &str| x.parse::<f32>().unwrap();
+            for _ in 0..ticks.parse().unwrap() {
+                gate.decide(&Evidence {
+                    voice: number(voice),
+                    db: number(db),
+                    stands: 30.0,
+                    kept: 0.0,
+                });
+            }
+            assert_eq!(gate.own_db.is_none(), own == "-", "{line}");
+            if let Some(known) = gate.own_db {
+                assert!((known - number(own)).abs() < 0.05, "{line}: {known}");
+            }
+            assert!((gate.floor_db() - number(floor)).abs() < 0.05, "{line}");
+        }
     }
 
     #[test]

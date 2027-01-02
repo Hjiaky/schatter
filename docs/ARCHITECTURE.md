@@ -1322,12 +1322,35 @@ the person has not joined another since.
 Before the microphone is sent it passes a voice gate in the client
 (`client/public/gate-worklet.js`, on the audio thread). In the mode "When I
 speak" the gate passes sound only while it hears a voice louder than the
-threshold the user set. What is a voice is decided by RNNoise, a small neural
-network compiled to WebAssembly and built into the server binary like the rest
-of the client; the sound itself is not altered, only delayed by 30 ms. Where
-WebAssembly is not to be had the gate goes by loudness alone and delays the
-sound by 10 ms, and where the
-browser has no AudioWorklet the microphone is sent as it is.
+threshold the user set, and not much quieter than the user is. After a second
+of voice it knows how loud they are, follows that, and a voice 16 dB quieter
+opens nothing even above the threshold (to which at most 15 dB are added). It
+forgets that again after three seconds of voice kept out (one, if it was
+learnt just before), from which voice that was loud enough takes twice its
+length and time without a voice an eighth: whoever leant back, coughed first
+or turned the microphone down is heard again soon. In the browser the same
+knowledge lowers the threshold for a quiet microphone, by 8 dB at most: a
+microphone quieter than that (about -55 dBFS) needs a lower slider, and more
+would let in the next room while the user only listens; the native and the
+Android client leave it where the user set it. Nothing is learnt while muted
+or while the key to talk is up, and another microphone or a new call is learnt
+anew. No rule by loudness can tell who is speaking: a neighbour as loud as the
+user is sent, a much quieter one is too after those three seconds if the user
+says nothing meanwhile, and of two people at one microphone, 20 dB apart, the
+quieter is cut whenever the louder has just spoken.
+
+The browser's automatic gain is off in this mode: it would raise the next room
+to the level of the user before the gate hears it. The worklet raises what
+passes instead, by up to 20 dB, as the native client does. In the other two
+modes, and where there is no gate or no voice detector, the browser's gain is
+used, and the microphone is fetched anew when that changes, the old one
+sending until the new one is there; a sound of the soundboard that plays is
+mixed into the old one and stops with it. What is a voice is decided by
+RNNoise, a small neural network compiled to WebAssembly and built into the
+server binary like the rest of the client; but for its level the sound is not
+altered, only delayed by 30 ms. Where WebAssembly is not to be had the gate
+goes by loudness alone and delays the sound by 10 ms, and where the browser
+has no AudioWorklet the microphone is sent as it is.
 
 The server is a selective forwarding unit. It does not decode, mix or buffer
 audio; each RTP packet is forwarded on arrival, so the server adds one network
@@ -2209,7 +2232,9 @@ draw the pictures out of cases as Chromium does
   it. The gate opens only on a tick that RNNoise takes for a voice, that
   stands out of the noise floor of four speech bands (the lowest each was
   in the last 1.6 s), that RNNoise keeps most of when it takes out noise,
-  and that is louder than the level it is set to (-70 to -10 dB); it stays open
+  and that is louder than the level it is set to (-70 to -10 dB) and not
+  much quieter than the person is, by the rule of the web client's gate
+  ([Voice](#voice)); it stays open
   after the voice for as long as the person chose (100 ms to 1.5 s, 300 ms
   unless they did), and a steady sound starting out of quiet opens it
   on trial for 150 ms (the hiss before a vowel). The sound is delayed 30 ms
