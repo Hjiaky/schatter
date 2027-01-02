@@ -1822,9 +1822,9 @@ export class ServerConn {
     await this.press(channel, { f: 'restart', but, act: this.listAct(channel, people) });
   }
 
-  /** The person looked at who is new in a channel, and it is right. */
-  acceptStrangers(channel: string): void {
-    void this.enc.ask({ f: 'accept', channel }).catch(() => {});
+  /** The person looked at who is new in a channel, these, and it is right. If somebody else is by now, it goes on asking. */
+  acceptStrangers(channel: string, shown: string[]): void {
+    void this.enc.ask({ f: 'accept', channel, shown }).catch(() => {});
   }
 
   /** Lets go of an encrypted channel, with all that could be read there. */

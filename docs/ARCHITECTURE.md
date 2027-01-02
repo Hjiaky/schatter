@@ -3662,6 +3662,9 @@ The web client holds a server to what the Rust core does (see
     its keys and whom its person has not said yes to. Where a channel's entry
     does not read and its keys do, everybody in it is asked about
     (`Machine::open`), since who was left to look at is not known any more.
+  - The yes to who is new goes with the names that were on the screen, and is
+    held against those who are new then (`Desk.accept`). If there is somebody
+    else among them it counts for nobody, and the longer list is asked about.
   - Letting in, taking out and leaving sign a list made from the server's
     newest one, asked for at that moment. Nothing is signed if that one leaves
     out somebody who is in the group and is not the one to go.
