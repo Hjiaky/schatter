@@ -48,6 +48,7 @@ function over(e: unknown): void {
 function done(on: Desk, ask: Ask): Promise<unknown> {
   if (ask.f === 'renew') return on.renew();
   if (ask.f === 'note') return on.note(ask.channel as string, ask.name as string);
+  if (ask.f === 'accept') return on.accept(ask.channel as string, ask.shown as string[]);
   if (ask.f === 'ended') return on.ended(ask.channel as string, ask.ts as number);
   return on.ask(ask);
 }

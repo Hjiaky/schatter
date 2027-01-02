@@ -128,7 +128,7 @@ pub fn load(cmd: &mut engine::Cmd, bytes: Vec<Vec<u8>>) -> Result<(), String> {
         .iter()
         .zip(bytes)
         .map(|(pick, bytes)| {
-            let plain = strip.then(|| crate::upload::stripped_bytes(&bytes));
+            let plain = strip.then(|| crate::strip::stripped_bytes(&bytes));
             (pick, plain.flatten().unwrap_or(bytes))
         })
         .map(|(pick, bytes)| Loaded {

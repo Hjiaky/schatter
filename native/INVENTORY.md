@@ -868,7 +868,7 @@ keeps the state on the disk.
 | No file, game or search there; a file that is dropped or pasted says why not | Chat.svelte (`refuseFiles`) | – | absent | all of it | S |
 | Ephemeral text, and its line above the composer | Chat.svelte (`encrypted.eph`) | – | absent | all of it | S |
 | `@everyone` offered to keepers and moderators, and heard from them alone; mentions counted here, `+` past 200 | server.svelte.ts (`callsAll`, `countUnread`) | – | absent | all of it | M |
-| Who can read it: people with their keys' start, devices and kinds, keepers, browsers and bots said, the code with a button to copy it | Readers.svelte | – | absent | all of it | M |
+| Who can read it: people with their keys' start, devices and kinds, keepers ("managers" in the texts) and in a sentence what they are, browsers and bots said, the code with a button to copy it | Readers.svelte | – | absent | all of it | M |
 | Let in, take out and leave, each asked first; keepers named and no longer; who waits on the server's list | Readers.svelte | – | absent | all of it | M |
 | Repair, with whom to leave out | Readers.svelte (`repair`) | – | absent | all of it | S |
 | An admin or owner outside sees the list, takes off it and deletes the channel | Readers.svelte (`readers-waiting`) | – | absent | all of it | S |

@@ -57,6 +57,9 @@ const COUNT_ONE: usize = 200;
 const COUNT_ALL: usize = 2000;
 /// Messages in a page that is asked for to count: what a server gives.
 const PAGE: u32 = 50;
+/// How long something written waits for the channel's key (ms). What goes out
+/// much later than it was written would surprise whoever wrote it.
+const UNSENT_PATIENCE: i64 = 120_000;
 /// How long a press waits for its commit to be taken (ms).
 const PRESS_PATIENCE: i64 = 120_000;
 /// How long a page that was asked for to count is waited for (ms).
@@ -136,6 +139,8 @@ pub(crate) struct Unsent {
     pub what: Written,
     /// Where it was sealed and when, once it went out.
     pub sent: Option<(At, i64)>,
+    /// When it was written (ms).
+    pub since: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2023,7 +2028,8 @@ impl Enc {
     async fn send_unsent(&mut self) {
         let mut waits: HashSet<String> = HashSet::new();
         for mut u in std::mem::take(&mut self.unsent) {
-            if u.sent.is_some() || waits.contains(&u.channel) {
+            let late = u.since.saturating_add(UNSENT_PATIENCE) <= now_ms();
+            if u.sent.is_some() || late || waits.contains(&u.channel) {
                 self.unsent.push_back(u);
                 continue;
             }
@@ -2308,6 +2314,7 @@ impl Enc {
         let slot = self.slot.is_some();
         let late = self.later.iter().filter(|l| l.held).map(|l| l.since);
         let asking = self.asking.values().map(|(_, since)| *since);
+        let unsent = self.unsent.iter().filter(|u| u.sent.is_none());
         let pressed = self.presses.values().map(|p| p.since).chain(asking);
         let pressed = pressed.chain(self.queue.iter().map(|(.., since)| *since));
         let next = [
@@ -2319,6 +2326,10 @@ impl Enc {
                 .map(|p| p.asked.saturating_add(COUNT_PATIENCE)),
             late.min().map(|at| at.saturating_add(LATE)),
             pressed.min().map(|at| at.saturating_add(PRESS_PATIENCE)),
+            unsent
+                .map(|u| u.since)
+                .min()
+                .map(|at| at.saturating_add(UNSENT_PATIENCE)),
         ];
         let next = next.into_iter().flatten().min()?;
         let wait = next.saturating_sub(now_ms()).max(0);
@@ -2336,6 +2347,18 @@ impl Enc {
             self.ready = true;
             self.again = 0;
             self.all_missing().await;
+        }
+        // Before anything is sealed: not one that is too late goes out now.
+        let late = |u: &Unsent| u.sent.is_none() && now >= u.since.saturating_add(UNSENT_PATIENCE);
+        let (late, wait) = std::mem::take(&mut self.unsent).into_iter().partition(late);
+        self.unsent = wait;
+        let late: VecDeque<Unsent> = late;
+        for u in late {
+            self.refuse(
+                &u.id,
+                "enc_late",
+                "This channel did not finish changing its keys.",
+            );
         }
         let old: Vec<String> = self
             .presses
@@ -2417,6 +2440,7 @@ mod tests {
             text: "x".into(),
             what: Written::Message,
             sent: None,
+            since: now_ms(),
         });
         assert_eq!(enc.rest(), Some(Duration::ZERO));
         enc.tick().await;
@@ -2446,6 +2470,43 @@ mod tests {
         enc.show_late(now_ms());
         assert!(enc.tell.is_empty() && enc.later.len() == 1);
 
+        // Something written waits for its key, and not for ever: also if that
+        // came at the last moment.
+        enc.slot = None;
+        enc.tell.clear();
+        enc.ready = false;
+        enc.missing.clear();
+        for (n, since) in [now_ms() - UNSENT_PATIENCE, now_ms()]
+            .into_iter()
+            .enumerate()
+        {
+            enc.unsent.push_back(Unsent {
+                id: format!("msg{n:017}"),
+                channel: c.clone(),
+                meta: None,
+                text: "x".into(),
+                what: Written::Message,
+                sent: None,
+                since,
+            });
+        }
+        enc.unsent[1].sent = Some((
+            At {
+                generation: 1,
+                epoch: 1,
+            },
+            1,
+        ));
+        enc.send_unsent().await;
+        assert!(enc.unsent.len() == 2 && enc.tell.is_empty());
+        enc.tick().await;
+        let late = |f: &Frame| matches!(f, Frame::Error { code, .. } if code == "enc_late");
+        assert_eq!(enc.tell.iter().filter(|f| late(f)).count(), 1);
+        assert_eq!(
+            enc.unsent.len(),
+            1,
+            "one that went out is the server's to answer"
+        );
         // Nor is a press waited for without end, or a page.
         enc.presses.insert(
             c.clone(),

@@ -568,7 +568,7 @@ pub struct App {
     /// Connections per client address as a trusted proxy reports it.
     pub ws_limits: Option<Arc<Limits>>,
     /// Addresses refused until the given time.
-    blocked: Mutex<HashMap<IpAddr, Instant>>,
+    blocked: Mutex<HashMap<(IpAddr, String), Instant>>,
     /// Requests over HTTP, counted by address.
     pub http: crate::limits::Requests,
     /// When and from where new people were admitted to an open server.
@@ -817,10 +817,11 @@ impl App {
         let mut blocked = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         blocked.retain(|_, until| *until > now);
-        blocked.contains_key(&ip)
+        blocked.keys().any(|(blocked, _)| *blocked == ip)
     }
 
-    /// Refuses the addresses `user` is connected from for a day.
+    /// Refuses newcomers from the addresses `user` is connected from for a
+    /// day, or until `user`'s ban is lifted.
     pub fn block_addresses_of(&self, user: &str) {
         let until = Instant::now() + ADDRESS_BLOCK;
         let ips: Vec<IpAddr> = self
@@ -832,8 +833,13 @@ impl App {
             .collect();
         let mut blocked = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
         for ip in ips {
-            blocked.insert(ip, until);
+            blocked.insert((ip, user.to_owned()), until);
         }
+    }
+
+    pub fn unblock_addresses_of(&self, user: &str) {
+        let mut blocked = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
+        blocked.retain(|(_, of), _| of != user);
     }
 
     /// An open server has no invite as its gate, so new identities are

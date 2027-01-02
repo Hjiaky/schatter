@@ -658,7 +658,7 @@ pub fn prepare(path: &std::path::Path, max: u64, strip: bool) -> Result<Prepared
     );
     let mime = mime_of(&data, &name);
     if strip {
-        data = strip_location(&data, &mime);
+        data = crate::strip::stripped_bytes(&data).unwrap_or(data);
     }
     let mut size = (None, None);
     let mut thumb = None;
@@ -891,138 +891,6 @@ pub fn played_type(mime: &str, name: &str) -> Option<String> {
             _ => None,
         })
         .map(Into::into)
-}
-
-/// The file without where a photo was taken: in a JPEG the APP1 (EXIF,
-/// XMP) and APP13 segments go, except that the orientation is kept by
-/// writing a small EXIF of its own; in a PNG the text and eXIf chunks.
-/// Anything else, or anything that does not read as its type says, is
-/// sent as it is.
-pub fn strip_location(data: &[u8], mime: &str) -> Vec<u8> {
-    match mime {
-        "image/jpeg" => strip_jpeg(data).unwrap_or_else(|| data.to_vec()),
-        "image/png" => strip_png(data).unwrap_or_else(|| data.to_vec()),
-        _ => data.to_vec(),
-    }
-}
-
-fn strip_jpeg(data: &[u8]) -> Option<Vec<u8>> {
-    if !data.starts_with(&[0xff, 0xd8]) {
-        return None;
-    }
-    let mut kept = Vec::new();
-    let mut at = 2;
-    let mut orientation: Option<u16> = None;
-    loop {
-        if data.get(at) != Some(&0xff) {
-            return None;
-        }
-        let marker = *data.get(at + 1)?;
-        // Start of scan: the rest is the picture. The orientation goes
-        // first, where EXIF belongs.
-        if marker == 0xda {
-            let mut out = vec![0xff, 0xd8];
-            if let Some(o) = orientation.filter(|o| (2..=8).contains(o)) {
-                out.extend_from_slice(&orientation_exif(o));
-            }
-            out.extend_from_slice(&kept);
-            out.extend_from_slice(&data[at..]);
-            return Some(out);
-        }
-        let len = usize::from(u16::from_be_bytes([*data.get(at + 2)?, *data.get(at + 3)?]));
-        if len < 2 {
-            return None;
-        }
-        let segment = data.get(at..at + 2 + len)?;
-        match marker {
-            0xe1 => {
-                if orientation.is_none() {
-                    orientation = exif_orientation(&segment[4..]);
-                }
-            }
-            0xed => {}
-            _ => kept.extend_from_slice(segment),
-        }
-        at += 2 + len;
-    }
-}
-
-/// The orientation an EXIF block gives, if it gives one.
-fn exif_orientation(app1: &[u8]) -> Option<u16> {
-    let tiff = app1.strip_prefix(b"Exif\0\0")?;
-    let big = match tiff.get(..2)? {
-        b"MM" => true,
-        b"II" => false,
-        _ => return None,
-    };
-    let u16_at = |at: usize| -> Option<u16> {
-        let b = tiff.get(at..at + 2)?;
-        Some(if big {
-            u16::from_be_bytes([b[0], b[1]])
-        } else {
-            u16::from_le_bytes([b[0], b[1]])
-        })
-    };
-    let u32_at = |at: usize| -> Option<u32> {
-        let b = tiff.get(at..at + 4)?;
-        Some(if big {
-            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
-        } else {
-            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
-        })
-    };
-    let ifd = usize::try_from(u32_at(4)?).ok()?;
-    let count = usize::from(u16_at(ifd)?).min(512);
-    for i in 0..count {
-        let entry = ifd + 2 + i * 12;
-        if u16_at(entry)? == 0x0112 {
-            return u16_at(entry + 8);
-        }
-    }
-    None
-}
-
-/// An APP1 segment that says nothing but the orientation.
-fn orientation_exif(orientation: u16) -> Vec<u8> {
-    let mut tiff = Vec::new();
-    tiff.extend_from_slice(b"MM\0\x2a\0\0\0\x08");
-    tiff.extend_from_slice(&1u16.to_be_bytes());
-    tiff.extend_from_slice(&0x0112u16.to_be_bytes());
-    tiff.extend_from_slice(&3u16.to_be_bytes());
-    tiff.extend_from_slice(&1u32.to_be_bytes());
-    tiff.extend_from_slice(&orientation.to_be_bytes());
-    tiff.extend_from_slice(&[0, 0]);
-    tiff.extend_from_slice(&0u32.to_be_bytes());
-    let mut body = b"Exif\0\0".to_vec();
-    body.extend_from_slice(&tiff);
-    let len = u16::try_from(body.len() + 2).unwrap_or(u16::MAX);
-    let mut out = vec![0xff, 0xe1];
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(&body);
-    out
-}
-
-fn strip_png(data: &[u8]) -> Option<Vec<u8>> {
-    const SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
-    if !data.starts_with(SIG) {
-        return None;
-    }
-    let mut out = SIG.to_vec();
-    let mut at = SIG.len();
-    while at < data.len() {
-        let len =
-            usize::try_from(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?)).ok()?;
-        let kind = data.get(at + 4..at + 8)?;
-        let whole = data.get(at..at.checked_add(12)?.checked_add(len)?)?;
-        if !matches!(kind, b"tEXt" | b"iTXt" | b"zTXt" | b"eXIf") {
-            out.extend_from_slice(whole);
-        }
-        at += whole.len();
-        if kind == b"IEND" {
-            break;
-        }
-    }
-    Some(out)
 }
 
 /// The path of an upload ticket the server gave, on the server this
@@ -1414,52 +1282,6 @@ mod tests {
                 played,
                 "{mime:?} {name:?}"
             );
-        }
-    }
-
-    #[test]
-    fn location_is_taken_out_of_photos() {
-        // A JPEG with an EXIF that holds an orientation, an APP13, a
-        // quantisation table and the start of a scan.
-        let mut exif = b"Exif\0\0MM\0\x2a\0\0\0\x08".to_vec();
-        exif.extend_from_slice(&[0, 2]);
-        exif.extend_from_slice(&[0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0]);
-        exif.extend_from_slice(&[0x88, 0x25, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0x40]);
-        exif.extend_from_slice(&[0, 0, 0, 0]);
-        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
-        jpeg.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
-        jpeg.extend_from_slice(&exif);
-        jpeg.extend_from_slice(&[0xff, 0xed, 0, 4, 1, 2]);
-        jpeg.extend_from_slice(&[0xff, 0xdb, 0, 4, 9, 9]);
-        jpeg.extend_from_slice(&[0xff, 0xda, 1, 2, 3]);
-        let out = strip_location(&jpeg, "image/jpeg");
-        assert!(!out.windows(2).any(|w| w == [0x88, 0x25]), "GPS gone");
-        assert!(!out.windows(2).any(|w| w == [0xff, 0xed]), "APP13 gone");
-        assert!(
-            out.windows(4).any(|w| w == [0xff, 0xdb, 0, 4]),
-            "tables kept"
-        );
-        assert_eq!(exif_orientation(&out[6..]), Some(6), "orientation kept");
-        // Damaged files are sent as they are, and nothing panics.
-        for n in 0..jpeg.len() {
-            let _ = strip_location(&jpeg[..n], "image/jpeg");
-        }
-        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-        for (kind, body) in [
-            (&b"IHDR"[..], &b"0123456789abc"[..]),
-            (b"tEXt", b"where"),
-            (b"IEND", b""),
-        ] {
-            png.extend_from_slice(&(body.len() as u32).to_be_bytes());
-            png.extend_from_slice(kind);
-            png.extend_from_slice(body);
-            png.extend_from_slice(&[0, 0, 0, 0]);
-        }
-        let out = strip_location(&png, "image/png");
-        assert!(!out.windows(4).any(|w| w == b"tEXt"));
-        assert!(out.windows(4).any(|w| w == b"IHDR"));
-        for n in 0..png.len() {
-            let _ = strip_location(&png[..n], "image/png");
         }
     }
 

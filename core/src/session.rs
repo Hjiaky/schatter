@@ -16,7 +16,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::{SinkExt, StreamExt};
 use schatter_proto as proto;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -26,6 +25,7 @@ use crate::address::Address;
 use crate::devices::Devices;
 use crate::dm::{Packed, Pins, Purpose, Seals, Vault};
 use crate::enc::{Enc, Unsent, Wish, Written};
+use crate::ephemeral::Seen;
 use crate::error::{Error, Result, brief};
 use crate::identity::{Identity, random_hex};
 use crate::verify;
@@ -281,7 +281,7 @@ impl Session {
         ready.mend();
         let mut shelf = Shelf::default();
         shelf.ready(&ready);
-        let seen = Seen::default();
+        let seen = Seen::new();
         let vault = Arc::new(Vault::new(identity, &info.id, options.pins.clone()));
         vault.ready(&mut ready);
         ready.seals = Some(Seals(vault.clone()));
@@ -407,8 +407,9 @@ impl Handle {
     /// ([`crate::dm`]). So do an edit and an ephemeral message.
     ///
     /// Into an encrypted channel it always goes sealed, and waits for that
-    /// where the channel is not ready ([`crate::enc`]): whether it went out is
-    /// heard as of every message. So do the other two.
+    /// where the channel is not ready ([`crate::enc`]), two minutes at most:
+    /// whether it went out is heard as of every message, with the code
+    /// `enc_late` where it did not for that. So do the other two.
     pub async fn say(&self, channel: &str, content: &str, meta: Option<&str>) -> Result<String> {
         let id = new_id()?;
         self.say_as(&id, channel, content, meta).await?;
@@ -781,6 +782,7 @@ impl Handle {
             text: text.to_owned(),
             what,
             sent: None,
+            since: now_ms(),
         }))
         .await
     }
@@ -943,44 +945,6 @@ impl Handle {
             data: base64::engine::general_purpose::STANDARD.encode(data),
         })
         .await
-    }
-}
-
-/// Ephemeral messages a session may remember having passed on.
-const MAX_SEEN: usize = 4096;
-
-/// The ephemeral messages this session passed on that would still count
-/// as of now. A server holds the signed message and could hand it out
-/// again for as long as it does: once more after it was read and put
-/// away. So each is passed on once. This is the memory of one session:
-/// a program that connects again has to keep its own.
-#[derive(Debug, Default)]
-struct Seen {
-    /// Author and id, and until when (unix ms) the message stays of now.
-    until: HashMap<(String, String), i64>,
-}
-
-impl Seen {
-    /// Whether this message, which is of now, has not been passed on yet;
-    /// it counts as passed on from here. With no room left even after
-    /// what ran out was forgotten, nothing more is taken.
-    fn first(&mut self, e: &crate::wire::Ephemeral, now: i64) -> bool {
-        let key = (e.author.clone(), e.id.clone());
-        if self.until.contains_key(&key) {
-            return false;
-        }
-        if self.until.len() >= MAX_SEEN {
-            self.until.retain(|_, until| *until >= now);
-            if self.until.len() >= MAX_SEEN {
-                return false;
-            }
-        }
-        let shown = i64::from(e.ttl).saturating_mul(1000);
-        let until =
-            e.ts.saturating_add(shown)
-                .saturating_add(crate::ephemeral::SLACK_MS);
-        self.until.insert(key, until);
-        true
     }
 }
 
@@ -1169,9 +1133,7 @@ fn refused(code: String, message: String) -> Error {
 /// TCP, then TLS where the address says so, then the WebSocket upgrade.
 async fn open(address: &Address, options: &Options) -> Result<(Ws, SocketAddr)> {
     let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
-    let tcp = TcpStream::connect((address.host.as_str(), address.port))
-        .await
-        .map_err(net)?;
+    let tcp = address.connect().await?;
     let peer = tcp.peer_addr().map_err(net)?;
     // Small frames should not wait for more to come.
     let _ = tcp.set_nodelay(true);

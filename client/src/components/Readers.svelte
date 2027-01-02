@@ -116,8 +116,9 @@
     <p class="hint">{t('encrypted.readersWhy')}</p>
     {#if readers.keepers.length === 0}
       <p class="hint" data-testid="keeper-none">{t('encrypted.keeperNone')}</p>
-    {:else if keeper && readers.keepers.length === 1}
-      <p class="hint" data-testid="keeper-alone">{t('encrypted.keeperAlone')}</p>
+    {:else}
+      <p class="hint">{t('encrypted.keeperWhy')}</p>
+      {#if keeper && readers.keepers.length === 1}<p class="hint" data-testid="keeper-alone">{t('encrypted.keeperAlone')}</p>{/if}
     {/if}
 
     <ul data-testid="readers">
@@ -126,11 +127,11 @@
         <li data-testid="reader-{p.id}">
           <div class="who">
             {@render face(p.id)}
-            <span class="words">
+            <span class="words reader">
               <span class="name">
                 <span class="truncate">{conn.memberName(p.id)}</span>
                 <span class="mono hint" title={p.id}>{shortId(p.id)}</span>
-                {#if keeps}<span class="hint" title={t('encrypted.keeperWhy')} data-testid="is-keeper">{t('encrypted.keeper')}</span>{/if}
+                {#if keeps}<span class="hint" data-testid="is-keeper">{t('encrypted.keeper')}</span>{/if}
               </span>
               <span class="hint" data-testid="reader-devices">{tn('encrypted.devices', p.devices.length)}: {kinds(p.devices)}</span>
             </span>
@@ -275,9 +276,14 @@
   }
 
   .words {
-    flex: 1 1 160px;
+    flex: 1 1 150px;
     min-width: 0;
     display: grid;
+  }
+
+  /* A name, its key and "Manager" in one line: a button beside them goes below before the name is cut. */
+  .reader {
+    flex-basis: 240px;
   }
 
   .name {

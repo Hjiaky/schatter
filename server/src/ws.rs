@@ -485,9 +485,6 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Admitted> {
         invite,
         claim,
     } = asking;
-    if ip.is_some_and(|ip| app.is_blocked(ip)) {
-        return Err(Reject::new("banned", "You cannot join this server."));
-    }
     if !auth::one_line(host) || host.len() > 255 {
         return Err(Reject::bad("Invalid host."));
     }
@@ -553,6 +550,11 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Admitted> {
     let mut member = match existing {
         Some(member) => member,
         None => {
+            // Only who is new here: members at the address of someone
+            // banned, the owner among them, are not to be locked out.
+            if !claims_ownership && ip.is_some_and(|ip| app.is_blocked(ip)) {
+                return Err(Reject::new("banned", "You cannot join this server."));
+            }
             let name = clean_name(name, MAX_NAME_LEN)
                 .ok_or_else(|| bad_name(name, "Names", MAX_NAME_LEN))?;
             // Someone who left comes back the way a stranger gets in,
@@ -2258,7 +2260,9 @@ impl Conn {
             };
         let day = db::now_ms() / 86_400_000;
         let daily = i64::try_from(cfg.upload_daily_mb.saturating_mul(MB)).unwrap_or(i64::MAX);
-        let counted = i64::try_from(size).unwrap_or(i64::MAX);
+        let counted = i64::try_from(size)
+            .unwrap_or(i64::MAX)
+            .max(db::FILE_COUNTS_MIN);
         if !app.db.count_upload(&self.user, day, counted, daily)? {
             app.tickets.close(&ticket);
             return Err(Reject::new(
@@ -2823,7 +2827,12 @@ impl Conn {
                     return Err(Reject::not_found("Ban"));
                 }
                 self.may_change_ban(me, &user)?;
-                self.commit(audit, |tx| db::delete_ban(tx, &user))?;
+                if self
+                    .commit(audit, |tx| db::delete_ban(tx, &user))?
+                    .is_some()
+                {
+                    app.unblock_addresses_of(&user);
+                }
             }
 
             Action::VoiceMute { user, on } => {

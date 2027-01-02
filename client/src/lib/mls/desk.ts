@@ -269,6 +269,18 @@ export class Desk {
     });
   }
 
+  /**
+   * The person's yes to who is new, for those `shown` to them and nobody else: whoever came in
+   * between the look and the press is asked about with a longer list.
+   */
+  accept(channel: string, shown: string[]): Promise<void> {
+    return this.#after(async () => {
+      const status = this.#held.get(channel)?.status;
+      if (status?.is !== 'unproven' || !status.strangers.every((id) => shown.includes(id))) throw new Error('somebody else is new');
+      await this.#now({ f: 'accept', channel });
+    });
+  }
+
   /** Lets go of the device, which its person removed: the next one that starts here is a new one. What can be read stays. */
   renew(): Promise<void> {
     return this.#after(async () => {

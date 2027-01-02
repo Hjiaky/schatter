@@ -59,6 +59,8 @@ export interface Standing {
   writes: boolean;
   /** What is said of it; nothing where all is well. */
   text: string | null;
+  /** Whom `text` names as new, for the yes to them. */
+  strangers?: string[];
 }
 
 export function standing(conn: ServerConn, channel: string): Standing {
@@ -74,7 +76,10 @@ export function standing(conn: ServerConn, channel: string): Standing {
     case 'open':
       return say('open', null, true);
     case 'unproven':
-      return say('unproven', t('encrypted.strangers', { names: status.strangers.map((id) => `${conn.memberName(id)} (${shortId(id)})`).join(', ') }));
+      return {
+        ...say('unproven', t('encrypted.strangers', { names: status.strangers.map((id) => `${conn.memberName(id)} (${shortId(id)})`).join(', ') })),
+        strangers: status.strangers,
+      };
     case 'broken':
       return say('broken', t(status.why === 'set_back' ? 'encrypted.broken.setBack' : `encrypted.broken.${status.why}`));
     case 'closed':
