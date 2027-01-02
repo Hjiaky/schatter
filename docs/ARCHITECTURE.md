@@ -5107,8 +5107,8 @@ numbers:
       (`a_key_to_join_with_that_is_none`). It mends itself as any other bad commit does.
     - **20 000 epochs, and a channel is over**, on every device that was in from the start, a restart or not
       (`Why::Full`). One member with a commit every ten minutes needs 138 days; with the server's help, hours.
-    - **Saying yes names nobody.** `Machine::accept` says yes to whoever is new by then, who need not be whom
-      the person was shown.
+    - **In the browser a yes names nobody.** The web client says yes to whoever is new by then, who need not
+      be whom the person was shown. The core names them.
     - A device that joined a group the server made up stays at its number. Where that is far ahead, it follows
       the real one only after a restart.
 

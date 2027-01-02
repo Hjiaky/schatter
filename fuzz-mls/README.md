@@ -30,4 +30,10 @@ in. After a change to what a device stores, make it anew: `cargo run --release -
 seeds.
 
 That `frames` sees what it is there to see was tried: with the fault put back in by which a puppet became
-known (`Channel::new_among`), 25 of the seeds end in it.
+known, 25 of the seeds end in it. `found/` holds what the targets found, minimised: three ways in which a
+device was open with the puppet in it, and a text that was sealed and opened for nobody. Each has its test in
+`mls/tests/hostile.rs`.
+
+What was run in January 2027: commits, states and welcomes 13 minutes each, disks 20, key packages 5,
+messages 15; sequences until each finding, and after the last one three times 40 minutes side by side, 180 000
+of them, without another. No panic, nothing that hung, no more than 730 MB with what the fuzzer itself takes.
