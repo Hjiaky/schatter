@@ -1539,15 +1539,8 @@ impl Client {
                 format!("({})", t("encrypted.trial")),
                 th.text_3,
             ));
-        let why = s
-            .enc
-            .trouble
-            .map(trouble_words)
-            .or_else(|| match s.enc.out {
-                Some(Out::Full) => Some(own_full()),
-                Some(Out::Removed) => Some(t("encrypted.ownGone")),
-                None => None,
-            });
+        let why = s.enc.trouble.map(trouble_words);
+        let why = why.or_else(|| s.enc.out.map(Out::words));
         let mut part = col().gap(S2);
         if let Some(why) = why {
             let label = format!("{} ({})", t("encrypted.make"), t("encrypted.trial"));
