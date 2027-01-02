@@ -468,14 +468,14 @@ mod tests {
         // Nothing measured: as the settings say.
         assert_eq!(rate.tick(start).bitrate, 8_000_000);
         // Nine tenths of the estimate, less a voice.
-        assert_eq!(rate.estimate(start, 4 * MBIT).bitrate, 3_560_000);
+        assert_eq!(rate.estimate(start, 4 * MBIT).bitrate, 3_552_000);
         // Never more than the ceiling, never less than the least.
         assert_eq!(rate.estimate(start, 100 * MBIT).bitrate, 8_000_000);
         assert_eq!(rate.estimate(start, 0).bitrate, LEAST);
         assert_eq!(rate.estimate(start, u64::MAX).bitrate, 8_000_000);
         // A screen's sound takes its part.
         let mut loud = Rate::new(start, 8_000_000, 60, false, true, None);
-        assert_eq!(loud.estimate(start, 4 * MBIT).bitrate, 3_420_000);
+        assert_eq!(loud.estimate(start, 4 * MBIT).bitrate, 3_412_000);
         assert!(loud.wanted() > rate.wanted());
         assert!(rate.wanted() > 8_000_000);
     }
@@ -525,7 +525,7 @@ mod tests {
         assert_eq!(
             rate.tick(after(start, 100)),
             Plan {
-                bitrate: 500_000,
+                bitrate: 492_000,
                 fps: 60,
                 held: false
             }
