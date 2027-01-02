@@ -810,10 +810,10 @@ async fn two_programs_on_one_copied_folder_come_to_rest() {
         let here = p.state.devices.iter().find(|d| d.here);
         here.map(|d| d.key.clone())
     };
-    let no_device = |p: &Person| {
+    let stopped = |p: &Person| {
         p.frames.iter().any(|f| {
             matches!(f, Frame::Error { code, reference, .. }
-                if code == "no_device" && reference.as_deref() == Some("mls_device"))
+                if code == "device_copied" && reference.as_deref() == Some("mls_device"))
         })
     };
     let mut first = key(&olivia).unwrap();
@@ -834,12 +834,22 @@ async fn two_programs_on_one_copied_folder_come_to_rest() {
         let act = twin.session().name_keepers(&c, &keepers).await.unwrap();
         twin.acted(&act).await;
         if again {
-            olivia.until("no device", no_device).await;
-            let said = olivia.session().say(&c, "x", None).await.unwrap();
-            assert_eq!(olivia.refused(&said).await, "no_device");
-            olivia.frames.clear();
-            olivia.again(&server, true).await;
-            olivia.until("no device", no_device).await;
+            // At once, at the next connection and after a start.
+            for start in [None, Some(false), Some(true)] {
+                if let Some(start) = start {
+                    olivia.frames.clear();
+                    olivia.again(&server, start).await;
+                }
+                olivia.until("it has stopped", stopped).await;
+                let said = olivia.session().say(&c, "x", None).await.unwrap();
+                assert_eq!(olivia.refused(&said).await, "device_copied");
+                let pressed = olivia.session().name_keepers(&c, &keepers).await;
+                let pressed = pressed.unwrap();
+                assert_eq!(olivia.refused(&pressed).await, "device_copied");
+                let taken_back =
+                    |f: &Frame| matches!(f, Frame::Error { code, .. } if code == "no_device");
+                assert!(!olivia.frames.iter().any(taken_back));
+            }
             let id = olivia.me.id().to_owned();
             olivia.devices.renew(server.key.id(), &id).await.unwrap();
             olivia.again(&server, true).await;

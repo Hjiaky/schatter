@@ -109,7 +109,7 @@ impl Devices {
     }
 
     /// "Use this device again", after it was taken back from another one
-    /// (`no_device`): with the next session it is a new device, which can
+    /// (`no_device`) or stopped as a copy (`device_copied`): with the next session it is a new device, which can
     /// still read what this one could. Connect anew afterwards. Whoever the
     /// person had not said yes to ([`crate::wire::Access::Unproven`]) is asked
     /// about again.
