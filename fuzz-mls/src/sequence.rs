@@ -41,6 +41,19 @@ fn number(frame: &mut Frame, g: u32, e: u64) {
     }
 }
 
+fn name(frame: &mut Frame, as_: &str) {
+    match frame {
+        Frame::MlsStale { mark, .. } => mark.replace_range(.., as_),
+        Frame::MlsState(head) => head.mark.replace_range(.., as_),
+        Frame::MlsReady { channels, .. } => {
+            for head in channels {
+                head.mark.replace_range(.., as_);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Plays one: whose device, then four bytes for each step. `say` prints them.
 pub fn play(data: &[u8], say: bool) {
     let Some((who, rest)) = data.split_first() else {
@@ -61,6 +74,7 @@ pub fn play(data: &[u8], say: bool) {
     };
     let mut accepted = false;
     let mut sent = None;
+    let mut asked = (1, 1);
     m.connected(now);
     for op in rest.chunks_exact(4).take(64) {
         let (n, x) = (usize::from(op[1]), op[2]);
@@ -75,12 +89,25 @@ pub fn play(data: &[u8], say: bool) {
                 let mut frame = from[n % from.len()].clone();
                 if x >= 128 {
                     number(&mut frame, u32::from(x >> 4 & 7), u64::from(x & 15));
+                    // With the name of the group the device is in: a server
+                    // that lies says what suits it.
+                    if let Some(mark) = m.mark(c) {
+                        name(&mut frame, &mark);
+                    }
                 }
-                if let Frame::MlsLog { commits, cut, .. } = &mut frame
+                if let Frame::MlsLog {
+                    generation,
+                    epoch,
+                    commits,
+                    cut,
+                    ..
+                } = &mut frame
                     && op[3] & 1 != 0
                 {
                     commits.clear();
                     *cut = op[3] & 2 != 0;
+                    // An answer to what was asked, or none counts.
+                    (*generation, *epoch) = asked;
                 }
                 out = m.take(frame, now);
             }
@@ -107,6 +134,10 @@ pub fn play(data: &[u8], say: bool) {
                 }
             }
             13 => {
+                if op[3] & 1 != 0 {
+                    // As a new device.
+                    store.remove("device");
+                }
                 m = machine(at, store.clone()).expect("what it wrote down reads");
                 out = m.connected(now);
             }
@@ -128,8 +159,11 @@ pub fn play(data: &[u8], say: bool) {
                 }
             }
             _ if op[3] == 7 => {
-                accepted |= matches!(m.status(c), Some(Status::Unproven { .. }));
-                out = m.accept(c, now);
+                // The person looks at who is named, and says yes to them.
+                if let Some(Status::Unproven { strangers }) = m.status(c) {
+                    accepted |= strangers.contains(&puppet);
+                    out = m.accept(c, &strangers, now).expect("those who were named");
+                }
             }
             _ => {}
         }
@@ -138,6 +172,12 @@ pub fn play(data: &[u8], say: bool) {
         }
         assert!(out.send.len() <= 4, "{} requests", out.send.len());
         for request in out.send {
+            if let Request::MlsLog {
+                generation, epoch, ..
+            } = &request
+            {
+                asked = (*generation, *epoch);
+            }
             if let Request::MlsCommit {
                 channel,
                 generation,
@@ -154,11 +194,17 @@ pub fn play(data: &[u8], say: bool) {
                 });
             }
         }
+        let copied = out.tell.contains(&schatter_mls::Event::Copied);
         for put in out.store {
             match put.value {
                 Some(value) => store.insert(put.key, value),
                 None => store.remove(&put.key),
             };
+        }
+        if copied {
+            store.remove("device");
+            m = machine(at, store.clone()).expect("what it wrote down reads");
+            m.connected(now);
         }
         if m.status(c) == Some(Status::Open) && !accepted {
             let (roster, _) = m.readers(c).unwrap();

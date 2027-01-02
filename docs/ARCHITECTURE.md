@@ -482,16 +482,16 @@ All bytes are base64 in its one spelling. *generation* counts the groups a chann
 
 | From the server | |
 |---|---|
-| `mls_ready {devices, channels}` | one's own devices, each with the SHA-256 of the key package the server has and when it was last here (`seen`); for each encrypted channel one may read `{channel, generation, epoch, welcome?}` |
-| `mls_state {channel, generation, epoch, welcome?}` | the same of a channel that came |
+| `mls_ready {devices, channels}` | one's own devices, each with the SHA-256 of the key package the server has and when it was last here (`seen`); for each encrypted channel one may read `{channel, generation, epoch, mark, welcome?}` |
+| `mls_state {channel, generation, epoch, mark, welcome?}` | the same of a channel that came |
 | `mls_device {user, key, kind, ts, sig, package, gone?}` | to one's other devices |
 | `mls_packages {channel, packages: [{user, package}]}` | |
-| `mls_group {channel, generation, epoch, state: {info, tree}}` | it is this device's turn |
+| `mls_group {channel, generation, epoch, mark, state: {info, tree}}` | it is this device's turn |
 | `mls_log {channel, generation, epoch, commits, cut?, restart?}` | the first was made out of `epoch`. Empty at the end. `cut`: the commit asked for is no longer there. `restart`, with every answer about a generation that is over: `{user, generation, state, sig}` of the one after it |
 | `mls_commit {channel, generation, epoch, commit}` | to every device in the channel, its maker too: that is how it learns that it was taken |
 | `mls_welcome {channel, generation, epoch, welcome, tree}` | to who was added; `epoch` is the one it begins at |
 | `mls_due {channel, users, devices, act?}` | take these out, with the signed action behind it |
-| `mls_stale {channel, generation, epoch}` | a commit or a message was made under another epoch than this |
+| `mls_stale {channel, generation, epoch, mark}` | a commit or a message was made under another epoch than this |
 | `mls_restart {channel, user, generation, state, sig}` | a keeper began the group anew |
 | `mls_bad {channel, generation, epoch, hash, user}` | to keepers |
 | `mls_gone {channel, act?}` | one is no longer in this channel, or it was deleted: the signed action behind it (`acl_set`, `kick`, `ban`, `leave`, `channel_delete`). As it happens, and after each `mls_hello` for 90 days. A client checks the signature and what it says, and then counts the channel as ended (`Machine::ended`) and not as missing. Never one from before the person last came onto the list |
@@ -499,6 +499,12 @@ All bytes are base64 in its one spelling. *generation* counts the groups a chann
 Two connections may be the same device at once. What goes to a device goes to both: `mls_commit`, `mls_state`,
 `mls_restart`, `mls_welcome`, `mls_due`, `mls_gone`, and `mls_group` too, when its turn comes. `mls_ready`,
 `mls_log`, `mls_packages`, `mls_stale` and errors go to the one that asked.
+
+`mark` says which group it is that stands at that epoch: the first 32 hex digits of the SHA-256 over its
+group context and, behind it, its confirmation tag, both as MLS writes them (`Outside::mark`). A server that
+was set back can come to the same number with another group; a device that stands there with a group of
+another mark says `Broken` (`Split`) and seals nothing until a keeper begins the group anew. A frame
+without it does not read.
 
 **When something is refused.** A commit or a restart is refused with an `error` whose `ref` is the channel's
 id (`Machine::refused`); every other frame with the frame's name as `ref`. A commit for another epoch than
@@ -5095,14 +5101,9 @@ numbers:
     [Encrypted channels](#encrypted-channels-a-trial)), as somebody who did not write them
     left them. The tests named here are in `mls/tests/hostile.rs` and `mls/src/crafted.rs`; those of what
     is not mended are marked as ignored.
-    - **The same number is not the same group.** A group is named to a client by generation and epoch
-      alone. Where a server was set back and went on with a device that was behind, its epoch has one day
-      the number another device stands at: that one says "open", and what it writes opens for nobody
-      (`the_same_number_is_not_the_same_group`). The frames would have to carry a hash of the group's state.
-    - **What passes by outlives its epoch on a device that was let in.** The private half of the key package
-      is kept for 30 days after it was used. Who takes the device in that time, and has what the server
-      passed on, opens the welcome again, and with it the ephemeral messages since
-      (`what_passed_by_is_gone`).
+    - **What passes by outlives its epoch for a few days on a device that was let in.** The private half of
+      the key package is kept until the server says that no welcome waits, and for 7 days at most. Who takes
+      the device in that time, and has what the server passed on, opens the ephemeral messages since.
     - **The instant before the yes.** The yes to who is new is for the names on the screen when it is
       pressed (`Desk.accept` in the web client). If a longer list appears between the eye and the finger,
       the press counts for the longer one. A server would have to hit that moment without seeing it. To
@@ -5118,6 +5119,15 @@ numbers:
       (`Why::Full`). One member with a commit every ten minutes needs 138 days; with the server's help, hours.
     - **In the browser a yes names nobody.** The web client says yes to whoever is new by then, who need not
       be whom the person was shown. The core names them.
+    - **A removal counts again when it is shown again.** A server can play a signed removal once more after
+      the person was let in again, and a device takes them out for it. Left so: a server can have people taken
+      out by its word alone, and can stop serving them. It only ever takes access away, everybody sees it, and
+      a keeper lets the person in again with a press. To ask for a signature for persons would keep in whom a
+      server rightly removed.
+    - **A name the server adds to a list is signed along.** A keeper's list of who may see a channel is made out
+      of the server's last one, and may hold somebody the server put there. The signature then says that the
+      keeper sent this list, and not that they let everybody on it in: into the group, and so to the keys, only
+      a commit of a keeper's device brings anybody.
     - A device that joined a group the server made up stays at its number. Where that is far ahead, it follows
       the real one only after a restart.
 

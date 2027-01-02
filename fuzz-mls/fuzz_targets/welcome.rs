@@ -33,6 +33,7 @@ fuzz_target!(|data: &[u8]| {
         channel: FIXTURE.channel.clone(),
         generation,
         epoch,
+        mark: String::new(),
         welcome: true,
     };
     machine.take(Frame::MlsState(head), FIXTURE.now);

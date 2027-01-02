@@ -298,7 +298,7 @@ fn where_the_log_is_gone() {
             .told
             .contains(&Event::Missed { channel: c.clone() })
     );
-    let out = w.devs[2].machine.accept(&c, w.now);
+    let out = w.devs[2].machine.accept(&c, &[user(4)], w.now).unwrap();
     w.done(2, out);
     w.agree(&[0, 1, 2, 3]);
 }
@@ -341,7 +341,7 @@ fn to_begin_anew_is_no_yes() {
     }
     assert_ne!(w.devs[2].machine.device().key, old);
     assert_eq!(w.devs[2].machine.reads_from(&c), keys);
-    let out = w.devs[2].machine.accept(&c, w.now);
+    let out = w.devs[2].machine.accept(&c, &[user(4)], w.now).unwrap();
     w.done(2, out);
     w.agree(&[0, 1, 2, 3]);
 }
@@ -375,7 +375,10 @@ fn keys_alone_know_nobody() {
             BTreeSet::from([user(1), user(2), user(4)])
         );
         assert_eq!(w.devs[2].machine.reads_from(&c), keys);
-        let out = w.devs[2].machine.accept(&c, w.now);
+        let out = w.devs[2]
+            .machine
+            .accept(&c, &[user(1), user(2), user(4)], w.now)
+            .unwrap();
         w.done(2, out);
         w.agree(&[0, 1, 2, 3]);
     }
@@ -486,6 +489,7 @@ fn it_wakes_when_there_is_something_to_do() {
                 channel: w.channel.clone(),
                 generation: at.generation,
                 epoch: at.epoch + 1,
+                mark: "0f".repeat(16),
                 welcome: false,
             };
             w.server.lie(1, Frame::MlsState(head));

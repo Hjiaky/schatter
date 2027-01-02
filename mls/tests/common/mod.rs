@@ -118,7 +118,14 @@ impl World {
         for request in out.send {
             self.send(at, request);
         }
+        let copied = out.tell.contains(&Event::Copied);
         self.devs[at].told.extend(out.tell);
+        if copied {
+            // What a client does then: it begins as a new device.
+            self.devs[at].store.remove("device");
+            self.crash(at);
+            self.online(at);
+        }
     }
 
     fn send(&mut self, at: usize, request: Request) {
