@@ -125,6 +125,7 @@ export default {
   'encrypted.ownRemoveWhy':
     'For a device you no longer use. It does not help against a thief: every device holds your identity and can come back with it. Then you need a new identity.',
   'encrypted.ownGone': 'You removed this device from another one of yours. What it could read stays readable; it gets nothing new.',
+  'encrypted.copied': 'This device is in use a second time, perhaps from a backup or a copy, so it has stopped here. What you could read stays readable; nothing new arrives.',
   'encrypted.ownAgain': 'Use this device again',
   'encrypted.ownFull': 'You have {count} devices here, the most there can be. Remove one you no longer use.',
 };

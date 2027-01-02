@@ -2091,7 +2091,8 @@ It holds the server to what the server holds clients to:
     notices by a change its own key made elsewhere (`Event::Copied`). Then the session renews the device as above
     and ends, and the program connects again as after any lost connection. By itself it does so once in 24 hours
     for a server, noted in `more`, since a server that lies can bring it about. Within that time it answers
-    `no_device` and waits for its person, also after the program was started again.
+    `device_copied` (`ref` `mls_device`) at every connection, refuses what is written with the same code, and waits
+    for its person. Nobody took it back, so it is not `no_device`.
   - **A list is signed** (letting in, taking out, leaving) as the server gives it at the press (`acl_get`), but
     for what the press is about, and not at all where it lacks somebody who is in the group.
 - **State.** What a client knows about a server, built from `ready` and
@@ -3681,8 +3682,8 @@ The web client holds a server to what the Rust core does (see
   - Where something else works with a copy of this device's state (a browser
     profile that was copied or restored; `Event::Copied`), this one becomes a
     new device and connects again by itself, once in 24 hours for each server,
-    which is kept with the state. A second time it stops and shows what a
-    device that was removed does, until its person presses the button, also
+    which is kept with the state. A second time it stops and says so
+    (`encrypted.copied`), until its person presses the button, also
     after a reload: a server that lies can bring the event about.
   - The yes to who is new goes with the names that were on the screen, and is
     held against those who are new then (`Desk.accept`). If there is somebody
