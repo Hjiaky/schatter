@@ -373,6 +373,7 @@ pub(crate) struct Enc {
     /// What was last told of each.
     told: HashMap<String, Encrypted>,
     own: Vec<Gadget>,
+    own_changed: bool,
     rows: HashMap<String, Row>,
     /// Who is on the server's list of a channel, as it last said.
     lists: HashMap<String, Vec<String>>,
@@ -432,6 +433,7 @@ impl Enc {
             known: HashMap::new(),
             told: HashMap::new(),
             own: Vec::new(),
+            own_changed: false,
             rows: HashMap::new(),
             lists: HashMap::new(),
             mods: HashSet::new(),
@@ -662,6 +664,9 @@ impl Enc {
         for (channel, line) in std::mem::take(&mut self.new_lines) {
             lines.entry(channel).or_default().push(line);
         }
+        if std::mem::take(&mut self.own_changed) {
+            self.tell_devices().await;
+        }
         if !lines.is_empty() {
             self.with(move |room| {
                 lines
@@ -736,9 +741,7 @@ impl Enc {
             Told::Bad { channel, user, by } => self.line(&channel, None, What::Bad { user, by }),
             Told::Copied => self.copied = true,
             Told::Device { device, gone } => {
-                let known = self.own.iter().any(|d| d.key == device.key);
                 self.own.retain(|d| d.key != device.key);
-                let key = device.key.clone();
                 if !gone && self.own.len() < 64 {
                     self.own.push(Gadget {
                         here: false,
@@ -748,14 +751,7 @@ impl Enc {
                         ts: device.ts,
                     });
                 }
-                let new = match gone || known {
-                    true => Vec::new(),
-                    false => vec![key],
-                };
-                self.news(News::Devices {
-                    devices: self.own.clone(),
-                    new,
-                });
+                self.own_changed = true;
             }
         }
     }
@@ -1263,19 +1259,36 @@ impl Enc {
                         });
                     }
                 }
-                // The first time all there are were there before this one.
-                let first = room.more.devices.is_empty();
-                let new: Vec<String> = all
-                    .iter()
-                    .filter(|d| !first && !d.here && !room.more.devices.contains(&d.key))
-                    .map(|d| d.key.clone())
-                    .collect();
-                room.note(|more| more.devices = all.iter().map(|d| d.key.clone()).collect())?;
-                Ok((all, new))
+                Ok(all)
             })
             .await;
-        if let Some((devices, new)) = told {
-            self.own.clone_from(&devices);
+        if let Some(all) = told {
+            self.own = all;
+            self.tell_devices().await;
+        }
+    }
+
+    /// Says which devices this person has, and which of them they were not
+    /// told of yet: each once, also if the server loses it meanwhile.
+    async fn tell_devices(&mut self) {
+        let devices = self.own.clone();
+        let all: Vec<(String, bool)> = devices.iter().map(|d| (d.key.clone(), d.here)).collect();
+        let new = self
+            .with(move |room| {
+                // The first time all there are were there before this one.
+                let first = room.more.devices.is_empty();
+                let told = &room.more.devices;
+                let new = all.iter().filter(|(key, _)| !told.contains(key));
+                let (here, new): (Vec<_>, Vec<_>) = new.cloned().partition(|(_, here)| *here);
+                let keys = |of: &[(String, bool)]| -> Vec<String> {
+                    of.iter().map(|(key, _)| key.clone()).collect()
+                };
+                let (here, new) = (keys(&here), keys(&new));
+                room.note(|more| more.devices.extend(here.into_iter().chain(new.clone())))?;
+                Ok(if first { Vec::new() } else { new })
+            })
+            .await;
+        if let Some(new) = new {
             self.news(News::Devices { devices, new });
         }
     }
