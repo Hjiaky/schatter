@@ -50,6 +50,15 @@ pub enum Out {
     Removed,
 }
 
+impl Out {
+    fn words(self) -> String {
+        match self {
+            Out::Full => own_full(),
+            Out::Removed => t("encrypted.ownGone"),
+        }
+    }
+}
+
 /// What a server's connection has to do with encrypted channels, beside what
 /// [`State`] keeps.
 #[derive(Default)]
@@ -166,11 +175,9 @@ impl Server {
         }
         let access = state.encrypted(channel).map(|e| &e.access);
         match (self.enc.out, access) {
-            (Some(Out::Removed), _) => return say(Is::Off, t("encrypted.ownGone")),
-            (Some(Out::Full), access) if access != Some(&Access::Open) => {
-                return say(Is::Off, own_full());
-            }
-            _ => {}
+            // One too many is not taken, but stays in where it is in.
+            (Some(Out::Full), Some(Access::Open)) | (None, _) => {}
+            (Some(out), _) => return say(Is::Off, out.words()),
         }
         match access {
             Some(Access::Open) => Some(Standing {
@@ -239,6 +246,10 @@ impl Server {
         let state = self.state.as_ref()?;
         if state.channel(id).is_some() {
             return None;
+        }
+        // A server lists none of them to a device it does not take.
+        if let Some(out) = self.enc.out {
+            return Some(out.words());
         }
         let e = state.encrypted(id);
         let known = e.map_or("", |e| e.name.as_str());
@@ -1341,7 +1352,27 @@ impl Client {
         let Some(state) = &s.state else {
             return Vec::new();
         };
-        let missing = state.missing().take(MAX_PEOPLE).map(|e| {
+        // To a device it does not take the server lists none: said here, or
+        // they would be gone without a word.
+        let out = s.enc.out.map(|out| {
+            col()
+                .key("enc-out")
+                .role("alert")
+                .gap(S2)
+                .mb(S3)
+                .padding(S3)
+                .radius(RADIUS_S)
+                .fill(th.danger_soft)
+                .child(parts::small(out.words(), th.text).wrap())
+                .child(
+                    row().ml(-S3).child(
+                        parts::small_btn("enc-out-own", t("encrypted.own"), Kind::Quiet, th)
+                            .on_press_tx(|s: &mut Client, tx| s.open_own_devices(tx)),
+                    ),
+                )
+        });
+        let missing = state.missing().filter(|_| out.is_none());
+        let missing = missing.take(MAX_PEOPLE).map(|e| {
             let name = match e.name.is_empty() {
                 true => cut_start(&e.channel),
                 false => cut(&e.name, 64),
@@ -1381,12 +1412,19 @@ impl Client {
                     ),
                 )
         });
-        missing.collect()
+        let missing: Vec<El> = missing.collect();
+        out.into_iter().chain(missing).collect()
     }
 
     /// What stands in the place of an open encrypted channel that is gone.
     pub(super) fn left_view(&self, words: String) -> El {
+        let out = self.active_server().is_some_and(|s| s.enc.out.is_some());
+        let own = || {
+            parts::small_btn("enc-own", t("encrypted.own"), Kind::Plain, &self.th)
+                .on_press_tx(|s: &mut Client, tx| s.open_own_devices(tx))
+        };
         col()
+            .gap(S3)
             .key("encrypted-left")
             .role("alert")
             .grow(1.0)
@@ -1397,6 +1435,7 @@ impl Client {
                     .align(rune::Align::Center)
                     .max_w(480.0),
             )
+            .children(out.then(own))
     }
 
     /// How an encrypted channel stands, over the line to write in or in its
@@ -1759,6 +1798,13 @@ mod tests {
         assert!(!s.writes_in(C));
         s.enc.out = Some(Out::Full);
         assert!(s.writes_in(C), "it is in, and stays in");
+        // Once the server lists none to it, that is what is said, and not that
+        // they are missing.
+        s.enc.out = Some(Out::Removed);
+        s.selected = Some(C.into());
+        s.state.as_mut().unwrap().channels.retain(|c| c.id != C);
+        assert_eq!(s.left(), Some(t("encrypted.ownGone")));
+        assert!(!s.writes_in(C));
         s.enc.begin();
         assert!(s.enc.out.is_none());
     }

@@ -847,6 +847,18 @@ async fn devices_and_strangers() {
     screenshot("27-removed");
     click(OWN);
     pause(700).await;
+    key("Escape");
+    // Started again it is listed no such channel, and says why.
+    drop(app);
+    let app = App::start(&["--address", &harbour.url], &app_dir);
+    app.expect("that it is still out", |l| l == "TRACE device out Removed")
+        .await;
+    pause(900).await;
+    screenshot("27-removed-again");
+    click(OUT_OWN);
+    app.expect("the settings", |l| l == "TRACE dialog settings")
+        .await;
+    pause(700).await;
     xdotool(&["mousemove", "900", "600"]);
     xdotool(&["click", "--repeat", "20", "5"]);
     pause(600).await;
@@ -858,7 +870,9 @@ async fn devices_and_strangers() {
         .await;
     app.stands("secret", "open", 3).await;
     key("Escape");
-    pause(900).await;
+    pause(600).await;
+    click(SECRET);
+    pause(600).await;
     screenshot("29-again");
     write("Wieder da.");
     key("Return");
@@ -890,5 +904,6 @@ const REPAIR_GO: (u32, u32) = (635, 837);
 const NEW_DEVICE: (u32, u32) = (862, 218);
 const REMOVE_DEVICE: (u32, u32) = (1099, 834);
 const FINE: (u32, u32) = (1196, 859);
+const OUT_OWN: (u32, u32) = (235, 260);
 const AGAIN: (u32, u32) = (792, 800);
 const OWN: (u32, u32) = (1180, 862);
