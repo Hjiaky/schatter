@@ -283,6 +283,7 @@ fn what_the_wasm_made() {
     other.connected(now);
     let head = json!({ "t": "mls_ready", "devices": [], "channels": [{
         "channel": channel, "generation": made["commit"]["generation"], "epoch": made["commit"]["epoch"],
+        "mark": other.mark(channel),
     }] });
     other.take(parse(&head), now);
     other.take(frame, now);

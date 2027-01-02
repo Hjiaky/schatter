@@ -3691,6 +3691,7 @@ dependencies = [
  "schatter-audio",
  "schatter-core",
  "schatter-gate",
+ "schatter-mls",
  "schatter-proto",
  "schatter-server",
  "schatter-skin",

@@ -933,7 +933,13 @@ async fn an_encrypted_channel_is_not_talked_out_of_it() {
                             let row = json!({"id": made, "name": "harbour", "kind": "text",
                                              "can": ["view", "send"], "last_seq": 0, "read_seq": 0});
                             say(&mut ws, json!({"t": "channel", "channel": row})).await;
-                            say(&mut ws, json!({"t": "mls_state", "channel": made, "generation": 1, "epoch": 0})).await;
+                            // The group as an honest server names it, or the app would take
+                            // it for another one.
+                            let place = schatter_mls::Place::new(&key().id(), &made, 1).unwrap();
+                            let state = serde_json::from_value(f["state"].clone()).unwrap();
+                            let crypto = schatter_mls::RustCrypto::default();
+                            let mark = schatter_mls::Outside::new(&crypto, place, &state).unwrap().mark().unwrap();
+                            say(&mut ws, json!({"t": "mls_state", "channel": made, "generation": 1, "epoch": 0, "mark": mark})).await;
                             say(&mut ws, json!({"t": "acted", "id": f["id"]})).await;
                         }
                         _ => {}

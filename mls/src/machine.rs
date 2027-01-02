@@ -320,6 +320,8 @@ struct Channel {
 
     // Of this connection, and not stored.
     head: Option<At>,
+    /// Which group the server says it has at that epoch.
+    mark: Option<(At, String)>,
     broken: Option<Why>,
     /// Following from outside, out of a state this device trusts.
     outside: Option<Outside>,
@@ -376,6 +378,27 @@ impl Channel {
     fn can_be(&self, generation: u32) -> bool {
         let last = self.keys.last().map(|at| at.generation);
         last.is_none_or(|last| generation <= last.saturating_add(MAX_AHEAD))
+    }
+
+    /// The server says where it stands, and with which group.
+    fn heads(&mut self, at: At, mark: String) {
+        self.head = Some(at);
+        self.mark = Some((at, mark));
+    }
+
+    /// Whether the server has another group at the very epoch this device
+    /// stands at: it was set back and went on, or keeps two.
+    fn is_other(&self) -> bool {
+        let Some((at, mark)) = &self.mark else {
+            return false;
+        };
+        let here = match (&self.outside, &self.group) {
+            _ if self.stand() != Some(*at) => return false,
+            (Some(outside), _) => outside.mark(),
+            (None, Some(group)) => group.mark(),
+            (None, None) => return false,
+        };
+        here.as_ref() != Ok(mark)
     }
 
     fn inside(&self) -> bool {
@@ -796,6 +819,7 @@ impl Machine {
         self.connected = false;
         for channel in self.channels.values_mut() {
             channel.head = None;
+            channel.mark = None;
             channel.asked = None;
             channel.not_before = 0;
             channel.offer = None;
@@ -880,11 +904,14 @@ impl Machine {
         };
         match frame {
             Frame::MlsStale {
-                generation, epoch, ..
+                generation,
+                epoch,
+                mark,
+                ..
             } => {
                 // What came in its place is in the log, or that it was this one
                 // after all.
-                c.head = Some(At { generation, epoch });
+                c.heads(At { generation, epoch }, mark);
             }
             Frame::MlsCommit {
                 generation,
@@ -940,6 +967,7 @@ impl Machine {
             Frame::MlsGroup {
                 generation,
                 epoch,
+                mark,
                 state,
                 ..
             } => {
@@ -948,7 +976,7 @@ impl Machine {
                 }
                 c.asked = None;
                 let at = At { generation, epoch };
-                c.head = Some(at);
+                c.heads(at, mark);
                 c.offer = Some((at, state));
             }
             Frame::MlsWelcome {
@@ -972,6 +1000,7 @@ impl Machine {
                     generation: restart.generation,
                     epoch: 0,
                 });
+                c.mark = None;
                 // Whatever was wrong with the group before, this may mend.
                 c.broken = c.broken.filter(|why| *why == Why::Full);
                 if c.began(&restart) {
@@ -1014,10 +1043,11 @@ impl Machine {
             return;
         }
         let c = self.channels.entry(head.channel).or_default();
-        c.head = Some(At {
+        let at = At {
             generation: head.generation,
             epoch: head.epoch,
-        });
+        };
+        c.heads(at, head.mark);
         // The welcome comes next; to ask meanwhile would be to go in twice.
         c.asked = head.welcome.then_some((Ask::Group, now));
     }
@@ -1364,6 +1394,10 @@ impl Machine {
         if c.broken.is_some() {
             return;
         }
+        if c.is_other() {
+            c.broken = Some(Why::Split);
+            return;
+        }
         if c.welcome.is_some() {
             self.welcomed(id, now, out);
         }
@@ -1453,7 +1487,14 @@ impl Machine {
             c.broken = Some(Why::Split);
             return;
         };
-        if offered.epoch() != at.epoch || c.outside.as_ref().is_some_and(|o| !o.same(&offered)) {
+        let other = c
+            .mark
+            .as_ref()
+            .is_some_and(|(of, mark)| *of == at && offered.mark().as_ref() != Ok(mark));
+        if offered.epoch() != at.epoch
+            || other
+            || c.outside.as_ref().is_some_and(|o| !o.same(&offered))
+        {
             c.broken = Some(Why::Split);
             return;
         }
@@ -2059,6 +2100,12 @@ impl Machine {
     /// stays closed here, so there is no use in asking for more of it.
     pub fn reads_from(&self, id: &str) -> Option<At> {
         self.channels.get(id)?.keys.first()
+    }
+
+    /// Which group this device is in, as a server names it
+    /// ([`Outside::mark`]).
+    pub fn mark(&self, id: &str) -> Option<String> {
+        self.channels.get(id)?.group.as_ref()?.mark().ok()
     }
 
     pub fn status(&self, id: &str) -> Option<Status> {
