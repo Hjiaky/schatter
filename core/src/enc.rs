@@ -1284,7 +1284,7 @@ impl Enc {
                     of.iter().map(|(key, _)| key.clone()).collect()
                 };
                 let (here, new) = (keys(&here), keys(&new));
-                room.note(|more| more.devices.extend(here.into_iter().chain(new.clone())))?;
+                room.note(|more| more.tell_of(here.into_iter().chain(new.clone())))?;
                 Ok(if first { Vec::new() } else { new })
             })
             .await;

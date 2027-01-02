@@ -144,6 +144,9 @@ impl Devices {
             .remove(MORE)
             .and_then(|text| serde_json::from_slice(&text).ok())
             .unwrap_or_default();
+        // Where this was used before and that is gone, so is who the person was
+        // told of: then nobody counts as told of but this device itself.
+        let forgot = more == More::default() && stored.keys().any(|k| k.starts_with("keys/"));
         let mut lines = BTreeMap::new();
         stored.retain(|key, text| {
             let of = key.strip_prefix("lines/");
@@ -178,6 +181,10 @@ impl Devices {
             lines,
         };
         room.write(&out.store)?;
+        if forgot {
+            let here = room.machine.device().key.clone();
+            room.note(|more| more.tell_of([here]))?;
+        }
         Ok(room)
     }
 }
@@ -200,8 +207,19 @@ pub(crate) struct More {
     pub renewed: Option<i64>,
     /// The key of the device that is to do nothing more, for that reason.
     pub copied: Option<String>,
-    /// One's own devices that the person was told of.
-    pub devices: BTreeSet<String>,
+    /// One's own devices that the person was told of, the newest last.
+    pub devices: Vec<String>,
+}
+
+/// Devices remembered as told of. One that fell out is told of again.
+const MAX_TOLD: usize = 1000;
+
+impl More {
+    pub fn tell_of(&mut self, devices: impl IntoIterator<Item = String>) {
+        self.devices.extend(devices);
+        let over = self.devices.len().saturating_sub(MAX_TOLD);
+        self.devices.drain(..over);
+    }
 }
 
 /// A line of a channel, as it is kept.
@@ -656,6 +674,14 @@ mod tests {
         assert_eq!(room.machine.channels().collect::<Vec<_>>(), [&id]);
         drop(room);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn who_was_told_of_has_an_end() {
+        let mut more = More::default();
+        more.tell_of((0..MAX_TOLD + 5).map(|n| n.to_string()));
+        assert_eq!(more.devices.len(), MAX_TOLD);
+        assert!(more.devices[0] == "5" && !more.devices.contains(&"4".to_owned()));
     }
 
     #[test]

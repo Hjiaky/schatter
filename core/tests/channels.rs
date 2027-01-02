@@ -761,6 +761,41 @@ async fn nothing_goes_out_that_is_not_on_the_disk() {
     mo.reads(&c, &said, "still here").await;
 }
 
+/// Somebody with the identity file takes this device out and comes with one of
+/// their own: whoever uses this one again is told of theirs. Also where the
+/// device's file, or the list of who was told of, is damaged meanwhile.
+#[tokio::test]
+async fn a_device_that_came_while_this_one_was_out_is_named() {
+    for damaged in ["", "device", "more"] {
+        let server = Shared::start().await;
+        let (_olivia, mut mo, c) = two(&server).await;
+        mo.until("his device", |p| !p.state.devices.is_empty())
+            .await;
+        mo.stop().await;
+        let mut thief = Person::with(&server, mo.me.clone(), "web").await;
+        thief.people(&c, 3).await;
+        let here = thief.state.devices.iter().find(|d| d.here);
+        let theirs = here.unwrap().key.clone();
+        mo.devices = Devices::new("native", &mo.dir, Some([7; 32]));
+        if damaged.is_empty() {
+            let (server, me) = (server.key.id(), mo.me.id());
+            mo.devices.renew(server, me).await.unwrap();
+        } else {
+            let of = mo.dir.join(server.key.id()).join(mo.me.id());
+            std::fs::write(of.join(damaged), b"\0damaged").unwrap();
+        }
+        mo.frames.clear();
+        mo.again(&server, true).await;
+        mo.until("theirs", |p| {
+            p.frames.iter().any(|f| {
+                matches!(f, Frame::Encrypted(news)
+                    if matches!(&**news, News::Devices { new, .. } if new.contains(&theirs)))
+            })
+        })
+        .await;
+    }
+}
+
 /// A folder that was copied, or put back from a backup, makes two programs one
 /// device. One gives way and begins anew by itself, and both read and write in
 /// the end. A second time within a day it waits for its person, as a device
