@@ -5103,6 +5103,10 @@ numbers:
       is kept for 30 days after it was used. Who takes the device in that time, and has what the server
       passed on, opens the welcome again, and with it the ephemeral messages since
       (`what_passed_by_is_gone`).
+    - **The instant before the yes.** The yes to who is new is for the names on the screen when it is
+      pressed (`Desk.accept` in the web client). If a longer list appears between the eye and the finger,
+      the press counts for the longer one. A server would have to hit that moment without seeing it. To
+      take no press for a second after the list changed would close it, in every client.
     - **A keeper can empty the log in minutes.** What a keeper commits is held to the budget for commits
       alone: letting people in and out is theirs. Whoever is offline then misses what was written
       meanwhile. Anybody else needs days for it, by number and by bytes, also with
