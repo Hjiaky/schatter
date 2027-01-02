@@ -38,7 +38,7 @@ class VoiceScreenshots {
         val app = Water.app(ApplicationProvider.getApplicationContext(), door)
         app.store.set { settings(it.copy(theme = theme, language = "en")) }
         var done = false
-        app.core.onPin = { _, _ -> done = true }
+        app.core.onPin = { _, _, _ -> done = true }
         for (u in updates.toList() + said + Water.online()) door.tell(u)
         val until = System.currentTimeMillis() + 5000
         while (!done && System.currentTimeMillis() < until) Thread.sleep(5)

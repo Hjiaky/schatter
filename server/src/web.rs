@@ -71,6 +71,7 @@ fn routes(app: Arc<App>) -> Router {
     Router::new()
         .route("/ws", get(ws_upgrade))
         .route("/api/info", get(info))
+        .route("/api/tls", get(vouch))
         .route("/api/avatar/{hash}", get(avatar))
         .route("/api/file/{hash}", get(avatar))
         .route("/f/{hash}/{name}", get(download))
@@ -224,6 +225,28 @@ async fn info(State(app): State<Arc<App>>) -> Response {
         Json(app.server_info()),
     )
         .into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct NonceQuery {
+    #[serde(default)]
+    nonce: String,
+}
+
+/// The server's key vouches for the certificate it shows, over a number of
+/// the client's, for apps that take that in place of an authority's word.
+/// Where something else ends TLS there is nothing it could vouch for.
+async fn vouch(State(app): State<Arc<App>>, Query(q): Query<NonceQuery>) -> Response {
+    if !crate::auth::is_hex(&q.nonce, 64) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Some(certificate) = app.certificate.get() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let sig = app
+        .key
+        .sign(&schatter_proto::tls_payload(&q.nonce, &certificate));
+    Json(serde_json::json!({ "server": app.key.id(), "sig": sig })).into_response()
 }
 
 /// An uploaded file (a picture, a sound of the soundboard), named by the

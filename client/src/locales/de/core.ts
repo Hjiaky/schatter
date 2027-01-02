@@ -14,6 +14,11 @@ const de: Record<keyof typeof en, string> = {
   'core.conn.serverProof': 'Der Server konnte seine Identität nicht nachweisen. Es wird keine Verbindung hergestellt.',
   'core.conn.identityChanged':
     'Die Identität dieses Servers hat sich seit deiner letzten Verbindung geändert. Das passiert, wenn ein Server neu installiert wird, kann aber auch bedeuten, dass sich jemand als dieser Server ausgibt.',
+  'core.conn.newServer':
+    'Für {name} bürgt keine Zertifizierungsstelle, nur der eigene Schlüssel des Servers. Ob es der richtige ist, kannst nur du herausfinden: Frag die Person, die den Server betreibt, nach seiner ID und vergleiche. Ist es eine andere, sitzt jemand dazwischen.',
+  'core.conn.newServerId': 'Server-ID: {id}',
+  'core.conn.notVouched':
+    'Bisher hat dieser Server mit seinem eigenen Schlüssel für sein Zertifikat gebürgt, jetzt nicht mehr. Entweder ist er hinter einen Proxy gezogen, oder jemand sitzt dazwischen und würde mitlesen. Frag die Person, die den Server betreibt, bevor du dich verbindest.',
   'core.conn.identityMismatch':
     'Dieser Server hat sich als ein Server ausgewiesen und sich danach als ein anderer bezeichnet. Kein ehrlicher Server tut das, deshalb wurde die Verbindung beendet.',
   'core.conn.notConnected': 'Keine Verbindung zum Server.',

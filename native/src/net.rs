@@ -83,6 +83,18 @@ pub enum Cmd {
         trust: bool,
         invite: Option<String>,
     },
+    /// Connects to a server whose key vouches for its certificate no more:
+    /// the person says that it moved ([`ConnStatus::NotVouched`]). It is
+    /// still held to the key it had.
+    DropKey {
+        server: Key,
+    },
+    /// Connects to a server no authority vouches for: the person says that
+    /// `id` is its key ([`ConnStatus::NewServer`]).
+    TakeKey {
+        server: Key,
+        id: String,
+    },
     /// The window came to the front: servers given up on are tried.
     LookAgain,
     /// Takes a server out of the rail and closes its connection.
@@ -521,6 +533,14 @@ pub enum ConnStatus {
     NeedsInvite {
         invalid: bool,
     },
+    /// No authority vouches for its certificate, only its key does, and it
+    /// was told nothing yet: whether `id` is the right one is asked first.
+    NewServer {
+        id: String,
+    },
+    /// Its key vouched for its certificate and does no more: it moved, or
+    /// someone is in between ([`Cmd::DropKey`]).
+    NotVouched,
     /// It cannot be connected to, and why (in the person's words, from the
     /// web client's keys, or the server's own). Also what a moderator did:
     /// kicked or banned, which is not undone by trying again by itself.
@@ -999,6 +1019,8 @@ struct Conn {
     claim: Option<String>,
     /// The server's key, once known.
     pin: Option<String>,
+    /// Only that key's word for its certificate counts.
+    by_key: bool,
     /// Whether this server was ever reached in this run.
     reached: bool,
     handle: Option<Handle>,
@@ -1056,6 +1078,7 @@ impl Conn {
             invite,
             claim,
             pin,
+            by_key: false,
             reached: false,
             handle: None,
             reader: None,
@@ -2119,10 +2142,12 @@ impl Worker {
         if self.conns.get(&address).is_some_and(|c| c.who != stored) {
             self.voice_ends_on(std::slice::from_ref(&address)).await;
         }
-        let conn = self
-            .conns
-            .entry(address.clone())
-            .or_insert_with(|| Conn::new(None, None, pin));
+        let by_key = self.store.by_key(&address);
+        let conn = self.conns.entry(address.clone()).or_insert_with(|| {
+            let mut conn = Conn::new(None, None, pin);
+            conn.by_key = by_key;
+            conn
+        });
         let who = if first { String::new() } else { who };
         // Another goes than went: connected to again from the start.
         if conn.who != who {
@@ -2214,6 +2239,7 @@ impl Worker {
         options.invite = conn.invite.clone();
         options.claim = conn.claim.clone();
         options.expect_server = conn.pin.clone();
+        options.by_key = conn.by_key;
         options.pins = self.pins.clone();
         let tx = self.net_tx.clone();
         let key = server.to_owned();
@@ -2330,6 +2356,7 @@ impl Worker {
             address: server.clone(),
             server_id: session.server_id().to_owned(),
             name: crate::store::saved_name(&ready.server.name),
+            by_key: session.by_key(),
         };
         if let Err(e) = self.store.save_server(&saved) {
             self.tell(Update::Notice(e));
@@ -2340,6 +2367,7 @@ impl Worker {
         // From here on it is this server or none, and the invite has done
         // its work.
         conn.pin = Some(saved.server_id);
+        conn.by_key = saved.by_key;
         conn.invite = None;
         conn.claim = None;
         conn.reached = true;
@@ -2413,6 +2441,14 @@ impl Worker {
             self.retry_later(&server);
             return;
         }
+        // Nothing was said to it yet: what was brought along is kept for
+        // when the person has answered.
+        if let Error::NewServer { found } = e {
+            self.trace(|| format!("new server {found}"));
+            self.gave_up(&server);
+            self.status(&server, ConnStatus::NewServer { id: found });
+            return;
+        }
         // A claim is tried once.
         conn.claim = None;
         // Refused by a server that was given no name: the first name
@@ -2431,6 +2467,7 @@ impl Worker {
             Error::Refused { code, .. } if code == "invite_required" => ConnStatus::NeedsInvite {
                 invalid: invite_given,
             },
+            Error::NotVouched => ConnStatus::NotVouched,
             Error::ServerChanged { .. } => ConnStatus::Failed {
                 why: why_failed(&e),
                 changed: true,
@@ -2822,6 +2859,7 @@ impl Worker {
                     }
                     if let Some(conn) = self.conns.get_mut(&server) {
                         conn.pin = None;
+                        conn.by_key = false;
                     }
                 }
                 if let Some(conn) = self.conns.get_mut(&server) {
@@ -2833,6 +2871,25 @@ impl Worker {
                     conn.connecting = false;
                 }
                 self.connect(&server);
+            }
+            Cmd::DropKey { server } => {
+                if let Err(e) = self.store.drop_key(&server) {
+                    self.tell(Update::Notice(e));
+                    return;
+                }
+                if let Some(conn) = self.conns.get_mut(&server) {
+                    conn.by_key = false;
+                    conn.failures = 0;
+                    self.connect(&server);
+                }
+            }
+            Cmd::TakeKey { server, id } => {
+                if let Some(conn) = self.conns.get_mut(&server) {
+                    conn.pin = Some(id);
+                    conn.by_key = true;
+                    conn.failures = 0;
+                    self.connect(&server);
+                }
             }
             Cmd::Remove { server } => {
                 self.table_gone(&server, &crate::ui::i18n::t("games.ended.removed"));
@@ -9851,6 +9908,7 @@ mod connection_tests {
                 },
                 failed(t("core.conn.identityChanged"), true),
             ),
+            (Error::NotVouched, ConnStatus::NotVouched),
             (
                 Error::Protocol("the server changed its id".into()),
                 failed(t("core.conn.identityMismatch"), false),
@@ -9907,6 +9965,63 @@ mod connection_tests {
             assert!(w.conns[SERVER].retry_at.is_some(), "{shown}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A server no authority vouches for is told nothing before the person
+    /// took its key, over a real one from the question to what is kept.
+    #[tokio::test]
+    async fn a_server_no_authority_vouches_for_waits_for_the_persons_word() {
+        use clap::Parser;
+        let data = std::env::temp_dir().join(format!("schatter-by-key-{}", std::process::id()));
+        let args = [
+            "schatter".to_owned(),
+            "--listen=127.0.0.1:0".to_owned(),
+            "--voice-port=0".to_owned(),
+            "--voice-ip=127.0.0.1".to_owned(),
+            "--tls-self-signed".to_owned(),
+            format!("--data-dir={}", data.display()),
+        ];
+        let config = schatter_server::config::Config::parse_from(args);
+        let server = schatter_server::Server::bind(config).await.unwrap();
+        let address = format!("https://{}", server.addr);
+        let claim = server.claim_token.clone();
+        tokio::spawn(server.serve(std::future::pending()));
+
+        let (mut w, mut updates, dir) = worker("by-key");
+        let mut conn = Conn::new(None, None, None);
+        conn.claim = claim.clone();
+        w.conns.insert(address.clone(), conn);
+        w.connect(&address);
+        let (key, generation, up) = w.net_rx.recv().await.unwrap();
+        w.net(key, generation, up).await;
+        let Some(ConnStatus::NewServer { id }) = statuses(&mut updates).pop() else {
+            panic!("not asked about");
+        };
+        // What was brought along is there for when it is taken.
+        assert_eq!(w.conns[&address].claim, claim);
+        assert!(w.conns[&address].retry_at.is_none());
+
+        w.command(Cmd::TakeKey {
+            server: address.clone(),
+            id: id.clone(),
+        })
+        .await;
+        let (key, generation, up) = w.net_rx.recv().await.unwrap();
+        w.net(key, generation, up).await;
+        assert_eq!(statuses(&mut updates).pop(), Some(ConnStatus::Online));
+        assert_eq!(w.store.pin(&address), Ok(Some(id.clone())));
+        assert!(w.store.by_key(&address));
+        // It moved, says the person: an authority will do again, for no
+        // other server than this one.
+        w.command(Cmd::DropKey {
+            server: address.clone(),
+        })
+        .await;
+        assert_eq!(w.conns[&address].pin.as_ref(), Some(&id));
+        assert!(!w.conns[&address].by_key && !w.store.by_key(&address));
+        assert_eq!(w.store.pin(&address), Ok(Some(id)));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[tokio::test]

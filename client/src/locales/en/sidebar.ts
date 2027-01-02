@@ -117,6 +117,8 @@ export default {
   'sidebar.conn.inviteField': 'Invite link or code',
   'sidebar.conn.join': 'Join',
   'sidebar.conn.trustIdentity': 'Trust the new identity',
+  'sidebar.conn.takeKey': 'The id is right, connect',
+  'sidebar.conn.dropKey': 'The server moved, connect',
   'sidebar.conn.tryAgain': 'Try again',
   'sidebar.conn.offline': '{name} cannot be reached. Trying again (attempt {tries} of {limit}).',
   'sidebar.conn.tryNow': 'Try now',

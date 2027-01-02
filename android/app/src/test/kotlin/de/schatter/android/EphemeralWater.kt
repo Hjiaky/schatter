@@ -27,7 +27,7 @@ object EphemeralWater {
     /** Tells updates, and waits until the last of them was taken. */
     fun tell(app: AppState, door: ScriptDoor, updates: List<String>) {
         var done = false
-        app.core.onPin = { _, _ -> done = true }
+        app.core.onPin = { _, _, _ -> done = true }
         for (u in updates + Water.online()) door.tell(u)
         until("the updates") { done }
     }

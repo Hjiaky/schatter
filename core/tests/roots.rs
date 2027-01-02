@@ -35,11 +35,9 @@ async fn the_systems_roots_are_trusted_and_a_broken_store_is_no_harm() {
             let (_, ready) = plain.unwrap();
             assert_eq!(ready.me.id, olivia.id());
         } else {
-            // Nobody vouches, and that is all that is wrong.
-            assert!(
-                matches!(&plain, Err(Error::Network(why)) if why.contains("TLS")),
-                "{plain:?}"
-            );
+            // No authority vouches, and that is all that is wrong: the
+            // server's own key does, which nobody took yet.
+            assert!(matches!(&plain, Err(Error::NewServer { .. })), "{plain:?}");
             let mut options = Options::new(&address);
             options.extra_roots = vec![pem_to_der(&std::fs::read_to_string(pem).unwrap())];
             let (_, ready) = Session::connect(&olivia, &options).await.unwrap();

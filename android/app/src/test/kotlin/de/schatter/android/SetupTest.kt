@@ -266,7 +266,7 @@ class SetupTest {
     @Test
     fun anotherKeyIsWarnedOfOverAChatThatIsKnown() {
         val app = Water.app(context, door)
-        app.core.onPin(Water.URL, "ab".repeat(32))
+        app.core.onPin(Water.URL, "ab".repeat(32), false)
         show(app)
         status("failed", ""","why":"core.conn.identityChanged","changed":true""")
         until(app) { it.changed }
@@ -275,6 +275,28 @@ class SetupTest {
         press("sidebar.conn.trustIdentity")
         assertNull("the old key is forgotten", app.store.servers().single().pin)
         assertTrue("\"trust\":true" in sent("retry").single())
+    }
+
+    @Test
+    fun aServerNoAuthorityVouchesForIsConnectedToOnlyByHand() {
+        val app = Water.app(context, door)
+        show(app)
+        val id = "cd".repeat(32)
+        status("failed", ""","why":"core.conn.newServer","detail":"$id"""")
+        until(app) { it.detail == id }
+        compose.onNodeWithText(t("core.conn.newServerId", "id" to id)).assertIsDisplayed()
+        assertTrue(sent("retry").isEmpty())
+        press("sidebar.conn.takeKey")
+        assertTrue("\"id\":\"$id\"" in sent("retry").single())
+        // Kept as what it is, until the person takes another.
+        app.core.onPin(Water.URL, id, true)
+        compose.waitForIdle()
+        assertTrue(app.store.servers().single().byKey)
+        status("failed", ""","why":"core.conn.notVouched","changed":true""")
+        until(app) { it.changed }
+        press("sidebar.conn.dropKey")
+        assertTrue("\"drop_key\":true" in sent("retry").last() && "\"trust\":false" in sent("retry").last())
+        assertEquals("an authority will do, for no other server than this one", id to false, app.store.servers().single().let { it.pin to it.byKey })
     }
 
     @Test
