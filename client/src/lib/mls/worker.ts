@@ -5,7 +5,7 @@
 // module and the storage. The others ask it over a channel between the windows and are told what it
 // tells its own page. When it goes, its lock falls to the next, which reads what was stored and goes
 // on; what was asked and not answered it does itself.
-import { Desk, type Ask, type Said } from './desk.ts';
+import { askDesk, Desk, type Ask, type Said } from './desk.ts';
 import { MlsModule } from './module.ts';
 import { openShelf, shelfName } from './shelf.ts';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -44,19 +44,10 @@ function over(e: unknown): void {
   say({ t: 'over', why: e instanceof Error && e.name === 'StorageError' ? 'storage' : 'ended', message });
 }
 
-/** What the desk can be asked beside what the module answers. */
-function done(on: Desk, ask: Ask): Promise<unknown> {
-  if (ask.f === 'renew') return on.renew();
-  if (ask.f === 'note') return on.note(ask.channel as string, ask.name as string);
-  if (ask.f === 'accept') return on.accept(ask.channel as string, ask.shown as string[]);
-  if (ask.f === 'ended') return on.ended(ask.channel as string, ask.ts as number);
-  return on.ask(ask);
-}
-
 async function answer(on: Desk, n: number, ask: Ask, to?: string): Promise<void> {
   let said: { ok?: unknown; no?: string };
   try {
-    said = { ok: await done(on, ask) };
+    said = { ok: await askDesk(on, ask) };
   } catch (e) {
     said = { no: e instanceof Error ? e.message : String(e) };
   }
@@ -69,10 +60,11 @@ async function lead(o: Extract<ToWorker, { t: 'open' }>): Promise<void> {
   const secret = Uint8Array.from(o.secret.match(/../g) ?? [], (b) => parseInt(b, 16));
   const sign = (text: string) => Array.from(ed25519.sign(new TextEncoder().encode(text), secret), (b) => b.toString(16).padStart(2, '0')).join('');
   const tell = (said: Said) => {
-    say(said);
-    // What is to be sent goes out over this page's connection, and once.
+    // The others first: what this page is told may make it end this thread.
     if (said.t === 'device') pass({ k: 'lead', by: me, key: said.key });
+    // What is to be sent goes out over this page's connection, and once.
     else if (said.t !== 'send') pass({ k: 'said', said });
+    say(said);
   };
   const on = new Desk(() => new MlsModule(o.module, sign), { server: o.server, user: o.user, kind: o.kind }, await openShelf(o.server, o.user, o.secret), tell);
   desk = on;

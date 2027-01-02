@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { MlsModule } from '../src/lib/mls/module.ts';
-import { Desk, linesOf } from '../src/lib/mls/desk.ts';
+import { askDesk, Desk, linesOf } from '../src/lib/mls/desk.ts';
 import { compareAt, isEncrypted, mayLeave, readOuter } from '../src/lib/mls/exit.ts';
 import { Sealer } from '../src/lib/mls/shelf.ts';
 
@@ -413,15 +413,27 @@ try {
   // The thread, without the thread: what worker.ts does where one window is all there is.
   threads.able = () => true;
   let drive = disk();
+  /** Says at the next tick that something else works with a copy of this device. */
+  let copied = false;
+  const twinned = (mls) => ({
+    ask(a) {
+      const out = mls.ask(a);
+      if (copied && a.f === 'tick') {
+        copied = false;
+        out.tell.push({ e: 'copied' });
+        out.send.push({ t: 'mls_get', channel: GENERAL });
+      }
+      return out;
+    },
+  });
   threads.start = async (open, hear) => {
-    const desk = new Desk(() => new MlsModule(wasm, signs(Buffer.from(open.secret, 'hex'))), { server: open.server, user: open.user, kind: open.kind }, drive, hear);
+    const desk = new Desk(() => twinned(new MlsModule(wasm, signs(Buffer.from(open.secret, 'hex')))), { server: open.server, user: open.user, kind: open.kind }, drive, hear);
     void desk.start();
     return {
       post(m) {
         if (m.t === 'frame') return void desk.frame(m.frame).catch(() => {});
         const { ask } = m;
-        const did = ask.f === 'note' ? desk.note(ask.channel, ask.name) : ask.f === 'ended' ? desk.ended(ask.channel, ask.ts) : desk.ask(ask);
-        did.then((ok) => hear({ t: 'answer', n: m.n, ok }), (e) => hear({ t: 'answer', n: m.n, no: e.message }));
+        askDesk(desk, ask).then((ok) => hear({ t: 'answer', n: m.n, ok }), (e) => hear({ t: 'answer', n: m.n, no: e.message }));
       },
       end: () => desk.stop(),
     };
@@ -840,6 +852,60 @@ try {
     lists([waits]);
     await assert.rejects(done);
     assert.ok(!sends(c.ws, 'act').some((f) => JSON.parse(f.act).k === 'acl_set'));
+  });
+  await check('a device that is one of two becomes a new one by itself, once a day, and after that by its person alone', async () => {
+    const c = await made();
+    const seen = new Set();
+    const hellos = (ws) => sends(ws, 'mls_hello').map((f) => f.key);
+    const twin = async () => {
+      copied = true;
+      // It may be over before there is an answer.
+      c.conn.enc.ask({ f: 'tick' }).catch(() => {});
+      await until('it is heard of', () => !copied);
+    };
+    /** Connects again, as it has to by itself, and gives back which device it is then. */
+    const back = async (ws = c.ws) => {
+      await until('the connection is let go of', () => c.conn.ws !== ws);
+      c.ws = await letIn(c.conn, { ready: { channels: [row(c.id, 'plans')] }, heads: [[c.id, c.ws.rooms.get(c.id)]] });
+      const key = await until('it says which device it is', () => hellos(c.ws)[0]);
+      assert.ok(!seen.has(key), 'a new one');
+      seen.add(key);
+      assert.equal(c.conn.deviceOut, null);
+    };
+    const stands = () => standing(c.conn, c.id);
+    try {
+      seen.add(hellos(c.ws)[0]);
+      await twin();
+      assert.ok(!sends(c.ws, 'mls_get').length, 'nothing more is sent');
+      await back();
+      assert.ok(drive.kept.has(`keys/${c.id}`), 'what it could read is kept');
+      // Again within the day: it stops, and says so.
+      await twin();
+      await until('it says so', () => c.conn.deviceOut === 'removed');
+      assert.equal(stands().is, 'off');
+      assert.ok(!sends(c.ws, 'mls_get').length);
+      const kept = drive.kept.get('device');
+      assert.ok(kept);
+      // Loaded again it is no other: it still says nothing to the server.
+      c.ws.drop();
+      c.ws = await letIn(c.conn, { ready: { channels: [row(c.id, 'plans')] }, heads: [[c.id, 0]] });
+      await until('it says so again', () => c.conn.deviceOut === 'removed');
+      await settle(50);
+      assert.deepEqual(c.ws.sent.filter((f) => f.t.startsWith('mls_')), []);
+      // The button.
+      c.conn.addDevice();
+      await back();
+      // That is no new day.
+      await twin();
+      await until('it says so', () => c.conn.deviceOut === 'removed');
+      c.conn.addDevice();
+      await back();
+      clock(now() + DAY + 60_000);
+      await twin();
+      await back();
+    } finally {
+      Date.now = now;
+    }
   });
   await check('forgotten is forgotten, on the disk too', async () => {
     const c = await made();

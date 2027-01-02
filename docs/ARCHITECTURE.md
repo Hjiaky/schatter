@@ -3673,6 +3673,12 @@ The web client holds a server to what the Rust core does (see
     its keys and whom its person has not said yes to. Where a channel's entry
     does not read and its keys do, everybody in it is asked about
     (`Machine::open`), since who was left to look at is not known any more.
+  - Where something else works with a copy of this device's state (a browser
+    profile that was copied or restored; `Event::Copied`), this one becomes a
+    new device and connects again by itself, once in 24 hours for each server,
+    which is kept with the state. A second time it stops and shows what a
+    device that was removed does, until its person presses the button, also
+    after a reload: a server that lies can bring the event about.
   - The yes to who is new goes with the names that were on the screen, and is
     held against those who are new then (`Desk.accept`). If there is somebody
     else among them it counts for nobody, and the longer list is asked about.

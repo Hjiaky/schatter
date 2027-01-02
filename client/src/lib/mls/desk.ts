@@ -61,6 +61,7 @@ type Event =
   | { e: 'missed' | 'missing'; channel: string }
   | { e: 'no_device'; channel: string; users: string[] }
   | { e: 'bad'; channel: string; user: string; by: string | null }
+  | { e: 'copied' }
   | { e: 'device'; device: Device; gone: boolean };
 interface Out {
   store: [string, string | null][];
@@ -85,6 +86,10 @@ export type Said =
   /** The server no longer lists it, and nobody was seen to have ended it. */
   | { t: 'missing'; channel: string; name: string }
   | { t: 'no_device'; channel: string; users: string[] }
+  /** This is a new device from the next connection on, which has to begin now. */
+  | { t: 'renewed' }
+  /** Something else works with a copy of this device's state. It sends nothing more until its person renews it. */
+  | { t: 'copied' }
   /** Devices of one's own that are new since this one last looked. */
   | { t: 'new_devices'; devices: Device[] };
 
@@ -96,6 +101,8 @@ export interface Shelf {
 
 /** Lines kept of one channel. */
 const MAX_LINES = 200;
+/** How long after this device made itself a new one it leaves that to its person: a server can bring it about. */
+const RENEW_AGAIN = 24 * 3600 * 1000;
 /** A name that is kept of a channel, to say it if the server lists it no more. */
 const MAX_NAME = 200;
 
@@ -164,6 +171,8 @@ export class Desk {
   #notes = new Map<string, { name: string; since: number; over?: true }>();
   /** Channels made here of which the server has not said yet that they are there. */
   #made = new Set<string>();
+  /** When this device last gave way to a copy of it and became a new one by itself; `still` once it did not. */
+  #copied: { at: number; still?: true } | null = null;
   /** One's own devices, as last seen. */
   #own: string[] | null = null;
 
@@ -202,7 +211,10 @@ export class Desk {
         else if (what === 'made') this.#made.add(id);
       }
       this.#own = json<string[] | null>(kept.get('own'), null);
+      this.#copied = json<{ at: number; still?: true } | null>(kept.get('copied'), null);
       this.#key = opened.device.key;
+      // Before anything is sent.
+      if (this.#copied?.still) this.#say({ t: 'copied' });
       await this.#done(opened.out, puts);
       this.#say({ t: 'device', key: this.#key });
       for (const [channel, lines] of this.#lines) this.#say({ t: 'lines', channel, lines });
@@ -216,7 +228,10 @@ export class Desk {
 
   /** All that was said of how things stand, for a page that was not there. */
   state(): Said[] {
-    const said: Said[] = this.#key ? [{ t: 'device', key: this.#key }] : [];
+    // One that is over leads nobody: whoever asks waits for the next.
+    if (this.over) return [];
+    const said: Said[] = this.#copied?.still ? [{ t: 'copied' }] : [];
+    if (this.#key) said.push({ t: 'device', key: this.#key });
     for (const [channel, lines] of this.#lines) said.push({ t: 'lines', channel, lines });
     for (const [channel, held] of this.#held) said.push({ t: 'channel', channel, held });
     return said;
@@ -285,9 +300,16 @@ export class Desk {
   renew(): Promise<void> {
     return this.#after(async () => {
       const kept = (await this.#shelf.read()).map(([key]) => key);
-      await this.#store(['device', 'own'].filter((key) => kept.includes(key)).map((key) => [key, null]));
-      this.stop();
+      const puts: [string, Uint8Array | null][] = ['device', 'own'].filter((key) => kept.includes(key)).map((key) => [key, null]);
+      if (this.#copied?.still) puts.push(['copied', packed({ at: this.#copied.at })]);
+      await this.#store(puts);
+      this.#renewed();
     });
+  }
+
+  #renewed(): void {
+    this.stop();
+    this.#say({ t: 'renewed' });
   }
 
   stop(): void {
@@ -371,6 +393,7 @@ export class Desk {
       lines.add(channel);
     };
     for (const e of out.tell) {
+      if (e.e === 'copied') continue;
       if (e.e === 'device') {
         if (e.gone) this.#own = this.#own?.filter((k) => k !== e.device.key) ?? null;
         else if (!this.#own?.includes(e.device.key)) {
@@ -416,8 +439,18 @@ export class Desk {
       more.push([`lines/${channel}`, packed(all)]);
       said.push({ t: 'lines', channel, lines: all });
     }
+    const copied = !this.#copied?.still && out.tell.some((e) => e.e === 'copied');
+    const again = copied && !(this.#copied && Math.abs(Date.now() - this.#copied.at) < RENEW_AGAIN);
+    if (copied) {
+      this.#copied = again || !this.#copied ? { at: Date.now() } : { at: this.#copied.at, still: true };
+      puts.push(['copied', packed(this.#copied)]);
+      // In the one write, or a window closed in between would go on as the old one.
+      if (again) puts.push(['device', null]);
+    }
     // What goes first: a device that took the place of one that did not read is stored after that went.
     await this.#store([...more, ...puts]);
+    if (again) return this.#renewed();
+    if (copied) this.#say({ t: 'copied' });
     for (const frame of out.send) this.#say({ t: 'send', frame });
     for (const s of said) this.#say(s);
     if (this.#wake) clearTimeout(this.#wake);
@@ -425,6 +458,15 @@ export class Desk {
     // No timer lasts longer than this; waking too early costs nothing.
     if (out.wake !== null && !this.over) this.#wake = setTimeout(() => void this.ask({ f: 'tick' }).catch(() => {}), Math.min(Math.max(out.wake - Date.now(), 0), 2 ** 31 - 1));
   }
+}
+
+/** What a desk can be asked: what the module answers, and what the desk does beside it. */
+export function askDesk(on: Desk, ask: Ask): Promise<unknown> {
+  if (ask.f === 'renew') return on.renew();
+  if (ask.f === 'note') return on.note(ask.channel as string, ask.name as string);
+  if (ask.f === 'accept') return on.accept(ask.channel as string, ask.shown as string[]);
+  if (ask.f === 'ended') return on.ended(ask.channel as string, ask.ts as number);
+  return on.ask(ask);
 }
 
 /** How far two clocks may be apart. */

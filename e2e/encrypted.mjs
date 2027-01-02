@@ -38,8 +38,8 @@ try {
   const claim = await waitFor('the claim link', () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0]);
   const base = new URL(claim).origin;
   browser = await chromium.launch();
-  const context = async (identity) => {
-    const c = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const context = async (identity, storageState) => {
+    const c = await browser.newContext({ viewport: { width: 1280, height: 800 }, storageState });
     await c.addInitScript(
       ([look, id]) => {
         localStorage.getItem('schatter.settings') ?? localStorage.setItem('schatter.settings', look);
@@ -219,7 +219,8 @@ try {
 
   // ---- a second device of Olivia's, with her identity
   const identity = await olivia.evaluate(() => localStorage.getItem('schatter.identity'));
-  const second = await open(await context(identity));
+  const secondAt = await context(identity);
+  const second = await open(secondAt);
   await second.getByTestId('channel-plans').waitFor();
   await openChannel(second);
   await happened(mo, 'Olivia uses a new device (Browser)');
@@ -331,16 +332,41 @@ try {
   // It says so there, writes nothing, and can be used again: as a new one, which keeps what it could read.
   await second.locator('[data-testid="encrypted-state"][data-is="off"]').filter({ hasText: 'You removed this device' }).waitFor();
   must(!(await second.getByTestId('composer').isVisible()), 'a device that was removed can write');
-  await second.evaluate(() => (window.__schatter.dialog = { kind: 'settings', tab: 'profile' }));
-  await second.getByTestId('own-again').click();
-  await second.getByTestId('own-gone').waitFor({ state: 'detached' });
-  await second.keyboard.press('Escape');
+  // Pressed in the window that does not lead: both are the new one then.
+  const beside = await open(secondAt);
+  await openChannel(beside);
+  await beside.locator('[data-testid="encrypted-state"][data-is="off"]').waitFor();
+  await beside.evaluate(() => (window.__schatter.dialog = { kind: 'settings', tab: 'profile' }));
+  await beside.getByTestId('own-again').click();
+  await beside.getByTestId('own-gone').waitFor({ state: 'detached' });
+  await beside.keyboard.press('Escape');
+  await write(beside, 'Here again, twice.');
+  await reads(second, 'Here again, twice.');
+  await beside.close();
   await happened(window2, 'Olivia uses a new device (Browser)');
   await write(second, 'Here again.');
   await reads(olivia, 'Here again.');
   await reads(second, 'Hello from Ada.');
-  await second.close();
   step('a device that is no longer used is removed in the settings, and goes from the channel');
+
+  // ---- a browser's profile, copied while it is in use
+  const copy = await open(await context(null, await secondAt.storageState({ indexedDB: true })));
+  await openChannel(copy);
+  await reads(copy, 'Here again.');
+  const key = (page) => conn(page, 'conn.enc.key');
+  must((await key(copy)) === (await key(second)), 'the copy is no copy');
+  // A change by one of them, which the other cannot follow.
+  await second.getByTestId('channel-seal').click();
+  await second.getByTestId(`reader-${moId}`).getByTestId('keeper-toggle').click();
+  await second.keyboard.press('Escape');
+  await waitFor('one of them to become a new device', async () => (await key(copy)) !== (await key(second)), 30000);
+  await write(copy, 'I am the copy.');
+  await write(second, 'And I am not.');
+  for (const page of [olivia, second, copy, window2]) for (const text of ['I am the copy.', 'And I am not.']) await reads(page, text);
+  await same(olivia, second, copy);
+  await copy.close();
+  await second.close();
+  step('of two browsers with one copied profile one becomes a new device by itself, and both go on');
 
   // ---- a server set back to a backup
   await restart(ON, [olivia, window2], () => cpSync(server.dataDir, backup, { recursive: true }));
