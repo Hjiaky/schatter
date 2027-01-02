@@ -760,3 +760,81 @@ async fn nothing_goes_out_that_is_not_on_the_disk() {
     let said = mo.session().say(&c, "still here", None).await.unwrap();
     mo.reads(&c, &said, "still here").await;
 }
+
+/// A folder that was copied, or put back from a backup, makes two programs one
+/// device. One gives way and begins anew by itself, and both read and write in
+/// the end. A second time within a day it waits for its person, as a device
+/// that was taken back does, also after the program was started again.
+#[tokio::test]
+async fn two_programs_on_one_copied_folder_come_to_rest() {
+    let server = Shared::start().await;
+    let (mut olivia, mut mo, c) = two(&server).await;
+    let old = olivia.session().say(&c, "old", None).await.unwrap();
+    mo.reads(&c, &old, "old").await;
+    let key = |p: &Person| {
+        let here = p.state.devices.iter().find(|d| d.here);
+        here.map(|d| d.key.clone())
+    };
+    let no_device = |p: &Person| {
+        p.frames.iter().any(|f| {
+            matches!(f, Frame::Error { code, reference, .. }
+                if code == "no_device" && reference.as_deref() == Some("mls_device"))
+        })
+    };
+    let mut first = key(&olivia).unwrap();
+    for again in [false, true] {
+        olivia.stop().await;
+        let mut twin = Person::with(&server, olivia.me.clone(), "native").await;
+        twin.stop().await;
+        hub::copy(&olivia.dir, &twin.dir);
+        for p in [&mut olivia, &mut twin] {
+            p.frames.clear();
+            p.again(&server, true).await;
+            p.open(&c).await;
+            assert_eq!(key(p).as_ref(), Some(&first));
+        }
+        // The one makes a change, and the other sees its own key at work.
+        let (me, him) = (olivia.id(), mo.id());
+        let keepers = if again { vec![me] } else { vec![me, him] };
+        let act = twin.session().name_keepers(&c, &keepers).await.unwrap();
+        twin.acted(&act).await;
+        if again {
+            olivia.until("no device", no_device).await;
+            let said = olivia.session().say(&c, "x", None).await.unwrap();
+            assert_eq!(olivia.refused(&said).await, "no_device");
+            olivia.frames.clear();
+            olivia.again(&server, true).await;
+            olivia.until("no device", no_device).await;
+            let id = olivia.me.id().to_owned();
+            olivia.devices.renew(server.key.id(), &id).await.unwrap();
+            olivia.again(&server, true).await;
+        } else {
+            olivia.closed().await;
+            olivia.again(&server, false).await;
+        }
+        olivia
+            .until("a new device", |p| key(p).is_some_and(|k| k != first))
+            .await;
+        olivia.open(&c).await;
+        twin.open(&c).await;
+        assert_eq!(key(&twin).as_ref(), Some(&first));
+        for p in [&mut olivia, &mut twin] {
+            p.page(&c).await;
+            p.reads(&c, &old, "old").await;
+            let id = p.session().say(&c, "here", None).await.unwrap();
+            mo.reads(&c, &id, "here").await;
+        }
+        // It is no stranger to itself.
+        let new = |f: &Frame| {
+            matches!(f, Frame::Encrypted(news)
+                if matches!(&**news, News::Devices { new, .. } if new.contains(&first)))
+        };
+        let own = key(&olivia).unwrap();
+        let told = |f: &Frame| {
+            matches!(f, Frame::Encrypted(news)
+                if matches!(&**news, News::Devices { new, .. } if new.contains(&own)))
+        };
+        assert!(!olivia.frames.iter().any(|f| new(f) || told(f)));
+        first = own;
+    }
+}

@@ -195,6 +195,11 @@ pub(crate) struct More {
     pub ended: BTreeMap<String, (i64, Ended)>,
     /// Channels that were to be made, until the server is seen to have them.
     pub making: BTreeSet<String>,
+    /// When this device last began anew by itself (ms), since another program
+    /// had a copy of it.
+    pub renewed: Option<i64>,
+    /// The key of the device that is to do nothing more, for that reason.
+    pub copied: Option<String>,
     /// One's own devices that the person was told of.
     pub devices: BTreeSet<String>,
 }

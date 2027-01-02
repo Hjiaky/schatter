@@ -1203,6 +1203,9 @@ async fn run(
     let mut heard = tokio::time::Instant::now();
     let mut paused = false;
     let closed = 'session: loop {
+        if enc.over {
+            break Closed::Remote("this device begins anew".into());
+        }
         // What encrypted channels have to send and to tell, in that order:
         // it is written down by now.
         while let Some(frame) = enc.send.pop_front() {
