@@ -19,13 +19,14 @@ use std::time::Duration;
 
 use schatter_core::new_id;
 use schatter_core::state::{Changed, Log, State};
-use schatter_core::wire::{ChannelKind, Frame, Message, Request};
+use schatter_core::wire::{ChannelKind, Frame, Line, Message, Request};
+use schatter_proto::is_enc_channel;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::engine::{self, Worker, at_once, refusal};
-use crate::{bounds, marks, pure, readmarks};
+use crate::{bounds, encrypted, marks, pure, readmarks};
 
 /// Messages asked for at a time: the most a server gives.
 const PAGE: u32 = 50;
@@ -140,6 +141,10 @@ pub enum Update {
         more_after: bool,
         /// Whether a page of it has come: before that, empty says nothing.
         loaded: bool,
+        /// Of an encrypted channel: what happened in it, between the
+        /// messages. Always all of it.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        lines: Vec<Line>,
     },
     /// What changed in an open log since it was told. First the messages
     /// `gone` are taken out, then each of `messages` is put at its place in
@@ -155,6 +160,8 @@ pub enum Update {
         more_before: bool,
         more_after: bool,
         loaded: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        lines: Vec<Line>,
     },
     /// All messages of a server that are not confirmed.
     Unsent {
@@ -234,6 +241,7 @@ struct Told {
     more_before: bool,
     more_after: bool,
     loaded: bool,
+    lines: Vec<Line>,
 }
 
 struct Print {
@@ -329,7 +337,10 @@ impl Conn {
             &self.read,
             &BTreeMap::new(),
             has_read,
-            |c| c.kind == ChannelKind::Text || (c.kind == ChannelKind::Voice && voice_text),
+            |c| {
+                c.kind == ChannelKind::Text && marks::reads(c)
+                    || (c.kind == ChannelKind::Voice && voice_text)
+            },
         );
         self.owed.extend(settled.tell);
         for d in &mut state.dms {
@@ -502,6 +513,13 @@ impl Worker {
                     return;
                 };
                 let old = conn.chat.unsent.remove(at);
+                // In an encrypted channel the core may still have it, and
+                // sends one of an id once.
+                let new = if is_enc_channel(&old.channel) {
+                    id
+                } else {
+                    new
+                };
                 self.say(&server, new, old.channel, old.content, old.meta)
                     .await;
             }
@@ -765,7 +783,7 @@ impl Worker {
                 schatter_core::Error::Closed => "core.conn.notConnected".to_owned(),
                 schatter_core::Error::Timeout(_) => "core.conn.noResponse".to_owned(),
                 schatter_core::Error::InDoubt => "chat.sealed.doubt".to_owned(),
-                _ => e.to_string(),
+                _ => encrypted::why(&e),
             };
             if let Some(conn) = self.conns.get_mut(server) {
                 conn.chat.unsent_failed(&id, why);
@@ -824,6 +842,12 @@ impl Worker {
             let chat = &mut conn.chat;
             for m in &mut chat.unsent {
                 if m.failed.is_none() && m.until <= now {
+                    // The core holds it until the channel has its key, and
+                    // sends it then: it is not to be sent by hand as well.
+                    if encrypted::waits(conn.state.as_ref(), &m.channel) {
+                        m.until = now + ANSWER;
+                        continue;
+                    }
                     m.failed = Some("core.conn.noResponse".into());
                     m.lost = true;
                     chat.unsent_changed = true;
@@ -1209,9 +1233,12 @@ fn difference(
     let (messages, mut new): (Vec<Print>, Vec<Option<Shown>>) = held.into_iter().unzip();
     let now = Told {
         messages,
-        more_before: log.more_before || first > 0,
+        // In an encrypted channel no more than this phone could read.
+        more_before: first > 0
+            || (log.more_before && (!is_enc_channel(channel) || state.older(channel))),
         more_after: log.more_after,
         loaded: log.loaded,
+        lines: encrypted::lines(state, channel),
     };
     // One that was told already is made again only where all of it is told.
     let whole = |now: &Told, new: Vec<Option<Shown>>| Update::Log {
@@ -1225,6 +1252,7 @@ fn difference(
         more_before: now.more_before,
         more_after: now.more_after,
         loaded: now.loaded,
+        lines: now.lines.clone(),
     };
     let Some(told) = told else {
         let update = whole(&now, new);
@@ -1248,8 +1276,8 @@ fn difference(
         .enumerate()
         .filter_map(|(at, new)| Some((at, new.take()?)))
         .unzip();
-    let same = (told.more_before, told.more_after, told.loaded)
-        == (now.more_before, now.more_after, now.loaded);
+    let same = (told.more_before, told.more_after, told.loaded, &told.lines)
+        == (now.more_before, now.more_after, now.loaded, &now.lines);
     if gone.is_empty() && at.is_empty() && same {
         return (now, None);
     }
@@ -1263,6 +1291,7 @@ fn difference(
         more_before: now.more_before,
         more_after: now.more_after,
         loaded: now.loaded,
+        lines: now.lines.clone(),
     };
     (now, Some(update))
 }
@@ -1270,7 +1299,7 @@ fn difference(
 /// A number that is another one once a message is to be drawn differently.
 fn print(state: &State, m: &Message) -> u64 {
     let mut h = DefaultHasher::new();
-    (m.seq, m.ts, m.at, m.ping, m.verified, m.seal).hash(&mut h);
+    (m.seq, m.ts, m.at, m.ping, m.verified, m.seal, m.shut).hash(&mut h);
     (&m.author, &m.content, &m.meta).hash(&mut h);
     m.edit.as_ref().map(|e| e.ts).hash(&mut h);
     for r in &m.reactions {

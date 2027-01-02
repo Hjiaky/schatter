@@ -223,6 +223,8 @@ export default {
     'PNG, JPEG or GIF. Name and picture are this identity’s: the servers it goes to show them to their members.',
   'native.identity.about':
     'There is no account and no password. You are a <key>key</key> kept on this device, one per identity: servers that see the same key know it is the same person. To be the same person on another device, export it here and import it there. Whoever holds the file can be you, so keep it safe.',
+  'native.identity.chosenNotOpened':
+    'The identity chosen for this server could not be opened. Nobody else goes there in its place: open it again, or choose another for this server in the settings.',
   // Why there are no encrypted channels here; the rest of their words is the web client's.
   'native.encrypted.locked':
     'Encrypted channels do not open here: the system’s keyring seals their keys and did not give them out. Unlock it and start the program again. Everything else works as usual.',

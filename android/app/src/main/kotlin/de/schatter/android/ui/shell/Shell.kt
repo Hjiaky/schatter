@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -30,18 +32,27 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import de.schatter.android.AppState
 import de.schatter.android.core.ChannelKind
+import de.schatter.android.core.EncChannel
 import de.schatter.android.core.Server
+import de.schatter.android.core.isEncrypted
 import de.schatter.android.ui.Nav.Drawer
 import de.schatter.android.ui.Place
 import de.schatter.android.ui.app
 import de.schatter.android.ui.chat.ChatScreen
+import de.schatter.android.ui.mayCome
+import de.schatter.android.ui.nameOfChannel
 import de.schatter.android.ui.parts.Bar
 import de.schatter.android.ui.parts.Button
 import de.schatter.android.ui.parts.IconButton
@@ -50,6 +61,7 @@ import de.schatter.android.ui.parts.Say
 import de.schatter.android.ui.people.MemberList
 import de.schatter.android.ui.t
 import de.schatter.android.ui.theme.*
+import de.schatter.android.ui.troubleText
 import de.schatter.android.ui.voice.CallBar
 import de.schatter.android.ui.voice.VoiceScreen
 
@@ -152,12 +164,51 @@ private fun ColumnScope.Middle(servers: List<Server>, server: Server?) {
     when {
         app.nav.dms && !dm -> NoConversation(servers)
         server == null || channel == null || !readable(server) -> ConnState(server)
+        isEncrypted(channel) && server.channel(channel) == null -> Vanished(server, channel)
         else -> {
             Away(server)
             if (server.channel(channel)?.kind == ChannelKind.VOICE) VoiceScreen(server, channel) else ChatScreen(server, channel)
         }
     }
 }
+
+/**
+ * The encrypted channel that is open is not there: gone, or not back yet. Nothing takes its place, and
+ * there is no field to write in, until the person picks a channel ([de.schatter.android.AppState.channelOf]).
+ */
+@Composable
+private fun ColumnScope.Vanished(server: Server, channel: String) {
+    val app = app
+    val known = server.encrypted(channel)
+    val name = server.nameOfChannel(channel) ?: app.store.lastName(server.address) ?: channel.take(8)
+    val coming = server.mayCome(channel)
+    Bar {
+        MenuButton()
+        Say(name, Modifier.weight(1f), BodyStrong, lines = 1)
+    }
+    Away(server)
+    Column(
+        Modifier.weight(1f).fillMaxWidth().padding(S5).testTag("encrypted-left"),
+        Arrangement.spacedBy(S4, Alignment.CenterVertically), Alignment.CenterHorizontally,
+    ) {
+        if (coming) Breath()
+        Say(
+            server.enc.trouble?.let(::troubleText) ?: t(
+                if (coming) "encrypted.waiting" else if (known?.missing == true) "encrypted.missing" else "encrypted.left", "name" to name,
+            ),
+            Modifier.widthIn(max = 420.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = look.text2, align = TextAlign.Center,
+        )
+        if (!coming && !LocalColumns.current.nav) Button(t("sidebar.nav.open"), { app.nav.drawer = Drawer.NAV })
+        if (known?.missing == true) Button(t("encrypted.missingForget"), { askForget(app, server, known) }, kind = Kind.QUIET)
+    }
+}
+
+/** What could be read there goes for good: asked first. */
+internal fun askForget(app: AppState, server: Server, known: EncChannel) = app.nav.up(
+    Place.Confirm(t("encrypted.missingForget"), t("encrypted.missingForgetWhy", "name" to known.name.ifEmpty { known.channel.take(8) }), t("encrypted.missingForget")) {
+        app.core.encrypted.forget(server.address, known.channel)
+    },
+)
 
 /** The direct messages are in the list and none is open. */
 @Composable

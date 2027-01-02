@@ -392,11 +392,14 @@ async fn how_far_one_has_read_is_told_and_does_not_go_back() {
     app.wait("here", |u| read(u) == Some(seqs[2])).await;
     app.send(cmd(&url, &general, "read", json!({ "seq": seqs[4] })));
     app.wait("here", |u| read(u) == Some(seqs[4])).await;
-    let until = Instant::now() + Duration::from_secs(5);
-    while server.app.db.read_seq(&app.id, &general).unwrap() != Some(seqs[4]) {
-        assert!(Instant::now() < until, "the server was not told");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // The server was told, and what it says back is here: said after the
+    // next line it would count, as from another device that read further.
+    app.wait("the server's answer", |u| {
+        u["frame"]["t"] == "read" && u["frame"]["seq"] == seqs[4]
+    })
+    .await;
+    let told = server.app.db.read_seq(&app.id, &general).unwrap();
+    assert_eq!(told, Some(seqs[4]));
     // Unread again from the third on: here, whatever the server holds.
     app.send(cmd(&url, &general, "read", json!({ "seq": seqs[1] })));
     app.wait("unread", |u| read(u) == Some(seqs[1])).await;

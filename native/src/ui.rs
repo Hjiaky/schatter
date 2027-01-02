@@ -3222,11 +3222,12 @@ impl Client {
                     failed: None,
                     seal: e.seal,
                 });
-                let seen = viewing && selected.as_deref() == Some(e.channel.as_str());
+                let dm = state.dms.iter().any(|d| d.channel == e.channel);
+                let seen =
+                    viewing && selected.as_deref() == Some(e.channel.as_str()) && dm_view == dm;
                 if e.author != me && !seen {
                     *s.eph_unseen.entry(e.channel.clone()).or_default() += 1;
                 }
-                let dm = state.dms.iter().any(|d| d.channel == e.channel);
                 let level = s.level(&e.channel);
                 if dm && e.author != me {
                     dm_came = Some(level == "none");

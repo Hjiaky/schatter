@@ -1425,29 +1425,20 @@ async fn a_ban_can_also_refuse_the_address_for_a_while() {
         .await;
     assert_eq!(max.closed_with().await, "banned");
     // A fresh key from the same address does not get as far as an invite.
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws", server.addr))
-        .await
-        .unwrap();
-    let key = new_key();
-    let mut fresh = Client {
-        ws,
-        id: hex::encode(key.verifying_key().to_bytes()),
-        key,
-        server_id: String::new(),
+    let fresh = || {
+        let join = Join {
+            name: "New",
+            ..Default::default()
+        };
+        Client::connect(&server, new_key(), join)
     };
-    let nonce = auth::random_hex::<32>();
-    fresh.send(json!({"t": "hello", "nonce": nonce})).await;
-    let challenge = fresh.recv().await;
-    let host = server.addr.to_string();
-    let sig = fresh.sign(&auth::auth_payload(
-        challenge["server"]["id"].as_str().unwrap(),
-        &host,
-        challenge["nonce"].as_str().unwrap(),
-    ));
-    fresh
-        .send(json!({"t": "auth", "user": fresh.id, "sig": sig, "name": "New", "host": host}))
-        .await;
-    assert_eq!(fresh.recv().await["code"], "banned");
+    assert_eq!(fresh().await.1["code"], "banned");
+    // Who is a member already is let in from there, the owner above all.
+    let (_owner, verdict) = Client::connect(&server, owner.key.clone(), Join::default()).await;
+    assert_eq!(verdict["t"], "ready", "{verdict}");
+    // The address goes with the ban it came with.
+    owner.acted(json!({"k": "unban", "user": max.id})).await;
+    assert_eq!(fresh().await.1["code"], "invite_required");
 }
 
 #[tokio::test]
@@ -3769,7 +3760,9 @@ async fn moderators_keep_the_files_in_order() {
 
     // The owner sees how much is stored; a member does not.
     let (_o, r) = again(&server, &owner.key, "Olivia").await;
-    assert_eq!(r["storage"]["used"], sizes.iter().sum::<usize>());
+    // Each of these small ones counts as the least a file counts for.
+    assert!(sizes.iter().all(|s| *s < 16 * 1024));
+    assert_eq!(r["storage"]["used"], sizes.len() * 16 * 1024);
     assert!(r["storage"]["quota"].as_i64().unwrap() > 0);
     let (_m, r) = again(&server, &max.key, "Max").await;
     assert!(r["storage"].is_null());
@@ -15979,11 +15972,17 @@ async fn who_joined_before_there_was_guest_mode_sees_from_the_day_they_came() {
     owner.recv_t("message").await;
     stop(&dir).await;
     let db = database(&server);
-    // As version 16 left it: without what 17 to 21 brought.
+    // As version 16 left it: without what 17 to 22 brought.
     db.execute_batch(
         "ALTER TABLE users DROP COLUMN join_seq;
          ALTER TABLE users DROP COLUMN bot;
          DROP INDEX files_expires;
+         DROP INDEX files_uploader;
+         DROP INDEX uploads_user;
+         DROP INDEX files_hash;
+         DROP INDEX files_thumb;
+         CREATE INDEX files_hash ON files(hash);
+         CREATE INDEX files_thumb ON files(thumb);
          ALTER TABLE files DROP COLUMN expires;
          ALTER TABLE users DROP COLUMN dm_enc;
          ALTER TABLE users DROP COLUMN dm_ts;

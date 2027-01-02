@@ -289,7 +289,8 @@ fn read(file: &Path, words: &mut BTreeMap<String, String>) {
         }
         match it.next() {
             Some((value, false)) => {
-                words.insert(key, value);
+                let twice = words.insert(key.clone(), value).is_some();
+                assert!(!twice, "{}: {key} is there twice", file.display());
             }
             _ => panic!("{}: {key} has no text", file.display()),
         }

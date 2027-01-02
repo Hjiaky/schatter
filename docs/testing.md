@@ -67,7 +67,9 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   small, a line that becomes slow and good again, the choice at the tile, packets
   lost at either end, a slow line at the sender's end, a server that passes on little of a camera,
   and a browser that answers without sizes; it needs a machine with time to spare; `--measure` prints what each size takes and how long a change does, `--shots
-  DIR` saves pictures); `node e2e/voice-local.mjs` (18 steps: microphones and the share's sound stopped
+  DIR` saves pictures); `node e2e/views.mjs` (3 steps, on two servers: what is
+  read when a server is gone to and behind the direct messages, and the list of servers in two
+  tabs); `node e2e/voice-local.mjs` (21 steps: microphones and the share's sound stopped
   when a call no longer uses them, voice offers of the wrong type, streams named after no
   member, the key to talk in a text field, one the desktop app says is held and then says
   nothing more of, what is said of another call, and joining again by itself: after a short break,

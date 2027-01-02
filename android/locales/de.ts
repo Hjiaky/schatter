@@ -195,7 +195,7 @@ const de: Record<keyof typeof en, string> = {
   'android.settings.identity.remove': 'Diese Identität vergessen',
   'android.settings.identity.removeTitle': '„{name}“ vergessen?',
   'android.settings.identity.removeBody':
-    'Schlüssel {short}. Ihre Server werden von nun an als {first} betreten. Ohne exportierte Datei lässt sie sich nicht zurückholen.',
+    'Schlüssel {short}. Ihre Server werden von nun an als {first} betreten. Ohne exportierte Datei lässt sie sich nicht zurückholen. Was sie in verschlüsselten Kanälen lesen konnte, ist auf diesem Telefon dann endgültig weg, auch mit einer solchen Datei.',
   'android.settings.voice.pttHint': 'Andere hören dich nur, solange du die Sprechtaste gedrückt hältst.',
   'android.settings.voice.level':
     'Sprich: Der Balken sollte über die Linie hinausgehen und die Farbe wechseln. Andere Geräusche können das auch, aber nur eine Stimme öffnet das Mikrofon. Es hört nur zu, solange diese Seite offen ist, und nichts wird gesendet.',
@@ -234,5 +234,17 @@ const de: Record<keyof typeof en, string> = {
   'android.eph.noApp': 'Keine App auf diesem Telefon kann das.',
   'android.cases.fewer': 'Eine weniger',
   'android.cases.more': 'Eine mehr',
+  'android.identity.notOpened':
+    'Die für diesen Server gewählte Identität ließ sich nicht öffnen. An ihrer Stelle geht keine andere hin: Öffne sie wieder, oder wähle in den Einstellungen eine andere für diesen Server.',
+
+  // Encrypted channels
+  'android.encrypted.again':
+    'Verschlüsselte Kanäle funktionieren gerade nicht: Dieses Telefon hat den Schlüssel dafür nicht herausgegeben. Beende die App und starte sie neu. Alles andere geht wie sonst.',
+  'android.encrypted.storage':
+    'Verschlüsselte Kanäle funktionieren hier nicht: Dieses Telefon konnte nichts speichern. Schaff etwas Platz und starte die App neu.',
+  'android.encrypted.lost': 'Dieses Telefon ist in deinen verschlüsselten Kanälen ein neues Gerät',
+  'android.encrypted.lostWhy':
+    'Android hat den Schlüssel zu dem, was du dort lesen konntest, nicht mehr. Was vorher geschrieben wurde, lässt sich auf diesem Telefon nicht mehr lesen. Deine anderen Geräte behalten es.',
+  'android.encrypted.noCalls': 'In verschlüsselten Kanälen gibt es noch keine Anrufe.',
 };
 export default de;

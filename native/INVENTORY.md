@@ -851,7 +851,9 @@ Built in the web client and the desktop app (package W) and here on the core (pa
 `client/src/locales/*/encrypted.ts`; still no server lists `mls` that is not started for a trial. The thread, Web
 Locks and the browser's storage are the web client's own; here the core keeps the state on the disk. What can
 go wrong here and not there (the keyring does not give the key, another program has the folder, the disk is
-full) has words of its own in `native/locales`, as what a browser lacks has there.
+full) has words of its own in `native/locales`, as what a browser lacks has there. The
+Android app has all of it on the same core (package A; `android/README.md`, "Encrypted channels"); there drafts
+are not kept over its end, and ephemeral text is offered only while the channel has its key.
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|

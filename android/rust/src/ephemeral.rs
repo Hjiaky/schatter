@@ -128,7 +128,7 @@ pub fn load(cmd: &mut engine::Cmd, bytes: Vec<Vec<u8>>) -> Result<(), String> {
         .iter()
         .zip(bytes)
         .map(|(pick, bytes)| {
-            let plain = strip.then(|| crate::upload::stripped_bytes(&bytes));
+            let plain = strip.then(|| crate::strip::stripped_bytes(&bytes));
             (pick, plain.flatten().unwrap_or(bytes))
         })
         .map(|(pick, bytes)| Loaded {
@@ -647,6 +647,7 @@ impl Worker {
         }
         let seal = match state.seals(channel) {
             Some(true) => Seal::Open,
+            _ if schatter_proto::is_enc_channel(channel) => Seal::Open,
             _ => Seal::Plain,
         };
 
@@ -732,7 +733,7 @@ impl Worker {
             if let Err(e) = sent {
                 let why = match e {
                     schatter_core::Error::InDoubt => "chat.sealed.doubt".to_owned(),
-                    e => e.to_string(),
+                    e => crate::encrypted::why(&e),
                 };
                 let _ = tx.send(Event::Failed { server, id, why }).await;
             }

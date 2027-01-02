@@ -20,6 +20,9 @@ object Times {
     /** `18:41`, `06:41 PM`. */
     fun time(ms: Long): String = format("jjmm", ms)
 
+    /** The day alone. */
+    fun day(ms: Long): String = format("yMMMd", ms)
+
     /** Day and time, to the second. */
     fun full(ms: Long): String = format("yMMMdjjmmss", ms)
 }

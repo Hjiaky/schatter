@@ -186,9 +186,10 @@ await check('whom nobody said yes to stays so for a device that is renewed, dama
   await deskOn(store).desk.start();
   // What is left of a channel then (`Channel::save`), with somebody among its strangers: their count is the 13th number.
   const left = Buffer.from(store.kept.get(group));
-  assert.equal(left.readBigUInt64BE(96), 0n);
+  const here = 96;
+  assert.equal(left.readBigUInt64BE(here), 0n);
   const num = (n) => Buffer.from(n.toString(16).padStart(16, '0'), 'hex');
-  const asked = Buffer.concat([left.subarray(0, 96), num(1), num(64), Buffer.from(stranger), left.subarray(104)]);
+  const asked = Buffer.concat([left.subarray(0, here), num(1), num(64), Buffer.from(stranger), left.subarray(here + 8)]);
   const ways = {
     renewed: async (d) => {
       const { desk } = deskOn(d);
@@ -213,7 +214,8 @@ await check('whom nobody said yes to stays so for a device that is renewed, dama
   for (const [k, x] of store.kept) if (k !== group) d.kept.set(k, x);
   d.kept.delete('device');
   await deskOn(d).desk.start();
-  assert.ok(Buffer.from(d.kept.get(group)).readBigUInt64BE(96) > 0n);
+  const entry = Buffer.from(d.kept.get(group));
+  assert.ok(entry.readBigUInt64BE(96) > 0n);
 });
 await check('a channel the server never took is not missing, and one it hides is, by its name', async () => {
   const { desk, store, said } = await caughtUp();
@@ -268,6 +270,40 @@ await check('an ending from before somebody was let in again ends nothing', asyn
   await desk.ask({ f: 'tick' });
   assert.equal(await desk.ended(id, removed), false, 'the same removal, shown again');
   assert.equal(JSON.parse(new TextDecoder().decode(store.kept.get(`note/${id}`))).name, 'plans');
+  desk.stop();
+});
+await check('a yes is for those who were shown, and for nobody who came after the look', async () => {
+  const id = 'ab'.repeat(16);
+  const [ben, puppet] = [person(7).pub, person(8).pub];
+  const asked = [];
+  let tell = [];
+  // A module of this script's: it says what it is told to.
+  const module = {
+    ask(ask) {
+      asked.push(ask);
+      if (ask.f === 'open') return { device: { key: 'k'.repeat(64) }, out: { store: [], send: [], tell: [], wake: null } };
+      if (ask.f === 'readers' || ask.f === 'reads_from') return null;
+      return { store: [], send: [], tell: tell.splice(0), wake: null };
+    },
+  };
+  const said = [];
+  const desk = new Desk(() => module, { server: v.server, user: person(9).pub, kind: 'web' }, disk(), (m) => said.push(m));
+  await desk.start();
+  const news = (strangers) => {
+    tell = [{ e: 'status', channel: id, is: 'unproven', strangers, at: at(1, 1) }];
+    return desk.frame({ t: 'mls_state', channel: id });
+  };
+  const yeses = () => asked.filter((a) => a.f === 'accept').length;
+  await news([ben]);
+  // Pressed while the frame that brings the puppet is still being taken.
+  const coming = news([ben, puppet]);
+  await assert.rejects(desk.accept(id, [ben]), /somebody else/);
+  await coming;
+  assert.equal(yeses(), 0);
+  assert.deepEqual(said.findLast((m) => m.t === 'channel').held.status.strangers, [ben, puppet], 'the longer list is shown');
+  await assert.rejects(desk.accept(id, []), /somebody else/);
+  await desk.accept(id, [puppet, ben]);
+  assert.equal(yeses(), 1);
   desk.stop();
 });
 await check('devices of my own that are new are said once, and the first look says none', async () => {

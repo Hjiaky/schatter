@@ -64,8 +64,9 @@ pub fn until(e: &Ephemeral, now_ms: i64) -> i64 {
 /// fix-07: the ephemeral messages already taken, each remembered for as
 /// long as [`fresh`] would let a server hand it out again: whether it was
 /// shown, ran out or was put away, it is not taken a second time. At most
-/// [`Seen::MOST`]; past that the one remembered for the least time is
-/// forgotten first.
+/// [`Seen::MOST`]; past that the author with the most of them loses the one
+/// remembered for the least time, so that nobody's flood costs the others
+/// theirs.
 #[derive(Debug, Default, Clone)]
 pub struct Seen {
     /// (author, id) → when it can no longer be fresh (unix ms).
@@ -92,14 +93,21 @@ impl Seen {
         if self.ends.contains_key(&key) {
             return false;
         }
-        if self.ends.len() >= Self::MOST
-            && let Some(soonest) = self
+        if self.ends.len() >= Self::MOST {
+            let mut of: HashMap<&str, usize> = HashMap::new();
+            for (author, _) in self.ends.keys() {
+                *of.entry(author).or_default() += 1;
+            }
+            let soonest = self
                 .ends
                 .iter()
-                .min_by_key(|(_, end)| **end)
-                .map(|(k, _)| k.clone())
-        {
-            self.ends.remove(&soonest);
+                .min_by_key(|((author, _), end)| {
+                    (std::cmp::Reverse(of.get(author.as_str())), **end)
+                })
+                .map(|(k, _)| k.clone());
+            if let Some(soonest) = soonest {
+                self.ends.remove(&soonest);
+            }
         }
         let shown = i64::from(e.ttl).saturating_mul(1000);
         let end = e.ts.saturating_add(shown).saturating_add(SLACK_MS);
@@ -531,6 +539,15 @@ mod tests {
             seen.first(&at(&format!("m{n}"), now, 10), now);
         }
         assert_eq!(seen.len(), Seen::MOST);
+        // Someone's flood pushes out their own and nobody else's.
+        let mut friend = at("y", now, 10);
+        friend.author = "b".into();
+        assert!(seen.first(&friend, now));
+        for n in 0..Seen::MOST {
+            seen.first(&at(&format!("n{n}"), now, MAX_TTL), now);
+        }
+        assert_eq!(seen.len(), Seen::MOST);
+        assert!(!seen.first(&friend, now));
     }
 
     #[test]

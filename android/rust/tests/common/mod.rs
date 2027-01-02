@@ -60,6 +60,8 @@ pub struct App {
     seen: Vec<Value>,
     /// The logs told, by channel, kept up as Kotlin keeps them.
     logs: HashMap<String, Value>,
+    /// What was told last of the encrypted channels.
+    pub encrypted: Value,
     cache: tempfile::TempDir,
 }
 
@@ -86,6 +88,7 @@ impl App {
             secret: own["secret"].as_str().unwrap().to_owned(),
             seen: Vec::new(),
             logs: HashMap::new(),
+            encrypted: Value::Null,
             cache,
         }
     }
@@ -109,6 +112,15 @@ impl App {
     /// Lets go of the updates nobody asked about: from here on, only news.
     pub fn forget(&mut self) {
         self.seen.clear();
+    }
+
+    /// The same of what was told of the encrypted channels ([`App::encrypted`]).
+    pub fn forget_encrypted(&mut self) {
+        for u in &mut self.seen {
+            if let Some(all) = u.as_object_mut() {
+                all.remove("encrypted");
+            }
+        }
     }
 
     /// The first update for which `pick` holds, among those not asked about
@@ -136,6 +148,9 @@ impl App {
                 .unwrap();
             if let Some(text) = next {
                 let update = self.whole(serde_json::from_str(&text).unwrap());
+                if update["encrypted"].is_object() {
+                    self.encrypted = update["encrypted"].clone();
+                }
                 if pick(&update) {
                     return update;
                 }

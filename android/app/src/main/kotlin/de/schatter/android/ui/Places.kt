@@ -30,6 +30,7 @@ import de.schatter.android.ui.server.ChannelSettingsPage
 import de.schatter.android.ui.server.GroupsPage
 import de.schatter.android.ui.server.InvitesPage
 import de.schatter.android.ui.server.ModerationPage
+import de.schatter.android.ui.server.ReadersPage
 import de.schatter.android.ui.server.ServerSettingsPage
 import de.schatter.android.ui.setup.ExportIdentitySheet
 import de.schatter.android.ui.setup.UnlockIdentitySheet
@@ -86,6 +87,7 @@ fun BoxScope.SheetOf(place: Place) = when (place) {
 @Composable
 fun Page(place: Place) = when (place) {
     is Place.ChannelSettings -> ChannelSettingsPage(place.server, place.channel, place.kind)
+    is Place.Readers -> ReadersPage(place.server, place.channel)
     is Place.ServerSettings -> ServerSettingsPage(place.server)
     is Place.Invites -> InvitesPage(place.server)
     is Place.Groups -> GroupsPage(place.server)

@@ -18,6 +18,7 @@
 
 mod bounds;
 pub mod chat;
+pub mod encrypted;
 pub mod engine;
 pub mod ephemeral;
 mod jni;
@@ -40,6 +41,10 @@ mod readmarks;
 mod retry;
 pub mod skin;
 pub mod sounds;
+/// How a photo loses where it was taken: the native client's.
+#[allow(dead_code)]
+#[path = "../../../native/src/strip.rs"]
+mod strip;
 /// When what happens in the opening of a case, and how it sounds: the
 /// native client's, which is the web client's (`client/src/lib/unbox.ts`).
 #[allow(dead_code)]

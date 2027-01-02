@@ -78,6 +78,8 @@ android {
                 it.dependsOn("cargoHost")
                 it.systemProperty("schatter.lib", rootDir.resolve("rust/target/debug/libschatter_android.so").path)
                 it.systemProperty("schatter.server", rootDir.resolve("../target/debug/schatter").path)
+                // A core or a server built anew is tested anew, also where no Kotlin changed.
+                it.inputs.files(rootDir.resolve("rust/target/debug/libschatter_android.so"), rootDir.resolve("../target/debug/schatter")).withPropertyName("built")
                 // Pictures of the screens are written to app/screenshots/.
                 it.systemProperty("roborazzi.test.record", "true")
                 it.systemProperty("robolectric.graphicsMode", "NATIVE")

@@ -383,7 +383,8 @@ sender                     server                          everyone here now
   when one is to be shown, `ttl` from when it was signed and never longer
   than `ttl` from now (`ephemeral::until`), and remembers across sessions
   which were taken, for as long as a server could hand them out again
-  (`ephemeral::Seen`, 4096 at most). It reads the list of files strictly
+  (`ephemeral::Seen`, 4096 at most; past that the author with the most of
+  them loses the one that ends soonest). It reads the list of files strictly
   and puts files together from their pieces, in order, within their
   signed sizes and 8 MB, checking each against its hash
   (`ephemeral::Incoming`). The native client holds them in memory like
@@ -762,8 +763,10 @@ stored. Version 17 brings `users.join_seq` (see [Guests](#guests)); for
 people who were there already it is worked out from when they joined.
 Version 18 brings `users.bot` (see [Bots](#bots)), version 19 when a file
 goes by itself (`files.expires`), version 20 who stated that they can open
-sealed messages (`users.dm_enc`, `dm_ts`, `dm_sig`), and version 21 what is kept of
-[encrypted channels](#encrypted-channels-a-trial) (the tables `mls_…`).
+sealed messages (`users.dm_enc`, `dm_ts`, `dm_sig`), version 21 what finds a
+member's files without reading each, and version 22 what is kept of
+[encrypted channels](#encrypted-channels-a-trial) (the tables `mls_…`). The first trial servers
+called the latter 21 as well; such a database is told by its tables, and refused.
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
@@ -2616,8 +2619,9 @@ draw the pictures out of cases as Chromium does
   a closed window) ends the share; its last picture is not sent on. On
   Linux the screen's sound comes from a sink of its
   own that every other program is linked into (`pactl`, `pw-link`,
-  `parec`, and `pw-dump`, of which at most 64 MB is read, for five
-  seconds at most), on Windows
+  `parec`, and `pw-dump`; of what a tool prints at most 64 MB is read,
+  and it is waited for five seconds at most, on the sound's own thread),
+  on Windows
   from WASAPI's process loopback, which leaves this program's own sound
   out (Windows 10 2004 and later; before, the loopback of the whole
   output device, as the desktop app has it, the call's voices included),
@@ -2920,7 +2924,9 @@ draw the pictures out of cases as Chromium does
   path there, whatever host it names. An upload resumes where the server
   says it stopped, with at most every piece twice and 8 more sends; a
   photo loses where it was taken (JPEG APP1/APP13 but its orientation,
-  PNG text) if the setting says so.
+  PNG text, and what lies behind the picture: a phone's film of the
+  moment, further pictures) if the setting says so (`strip.rs`, which the
+  Android app takes too).
 - **Cases** (`cases.rs`, `skin.rs`, `unbox.rs`, `ui/cases.rs`) are the web
   client's: the same words, odds, finishes and pictures, worked out from
   the same three numbers bit for bit (`skin.ts` checked against the web's
@@ -3342,7 +3348,7 @@ It holds to the rules of the core, with these ends of its own:
   Windows.Graphics.Capture and the process loopback, which call into
   this program only to set a flag or wake `share-sound`); on Linux `share-list` while the share menu
   asks which programs play sound, one at a time, and `share-dump` under
-  it and under `share-links` for as long as one `pw-dump` is read; while the sound card is open (a call, a test
+  it and under `share-links` for as long as one of the tools runs; while the sound card is open (a call, a test
   of the microphone, a tone or a game's sound),
   `schatter-audio-drain`, `schatter-audio-capture` when the microphone is
   taken, and `schatter-audio-card`, which holds the card's streams and
@@ -3487,6 +3493,11 @@ the whole is here.
   as the same file as everywhere, with a password or without. What is to
   go into a file is held only until the system has asked where: an app that
   was ended meanwhile writes nothing and says so.
+- **Encrypted channels** are kept in a folder that goes into no backup,
+  sealed with a key the Keystore protects. Where that key is lost the phone
+  is a new device; where the Keystore does not answer there are none for
+  now, and it says so. What took a channel away leaves its place empty, also
+  over the end of the app (`android/README.md`).
 - **While the app is not in front** a call goes on by a foreground service.
   Messages reach a phone only while the app runs: there is no push server,
   since nothing here goes through a third party. Whoever wants to be
@@ -3676,6 +3687,9 @@ The web client holds a server to what the Rust core does (see
     its keys and whom its person has not said yes to. Where a channel's entry
     does not read and its keys do, everybody in it is asked about
     (`Machine::open`), since who was left to look at is not known any more.
+  - The yes to who is new goes with the names that were on the screen, and is
+    held against those who are new then (`Desk.accept`). If there is somebody
+    else among them it counts for nobody, and the longer list is asked about.
   - Letting in, taking out and leaving sign a list made from the server's
     newest one, asked for at that moment. Nothing is signed if that one leaves
     out somebody who is in the group and is not the one to go.
@@ -3999,7 +4013,8 @@ What the rules above amount to today:
   four tickets open at most, and a share of the room for files
   (`--storage-member-mb`, a tenth of `--storage-quota-gb` but at least
   `--max-upload-mb` unless set; 0 for none): counted from the database at
-  each `file_begin`, each file of theirs once, uploaded and not yet
+  each `file_begin`, each file of theirs once and as 16 kB at least (as
+  for the day and the quota), uploaded and not yet
   attached or attached by them, with their thumbnails and their open
   tickets, so it is theirs however they connect. An upload ticket lasts
   as long as its file takes at 64 kB a second, at least 30 minutes and at
@@ -4052,9 +4067,10 @@ numbers:
 1. A ban holds a key, and keys are free. What keeps a banned person out is
    that a new key needs a new invite, which is why the server records which
    invite each member came through, and that a ban can also refuse, for a
-   day and in memory only, the network addresses the person is connected
-   from when the ban is made: banning someone who is not connected refuses
-   no address. Whoever gets hold of another invite from another address is
+   day (or until it is lifted) and in memory only, newcomers from the
+   network addresses the person is connected from when the ban is made:
+   members there, the owner among them, still get in, and banning someone
+   who is not connected refuses no address. Whoever gets hold of another invite from another address is
    back in.
 2. On `--open` servers that gate does not exist. New identities are
    throttled there (three per address per hour, `--max-joins-per-hour` in
@@ -4064,7 +4080,11 @@ numbers:
    one thread. This is inherent to any UDP service without upstream
    filtering, but per-source limits would raise the bar.
 4. The server key and all messages are in the database in plain text; a
-   backup is as sensitive as the server.
+   backup is as sensitive as the server. What is deleted is overwritten in
+   the file (`secure_delete`), though the journal beside it
+   (`schatter.db-wal`) holds it until its room is used again or the server
+   stops, and not what a version from before that
+   deleted: `VACUUM`, with the server stopped, takes that away too.
 5. The database is one connection behind a lock. Reading is cheap but not
    free: enough identities asking for history at once make everyone wait.
    Requests over HTTP are counted per address (1200 at once and as many a
@@ -4230,6 +4250,10 @@ numbers:
     where everyone online has blocked the author is ended at its first
     piece with `nobody`; an author who sends files there often can tell
     that from recipients who happen to leave.
+    A server that signs some 4096 of them itself, each with a key of its
+    own, can push one out of what a client remembers as shown, and then
+    hand that one out again while its time lasts. Refusing new ones
+    instead would let one member silence everybody's.
 20. A poke is signed but not bound to a time: a server can pass one on
     again later. The web client rings once for an id while the page is
     open, the native client while it runs (of the last 200 ids); after a
@@ -5108,8 +5132,8 @@ numbers:
       (`a_key_to_join_with_that_is_none`). It mends itself as any other bad commit does.
     - **20 000 epochs, and a channel is over**, on every device that was in from the start, a restart or not
       (`Why::Full`). One member with a commit every ten minutes needs 138 days; with the server's help, hours.
-    - **Saying yes names nobody.** `Machine::accept` says yes to whoever is new by then, who need not be whom
-      the person was shown.
+    - **In the browser a yes names nobody.** The web client says yes to whoever is new by then, who need not
+      be whom the person was shown. The core names them.
     - A device that joined a group the server made up stays at its number. Where that is far ahead, it follows
       the real one only after a restart.
 46. Encrypted channels in the native client:
