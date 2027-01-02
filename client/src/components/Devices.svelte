@@ -21,7 +21,7 @@
   {#if conn.deviceOut === 'full'}<p class="error-text" role="alert" data-testid="own-full">{t('encrypted.ownFull', { count: MAX_OWN })}</p>{/if}
   {#if conn.deviceOut === 'removed'}
     <p class="error-text" role="alert" data-testid="own-gone">{t('encrypted.ownGone')}</p>
-    <div><button class="btn" data-testid="own-again" onclick={() => void conn.addDevice()}>{t('encrypted.ownAgain')}</button></div>
+    <div><button class="btn" data-testid="own-again" onclick={() => conn.addDevice()}>{t('encrypted.ownAgain')}</button></div>
   {/if}
   <ul>
     {#each mine as d (d.key)}

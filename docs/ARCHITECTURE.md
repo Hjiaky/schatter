@@ -3678,6 +3678,12 @@ The web client holds a server to what the Rust core does (see
     its keys and whom its person has not said yes to. Where a channel's entry
     does not read and its keys do, everybody in it is asked about
     (`Machine::open`), since who was left to look at is not known any more.
+  - Where something else works with a copy of this device's state (a browser
+    profile that was copied or restored; `Event::Copied`), this one becomes a
+    new device and connects again by itself, once in 24 hours for each server,
+    which is kept with the state. A second time it stops and shows what a
+    device that was removed does, until its person presses the button, also
+    after a reload: a server that lies can bring the event about.
   - The yes to who is new goes with the names that were on the screen, and is
     held against those who are new then (`Desk.accept`). If there is somebody
     else among them it counts for nobody, and the longer list is asked about.
@@ -5109,6 +5115,10 @@ numbers:
     - **What passes by outlives its epoch for a few days on a device that was let in.** The private half of
       the key package is kept until the server says that no welcome waits, and for 7 days at most. Who takes
       the device in that time, and has what the server passed on, opens the ephemeral messages since.
+    - **The instant before the yes.** The yes to who is new is for the names on the screen when it is
+      pressed (`Desk.accept` in the web client). If a longer list appears between the eye and the finger,
+      the press counts for the longer one. A server would have to hit that moment without seeing it. To
+      take no press for a second after the list changed would close it, in every client.
     - **A keeper can empty the log in minutes.** What a keeper commits is held to the budget for commits
       alone: letting people in and out is theirs. Whoever is offline then misses what was written
       meanwhile. Anybody else needs days for it, by number and by bytes, also with
