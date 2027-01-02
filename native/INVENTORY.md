@@ -857,6 +857,7 @@ are not kept over its end, and ephemeral text is offered only while the channel 
 
 | Feature | Electron (file:line) | Native (file:line) | Status | What is missing | Size |
 |---|---|---|---|---|---|
+<<<<<<< .merge_file_izZ76w
 | A channel is made encrypted: a choice in the dialog of a new text channel, never again after it, called a trial, with what it means, costs and does not do yet | Dialogs.svelte (`encrypt`) | encrypted.rs (`encrypt_choice`), dialogs.rs | present |  | - |
 | It is not offered by a server without `mls`, and where this program cannot have it the dialog says why | Dialogs.svelte (`encrypt-cannot`) | encrypted.rs (`encrypt_choice`) | present |  | - |
 | Lock at its row, by its id alone; a channel that not everybody sees has a struck-out eye now, here and in the file browser, and no lock | Sidebar.svelte, FileBrowser.svelte, Icon.svelte (`eye-off`) | sidebar.rs, dialogs.rs (files) | present |  | - |
@@ -881,6 +882,32 @@ are not kept over its end, and ephemeral text is offered only while the channel 
 | It stays open over a lost connection until the server has listed such channels | server.svelte.ts (`onReady`) | core/src/state.rs, ui.rs (`settle_selected`) | present |  | - |
 | One's own devices in the settings, this one, when each was last there, removed after a question; ten at most; one that was removed can be used again | Devices.svelte | encrypted.rs (`devices_section`) | present |  | - |
 | A new device of one's own is said on every other | Pokes.svelte (`new-device`) | encrypted.rs (`fresh_devices`) | present |  | - |
+=======
+| A channel is made encrypted: a choice in the dialog of a new text channel, never again after it, called a trial, with what it means, costs and does not do yet | Dialogs.svelte (`encrypt`) | – | absent | all of it | S |
+| It is not offered by a server without `mls`, and where this program cannot have it the dialog says why | Dialogs.svelte (`encrypt-cannot`) | – | absent | all of it | S |
+| Lock at its row, by its id alone; a channel that not everybody sees has a struck-out eye now, here and in the file browser, and no lock | Sidebar.svelte, FileBrowser.svelte, Icon.svelte (`eye-off`) | – | absent | all of it | S |
+| "Encrypted" in its head, which opens who can read it | Chat.svelte (`channel-seal`) | – | absent | all of it | S |
+| Its beginning: read from here on, what a browser is worth (not in a program), that it is a trial, and "Let people in" while one is alone | Chat.svelte (`encrypted-begin`) | – | absent | all of it | S |
+| What happened in it as lines between the messages, by their epoch, kept over a restart | Chat.svelte (`happened`), lib/mls/words.ts | – | absent | all of it | M |
+| Messages from before this device as one line, and no more of them fetched | Chat.svelte (`closed-before`) | – | absent | all of it | S |
+| A message that is not shown says why, in the log, in a quote and in a notification | lib/mls/words.ts (`shutText`) | – | absent | all of it | S |
+| A message that waits for a key says so; one that came too late for its key goes again without a word | Chat.svelte (`waits-for-key`), server.svelte.ts (`goOut`) | – | absent | all of it | S |
+| How it stands, in place of the composer where it cannot be written in: catching up, waiting for a keeper, closed, for an admin outside, set back, broken, the server without the feature, a device that was removed, is one too many or is in use a second time | Chat.svelte (`encrypted-state`), lib/mls/words.ts (`standing`) | – | absent | all of it | M |
+| Who is new after commits were lost, with the start of their key, and the question whether that is right | Chat.svelte (`strangers-fine`) | – | absent | all of it | S |
+| No file, game or search there; a file that is dropped or pasted says why not | Chat.svelte (`refuseFiles`) | – | absent | all of it | S |
+| Ephemeral text, and its line above the composer | Chat.svelte (`encrypted.eph`) | – | absent | all of it | S |
+| `@everyone` offered to keepers and moderators, and heard from them alone; mentions counted here, `+` past 200 | server.svelte.ts (`callsAll`, `countUnread`) | – | absent | all of it | M |
+| Who can read it: people with their keys' start, devices and kinds, keepers ("managers" in the texts) and in a sentence what they are, browsers and bots said, the code with a button to copy it | Readers.svelte | – | absent | all of it | M |
+| Let in, take out and leave, each asked first; keepers named and no longer; who waits on the server's list | Readers.svelte | – | absent | all of it | M |
+| Repair, with whom to leave out | Readers.svelte (`repair`) | – | absent | all of it | S |
+| An admin or owner outside sees the list, takes off it and deletes the channel | Readers.svelte (`readers-waiting`) | – | absent | all of it | S |
+| Channel settings without the list of who sees it, and with the way to who can read it | ChannelSettings.svelte | – | absent | all of it | S |
+| A channel that went missing, on top of the list, with "Forget it", asked first | Sidebar.svelte (`encrypted-missing`) | – | absent | all of it | S |
+| An open one that goes is followed by no other channel: nobody types on in one that is not encrypted | App.svelte (`encrypted-left`), server.svelte.ts (`stayAway`) | – | absent | all of it | S |
+| It stays open over a lost connection until the server has listed such channels | server.svelte.ts (`onReady`) | – | absent | all of it | S |
+| One's own devices in the settings, this one, when each was last there, removed after a question; ten at most; one that was removed, or stopped since a copy of it is in use, can be used again | Devices.svelte | – | absent | all of it | M |
+| A new device of one's own is said on every other | Pokes.svelte (`new-device`) | – | absent | all of it | S |
+>>>>>>> .merge_file_L9ff4J
 
 ### Ephemeral.svelte (core/src/ephemeral.rs)
 

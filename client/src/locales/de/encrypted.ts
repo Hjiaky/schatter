@@ -126,6 +126,7 @@ const de: Record<keyof typeof en, string> = {
   'encrypted.ownRemoveWhy':
     'Für ein Gerät, das du nicht mehr benutzt. Gegen Diebstahl hilft es nicht: Jedes Gerät trägt deine Identität und kann damit wiederkommen. Dann brauchst du eine neue Identität.',
   'encrypted.ownGone': 'Du hast dieses Gerät von einem anderen aus entfernt. Was es lesen konnte, bleibt lesbar; Neues bekommt es nicht.',
+  'encrypted.copied': 'Dieses Gerät wird noch an anderer Stelle benutzt, vielleicht durch ein Backup oder eine Kopie, und hat deshalb hier aufgehört. Was du lesen konntest, bleibt lesbar; Neues kommt nicht an.',
   'encrypted.ownAgain': 'Dieses Gerät wieder benutzen',
   'encrypted.ownFull': 'Du hast hier {count} Geräte, mehr sind nicht möglich. Entferne eins, das du nicht mehr benutzt.',
 };

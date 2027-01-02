@@ -497,8 +497,8 @@ try {
     await settle(20);
     return ws;
   }
-  async function connect(opts) {
-    drive = disk();
+  async function connect(opts, kept = disk()) {
+    drive = kept;
     const calls = { unseen: [], eph: [] };
     const hooks = new Proxy(
       { identity: () => ME, isViewing: () => false, stripLocation: () => false, onUnseen: (_c, m, ping) => calls.unseen.push({ m, ping }), onEphemeral: (_c, e) => calls.eph.push(e) },
@@ -915,7 +915,7 @@ try {
       assert.ok(drive.kept.has(`keys/${c.id}`), 'what it could read is kept');
       // Again within the day: it stops, and says so.
       await twin();
-      await until('it says so', () => c.conn.deviceOut === 'removed');
+      await until('it says so', () => c.conn.deviceOut === 'copied');
       assert.equal(stands().is, 'off');
       assert.ok(!sends(c.ws, 'mls_get').length);
       const kept = drive.kept.get('device');
@@ -923,16 +923,30 @@ try {
       // Loaded again it is no other: it still says nothing to the server.
       c.ws.drop();
       c.ws = await letIn(c.conn, { ready: { channels: [row(c.id, 'plans')] }, heads: [[c.id, 0]] });
-      await until('it says so again', () => c.conn.deviceOut === 'removed');
+      await until('it says so again', () => c.conn.deviceOut === 'copied');
       await settle(50);
       assert.deepEqual(c.ws.sent.filter((f) => f.t.startsWith('mls_')), []);
       assert.deepEqual(c.conn.enc.missing, {});
+      // The page loaded anew: the server lists the channel to no device, and it still has to be said somewhere.
+      c.ws.drop();
+      c.conn.dispose();
+      const again = await connect({}, drive);
+      await until('it says so in a new page', () => again.conn.deviceOut === 'copied');
+      assert.equal(again.conn.channel(c.id)?.name, 'plans');
+      assert.equal(standing(again.conn, c.id).is, 'off');
+      assert.match(standing(again.conn, c.id).text, /in use a second time/);
+      again.conn.select(c.id);
+      await settle(50);
+      assert.deepEqual(again.ws.sent.filter((f) => f.t.startsWith('mls_') || f.channel === c.id), []);
+      assert.deepEqual(again.conn.enc.missing, {});
+      again.ws.rooms = c.ws.rooms;
+      [c.conn, c.ws] = [again.conn, again.ws];
       // The button.
       c.conn.addDevice();
       await back();
       // That is no new day.
       await twin();
-      await until('it says so', () => c.conn.deviceOut === 'removed');
+      await until('it says so', () => c.conn.deviceOut === 'copied');
       c.conn.addDevice();
       await back();
       clock(now() + DAY + 60_000);

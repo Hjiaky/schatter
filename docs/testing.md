@@ -101,7 +101,7 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   or in the server's data directory; `SEALED_SHOTS=DIR` keeps pictures); `node e2e/hostile-encrypted.mjs` (5 steps: an encrypted
   channel with a lying layer before one browser: what was not sealed, a channel that is said to be
   another thing, changes that are none, and a log that is lost again and again while somebody new is
-  there); `node e2e/encrypted.mjs` (18 steps: an
+  there); `node e2e/encrypted.mjs` (19 steps: an
   encrypted channel, with four people on six devices: made and let into with the keyboard alone,
   who comes sees nothing from before and who goes nothing from after, a second device, two windows
   of one browser of which the one that led is closed, a page loaded again in the middle of a change,

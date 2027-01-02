@@ -48,6 +48,8 @@ pub enum Out {
     Full,
     /// Removed from another of one's own.
     Removed,
+    /// Its state was copied, and another program goes on with it.
+    Copied,
 }
 
 impl Out {
@@ -55,6 +57,7 @@ impl Out {
         match self {
             Out::Full => own_full(),
             Out::Removed => t("encrypted.ownGone"),
+            Out::Copied => t("encrypted.copied"),
         }
     }
 }
@@ -378,6 +381,7 @@ pub fn refusal(code: &str, message: &str) -> String {
         "enc_no_key" => t("encrypted.noEdit"),
         "enc_late" => t("encrypted.noKeyCame"),
         "no_device" => t("encrypted.ownGone"),
+        "device_copied" => t("encrypted.copied"),
         "enc_invalid" => t("chat.message.notSent"),
         "enc_not_now" | "enc_no_device" => t("encrypted.busy"),
         _ => message.to_owned(),
@@ -614,9 +618,10 @@ impl Client {
             return true;
         }
         match (id, code) {
-            ("mls_device", "full" | "no_device") => {
+            ("mls_device", "full" | "no_device" | "device_copied") => {
                 let out = match code {
                     "full" => Out::Full,
+                    "device_copied" => Out::Copied,
                     _ => Out::Removed,
                 };
                 s.enc.out = Some(out);
@@ -1141,23 +1146,16 @@ impl Client {
         }
         match s.enc.out {
             Some(Out::Full) => part = part.child(parts::error_text(own_full(), th)),
-            Some(Out::Removed) => {
+            Some(out @ (Out::Removed | Out::Copied)) => {
                 let key = s.key.clone();
-                part = part
-                    .child(parts::error_text(t("encrypted.ownGone"), th))
-                    .child(
-                        row().child(
-                            parts::small_btn(
-                                "set-dev-again",
-                                t("encrypted.ownAgain"),
-                                Kind::Plain,
-                                th,
-                            )
+                part = part.child(parts::error_text(out.words(), th)).child(
+                    row().child(
+                        parts::small_btn("set-dev-again", t("encrypted.ownAgain"), Kind::Plain, th)
                             .on_press(move |s: &mut Client| {
                                 s.ask_enc(&key, "", EncAsk::Renew);
                             }),
-                        ),
-                    );
+                    ),
+                );
             }
             None => {}
         }
@@ -1796,6 +1794,9 @@ mod tests {
         s.enc.trouble = None;
         s.enc.out = Some(Out::Removed);
         assert!(!s.writes_in(C));
+        s.enc.out = Some(Out::Copied);
+        assert_eq!(s.standing(C).unwrap().text, Some(t("encrypted.copied")));
+        assert!(!s.writes_in(C));
         s.enc.out = Some(Out::Full);
         assert!(s.writes_in(C), "it is in, and stays in");
         // Once the server lists none to it, that is what is said, and not that
@@ -1927,6 +1928,7 @@ mod tests {
         assert_eq!(words.len(), all.len());
         assert!(!words.contains(&shut_text(None)));
         assert_eq!(refusal("enc_closed", "x"), t("encrypted.notNow"));
+        assert_eq!(refusal("device_copied", "x"), t("encrypted.copied"));
         assert_eq!(refusal("forbidden", "No."), "No.");
     }
 
