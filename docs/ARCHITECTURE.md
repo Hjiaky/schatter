@@ -1070,7 +1070,7 @@ name, version, size and SHA-256 joined by line breaks. The name says for which s
 version that an old package is not a new one. An offer that is not signed so is not shown at
 all (`offerSigned`), and refused if the page asks for it all the same. An app built without a
 release key takes no update from anyone; the release workflow does not build one.
-The private half is kept by the maintainer (`desktop/sign.mjs`, README). What a server says about its package
+The private half is kept by the maintainer (`desktop/sign.mjs`, [releasing.md](releasing.md)). What a server says about its package
 reaches the main process through the page and is checked there once more: HTTPS only, the path
 exactly `/desktop/<the name of this system's package of that version>`, a version above the
 app's own (never back), a hash of 64 hex digits, a size of at most 1 GiB. No redirect is

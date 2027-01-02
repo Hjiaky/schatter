@@ -71,7 +71,7 @@ warns about it.
 
 ## Verify a download
 
- `sha256sum -c --ignore-missing SHA256SUMS`. That shows a
+Run `sha256sum -c --ignore-missing SHA256SUMS`. That shows a
 broken download, not a replaced one: the sums lie next to what they sum. While
 the repository is public, the release also carries GitHub's build provenance:
 `gh attestation verify <file> --repo <owner>/<repo>` says that the file was

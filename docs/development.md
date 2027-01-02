@@ -29,14 +29,14 @@ handshake, and thousands of malformed inputs to the voice engine. The server
 is written for clients that do not behave, since anyone can write one: the
 rules a change to it is held to are in
 [Clients are not trusted](ARCHITECTURE.md#clients-are-not-trusted).
-`pnpm --dir client test` runs the 19 checks of the client that need no browser
+`pnpm --dir client test` runs the checks of the client that need no browser
 (`client/scripts/*.check.mjs`, listed in `client/package.json`): among them how
 messages are formatted, names, file names and what is taken out of a photo,
 the offer of the desktop app, the voice gate with made-up sound, the game
 host, the patch notes, cases and cards, and the connection against a server
-that lies. Seventeen of them import TypeScript files as they are, which Node
-does without a flag from 22.18 on; that is where the Node version above comes
-from. Run `pnpm --dir client install` first.
+that lies. Nearly all of them import TypeScript files as they are, which Node
+does without a flag from 22.18 on; that is why Node.js 22.18 or later is
+needed. Run `pnpm --dir client install` first.
 `pnpm --dir client check` checks the types and holds the stylesheets to the design
 tokens and every theme to readable contrast; how the client looks, and how to add
 a theme, is in [docs/design/identity.md](design/identity.md). The client speaks English

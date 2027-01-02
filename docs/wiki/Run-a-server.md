@@ -96,7 +96,7 @@ would belong to nothing. It says so and removes nothing.
 ## Update
 
 1. Stop the server and [back up](#back-up-and-restore) its directory.
-2. Get the new version and build it as above, or build the image again.
+2. Get the new version and build it as above, or build the image again. If you gave the program the right to use port 443 with `setcap`, do that again: a new build does not have it.
 3. Start it. It brings its database up to date by itself.
 
 There is no way back without the back-up: an older server does not open the database of a newer one.

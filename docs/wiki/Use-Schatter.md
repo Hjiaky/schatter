@@ -15,6 +15,8 @@ Double-click a voice channel to join it. A single click opens its chat. The pane
 
 Choose what you share: **Text and code** stays sharp, **A game or video** stays smooth. Nobody receives your screen until they click to watch it. Resolution, frame rate and bitrate are under Settings → Screen sharing.
 
+Sharing a window in the desktop programs can send its title along, for everyone to read. You can change or remove it, or switch that off under Settings → Screen sharing.
+
 You see your camera before anyone else does. While it is on, the others see a still of it, renewed every half minute. Whoever clicks the still sees you live.
 
 You get the picture in the size your window and your connection have use for. If it got smaller because your line is slow, it says so and grows again by itself. **Always large** at the picture overrides that.

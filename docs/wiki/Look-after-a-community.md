@@ -11,7 +11,7 @@ The server's menu → **Invite people**. Choose how long the link works and how 
 | | Can |
 |---|---|
 | **Owner** | everything below; name and picture of the server, guest mode, who may invite, appoint admins, hand the server over |
-| **Admin** | make and change channels and groups, decide who may do what in a channel, appoint moderators. Sees every channel, but no direct messages of others |
+| **Admin** | make and change channels and groups, switch games on or off, decide who may do what in a channel, appoint moderators. Sees every channel, but no direct messages of others |
 | **Moderator** | make guests members, time out, kick and ban, mute in voice, delete messages, sort files, read the audit log |
 | **Member** | someone who was vouched for |
 | **Guest** | whoever joined and was not vouched for yet |
@@ -44,14 +44,16 @@ In a channel's settings, **Visible to** says who sees it. Lists for writing, rea
 ## Moderate
 
 - **Time out:** they can still read, but not write, speak or share until it ends.
-- **Kick:** they stop being a member and need an invite to come back.
-- **Ban:** they cannot come back until it is lifted. You can delete their recent messages with it.
+- **Kick:** they stop being a member and need an invite to come back (not on a server started with `--open`).
+- **Ban:** they cannot come back with this identity until the ban ends or is lifted. A new identity needs a new invite, so revoke the one that let them in. You can delete their recent messages with it.
 
 Each step is signed by whoever took it and kept in the audit log, under **Moderation**.
 
 ## Server settings
 
 ![The server settings](images/server-settings.png)
+
+<sub>The server in the picture has guest mode off and games on.</sub>
 
 **Games** and **cases** are off on a new server. Opening a case is a game of chance; the owner decides whether the server has them.
 

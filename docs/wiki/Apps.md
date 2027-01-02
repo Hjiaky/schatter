@@ -5,7 +5,7 @@ One identity serves all of them. Export it in one and import it in the next.
 | | For | Get it |
 |---|---|---|
 | **Browser** | everything with a current browser | open the address of your server |
-| **Native client** | Linux, Windows | [GitHub releases](https://github.com/Hjiaky/schatter/releases), or from your server |
+| **Native client** | Linux (64-bit Intel or AMD, as new as Ubuntu 24.04), Windows (64-bit Intel or AMD) | [GitHub releases](https://github.com/Hjiaky/schatter/releases), or from your server |
 | **Desktop app** | Linux, Windows | from your server, if whoever runs it offers it |
 | **Android** | Android 8 and later | no release yet; [build it yourself](https://github.com/Hjiaky/schatter/blob/main/android/README.md) |
 
@@ -23,13 +23,15 @@ In a browser the program comes from the server each time, so you trust whoever r
 
 ## Updates
 
-The apps for Linux and Windows update themselves when you press **Update**, and only to packages signed with the Schatter release key. Windows warns about the installers, because they carry no Windows certificate.
+The AppImage and what the Windows installer put there update themselves when you press **Update**. They learn of a new version from a server you are on, if it offers one, and take only packages signed with the Schatter release key. Anything else (deb, rpm, tarball, the program alone) you replace yourself. Windows warns about the installers, because they carry no Windows certificate.
 
 To check a download against the `SHA256SUMS` beside it:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
 ```
+
+This shows a broken download, not a replaced one. `gh attestation verify FILE --repo Hjiaky/schatter` says that GitHub built the file from this repository.
 
 ## The AppImage of the desktop app does not start
 
