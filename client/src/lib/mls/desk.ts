@@ -99,6 +99,8 @@ export interface Shelf {
   write(puts: [key: string, value: Uint8Array | null][]): Promise<void>;
 }
 
+/** Keys kept of one's own devices. */
+const MAX_SEEN = 1000;
 /** Lines kept of one channel. */
 const MAX_LINES = 200;
 /** How long after this device made itself a new one it leaves that to its person: a server can bring it about. */
@@ -173,7 +175,7 @@ export class Desk {
   #made = new Set<string>();
   /** When this device last gave way to a copy of it and became a new one by itself; `still` once it did not. */
   #copied: { at: number; still?: true } | null = null;
-  /** One's own devices, as last seen. */
+  /** One's own devices there ever were, as far as this one knows: each is news once. */
   #own: string[] | null = null;
 
   constructor(open: () => MlsModule, who: { server: string; user: string; kind: string }, shelf: Shelf, say: (said: Said) => void) {
@@ -299,12 +301,16 @@ export class Desk {
   /** Lets go of the device, which its person removed: the next one that starts here is a new one. What can be read stays. */
   renew(): Promise<void> {
     return this.#after(async () => {
-      const kept = (await this.#shelf.read()).map(([key]) => key);
-      const puts: [string, Uint8Array | null][] = ['device', 'own'].filter((key) => kept.includes(key)).map((key) => [key, null]);
+      const puts = this.#letGo();
       if (this.#copied?.still) puts.push(['copied', packed({ at: this.#copied.at })]);
       await this.#store(puts);
       this.#renewed();
     });
+  }
+
+  /** What makes the next one that starts here a new device. The one it was is no news to its person; any other still is. */
+  #letGo(): [string, Uint8Array | null][] {
+    return [['device', null], ...(this.#own ? ([['own', packed([...new Set([...this.#own, this.#key])])]] as [string, Uint8Array][]) : [])];
   }
 
   #renewed(): void {
@@ -319,8 +325,9 @@ export class Desk {
   }
 
   #newDevices(listed: Device[]): [string, Uint8Array | null][] {
-    const keys = listed.map((d) => d.key);
     const had = this.#own;
+    // None is forgotten: one the server leaves out and brings back is not new again.
+    const keys = [...new Set([...(had ?? []), ...listed.map((d) => d.key)])].slice(-MAX_SEEN);
     if (had && sameList(had, keys)) return [];
     // At the first look there is nothing to hold it against.
     const fresh = had ? listed.filter((d) => d.key !== this.#key && !had.includes(d.key)) : [];
@@ -395,12 +402,10 @@ export class Desk {
     for (const e of out.tell) {
       if (e.e === 'copied') continue;
       if (e.e === 'device') {
-        if (e.gone) this.#own = this.#own?.filter((k) => k !== e.device.key) ?? null;
-        else if (!this.#own?.includes(e.device.key)) {
-          this.#own = [...(this.#own ?? [this.#key]), e.device.key];
-          said.push({ t: 'new_devices', devices: [e.device] });
-        } else continue;
-        more.push(['own', packed(this.#own ?? [])]);
+        if (e.gone || this.#own?.includes(e.device.key)) continue;
+        this.#own = [...(this.#own ?? [this.#key]), e.device.key].slice(-MAX_SEEN);
+        said.push({ t: 'new_devices', devices: [e.device] });
+        more.push(['own', packed(this.#own)]);
         continue;
       }
       const { channel } = e;
@@ -445,11 +450,7 @@ export class Desk {
       this.#copied = again || !this.#copied ? { at: Date.now() } : { at: this.#copied.at, still: true };
       puts.push(['copied', packed(this.#copied)]);
       // In the one write, or a window closed in between would go on as the old one.
-      if (again) {
-        puts.push(['device', null]);
-        // The one it was goes on elsewhere, and is no news to its person.
-        if (this.#own) puts.push(['own', packed([...new Set([...this.#own, this.#key])])]);
-      }
+      if (again) puts.push(...this.#letGo());
     }
     // What goes first: a device that took the place of one that did not read is stored after that went.
     await this.#store([...more, ...puts]);

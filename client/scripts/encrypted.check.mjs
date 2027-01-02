@@ -323,6 +323,27 @@ await check('devices of my own that are new are said once, and the first look sa
   assert.deepEqual(await told([other('a')]), []);
   assert.deepEqual(await told([other('a'), other('b')]), ['b']);
   assert.deepEqual(await told([other('a'), other('b')]), []);
+  // Left out by the server, and brought back.
+  assert.deepEqual(await told([other('a')]), []);
+  assert.deepEqual(await told([other('a'), other('b')]), []);
+  // One that was heard of while connected is not said again, gone in between or not.
+  const live = [];
+  const module = (tell) => ({
+    ask: ({ f }) => (f === 'open' ? { device: { key: 'k'.repeat(64) }, out: { store: [], send: [], tell: [], wake: null } } : { store: [], send: [], tell: f === 'tick' ? tell : [], wake: null }),
+  });
+  for (const gone of [false, true, false]) {
+    const desk = new Desk(() => module([{ e: 'device', device: other('c'), gone }]), { server: v.server, user: me.user, kind: 'web' }, store, (m) => m.t === 'new_devices' && live.push(...m.devices));
+    await desk.start();
+    await desk.ask({ f: 'tick' });
+    desk.stop();
+  }
+  assert.equal(live.length, 1);
+  assert.deepEqual(await told([other('a'), other('b'), other('c')]), []);
+  // Nor by a device that begins anew: whoever removed it and came instead is still said.
+  const { desk } = deskOn(store, me);
+  await desk.start();
+  await desk.renew();
+  assert.deepEqual(await told([other('a'), other('b'), other('c'), other('d')]), ['d']);
 });
 await check('what is kept is closed for another identity, another server and under another name', () => {
   const [mine, hers] = [person(1).secret, person(2).secret];
