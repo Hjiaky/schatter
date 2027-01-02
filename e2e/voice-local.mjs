@@ -11,6 +11,7 @@
 //
 // Needs the same as e2e/smoke.mjs: `pnpm --dir client build` and `cargo build`.
 
+import { createSocket } from 'node:dgram';
 import { rmSync } from 'node:fs';
 import { sentence } from '../client/scripts/sounds.mjs';
 import { askForHandle, chromium, connected, enter, microphone, soundDir, startServer, step, steps, waitFor } from './common.mjs';
@@ -34,6 +35,49 @@ const trackMics = (context) =>
   });
 const liveMics = (page) => page.evaluate(() => window.__mics.filter((t) => t.readyState === 'live').length);
 const status = (page) => page.evaluate(() => window.__schatter.voice.status);
+
+// Whoever watches the line: the call goes through here on its way to the server, which is told of
+// by the address in its answer. `seen` is every packet the page sent, as it went over the network.
+async function watchLine(context) {
+  const seen = [];
+  const line = createSocket('udp4');
+  const on = createSocket('udp4');
+  let page = 0;
+  let server = 0;
+  line.on('message', (packet, from) => {
+    page = from.port;
+    seen.push(packet);
+    on.send(packet, server, '127.0.0.1');
+  });
+  on.on('message', (packet) => line.send(packet, page, '127.0.0.1'));
+  await new Promise((done) => line.bind(0, '127.0.0.1', done));
+  await context.routeWebSocket(/\/ws/, (ws) => {
+    const real = ws.connectToServer();
+    ws.onMessage((m) => real.send(m));
+    real.onMessage((m) => {
+      if (typeof m === 'string' && /"voice_(answer|offer)"/.test(m)) {
+        m = m.replace(/(a=candidate:\S+ \d+ udp \d+ \S+ )(\d+)/gi, (_all, before, port) => {
+          server = Number(port);
+          return before + line.address().port;
+        });
+      }
+      ws.send(m);
+    });
+  });
+  return { seen, close: () => (line.close(), on.close()) };
+}
+
+/** What anyone can read of an RTP packet: its payload type, the extensions in its header, how long the rest is. */
+function readRtp(packet) {
+  let at = 12 + 4 * (packet[0] & 15);
+  const ids = [];
+  if (packet[0] & 16) {
+    const end = at + 4 + 4 * packet.readUInt16BE(at + 2);
+    for (at += 4; at < end; at += packet[at] ? 2 + (packet[at] & 15) : 1) if (packet[at]) ids.push(packet[at] >> 4);
+    at = end;
+  }
+  return { type: packet[1] & 127, filler: !!(packet[0] & 32), ids, length: packet.length - at };
+}
 
 async function joinVoice(page) {
   await page.getByTestId('channel-Lounge').dblclick();
@@ -554,6 +598,30 @@ try {
   if (measured.some(Boolean)) throw new Error(`still measured: ${JSON.stringify(measured)}`);
   await leaveVoice(nora);
   step('a share given up while its call was away is not measured any more');
+
+  // What the lengths of packets give away of the speech in them, read where a stranger would.
+  const veras = await browser.newContext();
+  const wire = await watchLine(veras);
+  const vera = await enter(veras, 'Vera', invite);
+  await joinVoice(vera);
+  await vera.waitForTimeout(8000);
+  const { opus, level } = await vera.evaluate(() => {
+    const sdp = window.__schatter.voice.pc.localDescription.sdp;
+    return { opus: Number(sdp.match(/a=rtpmap:(\d+) opus/)[1]), level: Number(sdp.match(/a=extmap:(\d+)\S* urn:ietf:params:rtp-hdrext:ssrc-audio-level/)?.[1]) };
+  });
+  await leaveVoice(vera);
+  wire.close();
+  // Filler is what the browser sends now and then to measure the connection. In a pause comes a
+  // byte or none, which with its seal (16 bytes at most) is far below any sound.
+  const voice = wire.seen.filter((p) => p[0] >> 6 === 2).map(readRtp).filter((p) => p.type === opus && !p.filler);
+  const lengths = new Map();
+  for (const { length } of voice) if (length > 18) lengths.set(length, (lengths.get(length) ?? 0) + 1);
+  const spoken = [...lengths.values()].reduce((a, b) => a + b, 0);
+  if (spoken < 100) throw new Error(`only ${spoken} packets of a voice went by`);
+  if (lengths.size !== 1) throw new Error(`the packets of a voice have ${lengths.size} lengths: ${JSON.stringify([...lengths])}`);
+  if (!level) throw new Error('the browser does not offer the level of a voice any more: nothing to look for');
+  if (voice.some((p) => p.ids.includes(level))) throw new Error('how loud the voice is stands in the open in its packets');
+  step('every packet of a voice is as long as the next, and its header does not say how loud it is');
 
   // A server from before calls had names: only what is in another channel is surely another device.
   await phone.getByTestId('channel-Second').waitFor();

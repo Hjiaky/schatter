@@ -335,6 +335,46 @@ async fn the_gate_sends_a_voice_and_no_noise() {
     gus.hears_nothing().await;
 }
 
+/// Lengths are not encrypted: what arrives of someone who speaks is as long
+/// in every frame, also where a word begins and where the gate closes.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_length_of_a_frame_says_nothing_of_the_speech() {
+    let server = server().await;
+    let (mut olivia, _gus, den) = two(&server).await;
+    olivia.voice(
+        json!({ "t": "gate", "mode": "voice", "suppress": true, "threshold": -45.0,
+        "hold": 200 }),
+    );
+    olivia.says(SPEECH);
+    let ada = Identity::generate("Ada").unwrap();
+    let mut options = Options::new(&server.url);
+    options.invite = Some(olivia.app.invite(&server).await);
+    let (mut session, _) = Session::connect(&ada, &options).await.unwrap();
+    let mut call = Call::join(&session.handle(), &den).await.unwrap();
+    olivia.enter(&server, &den);
+    olivia.connected().await;
+
+    let mut lengths = Vec::new();
+    let listened = tokio::time::timeout(Duration::from_secs(20), async {
+        while lengths.len() < 200 {
+            tokio::select! {
+                event = session.next() => match event {
+                    Some(schatter_core::Event::Frame(frame)) => { call.signal(&frame); }
+                    Some(_) => {}
+                    None => panic!("the connection ended"),
+                },
+                event = call.next() => match event {
+                    Some(VoiceEvent::Audio { data, .. }) => lengths.push(data.len()),
+                    Some(_) => {}
+                    None => panic!("the call ended"),
+                },
+            }
+        }
+    });
+    assert!(listened.await.is_ok(), "only {} frames came", lengths.len());
+    assert!(lengths.iter().all(|n| *n == lengths[0]), "{lengths:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn one_goes_from_channel_to_channel() {
     let server = server().await;

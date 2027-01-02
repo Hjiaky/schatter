@@ -4,8 +4,9 @@
 use crate::{FRAME, RATE};
 use opus::{Application, Bitrate, Channels, Decoder, Encoder};
 
-/// Bit rate of a voice, in bits per second.
-const BITRATE: i32 = 32_000;
+/// Bit rate of a voice, in bits per second. At a constant rate this sounds as
+/// good as a varying one of 32 kbit/s (`docs/testing.md`, "Voice").
+const BITRATE: i32 = 40_000;
 /// The loss the encoder plans for, in percent. Without it libopus adds no
 /// forward error correction even when it is switched on.
 const EXPECTED_LOSS: i32 = 10;
@@ -19,7 +20,7 @@ pub(crate) const MAX_PACKET_SAMPLES: usize = 5760;
 pub(crate) const MAX_PACKET_BYTES: usize = 4000;
 
 /// Mono voice encoder: 48 kHz, frames of 20 ms, tuned for speech, in-band
-/// forward error correction on, about 32 kbit/s.
+/// forward error correction on, 40 kbit/s, every packet of the same length.
 pub struct VoiceEncoder {
     encoder: Encoder,
 }
@@ -32,6 +33,9 @@ impl VoiceEncoder {
         encoder
             .set_bitrate(Bitrate::Bits(BITRATE))
             .map_err(|e| e.to_string())?;
+        // Every packet as long as the next: lengths are not encrypted, and
+        // following the speech they would give it away.
+        encoder.set_vbr(false).map_err(|e| e.to_string())?;
         encoder.set_inband_fec(true).map_err(|e| e.to_string())?;
         encoder
             .set_packet_loss_perc(EXPECTED_LOSS)
@@ -180,7 +184,7 @@ mod tests {
         let mut pcm = Vec::new();
         for _ in 0..50 {
             let opus = voice.frame();
-            assert!(opus.len() < 400, "32 kbit/s is about 80 bytes a frame");
+            assert!(opus.len() < 400, "40 kbit/s is 100 bytes a frame");
             let frame = decode_mono(&mut decoder, &opus).expect("decodes");
             assert_eq!(frame.len(), FRAME);
             pcm.extend(frame);
@@ -189,6 +193,26 @@ mod tests {
         assert!(purity(settled, 440.0) > 0.9, "{}", purity(settled, 440.0));
         let loudness = rms(settled);
         assert!((0.15..0.28).contains(&loudness), "{loudness}");
+    }
+
+    /// Lengths are not encrypted: a loud frame, a quiet one, a hiss and
+    /// silence are all as long.
+    #[test]
+    fn a_frame_is_as_long_whatever_is_in_it() {
+        let mut encoder = VoiceEncoder::new().unwrap();
+        let mut tone = Tone::new(440.0);
+        for n in 0..400u64 {
+            let hiss = noise(FRAME, n + 1);
+            let pcm: Vec<f32> = (tone.frame().iter().zip(hiss))
+                .map(|(tone, hiss)| match n / 25 % 4 {
+                    0 => *tone,
+                    1 => 0.01 * tone,
+                    2 => 0.3 * (hiss as f32 / 128.0 - 1.0),
+                    _ => 0.0,
+                })
+                .collect();
+            assert_eq!(encoder.encode(&pcm).unwrap().len(), 100, "frame {n}");
+        }
     }
 
     #[test]

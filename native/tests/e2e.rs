@@ -1370,6 +1370,9 @@ async fn the_program_from_the_outside() {
         "{clean} of {} frames are Mo's tone",
         heard.len()
     );
+    // Lengths are not encrypted, so they say nothing of what is in a frame.
+    let lengths: std::collections::BTreeSet<usize> = heard.iter().map(|f| f.len()).collect();
+    assert_eq!(lengths.len(), 1, "frames of different lengths: {lengths:?}");
     // And the program hears Olivia: her voice is loud, and it is played.
     let olivia8 = &olivia.id()[..8];
     app.forget();

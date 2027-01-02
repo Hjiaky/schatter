@@ -28,7 +28,7 @@ use str0m::media::{
     Direction, KeyframeRequestKind, MediaKind, Mid, Pt, Rid, Simulcast, SimulcastLayer,
 };
 use str0m::net::{Protocol, Receive};
-use str0m::rtp::{ExtensionValues, RtpPacket, RtpWrite, SeqNo};
+use str0m::rtp::{Extension, ExtensionMap, RtpPacket, RtpWrite, SeqNo};
 use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input, Output, Rtc};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
@@ -1496,6 +1496,7 @@ impl Engine {
             .set_ice_lite(true)
             .set_rtp_mode(true)
             .set_stats_interval(Some(STATS_EVERY))
+            .set_extension_map(extensions())
             .clear_codecs()
             .enable_opus(true, false)
             .enable_vp8(true)
@@ -2678,14 +2679,6 @@ impl Peer {
         let seq_no: SeqNo = seq_no.into();
         let time = out.stamp(packet.header.timestamp, kind.clock_rate(), now);
 
-        // Only the audio level survives the hop; transport extensions are
-        // specific to each connection.
-        let ext = ExtensionValues {
-            audio_level: packet.header.ext_vals.audio_level,
-            voice_activity: packet.header.ext_vals.voice_activity,
-            ..Default::default()
-        };
-
         let mut api = self.rtc.direct_api();
         let Some(stream) = api.stream_tx_by_mid(mid, None) else {
             return done;
@@ -2694,8 +2687,7 @@ impl Peer {
             RtpWrite::new(pt, seq_no, time, now, payload)
                 .marker(packet.header.marker)
                 // Lost video packets are worth resending; late audio is not.
-                .nackable(kind.is_picture())
-                .ext_vals(ext),
+                .nackable(kind.is_picture()),
         );
         self.passed_on = self.passed_on.saturating_add(1);
         done
@@ -2757,6 +2749,19 @@ fn codec_name(params: &PayloadParams) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+/// What may stand in the header of a packet: all but how loud the voice in it
+/// is, since headers are not encrypted and whoever watches the line would read
+/// the speech off it.
+fn extensions() -> ExtensionMap {
+    let mut kept = ExtensionMap::empty();
+    for (id, ext) in ExtensionMap::standard().iter() {
+        if *ext != Extension::AudioLevel {
+            kept.set(id, ext.clone());
+        }
+    }
+    kept
 }
 
 /// The payload type the remote side expects Opus on for the given m-line.
@@ -2868,6 +2873,17 @@ mod tests {
         assert!(answer.contains("a=ice-lite"));
         assert!(answer.contains("opus"));
         assert_eq!(engine.peers.len(), 1);
+    }
+
+    /// Headers are not encrypted: a client that offers to say there how loud
+    /// each packet is is not told to.
+    #[tokio::test]
+    async fn no_header_says_how_loud_a_voice_is() {
+        assert!(OFFER.contains("ssrc-audio-level"));
+        let mut engine = engine().await;
+        let answer = engine.join(1, "u".into(), "c".into(), OFFER).unwrap();
+        assert!(!answer.contains("audio-level"), "{answer}");
+        assert!(answer.contains("transport-wide-cc"), "{answer}");
     }
 
     /// A description names the streams and addresses a client has, a
