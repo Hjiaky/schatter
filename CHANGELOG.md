@@ -90,6 +90,16 @@ the server and gets the same changes as soon as the server is updated.
 - A microphone test stopped while the browser still asked for the microphone
   no longer begins. In the browser and the app.
 
+**Calls**
+- Whoever watches your connection can no longer draw conclusions from the
+  size of the packets about what you say. Every packet of a voice is now
+  the same size, and how loud it is no longer stands unencrypted beside it.
+  That you speak, and when, can still be seen, and whoever runs the server
+  can hear calls as before. A voice takes about 8 kbit/s more while you
+  speak and sounds as good as before. In the browser, the app, the Rust
+  client and on Android; everyone in the call needs the new version for
+  their own voice.
+
 **Connection**
 - A server whose name has several addresses is reached if one of them
   answers. Before, broken IPv6 kept the Rust client and Android out.

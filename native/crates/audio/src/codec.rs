@@ -7,6 +7,9 @@ use opus::{Application, Bitrate, Channels, Decoder, Encoder};
 /// Bit rate of a voice, in bits per second. At a constant rate this sounds as
 /// good as a varying one of 32 kbit/s (`docs/testing.md`, "Voice").
 const BITRATE: i32 = 40_000;
+/// How much work the encoder puts into a frame, 0 to 10; 9 is libopus' own
+/// choice. 7 takes a sixth less and sounds a little worse.
+const COMPLEXITY: i32 = 9;
 /// The loss the encoder plans for, in percent. Without it libopus adds no
 /// forward error correction even when it is switched on.
 const EXPECTED_LOSS: i32 = 10;
@@ -32,6 +35,9 @@ impl VoiceEncoder {
             Encoder::new(RATE, Channels::Mono, Application::Voip).map_err(|e| e.to_string())?;
         encoder
             .set_bitrate(Bitrate::Bits(BITRATE))
+            .map_err(|e| e.to_string())?;
+        encoder
+            .set_complexity(COMPLEXITY)
             .map_err(|e| e.to_string())?;
         // Every packet as long as the next: lengths are not encrypted, and
         // following the speech they would give it away.

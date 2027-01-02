@@ -27,7 +27,7 @@ pub const LEAST: u32 = 150_000;
 /// encoder overshoots by and for packets sent again.
 const USE: f64 = 0.9;
 /// What a voice takes of the way, and a screen's sound.
-const VOICE: u64 = 40_000;
+const VOICE: u64 = 48_000;
 const SOUND: u64 = 140_000;
 /// By how much width and height are divided while a share is held.
 pub const FLOOR_SCALE: (u32, u32) = (2, 3);

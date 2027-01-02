@@ -131,6 +131,11 @@ Closed since (channel permissions, settings, terms; each with a test):
   below; the term is underlined in dashes.
 - A refused game invitation is said in the window's language.
 
+Different on purpose: a voice has the same constant bit rate in every
+client, but the sound of a shared screen only in the browser, where it has
+to share the voice's settings. Here it has an encoder of its own and stays
+variable.
+
 Added when it was made true again:
 
 - The count of mentions is not raised by a message that is unsigned or
