@@ -389,8 +389,13 @@ async fn a_slow_server_holds_up_only_itself_and_can_be_left() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(slow.most.load(Ordering::SeqCst), 2);
 
-    // Cancelled, the connections end and nothing half stays.
-    for i in 0..140u8 {
+    // Cancelled, the connections end and nothing half stays. Those that wait
+    // go first: a place that is free before is rightly the next one's.
+    let asked = slow.asked.lock().unwrap().clone();
+    let waits = |i: &u8| !asked.iter().any(|path| path.contains(&sha(&[*i])));
+    let (waiting, running): (Vec<u8>, Vec<u8>) = (0..140).partition(waits);
+    assert_eq!(running.len(), 2);
+    for i in waiting.into_iter().chain(running) {
         app.send(json!({ "area": "media", "t": "cancel", "id": format!("slow{i}") }));
     }
     for _ in 0..100 {
@@ -401,5 +406,6 @@ async fn a_slow_server_holds_up_only_itself_and_can_be_left() {
     }
     assert_eq!(slow.open.load(Ordering::SeqCst), 0);
     assert!(kept(app.cache()).is_empty());
-    assert!(slow.asked.lock().unwrap().len() < 10);
+    // None that was cancelled while it waited is asked for.
+    assert_eq!(*slow.asked.lock().unwrap(), asked);
 }
