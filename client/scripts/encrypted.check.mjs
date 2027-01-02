@@ -187,9 +187,11 @@ await check('whom nobody said yes to stays so for a device that is renewed, dama
   const { store } = await caughtUp();
   store.kept.delete('device');
   await deskOn(store).desk.start();
-  // What is left of a channel then (`Channel::save`), with somebody among its strangers: their count is the 13th number.
+  // What is left of a channel then (`Channel::save`), with somebody among its strangers:
+  // they stand after twelve numbers and the list of whom the person knows of.
   const left = Buffer.from(store.kept.get(group));
-  const here = 96;
+  const strangersAt = (entry) => 104 + Number(entry.readBigUInt64BE(96)) * (8 + 64);
+  const here = strangersAt(left);
   assert.equal(left.readBigUInt64BE(here), 0n);
   const num = (n) => Buffer.from(n.toString(16).padStart(16, '0'), 'hex');
   const asked = Buffer.concat([left.subarray(0, here), num(1), num(64), Buffer.from(stranger), left.subarray(here + 8)]);
@@ -218,7 +220,7 @@ await check('whom nobody said yes to stays so for a device that is renewed, dama
   d.kept.delete('device');
   await deskOn(d).desk.start();
   const entry = Buffer.from(d.kept.get(group));
-  assert.ok(entry.readBigUInt64BE(96) > 0n);
+  assert.ok(entry.readBigUInt64BE(strangersAt(entry)) > 0n);
 });
 await check('a channel the server never took is not missing, and one it hides is, by its name', async () => {
   const { desk, store, said } = await caughtUp();

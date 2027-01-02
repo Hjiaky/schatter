@@ -5101,10 +5101,9 @@ numbers:
     [Encrypted channels](#encrypted-channels-a-trial)), as somebody who did not write them
     left them. The tests named here are in `mls/tests/hostile.rs` and `mls/src/crafted.rs`; those of what
     is not mended are marked as ignored.
-    - **What passes by outlives its epoch on a device that was let in.** The private half of the key package
-      is kept for 30 days after it was used. Who takes the device in that time, and has what the server
-      passed on, opens the welcome again, and with it the ephemeral messages since
-      (`what_passed_by_is_gone`).
+    - **What passes by outlives its epoch for a few days on a device that was let in.** The private half of
+      the key package is kept until the server says that no welcome waits, and for 7 days at most. Who takes
+      the device in that time, and has what the server passed on, opens the ephemeral messages since.
     - **A keeper can empty the log in minutes.** What a keeper commits is held to the budget for commits
       alone: letting people in and out is theirs. Whoever is offline then misses what was written
       meanwhile. Anybody else needs days for it, by number and by bytes, also with

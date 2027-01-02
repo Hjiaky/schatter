@@ -120,7 +120,8 @@ fn make() -> Fixture {
     let real = w.devs[2].store["device"].clone();
     let disks = w.devs.iter().map(|d| (d.person, disk(d))).collect();
     let (state, at) = (w.server.rooms[&c].state(), w.server.rooms[&c].at());
-    let mut honest = vec![schatter_fuzz_mls::listed_in(&c, at.epoch, false)];
+    let mark = w.server.rooms[&c].group.mark().unwrap();
+    let mut honest = vec![schatter_fuzz_mls::listed_in(&c, at.epoch, &mark, false)];
     life(&mut w, 2, &mut honest);
 
     // The server's own, with the device of 3 on its real disk: its package is
@@ -139,7 +140,7 @@ fn make() -> Fixture {
     o.online(three);
     o.settle();
     o.make(&[PUPPET, 1, 2, 3]);
-    let mut own = vec![schatter_fuzz_mls::listed_in(&c, 9, false)];
+    let mut own = vec![schatter_fuzz_mls::listed_in(&c, 9, "", false)];
     // Well ahead of the real one, in steps.
     for keepers in [[PUPPET, 2], [PUPPET, 1]].repeat(3) {
         let now = o.now;
@@ -165,6 +166,7 @@ fn make() -> Fixture {
         now,
         state,
         epoch: at.epoch,
+        mark,
         disks,
         honest,
         own,

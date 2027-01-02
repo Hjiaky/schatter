@@ -539,11 +539,11 @@ impl Server {
         }
         room.turn = None;
         while let Some(device) = self.rooms.get_mut(channel).unwrap().line.pop_front() {
-            let Some(line) = self.line_of(&device) else {
+            if self.line_of(&device).is_none() {
                 continue;
-            };
+            }
             let room = self.rooms.get_mut(channel).unwrap();
-            room.turn = Some((device, now + TURN));
+            room.turn = Some((device.clone(), now + TURN));
             let frame = Frame::MlsGroup {
                 channel: channel.to_owned(),
                 generation: room.at().generation,
@@ -551,7 +551,12 @@ impl Server {
                 mark: room.group.mark().unwrap(),
                 state: room.state(),
             };
-            self.send(line, frame);
+            // Two programs may say that they are the same device.
+            for line in self.lines.values_mut() {
+                if line.device.as_ref() == Some(&device) {
+                    line.out.push_back(frame.clone());
+                }
+            }
             return;
         }
     }
