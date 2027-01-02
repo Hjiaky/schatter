@@ -61,9 +61,6 @@ pub struct Enc {
     pub(super) out: Option<Out>,
     /// Devices of one's own the person was not told of yet.
     pub(super) fresh: Vec<Gadget>,
-    /// Those there was something to say of in this run of the program: the
-    /// core says it again with the next connection.
-    told: HashSet<String>,
     /// What the open one is called, to say it when it is gone.
     pub(super) open_name: String,
     /// One that was asked for, by the action that makes it: opened once it
@@ -497,11 +494,10 @@ impl Client {
                 let Some(s) = self.server_mut(key) else {
                     return;
                 };
-                let (fresh, told) = (&mut s.enc.fresh, &mut s.enc.told);
+                let fresh = &mut s.enc.fresh;
                 fresh.retain(|f| devices.iter().any(|d| d.key == f.key));
                 for d in devices.iter().filter(|d| !d.here && new.contains(&d.key)) {
-                    // (As many as a server can make up, and no more.)
-                    if fresh.len() < MAX_FRESH && told.len() < 1000 && told.insert(d.key.clone()) {
+                    if fresh.len() < MAX_FRESH && fresh.iter().all(|f| f.key != d.key) {
                         fresh.push(d.clone());
                     }
                 }

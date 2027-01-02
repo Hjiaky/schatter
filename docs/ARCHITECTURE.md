@@ -3469,7 +3469,7 @@ It holds to the rules of the core, with these ends of its own:
     more. History is asked for once the server has listed the channel on this connection.
   - **A keyring that is late or locked** costs nothing: the key is asked for when the connections begin,
     and where it is not given the core touches nothing (`Trouble::Locked`).
-  - **Bounds:** 10 devices of one's own to be told of a server and 1000 remembered as told, 32 edits under
+  - **Bounds:** 10 devices of one's own to be told of a server, 32 edits under
     way, 50 people offered to be let in at once. OpenMLS starts `rayon`'s threads, one for each processor,
     with the first commit, and a step that changes a group runs on one of tokio's blocking threads; none
     of it on the window's.
