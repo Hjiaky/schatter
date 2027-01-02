@@ -6,18 +6,22 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioRouting
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.util.Log
 import androidx.core.content.ContextCompat
 import de.schatter.android.core.Native
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /** Samples in 20 ms of one channel at 48 kHz: what goes through the door at once (`FRAME` in android/rust/src/voice.rs). */
@@ -28,12 +32,15 @@ private const val RATE = 48_000
 interface SoundDoor {
     /** 20 ms of the microphone, one channel. */
     fun mic(samples: FloatArray)
+    /** What comes from now on is another microphone. */
+    fun newMic()
     /** Fills [out], 20 ms of two channels, with what is to be heard now. */
     fun speaker(out: FloatArray)
 }
 
 object NativeSound : SoundDoor {
     override fun mic(samples: FloatArray) = Native.mic(samples)
+    override fun newMic() = Native.newMic()
     override fun speaker(out: FloatArray) = Native.speaker(out)
 }
 
@@ -140,6 +147,9 @@ class Sound(private val context: Context, private val door: SoundDoor = NativeSo
     private var recorder: Pump? = null
     private var player: Pump? = null
 
+    /** The microphone recorded last: a new [AudioRecord], as after an unmute, can be the same one. */
+    private val microphone = AtomicInteger()
+
     /** May change while it records. */
     @Volatile var settings = MicSettings()
 
@@ -184,6 +194,10 @@ class Sound(private val context: Context, private val door: SoundDoor = NativeSo
             .build()
         return opened(record::release) {
             if (record.state != AudioRecord.STATE_INITIALIZED) return@opened null
+            record.addOnRoutingChangedListener({ r: AudioRouting ->
+                val now = r.routedDevice?.id
+                if (now != null && microphone.getAndSet(now) != now) door.newMic()
+            }, Handler(Looper.getMainLooper()))
             record.startRecording()
             // Another app has it, one that may not share it.
             if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) null else Recorder(record) { settings }

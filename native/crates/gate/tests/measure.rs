@@ -445,11 +445,66 @@ fn only_the_person_at_the_microphone_is_heard() {
     let own = open_between(&run(&usual, default()), 0.0, seconds(&usual));
     let after = open_between(&run(&all, default()), from, from + seconds(&usual) - 0.1);
     assert!(after > 0.85 * own, "{after} of {own}");
+}
 
-    let quiet = sentence(-49.0, 1.0, 1.0, 6).samples;
-    let all = [&quiet[..], &quiet[..], &quiet[..]].concat();
-    let long = seconds(&quiet);
-    assert!(open_between(&run(&all, default()), 2.0 * long, 3.0 * long - 0.1) > 0.5);
+/// Nobody stays unheard for having been loud: after `before`, a voice at
+/// `db` is sent nearly as well from `wait` seconds on as if it came first.
+fn heard_after(what: &str, before: &[f32], db: f64, wait: f64) {
+    let said = sentence(db, 1.0, 1.0, 4).samples;
+    let voice = [&said[..]; 4].concat();
+    let (start, end) = (before.len() as f64 / 48e3, voice.len() as f64 / 48e3);
+    let alone = open_between(&run(&voice, default()), wait, end - 0.1);
+    let all = [before, &voice[..]].concat();
+    let after = open_between(&run(&all, default()), start + wait, start + end - 0.1);
+    println!("{what}: gate open {after:.3}, {alone:.3} without it");
+    assert!(alone > 0.3, "{what}: {alone}");
+    assert!(after > 0.9 * alone, "{what}: {after} of {alone}");
+}
+
+#[test]
+fn whoever_was_loud_before_is_heard() {
+    let hello = sentence(-15.0, 1.0, 1.0, 5).samples;
+    let second = RATE as usize;
+    // As short as a cough: of this the whole of the person was made.
+    heard_after("a cough", &hello[second / 2..second], -43.0, 0.0);
+    heard_after("a loud hello", &hello[..2 * second], -43.0, 4.0);
+    let long = [&hello[..]; 4].concat();
+    heard_after("25 dB quieter in mid-call", &long, -40.0, 8.0);
+    heard_after("the microphone turned down by 25 dB", &long, -44.0, 8.0);
+}
+
+/// Another microphone is another loudness: nothing of the old one counts.
+#[test]
+fn on_another_microphone_the_person_is_learnt_anew() {
+    fn sent(gate: &mut Gate, x: &[f32]) -> usize {
+        let (frames, _) = x.as_chunks::<FRAME>();
+        frames
+            .iter()
+            .filter(|f| gate.process(&f[..]).is_some())
+            .count()
+    }
+    let quiet = sentence(-43.0, 1.0, 1.0, 4).samples;
+    let loud = sentence(-15.0, 1.0, 1.0, 5).samples;
+    let mut gate = Gate::new(default());
+    let first = sent(&mut gate, &quiet);
+    for _ in 0..4 {
+        sent(&mut gate, &loud);
+    }
+    gate.reset();
+    gate.forget();
+    let after = sent(&mut gate, &quiet);
+    assert!(after * 10 > first * 9, "{after} of {first} frames");
+}
+
+/// Who only listens does not let the next room in: a voice under the
+/// threshold opens nothing however long it goes on.
+#[test]
+fn neighbours_open_nothing_while_one_listens() {
+    let said = sentence(-51.0, 1.8, 1.0, 2).samples;
+    let room = [&said[..]; 12].concat();
+    let open = open_between(&run(&room, default()), 0.5, room.len() as f64 / 48e3);
+    println!("neighbours at -51 dBFS: gate open {open:.3}");
+    assert!(open < 0.1, "{open}");
 }
 
 #[test]

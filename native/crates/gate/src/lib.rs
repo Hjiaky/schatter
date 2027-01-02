@@ -132,26 +132,25 @@ const LEVEL_SURE: f32 = 0.7;
 /// much quieter is somebody further away, or a smacking of lips, and opens
 /// nothing even above the threshold.
 const NEAR_DB: f32 = 16.0;
-/// By how much that may raise the threshold at most, and by how much a
-/// quiet microphone may lower it.
+/// By how much that may raise the threshold at most.
 const RAISED_MOST_DB: f32 = 15.0;
-const LOWERED_MOST_DB: f32 = 15.0;
-/// A voice counts as such a microphone down to this far under the threshold.
-const FAINT_DB: f32 = 10.0;
-/// A voice is heard down to this far under how loud the person is.
-const SOFT_DB: f32 = 10.0;
-/// How fast what is known of their loudness follows, in dB per tick of
-/// voice: up, down, and down for a voice that is kept out only because of
-/// it (they laughed, and now speak again).
+/// A voice is counted down to this far under the threshold.
+const FAINT_DB: f32 = 15.0;
+/// Ticks of voice after which its mean is how loud the person is: 1 s. A
+/// cough or a knock on the table is shorter.
+const OWN_TICKS: u32 = 100;
+/// How fast that follows them then, in dB per tick of voice, up and down.
 const OWN_UP_DB: f32 = 0.1;
-/// Up, in the first second of it: a word begins softer than it is.
-const OWN_FIRST_DB: f32 = 0.5;
-const OWN_FIRST: u32 = 100;
 const OWN_DOWN_DB: f32 = 0.01;
-const OWN_BACK_DB: f32 = 0.005;
-/// Ticks of voice under the threshold, with none ever above it, after which
-/// it is taken for a person with a quiet microphone: 1.5 s.
-const QUIET_MIC: u32 = 150;
+/// It is forgotten once this much voice was kept out, in ticks: 3 s, and
+/// only 1 s if it was learnt just now, maybe from a laugh.
+/// That may be the person, who leant back; whoever it is, nobody is louder.
+const OUT_FORGET: f32 = 300.0;
+const OUT_LEARNT: f32 = 200.0;
+/// What a tick of voice that was loud enough takes off that, and what one
+/// without a voice does: somebody next door now and then does not add up.
+const OUT_LOUD: f32 = 5.0;
+const OUT_FADE: f32 = 0.125;
 /// The highest peak let out: -1 dBFS.
 const PEAK: f32 = 0.891;
 
@@ -336,11 +335,13 @@ pub struct Gate {
     /// the limiter, as a factor.
     level_db: f32,
     applied: f32,
-    /// How loud the person is, in dBFS, once a voice was heard; ticks of a
-    /// voice that was too quiet until then, and of their voice since.
+    /// How loud the person is, in dBFS, once known; until then the ticks of
+    /// voice heard and the sum of their levels; and since then how much
+    /// voice was kept out, in ticks.
     own_db: Option<f32>,
-    faint: u32,
     heard_for: u32,
+    heard_db: f32,
+    kept_out: f32,
     /// The frame that goes out, the gate's gain at each of its samples,
     /// and the detector's verdicts on its two ticks.
     out: [f32; FRAME],
@@ -378,8 +379,9 @@ impl Gate {
             level_db: 0.0,
             applied: 1.0,
             own_db: None,
-            faint: 0,
             heard_for: 0,
+            heard_db: 0.0,
+            kept_out: 0.0,
             out: [0.0; FRAME],
             sent: false,
             gains: [0.0; FRAME],
@@ -400,7 +402,7 @@ impl Gate {
     /// Forgets the sound it holds and closes the gate, for after a gap in
     /// capture (muted, or a device that stalled): what it held is from
     /// before the gap and is not sent after it. What it learnt of the
-    /// noise and of the level stays.
+    /// noise, of the level and of the person stays.
     pub fn reset(&mut self) {
         self.ahead.fill(0.0);
         self.dry = [0.0; TICK];
@@ -413,6 +415,14 @@ impl Gate {
         self.sounding = 0;
         self.steady = false;
         self.gain = 0.0;
+    }
+
+    /// Forgets how loud the person is: for another microphone, or a new call.
+    pub fn forget(&mut self) {
+        self.own_db = None;
+        self.heard_for = 0;
+        self.heard_db = 0.0;
+        self.kept_out = 0.0;
     }
 
     /// Whether a voice is heard now (in either mode).
@@ -526,9 +536,7 @@ impl Gate {
             self.warming -= 1;
             return;
         }
-        if clear {
-            self.learn(tick.db, loud);
-        }
+        self.learn(tick.db, clear, loud);
         if self.trial > 0 && !sure {
             // On trial: a voice has to follow, or the gate shuts again at
             // once, without the hold.
@@ -571,40 +579,39 @@ impl Gate {
     }
 
     /// The level that opens the gate now, in dBFS: the one that was chosen,
-    /// raised where the person is much louder than that, lowered where they
-    /// are hardly above it.
+    /// raised where the person is much louder than that.
     fn floor_db(&self) -> f32 {
         let chosen = self.settings.floor_db();
         self.own_db.map_or(chosen, |own| {
-            chosen
-                .min(own - SOFT_DB)
-                .max(own - NEAR_DB)
-                .clamp(chosen - LOWERED_MOST_DB, chosen + RAISED_MOST_DB)
+            (own - NEAR_DB).clamp(chosen, chosen + RAISED_MOST_DB)
         })
     }
 
-    /// A tick at `db` that is a voice, `loud` enough or not.
-    fn learn(&mut self, db: f32, loud: bool) {
-        let chosen = self.settings.floor_db();
-        match &mut self.own_db {
-            None if loud => self.own_db = Some(db),
-            None if db >= chosen - FAINT_DB => {
-                self.faint += 1;
-                if self.faint >= QUIET_MIC {
-                    self.own_db = Some(db);
-                }
+    /// A tick at `db`, a `voice` or not, `loud` enough or not.
+    fn learn(&mut self, db: f32, voice: bool, loud: bool) {
+        if !voice {
+            self.kept_out = (self.kept_out - OUT_FADE).max(0.0);
+            return;
+        }
+        if loud && let Some(own) = &mut self.own_db {
+            *own += (db - *own).clamp(-OWN_DOWN_DB, OWN_UP_DB);
+            self.kept_out = (self.kept_out - OUT_LOUD).max(0.0);
+        } else if db < self.settings.floor_db() - FAINT_DB {
+            // Too quiet to be anybody at this microphone.
+        } else if self.own_db.is_some() {
+            self.kept_out += 1.0;
+            if self.kept_out >= OUT_FORGET {
+                self.forget();
             }
-            Some(own) if loud => {
-                let up = if self.heard_for < OWN_FIRST {
-                    self.heard_for += 1;
-                    OWN_FIRST_DB
-                } else {
-                    OWN_UP_DB
-                };
-                *own += (db - *own).clamp(-OWN_DOWN_DB, up);
+        } else {
+            self.heard_for += 1;
+            self.heard_db += db;
+            if self.heard_for >= OWN_TICKS {
+                let own = self.heard_db / self.heard_for as f32;
+                self.forget();
+                self.own_db = Some(own);
+                self.kept_out = OUT_LEARNT;
             }
-            Some(own) if db >= chosen => *own -= OWN_BACK_DB,
-            _ => {}
         }
     }
 
@@ -832,6 +839,35 @@ mod tests {
             ticks += 1;
         }
         ticks
+    }
+
+    /// `rule.txt` is what the web client's gate makes of the same ticks.
+    #[test]
+    fn the_person_is_learnt_as_in_the_web_client() {
+        let mut gate = Gate::new(Settings::default());
+        gate.warming = 0;
+        for line in include_str!("rule.txt").lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            let [db, voice, ticks, own, floor] = line.split(' ').collect::<Vec<_>>()[..] else {
+                panic!("{line}");
+            };
+            let number = |x: &str| x.parse::<f32>().unwrap();
+            for _ in 0..ticks.parse().unwrap() {
+                gate.decide(&Evidence {
+                    voice: number(voice),
+                    db: number(db),
+                    stands: 30.0,
+                    kept: 0.0,
+                });
+            }
+            assert_eq!(gate.own_db.is_none(), own == "-", "{line}");
+            if let Some(known) = gate.own_db {
+                assert!((known - number(own)).abs() < 0.05, "{line}: {known}");
+            }
+            assert!((gate.floor_db() - number(floor)).abs() < 0.05, "{line}");
+        }
     }
 
     #[test]

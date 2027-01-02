@@ -67,27 +67,33 @@ const TRIAL_FRAMES = 15;
 const DETECTOR_GAIN = 0.25;
 
 /**
- * How loud the person is, learnt from what opened the gate. What is NEAR_DB quieter is somebody
+ * How loud the person is, learnt from the voice it hears. What is NEAR_DB quieter is somebody
  * further away, or a smacking of lips, and opens nothing even above the threshold; a person with a
  * quiet microphone is heard down to SOFT_DB under their own level. That moves the threshold by so
- * much up and down at most. The numbers are those of the native client's gate
- * (native/crates/gate/src/lib.rs), which says more about each.
+ * much up and down at most. The rule and its numbers are those of the native client's gate
+ * (native/crates/gate/src/lib.rs, which says more about each) but for the way down: only here was
+ * such a microphone heard before, by the browser's gain.
  */
 const NEAR_DB = 16;
 const SOFT_DB = 10;
 const RAISED_MOST_DB = 15;
 const LOWERED_MOST_DB = 15;
-/** A voice counts as such a microphone down to this far under the threshold. */
-const FAINT_DB = 10;
-/** How fast that follows, in dB for each frame of voice: up, down, and down for a voice kept out only because of it. */
+/** A voice is counted down to this far under the threshold. */
+const FAINT_DB = 15;
+/** Frames of voice after which its mean is how loud the person is: 1 s, longer than a cough. */
+const OWN_FRAMES = 100;
+/** How fast that follows them then, in dB for each frame of voice, up and down. */
 const OWN_UP_DB = 0.1;
-/** Up, in the first second of it: a word begins softer than it is. */
-const OWN_FIRST_DB = 0.5;
-const OWN_FIRST_FRAMES = 100;
 const OWN_DOWN_DB = 0.01;
-const OWN_BACK_DB = 0.005;
-/** Frames of a voice under the threshold, with none above it yet, that make a quiet microphone. */
-const QUIET_MIC_FRAMES = 150;
+/**
+ * It is forgotten once so many frames of voice were kept out, or 200 fewer if it was
+ * learnt just now: that may be the person, who leant back or only laughed before. A frame of voice
+ * that was loud enough takes OUT_LOUD off that, one without a voice OUT_FADE.
+ */
+const OUT_FORGET = 300;
+const OUT_LEARNT = 200;
+const OUT_LOUD = 5;
+const OUT_FADE = 0.125;
 /**
  * The level control: what 10 ms of a sure voice are brought to (dBFS), the least and most gain,
  * how fast it moves (dB a frame), how sure a voice has to be, and the highest peak let out.
@@ -169,10 +175,14 @@ export class Gate {
     this.levelDb = 0;
     /** The factor last applied, with the limiter. */
     this.applied = 1;
-    /** How loud the person is (dBFS), once a voice was heard, and frames of a voice too quiet until then, and of theirs since. */
+    /** By how much a quiet microphone may lower the threshold. */
+    this.lowered = LOWERED_MOST_DB;
+    /** How loud the person is (dBFS), once known; until then the frames of voice heard and the sum of their levels. */
     this.own = null;
-    this.faint = 0;
     this.heardFor = 0;
+    this.heardDb = 0;
+    /** Frames of voice kept out since. */
+    this.keptOut = 0;
     /** Speech is detected right now, whatever the mode. */
     this.open = false;
     this.db = SILENT_DB;
@@ -213,18 +223,30 @@ export class Gate {
     const chosen = this.threshold;
     if (this.own === null) return chosen;
     const wanted = Math.max(Math.min(chosen, this.own - SOFT_DB), this.own - NEAR_DB);
-    return Math.min(chosen + RAISED_MOST_DB, Math.max(chosen - LOWERED_MOST_DB, wanted));
+    return Math.min(chosen + RAISED_MOST_DB, Math.max(chosen - this.lowered, wanted));
   }
 
-  /** A frame at `db` that is a voice, `loud` enough or not. */
-  learn(db, loud) {
-    if (this.own === null) {
-      if (loud || (db >= this.threshold - FAINT_DB && ++this.faint >= QUIET_MIC_FRAMES)) this.own = db;
-    } else if (loud) {
-      const up = this.heardFor < OWN_FIRST_FRAMES ? OWN_FIRST_DB : OWN_UP_DB;
-      if (this.heardFor < OWN_FIRST_FRAMES) this.heardFor++;
-      this.own += Math.min(up, Math.max(-OWN_DOWN_DB, db - this.own));
-    } else if (db >= this.threshold) this.own -= OWN_BACK_DB;
+  /** A frame at `db`, a `voice` or not, `loud` enough or not. */
+  learn(db, voice, loud) {
+    if (!voice) {
+      this.keptOut = Math.max(0, this.keptOut - OUT_FADE);
+    } else if (this.own !== null && loud) {
+      this.own += Math.min(OWN_UP_DB, Math.max(-OWN_DOWN_DB, db - this.own));
+      this.keptOut = Math.max(0, this.keptOut - OUT_LOUD);
+    } else if (db < this.threshold - FAINT_DB) {
+      // Too quiet to be anybody at this microphone.
+    } else if (this.own !== null) {
+      if (++this.keptOut >= OUT_FORGET) {
+        this.own = null;
+        this.keptOut = 0;
+      }
+    } else {
+      this.heardDb += db;
+      if (++this.heardFor < OWN_FRAMES) return;
+      this.own = this.heardDb / this.heardFor;
+      this.heardFor = this.heardDb = 0;
+      this.keptOut = OUT_LEARNT;
+    }
   }
 
   /** `seconds` of sound that is speech or is not: open, stay open or close. */
@@ -243,7 +265,9 @@ export class Gate {
     const floor = this.floor();
     const loud = this.loud(db);
     const sure = loud && voice >= VOICE_SURE;
-    if (voice >= VOICE_SURE) this.learn(db, loud);
+    // Muted, one talks to somebody else, and not as loud.
+    const learns = this.mode !== 'closed';
+    if (learns) this.learn(db, voice >= VOICE_SURE, loud);
     if (loud && voice >= VOICE_MAYBE) {
       this.run++;
       this.sure ||= sure;
@@ -280,7 +304,7 @@ export class Gate {
     }
 
     // It learns only from what is surely the voice that is sent.
-    if (this.open && this.trial === 0 && voice >= LEVEL_SURE) {
+    if (learns && this.open && this.trial === 0 && voice >= LEVEL_SURE) {
       const step = Math.min(LEVEL_UP_DB, Math.max(-LEVEL_DOWN_DB, LEVEL_TARGET_DB - db - this.levelDb));
       this.levelDb = Math.min(LEVEL_MAX_DB, Math.max(LEVEL_MIN_DB, this.levelDb + step));
     }

@@ -124,10 +124,10 @@ export default {
   'settings.voice.openHint': 'The microphone stays open: others hear everything, also while you are quiet.',
   'settings.voice.gate': 'Open the microphone above',
   'settings.voice.gateTip':
-    'How loud a sound must be before others hear it, in decibels: -70 is very quiet, -10 is loud. Raise it if your keyboard or breathing gets through. Lower it if the start of your words is cut off.',
+    'How loud a sound must be before others hear it, in decibels: -70 is very quiet, -10 is loud. Raise it if your keyboard or breathing gets through. Lower it if the start of your words is cut off. Once Schatter has heard how loud you are, it moves this line a little by itself, so that voices much quieter than yours stay out.',
   'settings.voice.levelIdle': 'Start the test, or join a voice channel, to see your level here.',
   'settings.voice.levelVoice':
-    'Speak: the bar should pass the slider and change colour. Typing may pass the slider too, but only a voice keeps the microphone open.',
+    'Speak: the bar should pass the slider and change colour. Typing may pass the slider too, but only a voice that is not much quieter than yours keeps the microphone open.',
   'settings.voice.levelNoise':
     'Speak: the bar should pass the slider. Stay quiet: it should stay left of it. This browser cannot tell a voice from noise, so anything louder opens the microphone.',
   'settings.voice.noGate':

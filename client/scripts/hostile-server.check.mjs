@@ -83,6 +83,26 @@ try {
   const P = await vite.ssrLoadModule('/src/lib/protocol.ts');
   const { HISTORY_PAGE } = P;
 
+  // A threshold chosen while the browser raised every sound goes back to where it began, once; one
+  // chosen since, or below that, stays.
+  {
+    const { Settings } = await vite.ssrLoadModule('/src/lib/settings.svelte.ts');
+    const loaded = (stored) => {
+      localStorage.setItem('schatter.settings', JSON.stringify(stored));
+      const { gateThreshold, gateRaw } = new Settings().data;
+      localStorage.removeItem('schatter.settings');
+      return [gateThreshold, gateRaw];
+    };
+    for (const [stored, threshold] of [
+      [{ gateThreshold: -25 }, -45],
+      [{ gateThreshold: -60 }, -60],
+      [{ gateThreshold: -25, gateRaw: true }, -25],
+      [{ gateThreshold: -25, gateRaw: 'yes' }, -45],
+      [{ mode: 'vad' }, -45],
+    ])
+      assert.deepEqual(loaded(stored), [threshold, true], JSON.stringify(stored));
+  }
+
   let seq = 100;
   let idn = 0;
   const newId = () => `M${String(++idn).padStart(25, '0')}`;

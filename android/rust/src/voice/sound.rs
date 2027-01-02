@@ -154,6 +154,12 @@ impl Sound {
         shared.capture(Some(samples));
     }
 
+    /// What comes from now on is another microphone: how loud the person is
+    /// on this one the gate has yet to learn.
+    pub fn new_mic(&self) {
+        lock(&self.shared.capture).gate.forget();
+    }
+
     /// Fills `out` (two channels, one after the other in turn) with what is
     /// to be heard now.
     pub fn speaker(&self, out: &mut [f32]) {
@@ -322,6 +328,8 @@ impl Shared {
         if line.is_none() {
             self.open.store(false, Ordering::Relaxed);
             self.up.store(false, Ordering::Relaxed);
+            // The next call may be held in the other hand.
+            lock(&self.capture).gate.forget();
         }
         let old = std::mem::replace(&mut *lock(&self.line), line);
         drop(old);
@@ -618,6 +626,53 @@ mod tests {
         let mut out = [1.0; FRAME * 2];
         sound.speaker(&mut out);
         assert!(out.iter().all(|s| *s == 0.0));
+    }
+
+    /// How loud someone was in one call, or at one microphone, keeps nobody
+    /// out of the next.
+    #[test]
+    fn a_new_call_and_a_new_microphone_learn_the_person_anew() {
+        use schatter_gate::corpus::sentence;
+        let sound = Sound::new();
+        let shared = &sound.shared;
+        let sent = |db: f64| {
+            let said = sentence(db, 1.0, 1.0, 4).samples;
+            let (frames, _) = said.as_chunks::<FRAME>();
+            let open = |frame: &&[f32; FRAME]| {
+                sound.mic(&frame[..]);
+                shared.speaking()
+            };
+            frames.iter().filter(open).count()
+        };
+        let begin = || {
+            let (line, spoken) = mpsc::channel(8);
+            shared.set_line(Some(line));
+            shared.set_open(true);
+            spoken
+        };
+        let call = begin();
+        let first = sent(-43.0);
+        assert!(first > 50, "{first} frames");
+        for _ in 0..4 {
+            sent(-15.0);
+        }
+        shared.set_line(None);
+        drop(call);
+        let _call = begin();
+        let again = sent(-43.0);
+        assert!(
+            again * 10 > first * 9,
+            "{again} of {first} in the next call"
+        );
+        for _ in 0..4 {
+            sent(-15.0);
+        }
+        sound.new_mic();
+        let again = sent(-43.0);
+        assert!(
+            again * 10 > first * 9,
+            "{again} of {first} at the next microphone"
+        );
     }
 
     #[test]

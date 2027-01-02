@@ -305,6 +305,50 @@ for (const [name, said, threshold] of [
   assert.ok(through(q) > 0.5, `a quiet microphone: ${percent(through(q))} got through`);
 }
 
+// Nobody stays unheard for having been loud: a voice after a cough, after a loud hello, after long
+// and loud talk, and at a microphone turned down by 25 dB, is sent nearly as well as if it came first.
+{
+  const hello = sentence(-15).samples;
+  const blocks = (seconds) => Math.round((seconds * RATE) / BLOCK);
+  for (const [what, before, db, wait] of [
+    ['a cough', hello.subarray(RATE / 2, RATE), -43, 0],
+    ['a loud hello', hello.subarray(0, 2 * RATE), -43, 4],
+    ['25 dB quieter in mid-call', join(hello, hello, hello, hello), -40, 8],
+    ['the microphone turned down by 25 dB', join(hello, hello, hello, hello), -50, 12],
+  ]) {
+    const said = sentence(db).samples;
+    const voice = join(said, said, said, said, said, said);
+    const share = (r, from) => r.gain.slice(from + blocks(wait)).filter((g) => g > 0.5).length;
+    const alone = share(run(voice, { voice: true }), 0);
+    const after = share(run([before, voice], { voice: true }), Math.round(before.length / BLOCK));
+    assert.ok(alone > 100 && after > 0.9 * alone, `${what}: ${after} of ${alone} blocks were sent`);
+  }
+}
+
+// Muted, or with the key to talk up, nothing is learnt: neither how loud one is nor the gain.
+{
+  const gate = new Gate(RATE, new VoiceDetector(wasm));
+  gate.mode = 'closed';
+  const out = new Float32Array(BLOCK);
+  const shout = sentence(-15).samples;
+  for (let n = 0; n < 4; n++) for (let at = 0; at + BLOCK <= shout.length; at += BLOCK) gate.process(shout.subarray(at, at + BLOCK), out);
+  assert.equal(gate.own, null);
+  assert.equal(gate.levelDb, 0);
+}
+
+// What is learnt of a person is the same in the native client: its tests read the same file.
+{
+  const gate = new Gate(RATE);
+  gate.lowered = 0;
+  for (const line of readFileSync(new URL('../../native/crates/gate/src/rule.txt', import.meta.url), 'utf8').trim().split('\n')) {
+    if (line.startsWith('#')) continue;
+    const [db, voice, frames, own, floor] = line.split(' ');
+    for (let n = 0; n < Number(frames); n++) gate.frameHeard(Number(db), Number(voice));
+    assert.equal(gate.own?.toFixed(2) ?? '-', own, line);
+    assert.equal(gate.floor().toFixed(2), floor, line);
+  }
+}
+
 // The level control raises a quiet voice, slowly, never noise, and lets no peak through.
 {
   const quiet = sentence(-40).samples;

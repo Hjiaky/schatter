@@ -327,14 +327,47 @@ nobody has heard it yet, so every line here is open again.
 
 - [ ] **The next room.** Built 2027-01-01, not deployed: until then the browser raised every sound
   before the gate saw it. A talks, then somebody talks in the next room or the kitchen while A is
-  silent: B hears nothing of it, or a word at most. A eats beside the microphone: B hears less of
-  it than before (a smack can still pass for a voice). A speaks again, loudly, softly, laughing: B
-  hears every sentence from its start. The same on Android and in the native client. Measured in
-  Chromium with recordings (MS-SNSD speech, 6 to 8 s each): a voice 25 dB quieter than one's own
-  held the gate open 92 % of the time before and 0 % now, one 22 dB quieter 92 % and 2 %; one's
-  own voice 96 to 97 % and 94 to 95 %.
-- [ ] **A quiet microphone.** Turned down in the system until the bar hardly reaches the slider: A is
-  heard after a few seconds of talking, and B hears them about as loud as others.
+  silent: B hears nothing of it for the first seconds. If the next room goes on for long and A says
+  nothing, B hears it after about three seconds of voice, until A speaks: it could be A, leaning
+  back. A eats beside the microphone: B hears less of it than before (a smack can still pass for a
+  voice). The same on Android and in the native client.
+- [ ] **Nobody is cut.** A coughs or laughs, then speaks quietly; A leans back in mid-call; A turns
+  the microphone down in the system; A takes another microphone: B hears A again after a few
+  seconds at most. A speaks loudly, softly, laughing: B hears every sentence from its start.
+- [ ] **Switched in a call.** "Always", "When I speak", push to talk, noise suppression and the
+  automatic level, one after the other while A talks: B hears each take effect and no gap worth
+  the name (measured: 40 to 50 ms of silence), and A's loudness settles within three seconds.
+- [ ] **A quiet microphone.** In the browser, turned down in the system until the bar hardly reaches
+  the slider: A is heard after a few seconds of talking, and B hears them about as loud as others.
+  In the native client and on Android the slider has to be moved.
+
+  What the gate was measured on, 2027-01-02: recorded speech (MS-SNSD, close to the microphone, 8
+  speakers, 3 in Chromium), its neighbours, and coughs, laughs and knocks of ESC-50, levels as RMS
+  of the active speech in dBFS, -45 dB and 0.3 s. For a person: how much of their speech (10 ms
+  within 25 dB of its loudest) was sent. For others: how long the gate was open. "Before" is the
+  first version of learning how loud one is, which was not merged. Nobody listened.
+
+  | | native: main | before | now | Chromium: main | before | now |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | voice at -35 | 98 % | 98 % | 98 % | 99 % | 98 % | 98 % |
+  | a cough at -15, then a voice at -45, 30 s | 96 % | 13 % | 96 % | | | |
+  | a knock, then the same | 96 % | 49 % | 96 % | | | |
+  | a laugh of 5 s, then the same | 96 % | 17 % | 91 % | | | |
+  | a "hello" of 2 s at -15, then the same | 96 % | 1 % | 86 % | 97 % | 1 % | 85 % |
+  | 15 dB quieter in mid-call, 60 s | 98 % | 96 % | 96 % | | | |
+  | 20 dB quieter, 60 s | 96 % | 70 % | 85 % | 98 % | 81 % | 90 % |
+  | 25 dB quieter, first 40 s | 95 % | 2 % | 79 % | 97 % | 6 % | 83 % |
+  | the same, the 160 s after | 96 % | 84 % | 96 % | 99 % | 91 % | 99 % |
+  | microphone turned down from -25 to -50, first 40 s | 61 % | 1 % | 50 % | 97 % | 2 % | 78 % |
+  | the same, the 160 s after | 63 % | 5 % | 63 % | 99 % | 15 % | 99 % |
+  | microphone at -50, first 20 s / after | 59 / 65 % | 97 / 98 % | 59 / 65 % | 99 / 99 % | 97 / 99 % | 95 / 99 % |
+  | microphone at -55, first 20 s / after | 2 / 2 % | 75 / 98 % | 2 / 2 % | 99 / 99 % | 69 / 99 % | 87 / 99 % |
+  | somebody else 20 dB quieter, 30 s on end | 80 % | 38 % | 59 % | | | |
+  | somebody else 25 dB quieter, 30 s on end | 51 % | 1 % | 38 % | 83 % | 1 % | 63 % |
+  | recorded neighbours at -45, one's own voice at -25 | 70 % | 36 % | 47 % | 91 % | 62 % | 69 % |
+  | one only listens, neighbours up to -46, 90 s | 6 % | 71 % | 6 % | 91 % | 86 % | 88 % |
+  | one only listens, neighbours up to -50, 90 s | 1 % | 56 % | 1 % | 91 % | 76 % | 85 % |
+  | eating at -35 after one's own voice | 9 % | 7 % | 7 % | | | |
 - [ ] **Level meter.** Settings → Voice → "Test microphone", outside a call. The bar moves with the voice
   and changes colour when the gate opens. The line under it says that only a voice keeps the
   microphone open; if it says the browser cannot tell a voice from noise, the detector did not
