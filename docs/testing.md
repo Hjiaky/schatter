@@ -341,9 +341,15 @@ were read where they arrive. English / Czech:
 - Error correction stays: with 8 % lost, 74 to 86 % of Chromium's packets that can carry it did,
   and 76 to 88 % before. So does DTX: a pause is packets of a byte or none, as before.
 - One voice at the listener, with all headers: 168 bytes a packet and 67 kbit/s, before 152 and 60.
-- Beside a shared screen with sound on a line of 500 kbit/s the voice keeps its length and loses
-  nothing, and the picture gives way. At 250 kbit/s, which voice and sound alone nearly fill, the
-  picture falls to some 45 kbit/s and a tenth of the voice's packets are lost, before as now.
+- Beside a screen shared from a browser with sound, on a line of 500 kbit/s up, the voice keeps its
+  length and loses nothing, and the picture gives way. At 250 kbit/s, which voice and sound alone
+  nearly fill, the picture falls to some 45 kbit/s and packets of the voice are lost. Five runs of
+  20 s each, mean (least to most): before 8.4 % (5.4 to 14.4); with the voice constant and the
+  share's sound left at 128 kbit/s 14.9 % (3.4 to 25.1); with that at 120, as it is now, 3.7 %
+  (2.0 to 8.3). The native client was not tried on such a line.
+- What the share's sound loses by 120 instead of 128: nothing that ViSQOL hears (its audio mode, at most
+  about 4.73). 14 pieces of music (`fillets-ng-data`): 4.72 varying at 128, 4.73 constant at 128
+  and at 120, 4.70 at 64. Four made-up film scenes, speech over music: 4.43, 4.47, 4.47 and 4.28.
 - PESQ hears nothing above 8 kHz, and is a program. ViSQOL gave these rates no clear order. Nobody
   has listened, and Firefox, Safari and a real phone were not tried.
 

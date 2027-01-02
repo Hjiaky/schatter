@@ -96,7 +96,8 @@ the server and gets the same changes as soon as the server is updated.
   the same size, and how loud it is no longer stands unencrypted beside it.
   That you speak, and when, can still be seen, and whoever runs the server
   can hear calls as before. A voice takes about 8 kbit/s more while you
-  speak and sounds as good as before. In the browser, the app, the Rust
+  speak and sounds as good as before. The same goes for the sound of a shared
+  screen, which takes 8 kbit/s less. In the browser, the app, the Rust
   client and on Android; everyone in the call needs the new version for
   their own voice.
 

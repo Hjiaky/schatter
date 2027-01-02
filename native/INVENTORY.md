@@ -131,11 +131,6 @@ Closed since (channel permissions, settings, terms; each with a test):
   below; the term is underlined in dashes.
 - A refused game invitation is said in the window's language.
 
-Different on purpose: a voice has the same constant bit rate in every
-client, but the sound of a shared screen only in the browser, where it has
-to share the voice's settings. Here it has an encoder of its own and stays
-variable.
-
 Added when it was made true again:
 
 - The count of mentions is not raised by a message that is unsigned or
@@ -1187,7 +1182,7 @@ Things the task asked about that do **not exist in the Electron client either** 
 | Share for games held at two thirds of its size and 30 pictures when the connection is short, let go later | lib/floor.ts:13-99; voice.svelte.ts:1612-1628, 1663-1671 | rate.rs:7-9, 33-44, 65 | present |  |  |
 | Codec: H.264 when the graphics card encodes, else VP8 | voice.svelte.ts:1459-1478 | crates/video/src/vaapi.rs, mf.rs, encode.rs, vp8.rs; net.rs:5255-5290 | present | H.264 first, on the card (VA-API, Media Foundation) or the processor; VP8 (on the processor) when a viewer needs it, see `screen_codecs` below. The item "the cost of watching a screen" is another session's |  |
 | Share started again in a codec a viewer can show (`screen_codecs`) | voice.svelte.ts:986-1002, 1513-1566 | net.rs:4058 (`screen_codecs`), 4083 (`begin_share`: the codec of a new share), 5260 (the share's thread changes its encoder); crates/video/src/vp8.rs (`Vp8Encoder`); core/src/wire.rs:1371 | present | not started again: the same slots, a new encoder from a keyframe (see `screen_codecs` above). VP8 is encoded on the processor only, about 17 ms a picture of 720p, 39 of 1080p here (`RELEASE.md`) | |
-| Sound of the screen: system/window sound in the browser, a virtual device on Linux, stereo at 128 kbit/s | voice.svelte.ts:72, 1399-1456, 1680-1689 | crates/share/src/sound_linux.rs; net.rs:4949-4951; crates/share/src/sound_windows.rs, process_loopback.rs | present | Windows too (WASAPI process loopback, 10 2004 and later) |  |
+| Sound of the screen: system/window sound in the browser, a virtual device on Linux, stereo at a constant 120 kbit/s | voice.svelte.ts:72, 1399-1456, 1680-1689 | crates/share/src/sound_linux.rs; net.rs:4949-4951; crates/share/src/sound_windows.rs, process_loopback.rs | present | Windows too (WASAPI process loopback, 10 2004 and later) |  |
 | "Shared without sound: this system cannot keep the call out of it." | voice.svelte.ts:1420-1428 | none | n/a | Electron on Windows only | |
 | "The screen could not be shared." | voice.svelte.ts:535-536 | net.rs:4306-4310, 4528-4533 (`voice.share.failed`) | present |  |  |
 | What was chosen is gone: say so, share nothing in its place | browser ends the track (voice.svelte.ts:525-527) | ui.rs:2775-2778 (`native.share.gone`) | present |  |  |

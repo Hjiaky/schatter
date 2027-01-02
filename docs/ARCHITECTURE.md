@@ -1336,8 +1336,12 @@ single UDP socket, which means no STUN/TURN infrastructure and exactly one
 port to open. Behind NAT, set `--voice-ip` to the public address.
 
 Loss concealment, jitter buffering, echo cancellation and noise suppression
-happen in the clients (Opus in-band FEC is enabled everywhere, DTX in the
-browser; the native client and Android send nothing while the gate is closed).
+happen in the clients. DTX is on in the browser; the native client and Android
+send nothing while the gate is closed. Opus in-band FEC is enabled everywhere,
+but a browser puts it into a voice only when it hears of loss, and it hears of
+that on its own way to the server alone: what gets lost on a listener's way
+finds no correction in a browser's voice. The native client and Android always
+plan for a tenth.
 
 **What the packets of a voice give away.** SRTP encrypts what is in a packet,
 not how long it is nor what stands in its header. With a variable bit rate the
@@ -1364,14 +1368,21 @@ who speaks is worked out from the sound itself.
 - A browser now and then sends packets of filler, of other lengths, to measure
   the line. They hold no sound.
 - It costs a listener about 7 kbit/s for each voice that speaks (67 instead of 60
-  with all headers), and ten at once 670 instead of 600. With "Always", the
-  native client and Android, which have no DTX, send the same 60 to 70 kbit/s
-  in silence too, where it was some 8 to 10 kbit/s less than speech before.
-- The sound of a screen shared from a browser is constant as well, 128 kbit/s,
-  because lines that are bundled share the parameters of Opus. Loud or soft music took
-  114 of that before, a faint hiss 88; digital silence still sends next to nothing. The
-  native client's share has an encoder of its own, which stays as it was. A sound of the soundboard is
-  mixed into the microphone and goes as a voice does.
+  with all headers), and ten at once 670 instead of 600. Four at once need 268
+  instead of 240, so on a listener's line of 250 kbit/s some of it is lost
+  (3 to 4 %) and the rest comes about 90 ms later.
+- With "Always", the native client and Android, which have no DTX for a voice, send the
+  full 40 kbit/s (60 to 70 with headers) in silence too, a phone all the time the microphone is open.
+  Before, a room with some noise in it took 8 to 10 kbit/s less than speech,
+  and digital silence 8 in all, without headers.
+- The sound of a shared screen is constant as well, 120 kbit/s in the browser and
+  in the native client: a film has voices in it too. In a browser it could not
+  be otherwise, because lines that are bundled share the parameters of Opus.
+  It was 128 on average, of which music took 114, loud or soft, and a faint hiss 88; now each takes
+  the 120. While nothing plays at all it is next to nothing. It is 120 and not
+  128 because neither a voice nor this sound gives way on a slow line, only
+  the picture does, and a voice takes 8 more than it did.
+- A sound of the soundboard is mixed into the microphone and goes as a voice does.
 
 How it was measured is in `docs/testing.md`, "Voice".
 
